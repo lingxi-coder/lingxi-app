@@ -1,6 +1,8 @@
 # LingXi 官网与文档
 
-主页采用居中品牌与双入口布局。`/docs` 是使用文档：安装、会话、模型、权限和远控。Harness、LLM Client、Mobile Linux 与 API 参考留在同一站点的开发者区。文档采用顶部导航、左侧目录、正文和右侧页内导航，并提供中英文、深色模式、移动端目录、键盘搜索和代码复制。
+`/docs` 提供中英文使用指南与开发者文档。网页工作区见 `/docs/using-web`，好友、团队与远控分别见 `/docs/friends`、`/docs/teams` 和 `/docs/remote-control`。文档支持深色模式、移动端目录、键盘搜索和代码复制。
+
+文档脚本和测试需要 Python 3.11 或更高版本。请确认 `python3 --version` 满足要求。
 
 ```sh
 npm ci
@@ -14,8 +16,7 @@ npm run build
 
 ## 发布到 Firebase Hosting
 
-官网使用当前项目 `lingxi-5e4b2` 的 Firebase Hosting，配置位于仓库根目录 `firebase.json`。
-静态资源来自 `apps/web/dist`；`/v1/**` 同域转发到 `catalogApi`，其余路由使用 SPA 回退。
+官网使用项目 `lingxi-5e4b2` 的 Firebase Hosting，配置位于仓库根目录 `firebase.json`。静态资源来自 `apps/web/dist`。收件箱、模型、协作和可视化订阅请求按路径转发到对应后端，其余 `/v1/**` 请求由 `catalogApi` 处理。页面路由回退到 `index.html`。
 
 ```sh
 npm ci
@@ -59,7 +60,9 @@ python3 scripts/generate-api-index.py --source-mode committed --output /tmp/api-
 
 直接调用 Python 默认 `committed`，使用各仓库 HEAD Git blobs；`working-tree` 读取符合范围的当前磁盘源码，包含已暂存、未暂存和非忽略新增文件，排除已删除或非 UTF-8 文件。只有与 HEAD 完全一致的文件生成固定提交行号链接；改动文件显示路径、行号及未提交标记。
 
-每仓记录 base HEAD、所据输入是否改动、排序路径/内容指纹和产品当前声明的固定 revision。SDK 工作树、SDK HEAD 与产品固定依赖可以不同，页面并列展示；指纹不使未提交实现变成可通过 Git SHA 获取的发行版。源码位置和外部引用不嵌入用户本机绝对路径。
+每仓记录 base HEAD、所据输入是否改动、排序路径/内容指纹和产品当前声明的固定 revision。SDK 工作树、SDK HEAD 与产品固定依赖可以不同，页面并列展示；指纹不使未提交实现变成可通过 Git SHA 获取的发行版。当索引版本尚未发布时，生成器通过本地 origin 引用查找已发布的共同祖先，在 `linkRevision` 中记录链接版本。仅路径与内容均未变化的文件可链接到该版本。源码位置和外部引用不嵌入用户本机绝对路径。
+
+网页「复制页面」中的章节、图示和 API 索引使用官网完整地址。导出到仓库的 Markdown 保留相对路径，便于在本地手册中跳转。
 
 索引是选定公开声明、trait 方法及原生 facade 的检索目录，不执行宏展开、重导出解析或平台 cfg 求值；原始源码注释保留原语言，不能代替编译器 Rustdoc。大型 JSON 仅在 API 页面加载；Markdown 链接保存的 JSON 并说明本地检索入口。
 
@@ -79,4 +82,4 @@ python3 scripts/build-rustdoc.py --help
 
 Rustdoc 输出位于被忽略的 `public/rustdoc/`，可用配置由 `public/rustdoc-manifest.json` 记录。只有成功生成且在当前文档包实际存在的产物有链接；开发服务器及静态构建过滤不存在的链接，缺失依赖或工具链记录为不可用；准备发布静态官网前应运行 Rustdoc 构建，避免将本机产物可用性带到缺少对应文件的部署环境。
 
-网站浏览不需要模型凭据。Bridge 是产品内部 Node.js 包，下载、价格与控制台中的原型或发布状态继续明确标注。构建官网不部署模型/Agent API；本次文档交付不执行 Cloudflare 发布。
+浏览公开文档无需登录或提供模型凭据。Bridge 是产品内部 Node.js 包，下载、价格与控制台中的原型或发布状态继续明确标注。构建官网不部署模型/Agent API；本次文档交付不执行 Cloudflare 发布。

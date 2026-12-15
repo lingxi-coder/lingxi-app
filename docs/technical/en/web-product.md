@@ -1,44 +1,53 @@
-# Web · SDK site and UI prototype
+# Web · Workspace, remote control and docs
 
-The current browser application publishes SDK documentation and demonstrates account/console UI without a connected runtime backend.
+Trace browser routes to the collaboration services, paired desktop host, public documentation and console preview.
 
 <a id="web-current-boundary"></a>
 
-## Current implementation boundary
+## What runs where
 
-apps/web is a React/Vite application with public pages, SDK documentation and a developer-console UI prototype. Documentation routes render local authored data and the generated source declaration index. Login displays an explicit prototype notice: submission sets UI state and navigates to the console; it sends no verification message and creates no real account.
+The React/Vite app serves public documentation and a signed-in workspace. Web Chat calls the model service and stores Agent conversations in the browser. Collaboration pages use the signed-in account to request data and subscribe to changes. Remote control sends actions to a paired desktop, where project commands execute.
 
-Console account usage, balances and key records originate from mockData. API-key actions update local component state with prototype helpers, not a production authorization service. The site is not a hosted LingXi inference API, WebSocket Bridge host or remote agent session service. Working desktop/native execution is provided by their corresponding product hosts.
+The developer console uses a separate preview flow. Submitting /login changes local UI state and navigates to /console without sending a verification code. Usage, balances and API keys on the preview pages come from mockData.
+
+- [Web workspace guide](using-web.md)
+- [Pair a desktop](remote-control.md#same-account)
 
 <a id="web-route-and-state"></a>
 
-## Routes, local state and documentation data
+## Routes and data sources
 
-The router normalizes path casing and separators, admits a fixed public/console route list and checks /docs/<id> against docPages. Unknown paths resolve to the public home page. App persists locale, region and theme in browser storage, updates document language and theme, and restores a section hash on route changes. Browser persistence is preference state, not durable runtime conversation storage.
+The router normalizes fixed paths and preserves the case of identifiers in remote and service links. Moving between the public site, collaboration, remote sign-in and the remote workspace loads a new document so the destination receives its own response headers.
 
-Technical prose, bilingual structured tables, steps, code labels, SVG descriptions and source references live in src/data/docs. DocsPage consumes that schema for navigation, search, API browsing and section rendering; repository Markdown is generated from the same records. Keep factual tables in this data instead of encoding a second copy inside JSX.
+Keep page IDs in src/app/docRoutes.ts in sync with src/data/docs. The lightweight route list lets the home page load before the handbook. The documentation page renders the same bilingual records used for search, copying and Markdown export. Only the API reference loads /api-index.json.
 
-| Route | Current data/source |
+| Route | Handler and data |
 | --- | --- |
-| /docs and /docs/<id> | Authored bilingual guide data and generated API/source index. |
-| /login | Form prototype with local state and delayed navigation. |
-| /console/* | Mock usage/billing/key records and local UI actions. |
-| /download /pricing | Public product information and configured prototype records. |
+| /docs and /docs/<id> | Public handbook, section anchors and generated API index. |
+| /chat, /chat/settings/providers | Web Agent chat, team and friend conversations, and model services. |
+| /inbox, /notifications | Private chats with friends and the notification center. /projects resolves to /inbox. |
+| /teams, /teams/join | Team workspace and invitation confirmation. |
+| /friends, /friends/add | Friend chats, requests and friend links. |
+| /services, /services/<id> | Hosted Bot services and access terms. |
+| /remote, /login/remote | Computer selection, pairing and dedicated remote sign-in. Host and session IDs identify a shared session. |
+| /login, /console/* | Console preview with local form state and sample records. |
+| /download, /pricing | Platform availability and sample plans. |
 
 <a id="web-build-and-hosting"></a>
 
-## Build, preview and static hosting
+## Build and hosting
 
-Build runs Vite and writes dist. The repository-root Firebase Hosting configuration serves apps/web/dist with an index.html SPA fallback and forwards /v1/** to catalogApi. The model administration page is /admin/models. A successful static page response establishes frontend serving only; catalog/backend operation and runtime agent execution require separate acceptance.
+Vite builds dist. The root firebase.json routes API calls before falling back to index.html for page requests. Model administration is at /admin/models.
 
-Run documentation synchronization from the complete local workspace when refreshing source identity. Documentation-only CI can check saved content/output parity without sibling SDK checkouts. A stale API index is a documentation generation failure and should not be interpreted as a provider/network failure. Preserve current locale/theme behavior during schema additions.
+Firebase Hosting sends /v1/inbox and /v1/llm requests to inboxApi and llmApi respectively. The visualization watch endpoint /v1/teams/visualization-watch uses teamsWatchApi. Team, friend, service and dataset routes use teamsApi. Remaining /v1/** requests go to catalogApi.
+
+Use Python 3.11 or newer for the documentation scripts. From a standalone product checkout, run docs:check:content against the saved sources. Run docs:sync and docs:check with the three SDK repositories alongside the product checkout to refresh and verify source versions.
 
 ### Website development from product root
 
 ```bash
 npm --prefix apps/web ci
-npm --prefix apps/web run docs:sync
-npm --prefix apps/web run docs:check
+npm --prefix apps/web run docs:check:content
 npm --prefix apps/web run typecheck
 npm --prefix apps/web test
 npm --prefix apps/web run build
@@ -49,30 +58,42 @@ Verification method: Environment validation
 
 <a id="web-verification"></a>
 
-## Functional checks and open integrations
+## Verify the site and workspace
 
-Check direct /docs/<id>#section entry, locale switching, search across translated prose, API filters, code copying, SVG accessibility text, light/dark themes and narrow-screen tables. Exported Markdown must retain the same content and links as the website. A route screenshot cannot establish auth, provider communication or a functioning marketplace/backend.
+- Open /docs/using-web#friends directly, change language, search for a section and copy a page. Check the navigation and tables at phone width.
+- After building, open a nested documentation route and reload it to check the hosting fallback. Check sign-in, invitations and message delivery with the corresponding services. Remote execution requires a paired desktop.
 
-A future live console needs a separately specified account/session/credential backend and a browser-safe transport. Node BridgeClient imports ws and node:events and authenticates via a local lockfile header, so it cannot simply be imported into the current browser bundle. Those future decisions are integration work, not a capability already present in this site.
-
-- [Local Node Bridge integration](bridge-client.md)
+- [Local Node Bridge](bridge-client.md)
 - [Desktop runtime host](desktop-host.md)
+- [Documentation checks](validation-evidence.md#docs)
 
 ## Sources and documentation baseline
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/web/src/app/App.tsx)
 
-- [lingxi-app/apps/web/src/app/App.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/app/App.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/app/router.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/app/router.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/app/usePersistentState.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/app/usePersistentState.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/DocsPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/DocsPage.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/LoginPage.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/ConsolePages.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/ConsolePages.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/data/mockData.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/data/mockData.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/utils/apiKeys.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/utils/apiKeys.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/package.json](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/package.json) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/firebase.json](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/firebase.json) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/web/src/app/App.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/App.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/app/router.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/router.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- lingxi-app/apps/web/src/app/docRoutes.ts — Uncommitted source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/layouts/WorkspaceLayout.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/InboxPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/ChatPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ChatPage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/chat/ChatWorkspace.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatWorkspace.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/chat/agent/client.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/client.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/chat/agent/history.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/history.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/RemotePage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/RemoteSignInPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemoteSignInPage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/remote/viewerConnection.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/viewerConnection.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/teams/SignInCard.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/teams/SignInCard.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/vite.config.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/vite.config.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/app/usePersistentState.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/usePersistentState.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- lingxi-app/apps/web/src/pages/DocsPage.tsx — Uncommitted source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/LoginPage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/ConsolePages.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ConsolePages.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/data/mockData.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/utils/apiKeys.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/utils/apiKeys.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/package.json](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/package.json) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/firebase.json](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/firebase.json) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

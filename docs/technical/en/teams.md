@@ -17,6 +17,8 @@ Create a team, start a conversation, send a message or work with a shared Bot.
 
 An owner or admin opens the team details, creates an invitation and shares its link. The recipient can open the link or paste the code under Join with an invite, sign in and confirm. An expired or revoked invitation needs replacing.
 
+- [Invite a friend to a team](friends.md#team-offer)
+
 <a id="roles"></a>
 
 ## Roles, ownership and leaving a team
@@ -45,6 +47,7 @@ To chat privately with the LingXi assistant, use New Chat in the main workspace.
 In the team, choose Direct messages → New message → Direct message and select one current member. An existing DM with that person opens again. For a friend outside the team, open the conversation in Friends. To start a personal conversation with the LingXi assistant, use New Chat.
 
 - [Open Friends](https://lingxios.net/friends)
+- [Add a friend or share a link](friends.md#add-friend)
 
 <a id="send-message"></a>
 
@@ -52,7 +55,11 @@ In the team, choose Direct messages → New message → Direct message and selec
 
 Open the intended DM, group or channel. Type a message or attach a file, wait for any uploads and choose Send. On Web and Desktop, Enter sends and Shift+Enter inserts a new line. For a reply to a particular message use Reply on that message.
 
+On Web, attach up to five nonempty files per message, up to 10 MB each and 20 MB in total. Teams accepts PNG, JPEG, PDF and plain text. Channels, direct messages and Bot DMs also support WAV and MP4.
+
 If a message is pending, reconnect and check the original entry. Web and Desktop retry temporary failures automatically. If the entry shows Retry, use that button. A delivered message and a completed Bot task have separate statuses.
+
+- [Notifications and read receipts](using-web.md#notifications)
 
 <a id="bot-chat"></a>
 
@@ -126,14 +133,16 @@ On Desktop or Web, open the team’s details, choose Bots and select a Bot. Its 
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/TeamSidebar.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/TeamSidebar.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/NewConversationDialog.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/NewConversationDialog.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/Composer.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/Composer.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/BotDirectory.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/BotDirectory.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/AutoReplyDialog.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/AutoReplyDialog.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/firebase/src/shared-bots.mjs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/main/teams/replyTriage.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/teams/replyTriage.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/packages/teams/TeamSidebar.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/TeamSidebar.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/NewConversationDialog.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/NewConversationDialog.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/Composer.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/Composer.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/attachments.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/attachments.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/TeamDetailsDrawer.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/TeamDetailsDrawer.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/BotDirectory.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/BotDirectory.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/AutoReplyDialog.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/AutoReplyDialog.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/firebase/src/shared-bots.mjs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/electron/src/main/teams/replyTriage.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/teams/replyTriage.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

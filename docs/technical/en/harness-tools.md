@@ -223,17 +223,17 @@ HookDefinition includes blocking, timeout, priority and source. Blocking hooks a
 
 [Source repository](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/tool-api/src/tool_trait.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tool-api/src/tool_trait.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/tool-api/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tool-api/src/context.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/tool-api/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tool-api/src/registry.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/tool-api/src/progress.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tool-api/src/progress.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/orchestrator/src/turn_loop/tool_dispatch.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/orchestrator/src/turn_loop/tool_dispatch.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/core/src/host/permission_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/core/src/host/permission_gate.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/hooks/src/definition.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/hooks/src/definition.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/hooks/src/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/hooks/src/events.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/hooks/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/hooks/src/registry.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/mcp/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/mcp/src/registry.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/tool-api/src/tool_trait.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/tool-api/src/tool_trait.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/tool-api/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/tool-api/src/context.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/tool-api/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/tool-api/src/registry.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/tool-api/src/progress.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/tool-api/src/progress.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/orchestrator/src/turn_loop/tool_dispatch.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/orchestrator/src/turn_loop/tool_dispatch.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/core/src/host/permission_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/core/src/host/permission_gate.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/hooks/src/definition.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/hooks/src/definition.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/hooks/src/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/hooks/src/events.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/hooks/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/hooks/src/registry.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/mcp/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/mcp/src/registry.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
 
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; Referenced input fingerprint sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; Product pin 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

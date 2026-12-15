@@ -73,18 +73,18 @@ cargo test --locked -p harness-runtime --features mobile --test realtime_owner
 
 [源码仓库](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/runtime/src/api.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/api.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/client/src/protocol/commands.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/orchestrator/src/image_input.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/orchestrator/src/image_input.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/media-runtime/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/media-runtime/src/lib.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/media-runtime/src/audio/cloud.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/media-runtime/src/audio/cloud.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/src/desktop/configuration.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/desktop/configuration.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/src/mobile/audio_service.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/mobile/audio_service.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/src/mobile/host/audio_context.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/mobile/host/audio_context.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/src/mobile/host/audio_realtime_owner.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/mobile/host/audio_realtime_owner.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/tests/mobile/realtime_owner.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/tests/mobile/realtime_owner.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/tests/desktop/audio_injection.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/tests/desktop/audio_injection.rs) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/runtime/src/api.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/api.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/client/src/protocol/commands.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/orchestrator/src/image_input.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/orchestrator/src/image_input.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/media-runtime/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/media-runtime/src/lib.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/media-runtime/src/audio/cloud.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/media-runtime/src/audio/cloud.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/src/desktop/configuration.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/desktop/configuration.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/src/mobile/audio_service.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/mobile/audio_service.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/src/mobile/host/audio_context.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/mobile/host/audio_context.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/src/mobile/host/audio_realtime_owner.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/mobile/host/audio_realtime_owner.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/tests/mobile/realtime_owner.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/tests/mobile/realtime_owner.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/tests/desktop/audio_injection.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/tests/desktop/audio_injection.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
 
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; 所据文件指纹 sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; 产品固定版本 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; 所据文件指纹 sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; 产品固定版本 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

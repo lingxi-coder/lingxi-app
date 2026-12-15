@@ -6,18 +6,20 @@ Add a friend, chat one-to-one, share a Bot with a friend or invite a friend to a
 
 ## Add a friend
 
-1. Open Friends → Profile settings, set a display name and an optional username, and choose whether people may find you by username or by email.
-2. Choose Add friend, enter an exact @username, an email address or a friend link and choose Look up. Add an optional note and send the request. To add someone from a shared team, open the team details → Members and choose Add friend on that member.
+1. Choose Add friend and search by @username, full email address or friend link. You can also select Add friend for a member under Team details → Members.
+2. Check the profile, add an optional note and send the request. Once accepted, select the friend to start a private chat.
+3. If a search comes up empty, try the full username. Under Friends → Profile settings, choose whether others can find you by username, part of a username or email.
 
+- [Add a friend](https://lingxios.net/friends/add)
 - [Open Friends](https://lingxios.net/friends)
-
-Only an exact username or a verified email finds you, and your email address is never shown. Every miss looks the same.
 
 <a id="friend-link"></a>
 
-## Share your friend link
+## Share or reset a friend link
 
-Under Add friend → My friend link choose Copy link or Share link. Anyone who opens it and confirms becomes your friend right away, without your approval. Reset link stops the old link immediately; Turn off link disables it until you create a new one.
+In Friends, select Me and find My friend link. If the link is off, create one. Share it or its QR code with the intended person. Anyone who opens the link and confirms becomes your friend immediately, without a second approval from you.
+
+Reset link invalidates the previous link. Turn off link stops new additions through the link. If a link has expired, ask the sender for a new one.
 
 <a id="requests"></a>
 
@@ -51,12 +53,15 @@ A team owner or admin opens the team details → Invite friends, picks a current
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/AddFriendView.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/AddFriendView.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/FriendsMain.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/FriendsMain.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/FriendProfileSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/FriendProfileSettings.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/FriendBotsPanel.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/FriendBotsPanel.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/firebase/src/friends.mjs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/firebase/src/friends.mjs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/packages/teams/AddFriendView.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/AddFriendView.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/FriendsSidebar.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendsSidebar.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/MyFriendCard.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/MyFriendCard.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/friend-dialogs.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/friend-dialogs.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/FriendsMain.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendsMain.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/FriendProfileSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendProfileSettings.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/teams/FriendBotsPanel.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendBotsPanel.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/firebase/src/friends.mjs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/firebase/src/friends.mjs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

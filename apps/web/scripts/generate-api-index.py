@@ -9,7 +9,8 @@ committed mode uses HEAD blobs; the bridge repository is anchored to the latest
 bridge-client source commit so committing this catalog does not stale itself.
 Working-tree mode also includes local changes. Only declarations from files
 byte-identical to a revision reachable from a known origin branch receive links.
-Local commits without that publication evidence are marked unpublished.
+For a local commit, unchanged files can link to a published ancestor. Files
+without that publication evidence are marked unpublished.
 
 Run from any directory: python3 apps/web/scripts/generate-api-index.py
 Use --workspace /path/to/lingxi when the sibling checkout directory differs.
@@ -338,6 +339,20 @@ def revision_published(repo: Path, revision: str) -> bool:
     return any(ref != "refs/remotes/origin/HEAD" for ref in refs)
 
 
+def published_ancestor(repo: Path, revision: str) -> str | None:
+    """Find a shared commit using local origin refs, including non-default branches."""
+    refs = git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/").splitlines()
+    branches = [ref for ref in refs if ref != "refs/remotes/origin/HEAD"]
+    if not branches:
+        return None
+    try:
+        return git(repo, "merge-base", revision, *branches).strip()
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:  # Unrelated histories.
+            return None
+        raise
+
+
 def source_files(repo: Path, sdk: str, revision: str, source_mode: str) -> dict[str, bytes]:
     """Read selected UTF-8 sources without consulting index contents or timestamps."""
     if source_mode == "committed":
@@ -415,6 +430,15 @@ def build(workspace: Path, source_mode: str = "committed") -> dict:
         committed_sources = source_files(repo, sdk, revision, "committed")
         source_bytes = committed_sources if source_mode == "committed" else source_files(repo, sdk, revision, source_mode)
         repository = {"sdk": sdk, "revision": revision, "sourceUrl": base, "published": published, "dirty": source_bytes != committed_sources, "treeFingerprint": tree_fingerprint(source_bytes)}
+        # Preserve the indexed revision and product pin. A different commit may
+        # supply line links only for files unchanged in both comparisons.
+        link_revision = revision if published else published_ancestor(repo, revision)
+        changed_since_publication = set()
+        if link_revision and not published:
+            repository["linkRevision"] = link_revision
+            changed_since_publication = set(git_bytes(
+                repo, "diff", "--name-only", "--no-renames", "-z", link_revision, revision,
+            ).split(b"\0"))
         if dirname in pins:
             repository["productPinnedRevision"] = pins[dirname]
         repositories.append(repository)
@@ -424,14 +448,19 @@ def build(workspace: Path, source_mode: str = "committed") -> dict:
         public_types = {match.group(1) for file, source in sources.items() if file.endswith(".rs") for match in re.finditer(r"\bpub\s+(?:struct|enum|trait)\s+([A-Za-z_]\w*)", masked(source))}
         for file, source in sources.items():
             language = {".rs": "rust", ".ts": "typescript", ".swift": "swift", ".kt": "kotlin"}[Path(file).suffix]
+            if committed_sources.get(file) != source_bytes[file]:
+                source_state = "working-tree"
+            elif link_revision and file.encode() not in changed_since_publication:
+                source_state = "committed"
+            else:
+                source_state = "unpublished"
             declarations = rust_declarations(source, public_types) if language == "rust" else native_declarations(source, language)
             newlines = [pos for pos, char in enumerate(source) if char == "\n"]
             for name, kind, signature, docs, pos in declarations:
                 line = bisect.bisect_left(newlines, pos) + 1
-                source_state = ("committed" if published else "unpublished") if committed_sources.get(file) == source_bytes[file] else "working-tree"
                 entry = {"sdk": sdk, "name": name, "kind": kind, "signature": signature, "summary": docs, "file": file, "line": line, "sourceState": source_state}
                 if source_state == "committed":
-                    entry["url"] = f"{base}/blob/{revision}/{quote(file, safe='/')}#L{line}"
+                    entry["url"] = f"{base}/blob/{link_revision}/{quote(file, safe='/')}#L{line}"
                 entries.append(entry)
     entries.sort(key=lambda item: (item["sdk"], item["name"].casefold(), item["file"], item["line"]))
     unique = {(item["sdk"], item["file"], item["line"], item["name"]): item for item in entries}

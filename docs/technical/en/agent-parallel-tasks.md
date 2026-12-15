@@ -85,20 +85,20 @@ The existence of collaboration/task types does not prove desktop, mobile or cros
 
 [Source repository](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/agent/src/pool.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/pool.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/agent/src/pool/capacity.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/pool/capacity.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/agent/src/handle.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/handle.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/src/desktop/background_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/desktop/background_agent.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/runtime/src/mobile/host.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/mobile/host.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/tasks/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tasks/src/registry.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/tasks/src/state.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tasks/src/state.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/client/src/protocol/commands.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/client/src/protocol/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/client/src/protocol/events.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/client/src/protocol/listings.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/client/src/protocol/listings.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [lingxi-app/apps/bridge-server/src/router.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/bridge-server/src/router.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/bridge-server/src/router/tasks.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/bridge-server/src/router/tasks.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [harness-runtime/crates/agent/src/pool.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/agent/src/pool.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/agent/src/pool/capacity.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/agent/src/pool/capacity.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/agent/src/handle.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/agent/src/handle.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/src/desktop/background_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/desktop/background_agent.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/runtime/src/mobile/host.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/src/mobile/host.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/tasks/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/tasks/src/registry.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/tasks/src/state.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/tasks/src/state.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/client/src/protocol/commands.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/client/src/protocol/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/client/src/protocol/events.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/client/src/protocol/listings.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/client/src/protocol/listings.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [lingxi-app/apps/bridge-server/src/router.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/bridge-server/src/router/tasks.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router/tasks.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; Referenced input fingerprint sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; Product pin 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

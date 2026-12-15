@@ -20,7 +20,10 @@ function fenced(code: string, language: string): string {
   return `${fence}${language}\n${code}\n${fence}`;
 }
 
-export function docMarkdown(page: DocPage, locale: 'en' | 'zh'): string {
+export function docMarkdown(page: DocPage, locale: 'en' | 'zh', target: 'repository' | 'clipboard' = 'repository'): string {
+  const href = (path: string) => target === 'clipboard' && path.startsWith('/')
+    ? new URL(path, 'https://lingxios.net').href
+    : markdownHref(path);
   const tr = (value: DocText) => value[locale];
   const parts = [`# ${tr(page.title)}`, tr(page.description)];
   for (const section of page.sections) {
@@ -36,7 +39,7 @@ export function docMarkdown(page: DocPage, locale: 'en' | 'zh'): string {
       ].join('\n'));
     }
     if (section.diagram) {
-      parts.push(`![${tr(section.diagram.alt)}](${markdownHref(section.diagram.src)})`);
+      parts.push(`![${tr(section.diagram.alt)}](${href(section.diagram.src)})`);
       if (section.diagram.caption) parts.push(tr(section.diagram.caption));
     }
     for (const block of section.code ?? []) {
@@ -45,13 +48,14 @@ export function docMarkdown(page: DocPage, locale: 'en' | 'zh'): string {
       if (block.verification) parts.push(`${locale === 'zh' ? '验证方式' : 'Verification method'}: ${verificationLabels[block.verification][locale]}${block.exampleId ? ` (${block.exampleId})` : ''}`);
     }
     for (const api of section.apis ?? []) parts.push(`### ${api.name}\n\n${fenced(api.signature, page.group === 'bridge' ? 'typescript' : 'text')}\n\n${tr(api.description)}`);
-    if (section.links?.length) parts.push(section.links.map((link) => `- [${tr(link.label)}](${markdownHref(link.href)})`).join('\n'));
+    if (section.links?.length) parts.push(section.links.map((link) => `- [${tr(link.label)}](${href(link.href)})`).join('\n'));
     if (section.note) parts.push(tr(section.note));
   }
   if (page.id === 'api-reference') {
+    const index = href('/api-index.json');
     parts.push(locale === 'zh'
-      ? '动态声明目录见[生成的 API JSON](../../../apps/web/public/api-index.json)和[官网 API 搜索](https://lingxios.net/docs/api-reference)。官网发布内容可能落后于本地工作树；当前快照请启动本地官网后使用 `/docs/api-reference` 查询。源码注释保留原语言。完整类型与方法文档由 `npm run docs:rustdoc` 生成，官网只链接实际生成成功的配置。'
-      : 'The dynamic declaration catalog is available in the [generated API JSON](../../../apps/web/public/api-index.json) and [published API search](https://lingxios.net/docs/api-reference). The published site may lag behind your working tree; start the local website and search `/docs/api-reference` for this snapshot. Source comments retain their original language. Generate compiler-resolved type and method documentation with `npm run docs:rustdoc`; the website links only successfully built profiles.');
+      ? '动态声明目录见[生成的 API JSON](' + index + ')和[官网 API 搜索](https://lingxios.net/docs/api-reference)。官网发布内容可能落后于本地工作树；当前快照请启动本地官网后使用 `/docs/api-reference` 查询。源码注释保留原语言。完整类型与方法文档由 `npm run docs:rustdoc` 生成，官网只链接实际生成成功的配置。'
+      : 'The dynamic declaration catalog is available in the [generated API JSON](' + index + ') and [published API search](https://lingxios.net/docs/api-reference). The published site may lag behind your working tree; start the local website and search `/docs/api-reference` for this snapshot. Source comments retain their original language. Generate compiler-resolved type and method documentation with `npm run docs:rustdoc`; the website links only successfully built profiles.');
   }
   const sources = resolveDocSources(page);
   parts.push(`## ${locale === 'zh' ? '源码与文档基线' : 'Sources and documentation baseline'}`);

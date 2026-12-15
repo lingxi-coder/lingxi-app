@@ -6,18 +6,19 @@ Bilingual system and SDK documentation for the current working tree. Generated f
 
 ## Get started
 
-- [LingXi](overview.md) — LingXi is a personal agent for the computer and phone you already use. These pages explain how to install it, start a session, choose a model, and decide what it may do.
-- [Install LingXi](install.md) — See which LingXi apps you can install today, and how the command-line tool is named.
+- [LingXi](overview.md) — Choose where to work. Use the web for messages and collaboration, open a local project on your computer or phone, or connect to a session running on your Mac.
+- [Install LingXi](install.md) — Check which builds have a download link, open the web workspace or run the CLI from source.
 - [Your first session](first-session.md) — Open LingXi in a project, confirm the folder, and see where instructions and settings are stored.
-- [Models and API keys](accounts.md) — Connect the model provider you want to use. Keys stay in the credential store on this computer.
+- [Models and API keys](accounts.md) — Connect a provider from the CLI or set up a model in Web Chat. CLI accounts use this computer’s credential store. Web model services belong to your signed-in account.
 
 ## Use LingXi
 
 - [Command line](using-cli.md) — Talk to LingXi in the terminal, print one answer, or reopen a session.
-- [Sessions](sessions.md) — Continue the latest session, pick an older one, or keep working from a copy.
-- [Common tasks](tasks.md) — Read a repository, change a bug, or run tests, and choose how much LingXi may do first.
-- [Desktop](using-desktop.md) — The Mac desktop app runs LingXi on that computer. Other desktop systems are not downloadable yet.
-- [iPhone and Android](using-mobile.md) — The phone apps are internal betas. Store links are not published on this site.
+- [Sessions](sessions.md) — Resume a session, branch the conversation, manage context or work in the background.
+- [Common tasks](tasks.md) — Read a repository, set a goal, fix a bug and verify the result.
+- [Desktop](using-desktop.md) — Run a local project on your Mac and choose which sessions to open from other devices.
+- [iPhone and Android](using-mobile.md) — Choose between working on the phone and connecting to a desktop session.
+- [Web workspace](using-web.md) — Chat with an Agent, find a friend or team conversation, and check notifications in the browser. Pair a computer when you want to work in a desktop session.
 - [Permissions](permissions.md) — Choose whether LingXi asks before it uses a tool. The permission mode is separate from an operating-system sandbox.
 
 ## Customize
@@ -34,9 +35,9 @@ Bilingual system and SDK documentation for the current working tree. Generated f
 - [Settings files](settings.md) — User settings live in the config directory. Project settings live in the repository. They do not merge the same way for every key.
 - [Environment variables](environment.md) — A short list of variables you set yourself. LingXi also sets variables for a plugin or a background session; leave those alone.
 - [CLI flags](cli-flags.md) — Flags for everyday launches. lingxi --help lists everything this build accepts, including flags this page leaves out.
-- [Slash commands](slash-commands.md) — Commands you type inside a session. /help lists the ones this build will run.
+- [Slash commands](slash-commands.md) — Use these commands in an interactive session. Check /help for the list available in your build.
 
-## On your devices
+## Collaboration & devices
 
 - [Teams, chats and messages](teams.md) — Create a team, start a conversation, send a message or work with a shared Bot.
 - [Personal and shared Bots](bots.md) — Create a persistent assistant, choose who can use it and check a missing reply.
@@ -46,8 +47,8 @@ Bilingual system and SDK documentation for the current working tree. Generated f
 - [Models](models.md) — Pick a model for this session. LingXi keeps the choice in your config directory.
 - [Remote control](remote-control.md) — Open a session on your own computer from a signed-in browser. The computer has to approve the browser first.
 - [On-device execution](mobile-execution.md) — On iPhone and Android, commands run in a Linux environment on that phone.
-- [Remote, bots, and apps](related-products.md) — A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.
-- [Help](help.md) — Check the local setup, then write to LingXi support. Privacy requests use the same address.
+- [Sessions, Bots and apps across devices](related-products.md) — A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.
+- [Help](help.md) — Resolve sign-in, connection and model issues, or contact support.
 
 ## API
 
@@ -97,7 +98,7 @@ Bilingual system and SDK documentation for the current working tree. Generated f
 - [Native host integration](platform-integration.md) — Understand the product’s iOS and Android UniFFI wrappers, generated bindings, native callbacks, and shared mobile session host.
 - [Desktop · Electron host](desktop-host.md) — Session-owned Bridge sidecars, renderer IPC, event replay, native services and signed packaging.
 - [CLI, TUI and headless hosts](cli-tui.md) — Use the product command line, distinguish terminal and print modes, and integrate deterministic output without bypassing runtime admission.
-- [Web · SDK site and UI prototype](web-product.md) — The current browser application publishes SDK documentation and demonstrates account/console UI without a connected runtime backend.
+- [Web · Workspace, remote control and docs](web-product.md) — Trace browser routes to the collaboration services, paired desktop host, public documentation and console preview.
 - [Native builds, bindings and release acceptance](platform-builds.md) — Build matched Rust/native artifacts, select distribution variants and separate compile, simulator and physical-device acceptance.
 
 ## System internals

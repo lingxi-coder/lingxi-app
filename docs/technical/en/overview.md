@@ -1,45 +1,51 @@
 # LingXi
 
-LingXi is a personal agent for the computer and phone you already use. These pages explain how to install it, start a session, choose a model, and decide what it may do.
+Choose where to work. Use the web for messages and collaboration, open a local project on your computer or phone, or connect to a session running on your Mac.
 
 <a id="start-here"></a>
 
 ## Start here
 
-Install the app for your device, open a project you trust, and connect the model provider you want LingXi to call.
-
-- [Install](install.md)
-- [Your first session](first-session.md)
-- [Models and API keys](accounts.md)
-- [Command line](using-cli.md)
+- [Install LingXi](install.md)
+- [Start your first session](first-session.md)
+- [Web workspace](using-web.md)
 - [Desktop](using-desktop.md)
 - [iPhone and Android](using-mobile.md)
-- [Permissions](permissions.md)
-- [Teams and messages](teams.md)
-- [Personal and shared Bots](bots.md)
+- [Command line](using-cli.md)
+- [Models and API keys](accounts.md)
+- [Tool permissions](permissions.md)
+- [Choose a device](related-products.md)
+
+<a id="collaborate"></a>
+
+## Work across devices and with others
+
+- [Find private chats](using-web.md#inbox)
+- [Add a friend](friends.md#add-friend)
+- [Share a Dataset](datasets.md#share-data)
+- [Notifications and read receipts](using-web.md#notifications)
+- [Use a Bot service](using-web.md#services)
+- [Join a team or start a chat](teams.md)
+- [Create and share Bots](bots.md)
+- [Pair a computer for remote control](remote-control.md)
 - [Publish and share Local Apps](local-apps.md)
-- [Remote control](remote-control.md)
-- [Help](help.md)
 
 <a id="make-it-yours"></a>
 
-## Make it yours
+## Work on a project
 
-Write project instructions, add a skill or an MCP server, and look up the settings and commands this build accepts.
-
-- [Sessions](sessions.md)
-- [Common tasks](tasks.md)
+- [Resume or branch a session](sessions.md)
+- [Set a goal and check results](tasks.md#goal)
 - [Project instructions](instructions.md)
 - [Skills](skills.md)
-- [MCP](mcp.md)
+- [MCP servers](mcp.md)
 - [Settings files](settings.md)
 - [Slash commands](slash-commands.md)
+- [Troubleshooting and support](help.md)
 
 <a id="sdk-map"></a>
 
-## At a glance
-
-Three independent SDK repositories, plus the TypeScript bridge and native host integration in the product repository. The API index links byte-identical committed files to their exact revision and marks changed files as working-tree sources.
+## Choose an SDK
 
 | SDK / integration | Responsibility | Entry points |
 | --- | --- | --- |
@@ -50,9 +56,7 @@ Three independent SDK repositories, plus the TypeScript bridge and native host i
 
 <a id="for-developers"></a>
 
-## Build with the SDKs
-
-The SDKs are a separate set of pages. Use LLM Client for direct model calls, Harness Runtime for the agent loop, and Mobile Linux to embed local execution in an Android or iOS app.
+## SDK guides and API reference
 
 - [Harness Runtime](harness.md)
 - [LLM Client](llm-client.md)
@@ -62,33 +66,35 @@ The SDKs are a separate set of pages. Use LLM Client for direct model calls, Har
 
 <a id="integration"></a>
 
-## Build your integration
+## Build and test an integration
 
-- Connect models: choose LLM Client and configure your own provider credentials.
-- Run agents: provide Harness Runtime with a session runtime and host lifecycle.
-- Execute on mobile: use the Rust API or Android / iOS native wrappers.
-- Integrate the LingXi product: use its private bridge and platform wrappers within the product build.
+- [System architecture](system-overview.md)
+- [Development environment](development-workflow.md)
+- [Web routes and hosting](web-product.md)
+- [Build and release](build-release.md)
+- [Validation and testing](validation-evidence.md)
+- [Troubleshooting](troubleshooting.md)
 
 <a id="source"></a>
 
-## Source & versioning
+## Source and versions
 
-Examples are grounded in the current repositories. Git dependencies should be pinned to a reviewed revision. Native installation and runtime constraints are described on each platform page.
+Check the product pin and indexed revision on the API reference page before using an example. Source links point to a published version with identical file contents. Local edits and unpublished files are labeled separately.
 
-The bridge is an internal Node.js package. Rust crates are not Python or npm SDKs; CLI package installers install the application, not these libraries.
+The CLI installer provides the application. For Rust integrations, follow the Cargo setup in the SDK guide. The Node.js Bridge package is internal to LingXi.
 
 ## Sources and documentation baseline
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/Cargo.toml) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [harness-runtime/crates/runtime/Cargo.toml](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/Cargo.toml) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/lib.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [mobile-linux-runtime/Cargo.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/Cargo.toml) — Committed source (5dd627e1049ba85e0563b7f351f79b00267c58c3)
+- [lingxi-app/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [harness-runtime/crates/runtime/Cargo.toml](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/Cargo.toml) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/lib.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [mobile-linux-runtime/Cargo.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/Cargo.toml) — Committed source (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
-- llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; Referenced input fingerprint sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; Product pin ad1d8375640129acb7f4e03207170e5159732af0
-- mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; Referenced input fingerprint sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; Product pin 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; Referenced input fingerprint sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; Product pin 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
+- llm-client: HEAD 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5; Referenced input fingerprint sha256:943abca75dcdd980331889eb85a5c37bb2dfaa53e3d735e297dddc98fd93a523; Product pin 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5
+- mobile-linux-runtime: HEAD e3aa9fae09eabcb49ceec11fb077280cfb3e88b1; Referenced input fingerprint sha256:9189201a5576752d7ae338640bb04c2cff45f29fbdce87318940ae7ac4d7c245; Product pin e3aa9fae09eabcb49ceec11fb077280cfb3e88b1
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

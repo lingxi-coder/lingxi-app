@@ -202,18 +202,18 @@ boot 建立可执行状态，verify 显式刷新完整性。status 读取是诊�
 
 [源码仓库](https://github.com/lingxi-coder/mobile-linux-runtime/tree/main/Cargo.toml)
 
-- [mobile-linux-runtime/Cargo.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/Cargo.toml) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/rust-toolchain.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/rust-toolchain.toml) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ffi/src/runtime.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ffi/src/runtime.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ffi/src/types.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ffi/src/types.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/android/runtime/build.gradle.kts](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/android/runtime/build.gradle.kts) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/ios/Package.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/ios/Package.swift) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/scripts/checks/check-resource-contracts.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/scripts/checks/check-resource-contracts.sh) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-api/src/mobile_linux.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-api/src/mobile_linux.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-android/src/runtime/config.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-android/src/runtime/config.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/config.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ios/src/runtime/config.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-core/src/user_workspace.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-core/src/user_workspace.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
+- [mobile-linux-runtime/Cargo.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/Cargo.toml) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/rust-toolchain.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/rust-toolchain.toml) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ffi/src/runtime.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ffi/src/runtime.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ffi/src/types.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ffi/src/types.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/android/runtime/build.gradle.kts](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/android/runtime/build.gradle.kts) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/ios/Package.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/ios/Package.swift) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/scripts/checks/check-resource-contracts.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/scripts/checks/check-resource-contracts.sh) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-api/src/mobile_linux.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-api/src/mobile_linux.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-android/src/runtime/config.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-android/src/runtime/config.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/config.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ios/src/runtime/config.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-core/src/user_workspace.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-core/src/user_workspace.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
 
-- mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; 所据文件指纹 sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; 产品固定版本 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
+- mobile-linux-runtime: HEAD e3aa9fae09eabcb49ceec11fb077280cfb3e88b1; 所据文件指纹 sha256:9189201a5576752d7ae338640bb04c2cff45f29fbdce87318940ae7ac4d7c245; 产品固定版本 e3aa9fae09eabcb49ceec11fb077280cfb3e88b1
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

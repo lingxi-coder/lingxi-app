@@ -7,7 +7,7 @@ Open LingXi in a project, confirm the folder, and see where instructions and set
 ## Open a project
 
 1. Go to a project folder you created or otherwise trust.
-2. Run lingxi. From a source checkout, run lingxi-cli.
+2. Run lingxi if you installed the CLI package. If you built the CLI yourself, run the lingxi-cli binary from your build directory.
 3. If LingXi asks whether you trust the folder, confirm only when you do. After you confirm, it can read, edit, and run files there.
 
 ### Start an interactive session
@@ -15,6 +15,18 @@ Open LingXi in a project, confirm the folder, and see where instructions and set
 ```shell
 lingxi
 ```
+
+<a id="check-result"></a>
+
+## Check your first answer
+
+1. Use /model to choose a model. If you have no provider account yet, follow the account setup guide first.
+2. Ask “Read the README and identify the test command. Show the file and section where you found it. Leave the files unchanged.” Review any tool request before approving it.
+3. Compare the answer with the README. If the project has no test instructions, ask which build files LingXi checked before asking it to run anything.
+
+- [Connect a provider](accounts.md)
+- [Review tool permissions](permissions.md)
+- [Continue a session from the web](remote-control.md)
 
 <a id="one-turn"></a>
 
@@ -60,20 +72,21 @@ lingxi --resume SESSION_ID
 
 ## Where settings live
 
-The config directory is $LINGXI_CONFIG_DIR when that variable is set, including when it is set to an empty value. Otherwise it is ~/.lingxi. Session settings are in settings.json inside that directory. /doctor prints the config directory it is using.
+The CLI reads settings.json from its config directory. By default this is ~/.lingxi. If you set LINGXI_CONFIG_DIR, check its value, including an accidental empty value. Run lingxi doctor in the same terminal to see the directory in use.
 
 ## Sources and documentation baseline
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/host/src/argv.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/cli/tui/src/session.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/tui/src/session.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/cli/host/src/repl.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/host/src/repl.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [harness-runtime/crates/branding/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/branding/src/lib.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/memory/src/lingxi_md/agents.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/memory/src/lingxi_md/agents.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/orchestrator/src/prompt/nested_memory.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/orchestrator/src/prompt/nested_memory.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/tui/src/session.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/session.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/host/src/repl.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/repl.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/host/src/commands/doctor.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [harness-runtime/crates/branding/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/branding/src/lib.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/memory/src/lingxi_md/agents.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/memory/src/lingxi_md/agents.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/orchestrator/src/prompt/nested_memory.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/orchestrator/src/prompt/nested_memory.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; Referenced input fingerprint sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; Product pin 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

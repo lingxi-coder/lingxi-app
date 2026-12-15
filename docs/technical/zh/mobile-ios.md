@@ -287,17 +287,17 @@ SDKDeviceSmoke 是真机验收源码。框架与资源包须作为一组验证�
 
 [源码仓库](https://github.com/lingxi-coder/mobile-linux-runtime/tree/main/ios/SDK/MobileLinuxRuntime.swift)
 
-- [mobile-linux-runtime/ios/SDK/MobileLinuxRuntime.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/ios/SDK/MobileLinuxRuntime.swift) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/ios/Package.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/ios/Package.swift) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/config.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ios/src/runtime/config.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/lifecycle.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ios/src/runtime/lifecycle.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/implementation.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ios/src/runtime/implementation.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/examples/ios/App/SDKDeviceSmoke.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/examples/ios/App/SDKDeviceSmoke.swift) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/scripts/build/prepare-ios-rootfs.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/scripts/build/prepare-ios-rootfs.sh) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/validation.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-ios/src/runtime/validation.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/crates/mobile-linux-api/src/mobile_linux.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-api/src/mobile_linux.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
-- [mobile-linux-runtime/Package.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/Package.swift) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
+- [mobile-linux-runtime/ios/SDK/MobileLinuxRuntime.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/ios/SDK/MobileLinuxRuntime.swift) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/ios/Package.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/ios/Package.swift) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/config.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ios/src/runtime/config.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/lifecycle.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ios/src/runtime/lifecycle.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/implementation.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ios/src/runtime/implementation.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/examples/ios/App/SDKDeviceSmoke.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/examples/ios/App/SDKDeviceSmoke.swift) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/scripts/build/prepare-ios-rootfs.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/scripts/build/prepare-ios-rootfs.sh) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-ios/src/runtime/validation.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-ios/src/runtime/validation.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/crates/mobile-linux-api/src/mobile_linux.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/crates/mobile-linux-api/src/mobile_linux.rs) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
+- [mobile-linux-runtime/Package.swift](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/Package.swift) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
 
-- mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; 所据文件指纹 sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; 产品固定版本 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
+- mobile-linux-runtime: HEAD e3aa9fae09eabcb49ceec11fb077280cfb3e88b1; 所据文件指纹 sha256:9189201a5576752d7ae338640bb04c2cff45f29fbdce87318940ae7ac4d7c245; 产品固定版本 e3aa9fae09eabcb49ceec11fb077280cfb3e88b1
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

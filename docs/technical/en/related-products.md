@@ -1,15 +1,15 @@
-# Remote, bots, and apps
+# Sessions, Bots and apps across devices
 
 A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.
 
 <a id="remote"></a>
 
-## One signed-in remote page
+## Choose what to open
 
-Remote sign-in is /login/remote. After you sign in, /remote lists your computers. Pick one and confirm the pairing code on that computer the first time. The page then shows that computer’s bots and the sessions that have remote access turned on. Session controls on the open conversation change that session.
+- For conversations with friends, teams and Bot services, use the web workspace. You can access them without pairing a computer. Web Agent chats stay in their original browser.
+- For a project session or personal Bot on your Mac, use Remote control with the same account. Pair the browser, then select an item that you have enabled for remote access on the Mac.
 
-The website’s /login screen opens a console prototype. That prototype is separate from remote sign-in.
-
+- [Web workspace](using-web.md)
 - [Remote control](remote-control.md)
 - [Open remote control](https://lingxios.net/remote)
 - [Teams and messages](teams.md)
@@ -20,7 +20,7 @@ The website’s /login screen opens a console prototype. That prototype is separ
 
 ## Apps on the computer
 
-The Apps view lists local apps that run on the connected desktop and open in this browser. An app appears there after remote access is enabled for it on the desktop. The row says it runs on the desktop. Long-running work belongs on that computer; the phone apps also run work on the phone itself.
+In Remote control, open Apps on the connected computer. The browser displays the app while its backend runs on the computer. For a long task, choose a desktop that can stay online. You can also host a Local App on the phone.
 
 - [On-device execution](mobile-execution.md)
 
@@ -28,12 +28,13 @@ The Apps view lists local apps that run on the connected desktop and open in thi
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/apps/web/src/pages/RemotePage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/RemotePage.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/remote/strings.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/remote/strings.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/remote/LocalApps.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/remote/LocalApps.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/RemoteSignInPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/RemoteSignInPage.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/LoginPage.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/web/src/pages/RemotePage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/remote/strings.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/strings.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/remote/LocalApps.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/LocalApps.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/RemoteSignInPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemoteSignInPage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/InboxPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/layouts/WorkspaceLayout.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

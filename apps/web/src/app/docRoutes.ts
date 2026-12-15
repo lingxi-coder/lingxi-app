@@ -10,6 +10,7 @@ export const docPageIds = [
   'tasks',
   'using-desktop',
   'using-mobile',
+  'using-web',
   'permissions',
   'instructions',
   'skills',

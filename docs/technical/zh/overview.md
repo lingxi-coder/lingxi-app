@@ -1,45 +1,51 @@
 # 灵犀
 
-灵犀是运行在你正在使用的电脑和手机上的个人 Agent。这些页面说明如何安装、开始会话、选择模型，以及它能做什么。
+从要做的事开始。用网页收发消息、参与团队协作，在电脑或手机上打开本地项目，或远程继续 Mac 上的会话。
 
 <a id="start-here"></a>
 
 ## 从这里开始
 
-安装适合你设备的应用，打开一个你信任的项目，再接入你希望灵犀调用的模型服务。
-
-- [安装](install.md)
-- [第一次会话](first-session.md)
-- [模型与 API key](accounts.md)
-- [命令行](using-cli.md)
-- [桌面](using-desktop.md)
+- [安装灵犀](install.md)
+- [开始第一次会话](first-session.md)
+- [网页工作区](using-web.md)
+- [桌面版](using-desktop.md)
 - [iPhone 与 Android](using-mobile.md)
-- [权限](permissions.md)
-- [团队和消息](teams.md)
-- [个人与共享 Bot](bots.md)
+- [命令行](using-cli.md)
+- [模型与 API 密钥](accounts.md)
+- [工具权限](permissions.md)
+- [跨设备使用](related-products.md)
+
+<a id="collaborate"></a>
+
+## 跨设备与团队协作
+
+- [查找好友私聊](using-web.md#inbox)
+- [添加好友](friends.md#add-friend)
+- [共享数据集](datasets.md#share-data)
+- [通知和已读回执](using-web.md#notifications)
+- [使用 Bot 服务](using-web.md#services)
+- [加入团队或新建群聊](teams.md)
+- [创建和共享 Bot](bots.md)
+- [配对电脑并开启远控](remote-control.md)
 - [发布和共享 Local App](local-apps.md)
-- [远控](remote-control.md)
-- [帮助](help.md)
 
 <a id="make-it-yours"></a>
 
-## 按你的项目来
+## 处理项目任务
 
-写项目说明，添加 skill 或 MCP 服务器，并查阅这个构建接受的设置和命令。
-
-- [会话](sessions.md)
-- [常见任务](tasks.md)
+- [恢复会话或创建分支](sessions.md)
+- [设定目标并检查结果](tasks.md#goal)
 - [项目说明](instructions.md)
 - [Skills](skills.md)
-- [MCP](mcp.md)
+- [MCP 服务器](mcp.md)
 - [设置文件](settings.md)
 - [斜杠命令](slash-commands.md)
+- [常见问题与支持](help.md)
 
 <a id="sdk-map"></a>
 
-## 能力一览
-
-三个独立 SDK 仓库，以及产品仓库中的 TypeScript Bridge 和原生宿主集成。API 索引为与提交一致的文件提供精确版本链接，并将修改文件标记为工作树源码。
+## 选择 SDK
 
 | SDK / 集成 | 职责 | 入口 |
 | --- | --- | --- |
@@ -50,9 +56,7 @@
 
 <a id="for-developers"></a>
 
-## 用 SDK 构建
-
-SDK 是另外一组页面。直接调用模型用 LLM Client，运行 Agent 循环用 Harness Runtime，把本地执行嵌进 Android 或 iOS 应用用 Mobile Linux。
+## SDK 指南与 API 参考
 
 - [Harness Runtime](harness.md)
 - [LLM Client](llm-client.md)
@@ -62,33 +66,35 @@ SDK 是另外一组页面。直接调用模型用 LLM Client，运行 Agent 循�
 
 <a id="integration"></a>
 
-## 开始集成
+## 构建与验证集成
 
-- 调用模型：使用 LLM Client，配置你自己的模型服务商凭据。
-- 运行 Agent：为 Harness Runtime 提供会话运行时与宿主生命周期。
-- 在移动端执行：使用 Rust API，或接入 Android／iOS 的原生封装。
-- 集成灵犀产品：在产品构建中接入内部 Bridge 与平台封装。
+- [系统架构](system-overview.md)
+- [开发环境](development-workflow.md)
+- [网页路由与托管](web-product.md)
+- [构建与发布](build-release.md)
+- [验证与测试](validation-evidence.md)
+- [开发排障](troubleshooting.md)
 
 <a id="source"></a>
 
 ## 源码与版本
 
-示例依据当前仓库整理。Git 依赖应固定到经确认的提交；各平台页说明原生安装方式与运行条件。接口摘录与源码声明索引一起帮助你定位实现。
+使用示例前，请在 API 参考页核对产品固定版本和索引对应的提交。源码链接指向文件内容完全一致的已发布版本。未提交的改动和未发布的文件会单独标注。
 
-Bridge 是产品内部的 Node.js 包。Rust SDK 与 Python／npm SDK 不同；CLI 安装包安装的是应用，而非这些库。
+命令行安装包用于安装灵犀应用。集成 Rust SDK 时，请按对应指南配置 Cargo。Node.js Bridge 是灵犀内部使用的包。
 
 ## 源码与文档基线
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/Cargo.toml) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [harness-runtime/crates/runtime/Cargo.toml](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/Cargo.toml) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/lib.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [mobile-linux-runtime/Cargo.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/Cargo.toml) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
+- [lingxi-app/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [harness-runtime/crates/runtime/Cargo.toml](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/runtime/Cargo.toml) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/lib.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [mobile-linux-runtime/Cargo.toml](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/Cargo.toml) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; 所据文件指纹 sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; 所据文件指纹 sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; 产品固定版本 116cc3d78963dff80363dc4d9cc5a106e80bf544
-- llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; 所据文件指纹 sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; 产品固定版本 ad1d8375640129acb7f4e03207170e5159732af0
-- mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; 所据文件指纹 sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; 产品固定版本 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; 所据文件指纹 sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; 产品固定版本 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
+- llm-client: HEAD 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5; 所据文件指纹 sha256:943abca75dcdd980331889eb85a5c37bb2dfaa53e3d735e297dddc98fd93a523; 产品固定版本 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5
+- mobile-linux-runtime: HEAD e3aa9fae09eabcb49ceec11fb077280cfb3e88b1; 所据文件指纹 sha256:9189201a5576752d7ae338640bb04c2cff45f29fbdce87318940ae7ac4d7c245; 产品固定版本 e3aa9fae09eabcb49ceec11fb077280cfb3e88b1
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

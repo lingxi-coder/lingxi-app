@@ -1,44 +1,53 @@
-# Web · SDK 官网与 UI 原型
+# Web · 工作区、远控与文档
 
-当前浏览器应用发布 SDK 文档，并在未连接运行时后端的情况下展示账号／控制台 UI。
+从网页路由查找协作服务、配对的桌面宿主、公开文档和控制台预览各自的实现。
 
 <a id="web-current-boundary"></a>
 
-## 当前实现边界
+## 网页与宿主各自负责什么
 
-apps/web 是 React／Vite 应用，包含公开页面、SDK 文档与开发者控制台 UI 原型。文档路由渲染本地人工维护数据及生成的源码声明索引。Login 明确展示原型说明：提交只设置 UI 状态并进入控制台，不发送验证消息，也不创建真实账号。
+React/Vite 应用提供公开文档和需要登录的工作区。网页对话调用模型服务，将 Agent 历史保存在浏览器中。协作页面用当前账号请求数据并订阅变更。远控将操作发送到已配对的桌面端，项目命令在那台电脑上执行。
 
-控制台账号用量、余额与密钥记录来自 mockData。API-key 操作通过原型辅助函数更新本地组件状态，不是生产授权服务。本站不是托管 LingXi 推理 API、WebSocket Bridge 宿主或远程 Agent 会话服务。实际桌面／原生执行由相应产品宿主提供。
+开发者控制台使用独立的预览流程。提交 /login 表单后，页面更新本地状态并进入 /console，不发送验证码。预览页的用量、余额与 API 密钥记录来自 mockData。
+
+- [网页工作区指南](using-web.md)
+- [配对桌面电脑](remote-control.md#same-account)
 
 <a id="web-route-and-state"></a>
 
-## 路由、本地状态与文档数据
+## 路由与数据来源
 
-Router 规范路径大小写与分隔符，准入固定公开／控制台路由，并通过 docPages 检查 /docs/<id>。未知路径回到公开首页。App 在浏览器存储中保存语言、地区与主题，更新文档语言和主题，并在路由变更时恢复章节 hash。浏览器持久化属于偏好状态，不是持久运行时会话存储。
+路由器规范化固定路径，保留远控与服务链接中标识符的大小写。在公开站点、协作、远控登录和远控工作区之间切换时，浏览器重新加载文档，使目标页面使用相应的响应头。
 
-技术正文、双语结构表格、步骤、代码标签、SVG 描述与来源引用位于 src/data/docs。DocsPage 消费同一 schema 以生成导航、搜索、API 浏览和章节渲染；仓库 Markdown 也从这些记录生成。事实表格应保留在数据中，不应在 JSX 再维护一份副本。
+src/app/docRoutes.ts 的页面 ID 需与 src/data/docs 一致。独立的路由清单使首页无需加载手册正文。文档渲染、搜索、复制与 Markdown 导出共用同一份双语数据。仅 API 参考页加载 /api-index.json。
 
-| 路由 | 当前数据／来源 |
+| 路由 | 处理逻辑与数据 |
 | --- | --- |
-| /docs 与 /docs/<id> | 人工维护双语指南数据与生成 API／来源索引。 |
-| /login | 使用本地状态及延迟导航的表单原型。 |
-| /console/* | 模拟用量／账单／密钥记录及本地 UI 动作。 |
-| /download /pricing | 公开产品信息及已配置原型记录。 |
+| /docs 与 /docs/<id> | 公开手册、章节锚点与生成的 API 索引。 |
+| /chat、/chat/settings/providers | 网页 Agent 对话、团队和好友会话，以及模型服务设置。 |
+| /inbox、/notifications | 好友私聊和通知中心。/projects 也解析为 /inbox。 |
+| /teams、/teams/join | 团队工作区及邀请确认。 |
+| /friends、/friends/add | 好友对话、请求和好友链接。 |
+| /services、/services/<id> | 托管 Bot 服务与使用条件。 |
+| /remote、/login/remote | 选择电脑、配对及远控登录。电脑 ID 与会话 ID 共同定位共享会话。 |
+| /login、/console/* | 使用本地表单状态和示例数据的控制台预览。 |
+| /download、/pricing | 平台开放情况和套餐示例。 |
 
 <a id="web-build-and-hosting"></a>
 
-## 构建、预览与静态托管
+## 构建与托管
 
-Build 运行 Vite 并写入 dist。仓库根目录 Firebase Hosting 配置提供 apps/web/dist，以 index.html 回退处理 SPA 路由，并将 /v1/** 转发到 catalogApi。模型管理页面为 /admin/models。静态页面响应成功只证明前端服务可用；目录／后端运行及运行时 Agent 执行需要各自验收。
+Vite 将网站构建到 dist。仓库根目录的 firebase.json 优先转发 API 请求，页面路由回退到 index.html。模型管理入口为 /admin/models。
 
-刷新源码身份时，在完整本地工作区运行文档同步。纯文档 CI 可在没有相邻 SDK checkout 时检查保存内容／输出一致性。API 索引过期属于文档生成故障，不能解释成 provider／网络故障。Schema 新增期间保留当前语言／主题行为。
+Firebase Hosting 将 /v1/inbox 和 /v1/llm 请求分别交给 inboxApi 和 llmApi。可视化订阅路径 /v1/teams/visualization-watch 使用 teamsWatchApi。团队、好友、Bot 服务和数据集路由使用 teamsApi。其余 /v1/** 请求交给 catalogApi。
+
+文档脚本需要 Python 3.11 或更高版本。只有产品仓库时用 docs:check:content 核对已保存的来源与导出。三个 SDK 仓库与产品仓库并列时，可执行 docs:sync 和 docs:check 更新并核对源码版本。
 
 ### 从产品根目录开发官网
 
 ```bash
 npm --prefix apps/web ci
-npm --prefix apps/web run docs:sync
-npm --prefix apps/web run docs:check
+npm --prefix apps/web run docs:check:content
 npm --prefix apps/web run typecheck
 npm --prefix apps/web test
 npm --prefix apps/web run build
@@ -49,30 +58,42 @@ npm --prefix apps/web run dev -- --host 127.0.0.1
 
 <a id="web-verification"></a>
 
-## 功能检查与开放集成
+## 验证网站与工作区
 
-检查直接进入 /docs/<id>#section、语言切换、双语正文搜索、API 筛选、代码复制、SVG 无障碍文字、浅色／深色主题及窄屏表格。导出的 Markdown 须保留官网相同内容与链接。路由截图不能证明认证、provider 通信或 marketplace／后端运行。
-
-未来真实控制台需要独立定义账号／会话／凭证后端及浏览器可用传输。Node BridgeClient 导入 ws 与 node:events，并通过本地 lockfile 认证头连接，因此不能直接导入当前浏览器 bundle。这些未来决定属于集成工作，不是本站已有能力。
+- 直接打开 /docs/using-web#friends，切换语言、搜索章节并复制页面。在手机宽度下检查导航与表格。
+- 构建后直接打开文档子路径并刷新，检查托管路由回退。登录、邀请与消息送达需连接相应服务验证，远程执行还需要已配对的电脑。
 
 - [本地 Node Bridge 接入](bridge-client.md)
 - [桌面运行时宿主](desktop-host.md)
+- [文档检查](validation-evidence.md#docs)
 
 ## 源码与文档基线
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/web/src/app/App.tsx)
 
-- [lingxi-app/apps/web/src/app/App.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/app/App.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/app/router.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/app/router.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/app/usePersistentState.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/app/usePersistentState.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/DocsPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/DocsPage.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/LoginPage.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/pages/ConsolePages.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/pages/ConsolePages.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/data/mockData.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/data/mockData.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/src/utils/apiKeys.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/src/utils/apiKeys.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/web/package.json](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/web/package.json) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/firebase.json](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/firebase.json) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/web/src/app/App.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/App.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/app/router.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/router.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- lingxi-app/apps/web/src/app/docRoutes.ts — 未提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/layouts/WorkspaceLayout.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/InboxPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/ChatPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ChatPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/chat/ChatWorkspace.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatWorkspace.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/chat/agent/client.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/client.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/chat/agent/history.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/history.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/RemotePage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/RemoteSignInPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemoteSignInPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/remote/viewerConnection.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/viewerConnection.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/teams/SignInCard.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/teams/SignInCard.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/vite.config.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/vite.config.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/app/usePersistentState.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/usePersistentState.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- lingxi-app/apps/web/src/pages/DocsPage.tsx — 未提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/LoginPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/pages/ConsolePages.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ConsolePages.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/data/mockData.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/utils/apiKeys.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/utils/apiKeys.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/package.json](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/package.json) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/firebase.json](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/firebase.json) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; 所据文件指纹 sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

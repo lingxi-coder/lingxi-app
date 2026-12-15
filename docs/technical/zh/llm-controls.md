@@ -133,23 +133,23 @@ client.embeddings().embed 使用独立配置路由，并遵守 ServiceSetting �
 
 [源码仓库](https://github.com/lingxi-coder/llm-client)
 
-- [llm-client/src/protocol/inference.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/inference.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/request_controls.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/request_controls.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/structured.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/structured.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/codecs/inference.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/codecs/inference.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/codecs/structured.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/codecs/structured.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/codecs/cache.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/codecs/cache.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/providers/openai/decisions.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/providers/openai/decisions.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/providers/native_decision.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/providers/native_decision.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/embeddings/mod.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/embeddings/mod.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/token_count/request.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/token_count/request.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/providers/openrouter/response_cache.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/providers/openrouter/response_cache.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/structured_output.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/structured_output.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/native_decisions.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/native_decisions.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/embeddings.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/embeddings.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/json_payload.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/json_payload.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/stream.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/stream.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
+- [llm-client/src/protocol/inference.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/inference.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/request_controls.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/request_controls.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/structured.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/structured.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/codecs/inference.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/codecs/inference.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/codecs/structured.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/codecs/structured.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/codecs/cache.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/codecs/cache.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/providers/openai/decisions.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/providers/openai/decisions.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/providers/native_decision.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/providers/native_decision.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/embeddings/mod.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/embeddings/mod.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/token_count/request.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/token_count/request.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/providers/openrouter/response_cache.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/providers/openrouter/response_cache.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/tests/structured_output.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/tests/structured_output.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/tests/native_decisions.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/tests/native_decisions.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/tests/embeddings.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/tests/embeddings.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/json_payload.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/json_payload.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/stream.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/stream.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
 
-- llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; 所据文件指纹 sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; 产品固定版本 ad1d8375640129acb7f4e03207170e5159732af0
+- llm-client: HEAD 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5; 所据文件指纹 sha256:943abca75dcdd980331889eb85a5c37bb2dfaa53e3d735e297dddc98fd93a523; 产品固定版本 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

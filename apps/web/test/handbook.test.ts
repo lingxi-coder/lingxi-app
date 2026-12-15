@@ -9,6 +9,7 @@ import { docGroups, docPages, docMarkdown, searchDocs } from '../src/data/docs';
 import { docsBaseline, resolveDocSources } from '../src/data/docs/sources';
 import { markdownHref } from '../src/data/docs/markdown';
 import workflows from '../src/data/docs/product-workflows.json';
+import { resolveRoute } from '../src/app/router';
 const web = fileURLToPath(new URL('..', import.meta.url));
 const output = path.resolve(web, '../../docs/technical');
 
@@ -22,6 +23,9 @@ test('complete handbook covers core domains with actual sources and bilingual ri
   assert.ok(docPages.length >= 40);
   for (const required of ['system-overview', 'development-workflow', 'harness', 'agent-execution', 'session-storage', 'configuration-security', 'extensions-lifecycle', 'agents-background', 'automation-workflows-fusion', 'llm-client', 'llm-audio', 'llm-files', 'llm-realtime', 'mobile-linux', 'bridge-client', 'desktop-host', 'cli-tui', 'web-product', 'build-release', 'validation-evidence', 'troubleshooting']) assert.ok(ids.has(required), required);
   for (const page of docPages) {
+    bilingual(page.title);
+    bilingual(page.description);
+    assert.equal(new Set(page.sections.map(section => section.id)).size, page.sections.length, page.id + ': duplicate anchor');
     assert.ok(docGroups.some((group) => group.id === page.group));
     assert.ok(page.sources?.length, page.id + ': source contract');
     assert.equal(resolveDocSources(page).length, page.sources?.length, page.id + ': saved provenance');
@@ -31,6 +35,9 @@ test('complete handbook covers core domains with actual sources and bilingual ri
       else assert.ok(source.url?.includes(`/blob/${source.revision}/${source.path}`));
     }
     for (const section of page.sections) {
+      bilingual(section.title);
+      assert.match(section.id, /^[a-z0-9-]+$/u, page.id + ': invalid section anchor');
+      if (section.note) bilingual(section.note);
       for (const value of [...(section.paragraphs ?? []), ...(section.bullets ?? []), ...(section.steps ?? [])]) bilingual(value);
       for (const table of section.tables ?? []) {
         table.headers.forEach(bilingual);
@@ -43,6 +50,9 @@ test('complete handbook covers core domains with actual sources and bilingual ri
           const destination = docPages.find((candidate) => candidate.id === id);
           assert.ok(destination, `${page.id}: ${link.href}`);
           if (anchor) assert.ok(destination.sections.some((candidate) => candidate.id === anchor), `${page.id}: ${link.href}`);
+        } else if (link.href.startsWith('/')) {
+          const pathname = new URL(link.href, 'https://lingxios.net').pathname;
+          assert.equal(resolveRoute(pathname), pathname, `${page.id}: ${link.href}`);
         }
       }
       if (section.diagram) {
@@ -82,6 +92,60 @@ test('tables, steps and diagram descriptions participate in handbook search', ()
   assert.ok(searchDocs('资源完整性', 'zh').length);
   assert.equal(markdownHref('/docs/harness#installation'), 'harness.md#installation');
   assert.equal(markdownHref('/docs-assets/system-layers.svg'), '../assets/system-layers.svg');
+});
+
+test('previous and next follow the same groups as the sidebar and exported contents', () => {
+  const grouped = docGroups.flatMap(group => docPages.filter(page => page.group === group.id));
+  assert.deepEqual(docPages.map(page => page.id), grouped.map(page => page.id));
+});
+
+test('search leads to a matching section ahead of a page that just links to it', () => {
+  for (const [locale, query, page, section] of [
+    ['en', 'How do I add a friend?', 'friends', 'add-friend'],
+    ['zh', '已读回执', 'using-web', 'notifications'],
+    ['en', 'read receipts', 'using-web', 'notifications'],
+    ['zh', 'Bot服务', 'using-web', 'services'],
+    ['zh', '好友链接', 'friends', 'friend-link'],
+    ['zh', '上传原文件', 'remote-control', 'files'],
+    ['en', 'WebRTC', 'remote-control', 'files'],
+    ['zh', '自动压缩', 'sessions', 'context'],
+    ['zh', '设置电脑上的 Decision', 'remote-control', 'settings'],
+    ['en', 'Set up a model', 'using-web', 'web-chat'],
+    ['en', '/goal', 'tasks', 'goal'],
+    ['zh', '/compact', 'sessions', 'context'],
+    ['en', 'lingxi doctor', 'help', 'doctor'],
+    ['en', '/usage', 'slash-commands', 'everyday'],
+  ] as const) {
+    const results = searchDocs(query, locale);
+    assert.deepEqual([results[0]?.page.id, results[0]?.sectionId], [page, section], query);
+    assert.equal(new Set(results.map(result => result.page.id)).size, results.length);
+  }
+  assert.equal(searchDocs('Web workspace', 'zh')[0]?.page.id, 'using-web');
+  assert.equal(searchDocs('Web workspace', 'zh')[0]?.sectionId, undefined);
+});
+
+test('the web workspace guide links to real workspace actions and keeps remote access separate', () => {
+  const guide = docPages.find(page => page.id === 'using-web')!;
+  const destinations = guide.sections.flatMap(section => (section.links ?? []).map(link => link.href));
+  assert.ok(!destinations.includes('/login'));
+  for (const locale of ['en', 'zh'] as const) {
+    const markdown = docMarkdown(guide, locale);
+    assert.ok(docMarkdown(docPages.find(page => page.id === 'friends')!, locale).includes('](https://lingxios.net/friends/add)'));
+    for (const route of ['/chat', '/chat/settings/providers', '/inbox', '/notifications', '/friends', '/services']) {
+      assert.ok(markdown.includes(`](https://lingxios.net${route})`), route);
+    }
+    assert.ok(markdown.includes('](remote-control.md#same-account)'));
+  }
+});
+
+test('clipboard links work outside the repository, including section links, diagrams and the API download', () => {
+  for (const locale of ['zh', 'en'] as const) {
+    const copy = (id: string) => docMarkdown(docPages.find(page => page.id === id)!, locale, 'clipboard');
+    assert.ok(copy('using-web').includes('](https://lingxios.net/docs/remote-control#same-account)'));
+    assert.ok(copy('system-overview').includes('](https://lingxios.net/docs-assets/system-layers.svg)'));
+    assert.ok(copy('api-reference').includes('](https://lingxios.net/api-index.json)'));
+    assert.ok(copy('help').includes('](mailto:support.lingxi@gmail.com)'));
+  }
 });
 
 test('product actions in standalone Markdown open the website and chapter links stay portable', () => {

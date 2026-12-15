@@ -141,22 +141,22 @@ execution_contracts、failover 与计价测试使用模拟观测验证本地行�
 
 [源码仓库](https://github.com/lingxi-coder/llm-client)
 
-- [llm-client/src/client/executor.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/executor.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/resolve.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/resolve.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/prepared.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/prepared.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/route.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/route.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/options.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/options.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/frozen_pricing.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/frozen_pricing.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/usage_report.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/usage_report.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/provider.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/provider.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/llm.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/llm.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/account/service.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/account/service.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/account/types.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/account/types.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/account/execution.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/account/execution.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/execution_contracts.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/execution_contracts.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/failover.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/failover.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/server_fallback_pricing.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/server_fallback_pricing.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
+- [llm-client/src/client/executor.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/executor.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/resolve.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/resolve.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/prepared.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/prepared.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/route.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/route.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/options.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/options.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/frozen_pricing.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/frozen_pricing.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/usage_report.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/usage_report.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/provider.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/provider.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/llm.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/llm.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/account/service.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/account/service.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/account/types.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/account/types.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/account/execution.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/account/execution.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/tests/execution_contracts.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/tests/execution_contracts.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/tests/failover.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/tests/failover.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/tests/server_fallback_pricing.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/tests/server_fallback_pricing.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
 
-- llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; 所据文件指纹 sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; 产品固定版本 ad1d8375640129acb7f4e03207170e5159732af0
+- llm-client: HEAD 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5; 所据文件指纹 sha256:943abca75dcdd980331889eb85a5c37bb2dfaa53e3d735e297dddc98fd93a523; 产品固定版本 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

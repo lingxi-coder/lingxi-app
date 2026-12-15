@@ -1,6 +1,6 @@
 # Common tasks
 
-Read a repository, change a bug, or run tests, and choose how much LingXi may do first.
+Read a repository, set a goal, fix a bug and verify the result.
 
 <a id="read"></a>
 
@@ -16,9 +16,19 @@ lingxi --permission-mode plan "Explain how this repository starts a session"
 
 - [Permission modes](permissions.md#modes)
 
+<a id="goal"></a>
+
+## Set and clear a goal
+
+1. In an interactive session, type /goal followed by a condition you can check. For example, “/goal Fix the empty search result and make the search tests pass.” LingXi checks the condition before it stops.
+2. Enter /goal alone to check the current goal. On Desktop, expand the goal above the message box to read it in full. Pause stops the current turn and keeps the goal. Resume continues working toward it.
+3. Use /goal clear to remove the goal. Before accepting the result, check the changed files and the tests that actually ran.
+
+- [Look up slash commands](slash-commands.md)
+
 <a id="fix"></a>
 
-## Change a bug
+## Fix a bug
 
 1. Say which file or failing behavior to change, and what result you want to see.
 2. Stay in manual mode when you want a question before each unmatched tool call. acceptEdits allows file edits without a prompt for those edits.
@@ -32,7 +42,7 @@ lingxi --permission-mode plan "Explain how this repository starts a session"
 
 Ask LingXi to run the project’s test command. In manual mode it asks before a shell command that no allow rule matches. When the run finishes, ask it to report the failing names and the files those failures point at.
 
-lingxi doctor reads settings in the current directory without a trust prompt and does not connect MCP servers. For a checkup inside the session, use /doctor.
+If the CLI itself fails to start a session, run lingxi doctor in the same folder. It checks local configuration without connecting to MCP servers.
 
 - [Help](help.md#doctor)
 - [Sessions](sessions.md#background)
@@ -41,11 +51,16 @@ lingxi doctor reads settings in the current directory without a trust prompt and
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/host/src/argv.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [harness-runtime/crates/permission/src/mode.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/permission/src/mode.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [lingxi-app/apps/cli/host/src/commands/mod.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/host/src/commands/mod.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [harness-runtime/crates/permission/src/mode.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/permission/src/mode.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [lingxi-app/apps/cli/host/src/commands/mod.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/mod.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/host/src/commands/doctor.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/tui/src/command.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/command.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/tui/src/chat_widget.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/chat_widget.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/electron/src/renderer/components/GoalStatus.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/GoalStatus.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/electron/src/renderer/components/BetaDesktop.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/BetaDesktop.tsx) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; Referenced input fingerprint sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; Product pin 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

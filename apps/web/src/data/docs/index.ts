@@ -22,7 +22,7 @@ export const docGroups: Array<{ id: DocPage['group']; title: DocText }> = [
   { id: 'use', title: { en: 'Use LingXi', zh: '使用' } },
   { id: 'customize', title: { en: 'Customize', zh: '定制' } },
   { id: 'reference', title: { en: 'Reference', zh: '参考' } },
-  { id: 'product', title: { en: 'On your devices', zh: '在你的设备上' } },
+  { id: 'product', title: { en: 'Collaboration & devices', zh: '协作与设备' } },
   { id: 'start', title: { en: 'API', zh: 'API' } },
   { id: 'harness', title: { en: 'Harness Runtime', zh: 'Harness Runtime' } },
   { id: 'llm', title: { en: 'LLM Client', zh: 'LLM Client' } },
@@ -36,55 +36,68 @@ const overview: DocPage = {
   id: 'overview', group: 'guide',
   title: { en: 'LingXi', zh: '灵犀' },
   description: {
-    en: 'LingXi is a personal agent for the computer and phone you already use. These pages explain how to install it, start a session, choose a model, and decide what it may do.',
-    zh: '灵犀是运行在你正在使用的电脑和手机上的个人 Agent。这些页面说明如何安装、开始会话、选择模型，以及它能做什么。',
+    en: 'Choose where to work. Use the web for messages and collaboration, open a local project on your computer or phone, or connect to a session running on your Mac.',
+    zh: '从要做的事开始。用网页收发消息、参与团队协作，在电脑或手机上打开本地项目，或远程继续 Mac 上的会话。',
   },
   sourceUrl: 'https://github.com/lingxi-coder/lingxi-app',
   sources: [{ repo: 'lingxi-app', path: 'Cargo.toml' }, { repo: 'harness-runtime', path: 'crates/runtime/Cargo.toml' }, { repo: 'llm-client', path: 'src/lib.rs' }, { repo: 'mobile-linux-runtime', path: 'Cargo.toml' }],
   sections: [
-    { id: 'start-here', title: { en: 'Start here', zh: '从这里开始' }, paragraphs: [{ en: 'Install the app for your device, open a project you trust, and connect the model provider you want LingXi to call.', zh: '安装适合你设备的应用，打开一个你信任的项目，再接入你希望灵犀调用的模型服务。' }], links: [
-      { label: { en: 'Install', zh: '安装' }, href: '/docs/install' },
-      { label: { en: 'Your first session', zh: '第一次会话' }, href: '/docs/first-session' },
-      { label: { en: 'Models and API keys', zh: '模型与 API key' }, href: '/docs/accounts' },
-      { label: { en: 'Command line', zh: '命令行' }, href: '/docs/using-cli' },
-      { label: { en: 'Desktop', zh: '桌面' }, href: '/docs/using-desktop' },
+    { id: 'start-here', title: { en: 'Start here', zh: '从这里开始' }, links: [
+      { label: { en: 'Install LingXi', zh: '安装灵犀' }, href: '/docs/install' },
+      { label: { en: 'Start your first session', zh: '开始第一次会话' }, href: '/docs/first-session' },
+      { label: { en: 'Web workspace', zh: '网页工作区' }, href: '/docs/using-web' },
+      { label: { en: 'Desktop', zh: '桌面版' }, href: '/docs/using-desktop' },
       { label: { en: 'iPhone and Android', zh: 'iPhone 与 Android' }, href: '/docs/using-mobile' },
-      { label: { en: 'Permissions', zh: '权限' }, href: '/docs/permissions' },
-      { label: { en: 'Teams and messages', zh: '团队和消息' }, href: '/docs/teams' },
-      { label: { en: 'Personal and shared Bots', zh: '个人与共享 Bot' }, href: '/docs/bots' },
-      { label: { en: 'Publish and share Local Apps', zh: '发布和共享 Local App' }, href: '/docs/local-apps' },
-      { label: { en: 'Remote control', zh: '远控' }, href: '/docs/remote-control' },
-      { label: { en: 'Help', zh: '帮助' }, href: '/docs/help' },
+      { label: { en: 'Command line', zh: '命令行' }, href: '/docs/using-cli' },
+      { label: { en: 'Models and API keys', zh: '模型与 API 密钥' }, href: '/docs/accounts' },
+      { label: { en: 'Tool permissions', zh: '工具权限' }, href: '/docs/permissions' },
+      { label: { en: 'Choose a device', zh: '跨设备使用' }, href: '/docs/related-products' },
     ] },
-    { id: 'make-it-yours', title: { en: 'Make it yours', zh: '按你的项目来' }, paragraphs: [{ en: 'Write project instructions, add a skill or an MCP server, and look up the settings and commands this build accepts.', zh: '写项目说明，添加 skill 或 MCP 服务器，并查阅这个构建接受的设置和命令。' }], links: [
-      { label: { en: 'Sessions', zh: '会话' }, href: '/docs/sessions' },
-      { label: { en: 'Common tasks', zh: '常见任务' }, href: '/docs/tasks' },
+    { id: 'collaborate', title: { en: 'Work across devices and with others', zh: '跨设备与团队协作' }, links: [
+      { label: { en: 'Find private chats', zh: '查找好友私聊' }, href: '/docs/using-web#inbox' },
+      { label: { en: 'Add a friend', zh: '添加好友' }, href: '/docs/friends#add-friend' },
+      { label: { en: 'Share a Dataset', zh: '共享数据集' }, href: '/docs/datasets#share-data' },
+      { label: { en: 'Notifications and read receipts', zh: '通知和已读回执' }, href: '/docs/using-web#notifications' },
+      { label: { en: 'Use a Bot service', zh: '使用 Bot 服务' }, href: '/docs/using-web#services' },
+      { label: { en: 'Join a team or start a chat', zh: '加入团队或新建群聊' }, href: '/docs/teams' },
+      { label: { en: 'Create and share Bots', zh: '创建和共享 Bot' }, href: '/docs/bots' },
+      { label: { en: 'Pair a computer for remote control', zh: '配对电脑并开启远控' }, href: '/docs/remote-control' },
+      { label: { en: 'Publish and share Local Apps', zh: '发布和共享 Local App' }, href: '/docs/local-apps' },
+    ] },
+    { id: 'make-it-yours', title: { en: 'Work on a project', zh: '处理项目任务' }, links: [
+      { label: { en: 'Resume or branch a session', zh: '恢复会话或创建分支' }, href: '/docs/sessions' },
+      { label: { en: 'Set a goal and check results', zh: '设定目标并检查结果' }, href: '/docs/tasks#goal' },
       { label: { en: 'Project instructions', zh: '项目说明' }, href: '/docs/instructions' },
       { label: { en: 'Skills', zh: 'Skills' }, href: '/docs/skills' },
-      { label: { en: 'MCP', zh: 'MCP' }, href: '/docs/mcp' },
+      { label: { en: 'MCP servers', zh: 'MCP 服务器' }, href: '/docs/mcp' },
       { label: { en: 'Settings files', zh: '设置文件' }, href: '/docs/settings' },
       { label: { en: 'Slash commands', zh: '斜杠命令' }, href: '/docs/slash-commands' },
+      { label: { en: 'Troubleshooting and support', zh: '常见问题与支持' }, href: '/docs/help' },
     ] },
-    { id: 'sdk-map', title: { en: 'At a glance', zh: '能力一览' }, paragraphs: [{ en: 'Three independent SDK repositories, plus the TypeScript bridge and native host integration in the product repository. The API index links byte-identical committed files to their exact revision and marks changed files as working-tree sources.', zh: '三个独立 SDK 仓库，以及产品仓库中的 TypeScript Bridge 和原生宿主集成。API 索引为与提交一致的文件提供精确版本链接，并将修改文件标记为工作树源码。' }], tables: [{ headers: [{ en: 'SDK / integration', zh: 'SDK / 集成' }, { en: 'Responsibility', zh: '职责' }, { en: 'Entry points', zh: '入口' }], rows: [
+    { id: 'sdk-map', title: { en: 'Choose an SDK', zh: '选择 SDK' }, tables: [{ headers: [{ en: 'SDK / integration', zh: 'SDK / 集成' }, { en: 'Responsibility', zh: '职责' }, { en: 'Entry points', zh: '入口' }], rows: [
       [{ en: 'Harness Runtime', zh: 'Harness Runtime' }, { en: 'Agent loop, sessions, tools, permissions and lifecycle', zh: 'Agent 循环、会话、工具、权限与生命周期' }, { en: 'Rust facade; desktop/mobile/headless', zh: 'Rust 门面；desktop/mobile/headless' }],
       [{ en: 'LLM Client', zh: 'LLM Client' }, { en: 'Model protocols, transport, streams and provider services', zh: '模型协议、传输、流与 Provider 服务' }, { en: 'Rust LingxiClient', zh: 'Rust LingxiClient' }],
       [{ en: 'Mobile Linux', zh: 'Mobile Linux' }, { en: 'Local execution, PTY and verified resources', zh: '本地执行、PTY 与验证资源' }, { en: 'Rust contracts, Kotlin/Swift facade', zh: 'Rust 契约、Kotlin/Swift 门面' }],
       [{ en: 'Product Bridge', zh: '产品 Bridge' }, { en: 'Product host transport and client DTOs', zh: '产品宿主传输与客户端 DTO' }, { en: 'Private Node.js client and native FFI', zh: '内部 Node.js 客户端与原生 FFI' }],
     ] }] },
-    { id: 'for-developers', title: { en: 'Build with the SDKs', zh: '用 SDK 构建' }, paragraphs: [{ en: 'The SDKs are a separate set of pages. Use LLM Client for direct model calls, Harness Runtime for the agent loop, and Mobile Linux to embed local execution in an Android or iOS app.', zh: 'SDK 是另外一组页面。直接调用模型用 LLM Client，运行 Agent 循环用 Harness Runtime，把本地执行嵌进 Android 或 iOS 应用用 Mobile Linux。' }], links: [
+    { id: 'for-developers', title: { en: 'SDK guides and API reference', zh: 'SDK 指南与 API 参考' }, links: [
       { label: { en: 'Harness Runtime', zh: 'Harness Runtime' }, href: '/docs/harness' },
       { label: { en: 'LLM Client', zh: 'LLM Client' }, href: '/docs/llm-client' },
       { label: { en: 'Mobile Linux', zh: 'Mobile Linux' }, href: '/docs/mobile-linux' },
       { label: { en: 'Product Bridge', zh: '产品 Bridge' }, href: '/docs/bridge-client' },
       { label: { en: 'API reference', zh: 'API 参考' }, href: '/docs/api-reference' },
     ] },
-    { id: 'integration', title: { en: 'Build your integration', zh: '开始集成' }, bullets: [
-      { en: 'Connect models: choose LLM Client and configure your own provider credentials.', zh: '调用模型：使用 LLM Client，配置你自己的模型服务商凭据。' },
-      { en: 'Run agents: provide Harness Runtime with a session runtime and host lifecycle.', zh: '运行 Agent：为 Harness Runtime 提供会话运行时与宿主生命周期。' },
-      { en: 'Execute on mobile: use the Rust API or Android / iOS native wrappers.', zh: '在移动端执行：使用 Rust API，或接入 Android／iOS 的原生封装。' },
-      { en: 'Integrate the LingXi product: use its private bridge and platform wrappers within the product build.', zh: '集成灵犀产品：在产品构建中接入内部 Bridge 与平台封装。' },
+    { id: 'integration', title: { en: 'Build and test an integration', zh: '构建与验证集成' }, links: [
+      { label: { en: 'System architecture', zh: '系统架构' }, href: '/docs/system-overview' },
+      { label: { en: 'Development environment', zh: '开发环境' }, href: '/docs/development-workflow' },
+      { label: { en: 'Web routes and hosting', zh: '网页路由与托管' }, href: '/docs/web-product' },
+      { label: { en: 'Build and release', zh: '构建与发布' }, href: '/docs/build-release' },
+      { label: { en: 'Validation and testing', zh: '验证与测试' }, href: '/docs/validation-evidence' },
+      { label: { en: 'Troubleshooting', zh: '开发排障' }, href: '/docs/troubleshooting' },
     ] },
-    { id: 'source', title: { en: 'Source & versioning', zh: '源码与版本' }, paragraphs: [{ en: 'Examples are grounded in the current repositories. Git dependencies should be pinned to a reviewed revision. Native installation and runtime constraints are described on each platform page.', zh: '示例依据当前仓库整理。Git 依赖应固定到经确认的提交；各平台页说明原生安装方式与运行条件。接口摘录与源码声明索引一起帮助你定位实现。' }], note: { en: 'The bridge is an internal Node.js package. Rust crates are not Python or npm SDKs; CLI package installers install the application, not these libraries.', zh: 'Bridge 是产品内部的 Node.js 包。Rust SDK 与 Python／npm SDK 不同；CLI 安装包安装的是应用，而非这些库。' } },
+    { id: 'source', title: { en: 'Source and versions', zh: '源码与版本' }, paragraphs: [
+      { en: 'Check the product pin and indexed revision on the API reference page before using an example. Source links point to a published version with identical file contents. Local edits and unpublished files are labeled separately.', zh: '使用示例前，请在 API 参考页核对产品固定版本和索引对应的提交。源码链接指向文件内容完全一致的已发布版本。未提交的改动和未发布的文件会单独标注。' },
+    ], note: { en: 'The CLI installer provides the application. For Rust integrations, follow the Cargo setup in the SDK guide. The Node.js Bridge package is internal to LingXi.', zh: '命令行安装包用于安装灵犀应用。集成 Rust SDK 时，请按对应指南配置 Cargo。Node.js Bridge 是灵犀内部使用的包。' } },
   ],
 };
 
@@ -134,38 +147,54 @@ const useAfterCli = usePages.filter((page) => page.id !== 'using-cli');
 const productBeforeHelp = productPages.filter((page) => page.id !== 'help');
 const helpPage = productPages.filter((page) => page.id === 'help');
 
-export const docPages: DocPage[] = [overview, ...guidePages, ...cliPage, ...sessionPages, ...useAfterCli, ...customizePages, ...handbookReferencePages, ...collaborationPages, ...productBeforeHelp, ...extraProductPages, ...helpPage, reference, ...harnessPages, ...agentWorkflowPages, ...llmPages, ...mobilePages, ...bridgePages, ...runtimeSystemPages, ...llmServicePages, ...platformPages, ...operationsPages];
+// Keep previous/next navigation in the same order as the sidebar and Markdown contents.
+export const docPages: DocPage[] = [
+  overview, ...guidePages, ...cliPage, ...sessionPages, ...useAfterCli,
+  ...customizePages, ...handbookReferencePages, ...collaborationPages, ...productBeforeHelp,
+  ...extraProductPages, ...helpPage, reference,
+  ...harnessPages, ...agentWorkflowPages, ...llmPages, ...llmServicePages,
+  ...mobilePages, ...bridgePages, ...platformPages, ...runtimeSystemPages, ...operationsPages,
+];
 
 export function getDocPage(id: string): DocPage | undefined {
   return docPages.find((page) => page.id === id);
 }
 
-function docSearchBlocks(page: DocPage, locale: 'en' | 'zh'): string[] {
-  return [page.description[locale], ...page.sections.flatMap((section) => [
-    section.title[locale], ...(section.paragraphs ?? []).map((text) => text[locale]),
-    ...(section.bullets ?? []).map((text) => text[locale]), ...(section.steps ?? []).map((text) => text[locale]),
-    ...(section.tables ?? []).flatMap((table) => [...table.headers, ...table.rows.flat()].map((text) => text[locale])),
-    ...(section.links ?? []).map((link) => link.label[locale]), section.diagram?.alt[locale] ?? '', section.diagram?.caption?.[locale] ?? '',
-    section.note?.[locale] ?? '', ...(section.apis ?? []).flatMap((api) => [api.name, api.signature, api.description[locale]]),
-    ...(section.code ?? []).flatMap((code) => [typeof code.label === 'string' ? code.label : code.label[locale], code.code]),
-  ])];
+function searchKey(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/(\p{Script=Han})\s+|\s+(?=\p{Script=Han})/gu, '$1');
 }
 
-const docSearchRecords: Record<'en' | 'zh', Array<{ page: DocPage; haystack: string; blocks: string[]; loweredBlocks: string[] }>> = {
-  en: [],
-  zh: [],
-};
-for (const locale of ['en', 'zh'] as const) {
-  docSearchRecords[locale] = docPages.map((page) => {
-    const blocks = docSearchBlocks(page, locale);
-    return {
-      page,
-      blocks,
-      loweredBlocks: blocks.map((block) => block.toLocaleLowerCase()),
-      haystack: [page.title.en, page.title.zh, page.packageName ?? '', ...blocks].join(' ').toLocaleLowerCase(),
-    };
+function buildSearchIndex(locale: 'en' | 'zh') {
+  return docPages.map(page => {
+    const titles = [page.id, page.title.en, page.title.zh, page.packageName ?? ''].map(searchKey);
+    const sections = page.sections.map(section => {
+      const body = [
+        ...(section.paragraphs ?? []), ...(section.bullets ?? []), ...(section.steps ?? []),
+        ...(section.tables ?? []).flatMap(table => [...table.headers, ...table.rows.flat()]),
+        section.diagram?.alt, section.diagram?.caption, section.note,
+      ].map(text => text?.[locale]);
+      const blocks = [
+        ...body,
+        ...(section.apis ?? []).flatMap(api => [api.name, api.signature, api.description[locale]]),
+        ...(section.code ?? []).flatMap(code => [typeof code.label === 'string' ? code.label : code.label[locale], code.code]),
+      ].filter((text): text is string => Boolean(text)).map(text => ({ text, key: searchKey(text) }));
+      return {
+        id: section.id,
+        headings: [searchKey(section.title.en), searchKey(section.title.zh)],
+        blocks,
+        summary: blocks[0]?.text ?? section.title[locale],
+        links: (section.links ?? []).map(link => searchKey(link.label[locale])),
+      };
+    });
+    const haystack = [
+      ...titles, searchKey(page.description[locale]),
+      ...sections.flatMap(section => [...section.headings, ...section.blocks.map(block => block.key), ...section.links]),
+    ].join(' ');
+    return { page, titles, sections, haystack };
   });
 }
+
+const searchIndexes: Partial<Record<'en' | 'zh', ReturnType<typeof buildSearchIndex>>> = {};
 
 export interface DocSearchResult {
   page: DocPage;
@@ -188,28 +217,44 @@ const workflowSearch = workflows.flatMap(workflow =>
   .sort((a, b) => Array.from(b.phrase).length - Array.from(a.phrase).length);
 
 export function searchDocs(query: string, locale: 'en' | 'zh'): DocSearchResult[] {
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+  const phrase = query.trim().replace(/^(?:如何|怎么|how (?:do|can) i )\s*/iu, '').replace(/[?？]$/u, '');
+  const key = searchKey(phrase);
+  const tokens = phrase.split(/\s+/u).filter(Boolean).map(searchKey);
+  const terms = tokens.length > 1 ? tokens.filter(term => term !== 'my') : tokens;
   if (!terms.length) return docPages.slice(0, 7).map((page) => ({ page, excerpt: page.description[locale] }));
   const question = workflowKey(query);
-  const direct = workflowSearch.find(item => question.includes(item.phrase))?.workflow;
+  const intent = workflowSearch.find(item => question.includes(item.phrase));
+  const direct = intent?.workflow;
   const best = direct ?? workflows.find(workflow => workflow.contexts?.some(term => question.includes(workflowKey(term))));
   const refinement = best?.refinements?.find(item => item.qualifiers.some(phrase => question.includes(workflowKey(phrase))));
   const sectionId = refinement?.section ?? direct?.section;
   const matchPage = best && sectionId ? getDocPage(best.page) : undefined;
   const section = matchPage?.sections.find(item => item.id === sectionId);
-  const results = docSearchRecords[locale].flatMap((entry) => {
-    if (!terms.every((term) => entry.haystack.includes(term))) return [];
-    const matchIndex = entry.loweredBlocks.findIndex((block) => terms.some((term) => block.includes(term)));
-    const excerpt = matchIndex >= 0 ? entry.blocks[matchIndex]! : entry.page.description[locale];
-    return [{ page: entry.page, excerpt: excerpt.slice(0, 180) }];
-  });
-  if (matchPage && section) {
+  const index = searchIndexes[locale] ??= buildSearchIndex(locale);
+  const matches = (text: string) => terms.every(term => text.includes(term));
+  const ranked: Array<{ rank: number; exactHeading: boolean; result: DocSearchResult }> = [];
+  for (const entry of index) {
+    if (!matches(entry.haystack)) continue;
+    const { page, titles, sections } = entry;
+    // A heading or a single passage is a useful jump target. Scattered matches
+    // and links that just mention another page should lead to the page top.
+    const exactHeading = sections.find(item => item.headings.includes(key));
+    const heading = exactHeading ?? sections.find(item => item.headings.some(matches));
+    const passage = sections.find(item => item.blocks.some(block => matches(block.key)));
+    const titleMatch = titles.some(matches);
+    const target = titleMatch ? undefined : heading ?? passage;
+    const excerpt = target?.blocks.find(block => matches(block.key))?.text ?? target?.summary ?? page.description[locale];
+    const rank = titles.includes(key) ? 0 : titles.some(title => title.startsWith(key)) ? 1
+      : titleMatch ? 2 : exactHeading ? 3 : heading ? 4 : passage ? 5 : 6;
+    ranked.push({ rank, exactHeading: !!exactHeading, result: { page, excerpt: excerpt.slice(0, 180), sectionId: target?.id } });
+  }
+  const results = ranked.sort((a, b) => a.rank - b.rank).map(row => row.result);
+  // An exact heading such as “邀请好友加入团队” is more specific than a
+  // shorter workflow phrase inside it (“加入团队”).
+  const preferHeading = ranked[0]?.exactHeading && intent?.phrase !== workflowKey(phrase);
+  if (matchPage && section && !preferHeading) {
     const excerpt = section.steps?.[0] ?? section.paragraphs?.[0] ?? section.bullets?.[0] ?? section.title;
     return [{ page: matchPage, sectionId: section.id, excerpt: excerpt[locale] }, ...results.filter(row => row.page !== matchPage)];
   }
-  // A product page named by the query should precede pages that merely cite it.
-  const titleQuery = query.toLowerCase().replace(/\s+/gu, '');
-  const titleMatch = (page: DocPage) => Number([page.id, page.title[locale]].some(title =>
-    title.toLowerCase().replace(/\s+/gu, '').includes(titleQuery)));
-  return results.sort((a, b) => titleMatch(b.page) - titleMatch(a.page));
+  return results;
 }

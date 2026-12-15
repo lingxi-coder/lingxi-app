@@ -85,6 +85,7 @@
   "en/using-cli.md",
   "en/using-desktop.md",
   "en/using-mobile.md",
+  "en/using-web.md",
   "en/validation-evidence.md",
   "en/web-product.md",
   "zh/README.md",
@@ -165,6 +166,7 @@
   "zh/using-cli.md",
   "zh/using-desktop.md",
   "zh/using-mobile.md",
+  "zh/using-web.md",
   "zh/validation-evidence.md",
   "zh/web-product.md"
 ]

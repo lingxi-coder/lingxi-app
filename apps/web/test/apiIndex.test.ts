@@ -23,6 +23,7 @@ interface ApiRepository {
   revision: string;
   sourceUrl: string;
   published?: boolean;
+  linkRevision?: string;
   dirty: boolean;
   treeFingerprint: string;
   productPinnedRevision?: string;
@@ -63,8 +64,9 @@ test('SDK catalog has usable declarations and links only byte-identical committe
     assert.equal(typeof entry.summary, 'string');
     assert.ok(Number.isInteger(entry.line) && entry.line > 0);
     if (entry.sourceState === 'committed') {
-      assert.notEqual(repo.published, false);
-      assert.equal(entry.url, `${repo.sourceUrl}/blob/${repo.revision}/${entry.file}#L${entry.line}`);
+      const linkRevision = repo.published === false ? repo.linkRevision : repo.revision;
+      assert.ok(linkRevision && /^[0-9a-f]{40}$/u.test(linkRevision));
+      assert.equal(entry.url, `${repo.sourceUrl}/blob/${linkRevision}/${entry.file}#L${entry.line}`);
     } else if (entry.sourceState === 'unpublished') {
       assert.equal(repo.published, false);
       assert.equal(entry.url, undefined);
@@ -290,6 +292,38 @@ test('unpublished committed API revisions omit links without claiming working-tr
   assert.equal(bridgeCatalog.repositories.find((item) => item.sdk === 'bridge')?.revision, bridgeRevision);
   assert.equal(bridgeCatalog.repositories.find((item) => item.sdk === 'bridge')?.published, true);
   assert.ok(bridgeCatalog.entries.filter((item) => item.sdk === 'bridge').every((item) => item.url));
+});
+
+test('a local commit retains published line links only for unchanged files at the same path', (t) => {
+  const { workspace, generate } = fixture(t);
+  const repo = join(workspace, 'llm-client');
+  write(join(repo, 'src/stable.rs'), 'pub struct StableApi {}\n');
+  write(join(repo, 'src/old.rs'), 'pub struct MovedApi {}\n');
+  git(repo, 'add', 'src');
+  git(repo, 'commit', '-qm', 'publish two files');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const published = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'mv', 'src/old.rs', 'src/new.rs');
+  write(join(repo, 'src/lib.rs'), 'pub struct NewApi {}\n');
+  git(repo, 'add', 'src');
+  git(repo, 'commit', '-qm', 'move and edit local APIs');
+  const { entries, repositories } = generate('working-tree').catalog;
+  const metadata = repositories.find(item => item.sdk === 'llm')!;
+  assert.equal(metadata.revision, git(repo, 'rev-parse', 'HEAD'));
+  assert.equal(metadata.published, false);
+  assert.equal(metadata.linkRevision, published);
+  const stable = entries.find(item => item.name === 'StableApi')!;
+  assert.equal(stable.sourceState, 'committed');
+  assert.equal(stable.url, `${metadata.sourceUrl}/blob/${published}/src/stable.rs#L1`);
+  for (const name of ['NewApi', 'MovedApi']) {
+    const entry = entries.find(item => item.name === name)!;
+    assert.equal(entry.sourceState, 'unpublished');
+    assert.equal(entry.url, undefined);
+  }
+  write(join(repo, 'src/stable.rs'), '\npub struct StableApi {}\n');
+  const dirty = generate('working-tree').catalog.entries.find(item => item.name === 'StableApi')!;
+  assert.equal(dirty.sourceState, 'working-tree');
+  assert.equal(dirty.url, undefined);
 });
 
 test('a repository without known origin branches does not invent published source links', (t) => {

@@ -288,18 +288,18 @@ Verification method: Environment validation (llm-pinned-manifest)
 
 [Source repository](https://github.com/lingxi-coder/llm-client)
 
-- [lingxi-app/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/Cargo.toml) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [llm-client/Cargo.toml](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/Cargo.toml) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/lib.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/builder.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/builder.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/live.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/live.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/llm.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/llm.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/presets.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/presets.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/chat.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/chat.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/options.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/options.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/protocol/usage_report.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/protocol/usage_report.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
+- [lingxi-app/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [llm-client/Cargo.toml](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/Cargo.toml) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/lib.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/builder.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/builder.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/live.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/live.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/llm.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/llm.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/presets.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/presets.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/chat.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/chat.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/client/options.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/client/options.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
+- [llm-client/src/protocol/usage_report.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/protocol/usage_report.rs) — Committed source (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; Referenced input fingerprint sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; Product pin ad1d8375640129acb7f4e03207170e5159732af0
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- llm-client: HEAD 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5; Referenced input fingerprint sha256:943abca75dcdd980331889eb85a5c37bb2dfaa53e3d735e297dddc98fd93a523; Product pin 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

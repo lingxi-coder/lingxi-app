@@ -26,24 +26,21 @@ export function DocsLayout({ children, locale, pageId, theme, onThemeToggle, onL
   const activeGroup = docPages.find((page) => page.id === pageId)?.group ?? 'guide';
   const isReference = pageId === 'api-reference';
   const isUserGuide = userDocGroupIds.includes(activeGroup);
-  const isInternals = activeGroup === 'system' || activeGroup === 'operations';
-  const visibleGroups = docGroups.filter((group) => {
-    if (isUserGuide) return userDocGroupIds.includes(group.id);
-    if (isInternals) return group.id === 'system' || group.id === 'operations';
-    if (isReference) return group.id === 'start';
-    return group.id === activeGroup;
-  });
+  const visibleGroups = docGroups.filter(group => userDocGroupIds.includes(group.id) === isUserGuide);
   const sdkLinks = [
     { href: '/docs/harness' as const, label: 'Harness Runtime' },
     { href: '/docs/llm-client' as const, label: 'LLM Client' },
     { href: '/docs/mobile-linux' as const, label: 'Mobile Linux' },
     { href: '/docs/bridge-client' as const, label: t('Product integrations', '产品集成') },
+    { href: '/docs/system-overview' as const, label: t('System architecture', '系统架构') },
+    { href: '/docs/development-workflow' as const, label: t('Development & operations', '开发与运维') },
   ];
   const topLinks = [
-    { href: '/docs' as const, label: t('Guide', '使用指南'), selected: isUserGuide && !['using-cli', 'using-desktop', 'using-mobile', 'remote-control'].includes(pageId) },
+    { href: '/docs' as const, label: t('Guide', '使用指南'), selected: isUserGuide && !['using-cli', 'using-desktop', 'using-mobile', 'using-web', 'remote-control'].includes(pageId) },
     { href: '/docs/using-cli' as const, label: t('Command line', '命令行'), selected: pageId === 'using-cli' },
     { href: '/docs/using-desktop' as const, label: t('Desktop', '桌面'), selected: pageId === 'using-desktop' },
     { href: '/docs/using-mobile' as const, label: t('Phone', '手机'), selected: pageId === 'using-mobile' },
+    { href: '/docs/using-web' as const, label: t('Web', '网页'), selected: pageId === 'using-web' },
     { href: '/docs/remote-control' as const, label: t('Remote', '远控'), selected: pageId === 'remote-control' },
     { href: '/docs/harness' as const, label: t('Developers', '开发者'), selected: !isUserGuide && !isReference },
     { href: '/docs/api-reference' as const, label: t('API reference', 'API 参考'), selected: isReference },
@@ -126,7 +123,7 @@ export function DocsLayout({ children, locale, pageId, theme, onThemeToggle, onL
             ? <div className="developer-nav-group" key={group.id}><h2>{group.title[locale]}</h2>{links}</div>
             : <details className="developer-nav-group" key={`${activeGroup}-${group.id}`} open={group.id === activeGroup}><summary>{group.title[locale]}<span className="developer-nav-chevron" aria-hidden="true" /></summary><div className="developer-nav-items">{links}</div></details>;
         })}
-        {isUserGuide || isReference ? <div className="developer-nav-group developer-sdk-navigation"><h2>{t('SDKs & integrations', 'SDK 与集成')}</h2>{sdkLinks.map((link) => <RouteLink key={link.href} href={link.href} onClick={() => setMenuOpen(false)}><span>{link.label}</span><span aria-hidden="true">→</span></RouteLink>)}</div> : null}
+        {isUserGuide ? <div className="developer-nav-group developer-sdk-navigation"><h2>{t('SDKs & integrations', 'SDK 与集成')}</h2>{sdkLinks.map((link) => <RouteLink key={link.href} href={link.href} onClick={() => setMenuOpen(false)}><span>{link.label}</span><span aria-hidden="true">→</span></RouteLink>)}</div> : null}
       </nav>
       <a className="developer-sidebar-footer" href="https://github.com/lingxi-coder" target="_blank" rel="noreferrer"><span className="developer-status-dot" />{t('Explore the source on GitHub', '在 GitHub 探索源码')}<span aria-hidden="true">↗</span></a>
     </>
@@ -147,7 +144,7 @@ export function DocsLayout({ children, locale, pageId, theme, onThemeToggle, onL
             <button type="button" onClick={() => onLocaleChange(locale === 'zh' ? 'en' : 'zh')} aria-label={t('Switch to Chinese', '切换为英文')} className="developer-language">{locale === 'zh' ? 'EN' : '中文'}</button>
           </div>
         </div>
-        <nav ref={topnavRef} className="developer-topnav" aria-label={t('SDK navigation', 'SDK 导航')}>{topLinks.map((link) => <RouteLink key={link.href} href={link.href} className={link.selected ? 'selected' : ''} aria-current={link.selected ? 'page' : undefined}>{link.label}</RouteLink>)}</nav>
+        <nav ref={topnavRef} className="developer-topnav" aria-label={t('Documentation sections', '文档分类')}>{topLinks.map((link) => <RouteLink key={link.href} href={link.href} className={link.selected ? 'selected' : ''} aria-current={link.selected ? 'page' : undefined}>{link.label}</RouteLink>)}</nav>
       </header>
       <div className="developer-mobile-bar">
         <button type="button" aria-controls="developer-mobile-menu" aria-haspopup="dialog" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><span className="developer-menu-icon" aria-hidden="true"><i /><i /><i /></span>{t('Documentation', '文档目录')}</button>
@@ -178,7 +175,7 @@ export function DocsLayout({ children, locale, pageId, theme, onThemeToggle, onL
         <aside className="developer-toc">
           <h2>{t('On this page', '本页目录')}</h2>
           <nav aria-label={t('Table of contents', '页内导航')}>{tocLinks()}</nav>
-          <div className="developer-toc-source"><p>{t('Build something great.', '创造，从这里开始。')}</p><a href="https://github.com/lingxi-coder/lingxi-app/issues" target="_blank" rel="noreferrer">{t('Suggest an improvement', '提出改进建议')} ↗</a></div>
+          <div className="developer-toc-source"><p>{t('Found an error?', '发现文档有误？')}</p><a href="https://github.com/lingxi-coder/lingxi-app/issues" target="_blank" rel="noreferrer">{t('Suggest an improvement', '提出改进建议')} ↗</a></div>
         </aside>
       </div>
     </div>

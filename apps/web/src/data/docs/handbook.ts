@@ -9,13 +9,15 @@ export const sessionPages: DocPage[] = [
   {
     id: 'sessions', group: 'use',
     title: t('Sessions', '会话'),
-    description: t('Continue the latest session, pick an older one, or keep working from a copy.', '继续最近的会话，挑选更早的一次，或从一份副本接着做。'),
+    description: t('Resume a session, branch the conversation, manage context or work in the background.', '恢复会话、创建对话分支、管理上下文，或在后台继续工作。'),
     sourceUrl: app,
     sources: [
       { repo: 'lingxi-app', path: 'apps/cli/host/src/argv.rs' },
       { repo: 'lingxi-app', path: 'apps/cli/host/src/commands/mod.rs' },
       { repo: 'harness-runtime', path: 'crates/command-api/src/builtins/register.rs' },
       { repo: 'harness-runtime', path: 'crates/core/src/host/agent_view.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/tui/src/command.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/tui/src/chat_widget.rs' },
     ],
     sections: [
       { id: 'continue', title: t('Continue or pick one', '继续或挑选'), paragraphs: [
@@ -28,12 +30,20 @@ export const sessionPages: DocPage[] = [
         { label: t('First session', '第一次会话'), href: '/docs/first-session#resume' },
         { label: t('Command line', '命令行'), href: '/docs/using-cli#everyday' },
       ] },
-      { id: 'fork', title: t('A copy with a new id', '新 id 的副本'), paragraphs: [
+      { id: 'fork', title: t('Branch a conversation', '创建对话分支'), paragraphs: [
+        t('In the interactive CLI, enter /branch to branch from this point, or /branch followed by a name. Use a branch to try a different approach while keeping the original conversation available.', '在交互式命令行输入 /branch 从当前对话创建分支，也可在命令后面加上名称。适合保留原对话，同时尝试另一种方案。'),
         t('--fork-session keeps the history you resumed and stores the new work under a new session id. With agent view on, which is the default, /fork copies the conversation into a background session and leaves you in the current one. /subtask sends a subagent out with this conversation and brings the result back here. It needs a task, and it waits until the first turn has happened.', '加上 --fork-session 会保留你恢复的历史，并把新的工作记在一个新的会话 id 下。Agent 视图默认开着：这时 /fork 把对话复制成一个后台会话，你仍留在当前会话。/subtask 派一个子 Agent 带走这段对话，再把结果带回来。它需要一段任务说明，而且要等第一轮对话发生之后才能用。'),
         t('Agent view turns off when settings set disableAgentView to true, or when LINGXI_DISABLE_AGENT_VIEW is 1, true, yes, or on. In that mode /fork starts the subagent inside this session, and /subtask is not the spawn command.', '设置里 disableAgentView 为 true，或 LINGXI_DISABLE_AGENT_VIEW 为 1、true、yes、on 时，Agent 视图关闭。这时 /fork 在当前会话里启动子 Agent，/subtask 不再是启动子 Agent 的命令。'),
       ], links: [
         { label: t('Subagents', '子 Agent'), href: '/docs/subagents' },
         { label: t('Environment variables', '环境变量'), href: '/docs/environment' },
+      ] },
+      { id: 'context', title: t('Check and compact context', '查看与压缩上下文'), bullets: [
+        t('Use /context to inspect how much context a conversation uses. In the interactive CLI, /autocompact displays the current automatic compaction status.', '输入 /context 查看对话占用了多少上下文。交互式命令行里的 /autocompact 用于查看自动压缩状态。'),
+        t('Use /compact to summarize earlier turns and continue the same task. Check the summary for important constraints, file names and test results before continuing.', '用 /compact 将前面的对话整理成摘要，继续处理同一任务。继续前可检查摘要是否保留了关键约束、文件名和测试结果。'),
+        t('For an unrelated request, use /clear to start fresh. Use /resume to return to the earlier session.', '要处理无关任务，可用 /clear 开始新对话。需要回到原会话时用 /resume。'),
+      ], links: [
+        { label: t('CLI context and usage commands', '上下文与用量命令'), href: '/docs/slash-commands#everyday' },
       ] },
       { id: 'background', title: t('Background sessions', '后台会话'), paragraphs: [
         t('lingxi --bg starts the work as a background session and returns to the shell. It cannot be combined with --print. lingxi agents lists those sessions in a terminal; add --json when stdout is not a terminal. lingxi stop keeps the conversation. lingxi attach opens it again, and lingxi --resume works after it has stopped. lingxi rm deletes that background session and its worktree.', 'lingxi --bg 把这次工作放到后台会话并回到 shell。它不能和 --print 一起用。lingxi agents 在终端里列出这些会话；标准输出不是终端时加上 --json。lingxi stop 会停掉会话并保留对话。lingxi attach 再次打开它，停掉之后 lingxi --resume 仍然可用。lingxi rm 删除该后台会话和它的工作树。'),
@@ -47,12 +57,17 @@ export const sessionPages: DocPage[] = [
   {
     id: 'tasks', group: 'use',
     title: t('Common tasks', '常见任务'),
-    description: t('Read a repository, change a bug, or run tests, and choose how much LingXi may do first.', '阅读仓库、修改一个 bug 或运行测试，并先决定灵犀可以做到哪一步。'),
+    description: t('Read a repository, set a goal, fix a bug and verify the result.', '阅读仓库、设定目标、修复问题并验证结果。'),
     sourceUrl: app,
     sources: [
       { repo: 'lingxi-app', path: 'apps/cli/host/src/argv.rs' },
       { repo: 'harness-runtime', path: 'crates/permission/src/mode.rs' },
       { repo: 'lingxi-app', path: 'apps/cli/host/src/commands/mod.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/host/src/commands/doctor.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/tui/src/command.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/tui/src/chat_widget.rs' },
+      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/GoalStatus.tsx' },
+      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/BetaDesktop.tsx' },
     ],
     sections: [
       { id: 'read', title: t('Read the code', '看代码'), paragraphs: [
@@ -62,14 +77,19 @@ export const sessionPages: DocPage[] = [
         language: 'shell',
         code: 'lingxi --permission-mode plan "Explain how this repository starts a session"',
       }], links: [{ label: t('Permission modes', '权限模式'), href: '/docs/permissions#modes' }] },
-      { id: 'fix', title: t('Change a bug', '改一个 bug'), steps: [
+      { id: 'goal', title: t('Set and clear a goal', '设定与清除目标'), steps: [
+        t('In an interactive session, type /goal followed by a condition you can check. For example, “/goal Fix the empty search result and make the search tests pass.” LingXi checks the condition before it stops.', '在交互会话中输入 /goal，再写下可以核实的完成条件。例如「/goal 修复搜索结果为空的问题，并让搜索测试通过」。灵犀会在停止前检查这一条件。'),
+        t('Enter /goal alone to check the current goal. On Desktop, expand the goal above the message box to read it in full. Pause stops the current turn and keeps the goal. Resume continues working toward it.', '单独输入 /goal 可查看当前目标。桌面版可展开输入框上方的目标，查看完整内容。暂停会中断当前轮次并保留目标，继续后仍沿用这一目标。'),
+        t('Use /goal clear to remove the goal. Before accepting the result, check the changed files and the tests that actually ran.', '输入 /goal clear 清除目标。验收前请核对文件改动和实际执行的测试结果。'),
+      ], links: [{ label: t('Look up slash commands', '查阅斜杠命令'), href: '/docs/slash-commands' }] },
+      { id: 'fix', title: t('Fix a bug', '修复问题'), steps: [
         t('Say which file or failing behavior to change, and what result you want to see.', '说明要改哪个文件或哪种失败行为，以及你希望看到的结果。'),
         t('Stay in manual mode when you want a question before each unmatched tool call. acceptEdits allows file edits without a prompt for those edits.', '希望每次未匹配的工具调用都先问你时，留在 manual。acceptEdits 允许文件编辑不再为这些编辑询问。'),
         t('Use /diff to look at uncommitted changes and the edits from this turn.', '用 /diff 查看未提交的改动和这一轮的编辑。'),
       ], links: [{ label: t('Set a mode', '设置模式'), href: '/docs/permissions#set-mode' }] },
       { id: 'test', title: t('Run tests', '跑测试'), paragraphs: [
         t('Ask LingXi to run the project’s test command. In manual mode it asks before a shell command that no allow rule matches. When the run finishes, ask it to report the failing names and the files those failures point at.', '让灵犀运行项目自己的测试命令。manual 模式下，没有允许规则匹配的 shell 命令会先询问你。跑完后，让它报告失败的名字，以及这些失败指向的文件。'),
-        t('lingxi doctor reads settings in the current directory without a trust prompt and does not connect MCP servers. For a checkup inside the session, use /doctor.', 'lingxi doctor 读取当前目录的设置，不弹出信任询问，也不会连接 MCP 服务器。要在会话里做检查，用 /doctor。'),
+        t('If the CLI itself fails to start a session, run lingxi doctor in the same folder. It checks local configuration without connecting to MCP servers.', '如果命令行本身无法启动会话，在同一目录运行 lingxi doctor。它检查本地配置，不会连接 MCP 服务器。'),
       ], links: [
         { label: t('Help', '帮助'), href: '/docs/help#doctor' },
         { label: t('Sessions', '会话'), href: '/docs/sessions#background' },
@@ -197,7 +217,7 @@ export const customizePages: DocPage[] = [
       }], note: t('On Mac and on WSL, lingxi mcp add-from-claude-desktop imports servers that desktop app already saved. The command above is the ordinary way to add a server.', '在 Mac 和 WSL 上，lingxi mcp add-from-claude-desktop 可以导入那个桌面应用已经保存的服务器。平时添加服务器用上面的命令。') },
       { id: 'project', title: t('Project servers', '项目里的服务器'), paragraphs: [
         t('A project-scoped server is stored in .mcp.json. Until you approve it, lingxi mcp get shows it as pending and LingXi does not connect. An approved server is health-checked unless this project has disabled it. lingxi mcp reset-project-choices clears the approved and rejected choices for project-scoped servers.', '项目范围的服务器写在 .mcp.json。你批准之前，lingxi mcp get 会把它显示为待批准，灵犀不会连接。批准后的服务器会做健康检查，除非这个项目把它禁用了。lingxi mcp reset-project-choices 清除项目范围服务器的批准和拒绝记录。'),
-        t('--mcp-config adds servers for this launch. --strict-mcp-config keeps the launch to that set. --mcp-debug is the old switch for MCP errors; --debug replaces it. /mcp manages servers from the session, and /doctor counts how many are configured and connected. --safe-mode skips .mcp.json servers discovered in the project. Servers passed with --mcp-config still apply.', '这一次启动可以用 --mcp-config 增加服务器。--strict-mcp-config 让这一次只使用那一组。--mcp-debug 是查看 MCP 错误的旧开关，改用 --debug。会话里用 /mcp 管理服务器，/doctor 会统计已配置和已连接的数量。--safe-mode 会跳过项目里发现的 .mcp.json 服务器。用 --mcp-config 传入的服务器仍然生效。'),
+        t('--mcp-config adds servers for this launch. --strict-mcp-config keeps the launch to that set. --mcp-debug is the old switch for MCP errors; --debug replaces it. Use /mcp in a session to manage servers. The terminal command lingxi doctor lists configured servers without testing connections. --safe-mode skips .mcp.json servers discovered in the project. Servers passed with --mcp-config still apply.', '这一次启动可以用 --mcp-config 增加服务器。--strict-mcp-config 让这一次只使用那一组。--mcp-debug 是查看 MCP 错误的旧开关，改用 --debug。会话里用 /mcp 管理服务器。终端命令 lingxi doctor 会列出已配置的服务器，但不测试连接。--safe-mode 会跳过项目里发现的 .mcp.json 服务器。用 --mcp-config 传入的服务器仍然生效。'),
       ], links: [{ label: t('CLI flags', '命令行参数'), href: '/docs/cli-flags#tools' }] },
     ],
   },
@@ -250,7 +270,7 @@ export const handbookReferencePages: DocPage[] = [
           [t('~/.lingxi.json', '~/.lingxi.json'), t('A separate global file. It is not settings.json.', '另一份全局文件。它不是 settings.json。')],
         ],
       }], paragraphs: [
-        t('When LINGXI_CONFIG_DIR is unset, the config directory is ~/.lingxi and the global file is ~/.lingxi.json. When it is set to a non-empty path, session settings are read from that directory. An empty value is still set for the command line: it is a relative path, so the CLI resolves it from the directory where you started LingXi. /doctor prints the config directory value it is using. The ~/.lingxi.json lookup treats an empty LINGXI_CONFIG_DIR as unset.', 'LINGXI_CONFIG_DIR 未设置时，配置目录是 ~/.lingxi，全局文件是 ~/.lingxi.json。设成非空路径时，会话设置从那个目录读取。空值对命令行来说仍然算已设置：它是相对路径，所以命令行会从你启动灵犀的目录来解析。/doctor 打印它正在使用的配置目录。查找 ~/.lingxi.json 时，空的 LINGXI_CONFIG_DIR 视为未设置。'),
+        t('When LINGXI_CONFIG_DIR is unset, the config directory is ~/.lingxi and the global file is ~/.lingxi.json. When it is set to a non-empty path, session settings are read from that directory. An empty value is still set for the command line: it is a relative path, so the CLI resolves it from the directory where you started LingXi. The terminal command lingxi doctor prints the config directory value it is using. The ~/.lingxi.json lookup treats an empty LINGXI_CONFIG_DIR as unset.', 'LINGXI_CONFIG_DIR 未设置时，配置目录是 ~/.lingxi，全局文件是 ~/.lingxi.json。设成非空路径时，会话设置从那个目录读取。空值对命令行来说仍然算已设置：它是相对路径，所以命令行会从你启动灵犀的目录来解析。在终端运行 lingxi doctor 可查看实际配置目录。查找 ~/.lingxi.json 时，空的 LINGXI_CONFIG_DIR 视为未设置。'),
       ], links: [{ label: t('First session', '第一次会话'), href: '/docs/first-session#config-home' }] },
       { id: 'permission-mode', title: t('How the permission mode is chosen', '权限模式如何决定'), paragraphs: [
         t('For the permission mode, the CLI reads the user settings.json and then the project .lingxi/settings.json. The project value wins for permissions.defaultMode. If either file disables bypass or auto, that disable stays on. Only the user file can grant auto or bypassPermissions. A project file that asks for those modes does not grant them.', '决定权限模式时，命令行先读用户的 settings.json，再读项目的 .lingxi/settings.json。permissions.defaultMode 以项目里的值为准。任一文件关闭了 bypass 或 auto，这个关闭就会保留。只有用户文件可以授予 auto 或 bypassPermissions。项目文件里写下这两种模式并不会授予它们。'),
@@ -377,9 +397,12 @@ export const handbookReferencePages: DocPage[] = [
   {
     id: 'slash-commands', group: 'reference',
     title: t('Slash commands', '斜杠命令'),
-    description: t('Commands you type inside a session. /help lists the ones this build will run.', '在会话里输入的命令。/help 列出这个构建会运行的那些。'),
-    sourceUrl: harness,
+    description: t('Use these commands in an interactive session. Check /help for the list available in your build.', '在交互会话中使用这些命令。输入 /help 查看当前版本提供的命令。'),
+    sourceUrl: app,
     sources: [
+      { repo: 'lingxi-app', path: 'apps/cli/tui/src/command.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/tui/src/chat_widget.rs' },
+      { repo: 'lingxi-app', path: 'apps/cli/host/src/commands/doctor.rs' },
       { repo: 'harness-runtime', path: 'crates/command-api/src/builtin_support/names.rs' },
       { repo: 'harness-runtime', path: 'crates/command-api/src/builtins/register.rs' },
       { repo: 'harness-runtime', path: 'crates/command-api/src/builtins/agents.rs' },
@@ -398,7 +421,11 @@ export const handbookReferencePages: DocPage[] = [
           [t('/create-bot', '/create-bot'), t('Draft a personal Bot for review on Desktop.', '起草个人 Bot，在桌面版审核并创建。')],
           [t('/permissions', '/permissions'), t('Manage allow and deny rules.', '管理允许和拒绝规则。')],
           [t('/plan', '/plan'), t('Use plan mode, or view the plan for this session.', '使用计划模式，或查看这次会话的计划。')],
-          [t('/doctor', '/doctor'), t('Check this setup from inside the session.', '在会话里检查当前环境。')],
+          [t('/goal', '/goal'), t('Show the current goal. Add a condition to set it or use /goal clear to remove it.', '查看目标。加上完成条件可设定目标，用 /goal clear 清除。')],
+          [t('/branch [name]', '/branch [名称]'), t('Branch the conversation at the current point.', '从当前对话创建分支。')],
+          [t('/usage', '/usage'), t('View usage and cost information. /cost and /stats are aliases.', '查看用量和费用信息。也可用 /cost 或 /stats。')],
+          [t('/fast [on|off]', '/fast [on|off]'), t('Switch Fast mode on or off where available.', '在支持的环境中开启或关闭快速模式。')],
+          [t('/autocompact', '/autocompact'), t('Show automatic compaction status.', '查看自动压缩状态。')],
           [t('/resume', '/resume'), t('Open a previous conversation. continue is an alias.', '打开之前的对话。continue 是别名。')],
           [t('/clear', '/clear'), t('Start a fresh context. The previous session stays on disk.', '开始新的上下文。上一份会话仍留在磁盘上。')],
           [t('/compact', '/compact'), t('Summarize the conversation so far to free context.', '总结到目前为止的对话，以腾出上下文。')],
@@ -432,7 +459,9 @@ export const handbookReferencePages: DocPage[] = [
       }], links: [
         { label: t('Skills', 'Skills'), href: '/docs/skills' },
         { label: t('Sessions', '会话'), href: '/docs/sessions#fork' },
-      ], note: t('Names that install another product’s app, open an IDE bridge, or start a hosted review are not part of this guide. Use /help on your build before you rely on a name that is not in the tables.', '安装其他产品的应用、打开 IDE 桥，或发起托管审查的那些名字，不在本指南里。表格以外的名字，先在你的构建里看 /help，再决定是否使用。') },
+        { label: t('Work toward a goal', '设定目标'), href: '/docs/tasks#goal' },
+        { label: t('Check context usage', '查看上下文占用'), href: '/docs/sessions#context' },
+      ], note: t('Run lingxi doctor at the terminal prompt for local diagnostics. In a session, /doctor depends on the bundled diagnostic skill being available.', '查看本地诊断信息时，在终端运行 lingxi doctor。会话中的 /doctor 取决于当前构建是否提供诊断技能。') },
     ],
   },
 ];
@@ -463,7 +492,7 @@ export const extraProductPages: DocPage[] = [
   },
   {
     id: 'related-products', group: 'product',
-    title: t('Remote, bots, and apps', '远控、Bot 和应用'),
+    title: t('Sessions, Bots and apps across devices', '跨设备使用会话、Bot 和应用'),
     description: t('A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.', '已登录的浏览器可以打开一台已经在运行灵犀的电脑，包括它的 Bot、会话和本地应用。'),
     sourceUrl: app,
     sources: [
@@ -471,13 +500,15 @@ export const extraProductPages: DocPage[] = [
       { repo: 'lingxi-app', path: 'apps/web/src/remote/strings.ts' },
       { repo: 'lingxi-app', path: 'apps/web/src/remote/LocalApps.tsx' },
       { repo: 'lingxi-app', path: 'apps/web/src/pages/RemoteSignInPage.tsx' },
-      { repo: 'lingxi-app', path: 'apps/web/src/pages/LoginPage.tsx' },
+      { repo: 'lingxi-app', path: 'apps/web/src/pages/InboxPage.tsx' },
+      { repo: 'lingxi-app', path: 'apps/web/src/layouts/WorkspaceLayout.tsx' },
     ],
     sections: [
-      { id: 'remote', title: t('One signed-in remote page', '同一个已登录的远控页'), paragraphs: [
-        t('Remote sign-in is /login/remote. After you sign in, /remote lists your computers. Pick one and confirm the pairing code on that computer the first time. The page then shows that computer’s bots and the sessions that have remote access turned on. Session controls on the open conversation change that session.', '远控登录在 /login/remote。登录之后，/remote 列出你的电脑。选一台，第一次要在那台电脑上确认配对码。页面随后显示这台电脑的 Bot，以及已经打开远程访问的会话。打开的对话里的会话控制，改的是这次会话。'),
-        t('The website’s /login screen opens a console prototype. That prototype is separate from remote sign-in.', '网站的 /login 页面进入的是控制台原型。那个原型和远控登录是分开的。'),
+      { id: 'remote', title: t('Choose what to open', '选择要访问的内容'), bullets: [
+        t('For conversations with friends, teams and Bot services, use the web workspace. You can access them without pairing a computer. Web Agent chats stay in their original browser.', '使用网页工作区里的好友、团队和 Bot 服务无需配对电脑。网页 Agent 对话保存在原浏览器中。'),
+        t('For a project session or personal Bot on your Mac, use Remote control with the same account. Pair the browser, then select an item that you have enabled for remote access on the Mac.', '要使用自己 Mac 上的项目会话或个人 Bot，用同一账号登录「远控」。完成浏览器配对后，选择已在 Mac 上允许远程访问的项目会话或 Bot。'),
       ], links: [
+        { label: t('Web workspace', '网页工作区'), href: '/docs/using-web' },
         { label: t('Remote control', '远控'), href: '/docs/remote-control' },
         { label: t('Open remote control', '打开远控'), href: '/remote' },
         { label: t('Teams and messages', '团队和消息'), href: '/docs/teams' },
@@ -485,7 +516,7 @@ export const extraProductPages: DocPage[] = [
         { label: t('Publish and share Local Apps', '发布和共享 Local App'), href: '/docs/local-apps' },
       ] },
       { id: 'apps', title: t('Apps on the computer', '电脑上的应用'), paragraphs: [
-        t('The Apps view lists local apps that run on the connected desktop and open in this browser. An app appears there after remote access is enabled for it on the desktop. The row says it runs on the desktop. Long-running work belongs on that computer; the phone apps also run work on the phone itself.', '应用视图列出在已连接的桌面电脑上运行、并在这个浏览器里打开的本地应用。在桌面版里为某个应用打开远程访问之后，它会出现在这里。这一行会标明它运行在桌面电脑上。长时间的工作适合放在那台电脑上；手机应用也会把工作放在手机自己上面运行。'),
+        t('In Remote control, open Apps on the connected computer. The browser displays the app while its backend runs on the computer. For a long task, choose a desktop that can stay online. You can also host a Local App on the phone.', '在远控中选择已连接电脑的「应用」。浏览器显示应用页面，后端仍在电脑上运行。长任务建议使用能持续在线的电脑，也可在手机上部署 Local App。'),
       ], links: [{ label: t('On-device execution', '在手机上执行'), href: '/docs/mobile-execution' }] },
     ],
   },

@@ -32,7 +32,13 @@ function DocLinks({ links, locale, cards = false }: { links: NonNullable<DocSect
     const CardIcon = detail?.icon ?? IconDocs;
     return <a href={link.href} key={link.href} className="developer-sdk-card"><div className="developer-card-top"><span className="developer-sdk-icon"><CardIcon width={21} height={21} /></span><span className="developer-sdk-tag">{detail?.label ?? destination?.packageName}</span></div><h3>{link.label[locale]}<IconArrowRight width={16} height={16} /></h3>{detail || destination ? <p>{detail?.[locale] ?? destination?.description[locale]}</p> : null}<span className="developer-card-link">{locale === 'zh' ? '阅读集成指南' : 'Explore the guide'} <span aria-hidden="true">↗</span></span></a>;
   })}</div>;
-  return <ul className="developer-section-links">{links.map((link) => <li key={link.href}><a href={link.href}>{link.label[locale]} <span aria-hidden="true">→</span></a></li>)}</ul>;
+  return <ul className="developer-section-links">{links.map(link => {
+    const label = <>{link.label[locale]} <span aria-hidden="true">→</span></>;
+    return <li key={link.href}>{link.href.startsWith('/docs/')
+      ? <RouteLink href={link.href as `/docs/${string}`}>{label}</RouteLink>
+      : <a href={link.href}>{label}</a>}
+    </li>;
+  })}</ul>;
 }
 
 export function DocSectionContent({ section, locale, cards = false }: { section: DocSection; locale: Locale; cards?: boolean }) {
@@ -53,7 +59,7 @@ export interface ApiEntry { sdk: string; name: string; kind: string; signature: 
 interface ApiCatalog {
   generatedAt: string;
   sourceMode: 'committed' | 'working-tree';
-  repositories: Array<{ sdk: string; revision: string; sourceUrl: string; dirty: boolean; published?: boolean; treeFingerprint: string; productPinnedRevision?: string }>;
+  repositories: Array<{ sdk: string; revision: string; sourceUrl: string; dirty: boolean; published?: boolean; linkRevision?: string; treeFingerprint: string; productPinnedRevision?: string }>;
   entries: ApiEntry[];
 }
 interface IndexedApiCatalog extends ApiCatalog { haystacks: string[] }
@@ -124,7 +130,20 @@ function ApiReference({ locale }: { locale: Locale }) {
   if (!catalog) return <p role="status">{t('Loading API declarations…', '正在加载 API 声明…')}</p>;
   return <div className="developer-api-reference">
     <details className="developer-baseline developer-reference-context"><summary>{t('Rustdoc & source versions', 'Rustdoc 与源码版本')}<span>{t('Build profiles and dependency revisions', '构建配置与依赖版本')}</span></summary>
-    <div className="developer-api-baseline"><span>{t('Index source', '索引来源')}: {catalog.sourceMode === 'working-tree' ? t('Working tree', '当前工作树') : t('Committed source', '已提交源码')}</span><p>{t('This searchable declaration index does not resolve feature gates, re-exports, or trait methods. Use the compiler-generated Rust reference for the complete API.', '此声明索引用于检索，不解析 feature、重新导出和 trait 方法。完整 API 请查看编译器生成的 Rust 参考。')}</p><ul className="developer-api-revisions">{catalog.repositories.map((repo) => <li key={repo.sdk}><strong>{repo.sdk}</strong><code title={repo.revision}>{repo.revision.slice(0, 12)}</code>{repo.dirty ? <span className="developer-source-badge">{t('Working tree changes', '有未提交变更')}</span> : null}{repo.productPinnedRevision ? <span>{t('Product pin', '产品依赖')} <code title={repo.productPinnedRevision}>{repo.productPinnedRevision.slice(0, 12)}</code></span> : null}</li>)}</ul></div>
+    <div className="developer-api-baseline">
+      <span>{t('Index source', '索引来源')}: {catalog.sourceMode === 'working-tree' ? t('Working tree', '当前工作树') : t('Committed source', '已提交源码')}</span>
+      <p>{t('Search selected declarations and trait methods here. Check the compiler-generated Rustdoc for feature gates, re-exports and the full API.', '这里可检索选定的声明及 trait 方法。要核对 feature、重新导出与完整 API，请查看编译器生成的 Rustdoc。')}</p>
+      <ul className="developer-api-revisions">{catalog.repositories.map(repo => (
+        <li key={repo.sdk}>
+          <strong>{repo.sdk}</strong>
+          <code title={repo.revision}>{repo.revision.slice(0, 12)}</code>
+          {repo.published === false && <span className="developer-source-badge">{t('Unpublished revision', '未发布提交')}</span>}
+          {repo.dirty && <span className="developer-source-badge">{t('Working tree changes', '有未提交变更')}</span>}
+          {repo.linkRevision && <span>{t('Unchanged files link to', '未改动文件链接至')} <code title={repo.linkRevision}>{repo.linkRevision.slice(0, 12)}</code></span>}
+          {repo.productPinnedRevision && <span>{t('Product pin', '产品依赖')} <code title={repo.productPinnedRevision}>{repo.productPinnedRevision.slice(0, 12)}</code></span>}
+        </li>
+      ))}</ul>
+    </div>
     <div className="developer-rustdoc" aria-label={t('Compiler-generated Rust API reference', '编译器生成的 Rust API 参考')}><h3>{t('Compiler-generated Rust API', '编译器生成的 Rust API')}</h3>{rustdoc?.profiles.length ? <ul>{rustdoc.profiles.map((profile) => <li key={profile.id}>{profile.state === 'ready' ? <a href={profile.url}>{profile.label[locale]} <span aria-hidden="true">↗</span></a> : <span className="developer-rustdoc-unavailable">{profile.label[locale]} · {t('Unavailable in this bundle', '当前文档包不可用')}</span>}</li>)}</ul> : <p>{t('Compiler documentation has not been built for this documentation bundle. Build the Rustdoc profiles in the complete workspace to enable these links.', '当前文档包尚未生成编译器参考。在完整工作区构建 Rustdoc feature 组合后，这里将显示可用链接。')}</p>}</div>
     </details>
     <div className="developer-api-filters"><label><IconSearch width={17} height={17} /><input value={query} onChange={(event) => { setQuery(event.target.value); setLimit(30); }} aria-label={t('Search API symbols', '搜索 API 符号')} placeholder={t('Search a symbol or signature…', '搜索接口名称或签名…')} /></label><select aria-label={t('Filter by SDK', '按 SDK 筛选')} value={sdk} onChange={(event) => { setSdk(event.target.value); setLimit(30); }}><option value="all">{t('All SDKs', '全部 SDK')}</option><option value="harness">Harness Runtime</option><option value="llm">LLM Client</option><option value="mobile">Mobile Linux</option><option value="bridge">Bridge Client</option></select></div>
@@ -137,18 +156,19 @@ function ApiReference({ locale }: { locale: Locale }) {
 
 function DocArticle({ page, locale }: { page: DocPage; locale: Locale }) {
   const [copyStatus, setCopyStatus] = useState('');
+  useEffect(() => setCopyStatus(''), [locale]);
   const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
   const userGuide = userDocGroupIds.includes(page.group);
   const index = docPages.findIndex((candidate) => candidate.id === page.id);
   const previous = docPages[index - 1];
   const next = docPages[index + 1];
-  const copyPage = async () => { try { await navigator.clipboard.writeText(docMarkdown(page, locale)); setCopyStatus(t('Page copied', '已复制页面')); } catch { setCopyStatus(t('Select page text to copy manually', '请选中页面文字手动复制')); } };
+  const copyPage = async () => { try { await navigator.clipboard.writeText(docMarkdown(page, locale, 'clipboard')); setCopyStatus(t('Page copied', '已复制页面')); } catch { setCopyStatus(t('Select page text to copy manually', '请选中页面文字手动复制')); } };
   return <article className={`developer-article${page.id === 'overview' ? ' developer-overview' : ''}`}>
     <div className="developer-breadcrumb"><RouteLink href="/docs">{userGuide ? t('Docs', '文档') : t('Documentation', '开发者文档')}</RouteLink> <span>/</span> {page.packageName ?? docGroups.find((group) => group.id === page.group)?.title[locale]}</div>
     <div className="developer-title-row"><h1>{page.title[locale]}</h1><button type="button" className="developer-copy-page" onClick={copyPage}><IconCopy width={15} height={15} />{t('Copy page', '复制页面')}</button></div>
     {copyStatus ? <span className="developer-copy-status" role="status">{copyStatus}</span> : null}
     <p className="developer-lead">{page.description[locale]}</p>
-    {page.id === 'overview' ? <div className="developer-overview-actions"><RouteLink className="developer-primary-action" href="/docs/install">{t('Install LingXi', '安装灵犀')} <IconArrowRight width={16} height={16} /></RouteLink><RouteLink href="/docs/first-session">{t('Start your first session', '开始第一次会话')} <span aria-hidden="true">→</span></RouteLink></div> : userGuide ? null : <div className="developer-package-row">{page.packageName ? <code>{page.packageName}</code> : <span>{t('Source documentation', '源码文档')}</span>}<a href={page.sourceUrl} target="_blank" rel="noreferrer">{t('Browse repository', '查看仓库')} ↗</a></div>}
+    {userGuide ? null : <div className="developer-package-row">{page.packageName ? <code>{page.packageName}</code> : <span>{t('Source documentation', '源码文档')}</span>}<a href={page.sourceUrl} target="_blank" rel="noreferrer">{t('Browse repository', '查看仓库')} ↗</a></div>}
     {page.sections.map((section) => <section key={section.id} id={section.id} className="developer-section"><h2><a href={`#${section.id}`}>{section.title[locale]}<span className="developer-anchor" aria-hidden="true">#</span></a></h2><DocSectionContent key={`${page.id}-${section.id}-${locale}`} section={section} locale={locale} />
       {page.id === 'api-reference' && section.id === 'declarations' ? <ApiReference locale={locale} /> : null}
     </section>)}
@@ -181,7 +201,7 @@ export function DocsPage(props: DocsPageProps) {
       } catch { /* Malformed fragments leave the page at the top. */ }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [page.id]);
+  }, [page.id, locale]);
   const tocItems = page.sections.map((section) => ({ id: section.id, label: section.title[locale] }));
   const userGuide = userDocGroupIds.includes(page.group);
   return <DocsLayout {...props} pageId={page.id} tocItems={tocItems} onSearch={() => setSearchOpen(true)}><DocArticle key={page.id} page={page} locale={locale} /><DocsSearch locale={locale} focus={userGuide ? 'product' : 'sdk'} open={searchOpen} onClose={() => setSearchOpen(false)} /></DocsLayout>;

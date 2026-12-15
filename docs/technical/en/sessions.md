@@ -1,6 +1,6 @@
 # Sessions
 
-Continue the latest session, pick an older one, or keep working from a copy.
+Resume a session, branch the conversation, manage context or work in the background.
 
 <a id="continue"></a>
 
@@ -21,7 +21,9 @@ lingxi --resume SESSION_ID --fork-session
 
 <a id="fork"></a>
 
-## A copy with a new id
+## Branch a conversation
+
+In the interactive CLI, enter /branch to branch from this point, or /branch followed by a name. Use a branch to try a different approach while keeping the original conversation available.
 
 --fork-session keeps the history you resumed and stores the new work under a new session id. With agent view on, which is the default, /fork copies the conversation into a background session and leaves you in the current one. /subtask sends a subagent out with this conversation and brings the result back here. It needs a task, and it waits until the first turn has happened.
 
@@ -29,6 +31,16 @@ Agent view turns off when settings set disableAgentView to true, or when LINGXI_
 
 - [Subagents](subagents.md)
 - [Environment variables](environment.md)
+
+<a id="context"></a>
+
+## Check and compact context
+
+- Use /context to inspect how much context a conversation uses. In the interactive CLI, /autocompact displays the current automatic compaction status.
+- Use /compact to summarize earlier turns and continue the same task. Check the summary for important constraints, file names and test results before continuing.
+- For an unrelated request, use /clear to start fresh. Use /resume to return to the earlier session.
+
+- [CLI context and usage commands](slash-commands.md#everyday)
 
 <a id="background"></a>
 
@@ -51,12 +63,14 @@ The program name in help text is lingxi-cli. After the npm package is installed,
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/host/src/argv.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/cli/host/src/commands/mod.rs](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/cli/host/src/commands/mod.rs) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [harness-runtime/crates/command-api/src/builtins/register.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/command-api/src/builtins/register.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/core/src/host/agent_view.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/core/src/host/agent_view.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/host/src/commands/mod.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/mod.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [harness-runtime/crates/command-api/src/builtins/register.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/command-api/src/builtins/register.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [harness-runtime/crates/core/src/host/agent_view.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/core/src/host/agent_view.rs) — Committed source (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
+- [lingxi-app/apps/cli/tui/src/command.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/command.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/cli/tui/src/chat_widget.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/chat_widget.rs) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; Referenced input fingerprint sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; Product pin 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

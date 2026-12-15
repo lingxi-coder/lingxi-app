@@ -12,6 +12,8 @@ export const collaborationPages: DocPage[] = [
       { repo: 'lingxi-app', path: 'packages/teams/TeamSidebar.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/NewConversationDialog.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/Composer.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/attachments.ts' },
+      { repo: 'lingxi-app', path: 'packages/teams/TeamDetailsDrawer.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/BotDirectory.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/AutoReplyDialog.tsx' },
       { repo: 'lingxi-app', path: 'apps/firebase/src/shared-bots.mjs' },
@@ -24,7 +26,7 @@ export const collaborationPages: DocPage[] = [
       ], links: [{ label: t('Open Teams', '打开团队'), href: '/teams' }] },
       { id: 'invite', title: t('Invite a member or join a team', '邀请成员或加入团队'), paragraphs: [
         t('An owner or admin opens the team details, creates an invitation and shares its link. The recipient can open the link or paste the code under Join with an invite, sign in and confirm. An expired or revoked invitation needs replacing.', '团队所有者或管理员在团队详情里创建邀请并分享链接。接收者可以打开链接，也可以在「通过邀请加入」里粘贴邀请码，登录并确认。邀请过期或已撤销时，请对方重新邀请。'),
-      ] },
+      ], links: [{ label: t('Invite a friend to a team', '邀请好友加入团队'), href: '/docs/friends#team-offer' }] },
       { id: 'roles', title: t('Roles, ownership and leaving a team', '角色、所有权与退出团队'), bullets: [
         t('Owner: everything an admin can do, plus delete the team, make or remove admins and Make owner. Handing over ownership keeps the old owner as an admin. The single owner cannot leave.', '所有者：拥有管理员的全部权限，还可以删除团队、设置或取消管理员，以及「设为所有者」。转让后原所有者保留管理员身份。唯一的所有者不能退出团队。'),
         t('Admin: create and revoke invites, invite friends and remove ordinary members. Member: use permitted conversations and shared Bots, and Leave team.', '管理员：创建和撤销邀请、邀请好友、移除普通成员。成员：使用有权限的对话和共享 Bot，也可以「退出团队」。'),
@@ -39,11 +41,15 @@ export const collaborationPages: DocPage[] = [
       ] },
       { id: 'direct-message', title: t('Start a direct message (DM)', '发起成员私聊（DM）'), paragraphs: [
         t('In the team, choose Direct messages → New message → Direct message and select one current member. An existing DM with that person opens again. For a friend outside the team, open the conversation in Friends. To start a personal conversation with the LingXi assistant, use New Chat.', '在团队里打开「私信 → 新建私信 → 私信」，选择一名当前成员。双方已有私信时会重新打开原对话。联系团队外的好友可以打开「好友」里的对话。想与灵犀助手单独交谈，则使用主界面的新对话入口。'),
-      ], links: [{ label: t('Open Friends', '打开好友'), href: '/friends' }] },
+      ], links: [
+        { label: t('Open Friends', '打开好友'), href: '/friends' },
+        { label: t('Add a friend or share a link', '添加好友或分享链接'), href: '/docs/friends#add-friend' },
+      ] },
       { id: 'send-message', title: t('Send a message or attachment', '发送消息或附件'), paragraphs: [
         t('Open the intended DM, group or channel. Type a message or attach a file, wait for any uploads and choose Send. On Web and Desktop, Enter sends and Shift+Enter inserts a new line. For a reply to a particular message use Reply on that message.', '打开目标私信、群聊或频道，输入文字或添加文件，等附件上传完成后点发送。Web 和桌面端按 Enter 发送，Shift+Enter 换行。要回复某条消息，可在那条消息上选择「回复」。'),
+        t('On Web, attach up to five nonempty files per message, up to 10 MB each and 20 MB in total. Teams accepts PNG, JPEG, PDF and plain text. Channels, direct messages and Bot DMs also support WAV and MP4.', '网页版每条消息最多附加 5 个非空文件，单个文件上限 10 MB，合计上限 20 MB。团队支持 PNG、JPEG、PDF 和纯文本，频道、成员私信和 Bot 私聊还支持 WAV 与 MP4。'),
         t('If a message is pending, reconnect and check the original entry. Web and Desktop retry temporary failures automatically. If the entry shows Retry, use that button. A delivered message and a completed Bot task have separate statuses.', '遇到待发送状态，重新连接后查看原消息。Web 和桌面端会自动重试临时失败的消息。原记录上出现「重试」按钮时再点。消息送达后，可在 Bot 任务卡里另行查看执行结果。'),
-      ] },
+      ], links: [{ label: t('Notifications and read receipts', '通知与已读回执'), href: '/docs/using-web#notifications' }] },
       { id: 'bot-chat', title: t('Message a Bot directly or address it in a group', '与 Bot 私聊或在群里点名'), paragraphs: [
         t('Use the + beside Bot chats, select an available shared Bot and open the chat. A Bot DM already addresses the Bot. In a group or channel, type @ and pick a participating Bot from the suggestions to request work from it explicitly.', '在「Bot 对话」旁点加号，选择可用的共享 Bot 并打开对话。Bot 私聊里的消息直接发给它，无需 @。在群聊或频道里要明确派给某个 Bot，可以输入 @ 并从候选列表中点选它。'),
       ], links: [{ label: t('Let a Bot respond to ordinary messages', '让 Bot 自主判断普通消息是否需要回复'), href: '/docs/teams#auto-reply' }] },
@@ -102,7 +108,7 @@ export const collaborationPages: DocPage[] = [
         t('Your own second device: enable remote access for the personal Bot on the Mac and open it from a paired device.', '自己的另一台设备：在 Mac 上为个人 Bot 开启远程访问，从已配对设备打开。'),
         t('To share with one friend, use Shared Bots in the friend chat on Desktop. The Bot runs on the maintainer’s Mac.', '要与一位好友分享，请在桌面端的好友对话中使用「共享 Bot」。Bot 运行在维护者的 Mac 上。'),
         t('For people using a hosted service, set its audience in Bot services. For someone who wants their own copy and model, share the Bot Market listing.', '希望别人使用你托管的服务，可以在 Bot 服务里选受众。希望对方安装副本、使用自己的模型，可以分享 Bot 市场条目。'),
-      ], links: [{ label: t('View shared team Bots', '查看团队共享 Bot'), href: '/docs/teams#share-bot' }, { label: t('Open Bot services', '打开 Bot 服务'), href: '/services' }] },
+      ], links: [{ label: t('View shared team Bots', '查看团队共享 Bot'), href: '/docs/teams#share-bot' }, { label: t('Open Bot services', '打开 Bot 服务'), href: '/services' }, { label: t('Check access and limits', '查看服务访问条件与额度'), href: '/docs/using-web#services' }] },
       { id: 'delegation', title: t('Let Bots ask each other', '让 Bot 互相请求帮忙'), paragraphs: [
         t('A Bot can ask another Bot on the same team when both published configurations allow it. Select the Bot in the team’s Bots settings to see which Bots it can ask and which Bots it takes requests from.', '同一团队里的两个 Bot 在各自已发布的配置中都允许时，就可以互相请求。在团队的 Bot 设置中选择一个 Bot，查看它可以请求哪些 Bot，以及它接受哪些 Bot 的请求。'),
       ], links: [{ label: t('Let a Bot ask another Bot for help', '让 Bot 请另一个 Bot 帮忙'), href: '/docs/teams#bot-delegation' }, { label: t('View shared team Bots', '查看团队共享 Bot'), href: '/docs/teams#share-bot' }] },
@@ -119,6 +125,9 @@ export const collaborationPages: DocPage[] = [
     description: t('Add a friend, chat one-to-one, share a Bot with a friend or invite a friend to a team.', '添加好友，一对一聊天，把 Bot 分享给好友，或邀请好友加入团队。'),
     sources: [
       { repo: 'lingxi-app', path: 'packages/teams/AddFriendView.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/FriendsSidebar.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/MyFriendCard.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/friend-dialogs.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/FriendsMain.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/FriendProfileSettings.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/FriendBotsPanel.tsx' },
@@ -126,11 +135,16 @@ export const collaborationPages: DocPage[] = [
     ],
     sections: [
       { id: 'add-friend', title: t('Add a friend', '添加好友'), steps: [
-        t('Open Friends → Profile settings, set a display name and an optional username, and choose whether people may find you by username or by email.', '打开「好友 → 个人资料设置」，设置显示名称和可选的用户名，并选择是否允许别人通过用户名或邮箱找到你。'),
-        t('Choose Add friend, enter an exact @username, an email address or a friend link and choose Look up. Add an optional note and send the request. To add someone from a shared team, open the team details → Members and choose Add friend on that member.', '点「添加好友」，输入准确的 @用户名、邮箱地址或好友链接后查找。可附上备注再发送请求。添加同一团队的成员时，在团队详情的「成员」里对该成员选择「添加好友」。'),
-      ], note: t('Only an exact username or a verified email finds you, and your email address is never shown. Every miss looks the same.', '只有准确的用户名或已验证的邮箱才能找到你，邮箱地址不会显示给对方。找不到时的提示都一样。'), links: [{ label: t('Open Friends', '打开好友'), href: '/friends' }] },
-      { id: 'friend-link', title: t('Share your friend link', '分享好友链接'), paragraphs: [
-        t('Under Add friend → My friend link choose Copy link or Share link. Anyone who opens it and confirms becomes your friend right away, without your approval. Reset link stops the old link immediately; Turn off link disables it until you create a new one.', '在「添加好友 → 我的好友链接」里复制或分享链接。任何人打开并确认后会立即成为你的好友，无需你批准。「重置链接」会让旧链接立即失效；「关闭链接」后，在重新创建之前没人能用它添加你。'),
+        t('Choose Add friend and search by @username, full email address or friend link. You can also select Add friend for a member under Team details → Members.', '点「添加好友」，通过 @用户名、完整邮箱或好友链接查找。添加同一团队的成员时，也可以在「团队详情 → 成员」中对该成员选择「添加好友」。'),
+        t('Check the profile, add an optional note and send the request. Once accepted, select the friend to start a private chat.', '核对对方资料，可附上留言再发送请求。对方接受后，选择该好友即可开始私聊。'),
+        t('If a search comes up empty, try the full username. Under Friends → Profile settings, choose whether others can find you by username, part of a username or email.', '搜索没有结果时，试试完整用户名。打开「好友 → 个人资料设置」，可选择是否允许别人通过用户名、部分用户名或邮箱找到你。'),
+      ], links: [
+        { label: t('Add a friend', '添加好友'), href: '/friends/add' },
+        { label: t('Open Friends', '打开好友'), href: '/friends' },
+      ] },
+      { id: 'friend-link', title: t('Share or reset a friend link', '分享或重置好友链接'), paragraphs: [
+        t('In Friends, select Me and find My friend link. If the link is off, create one. Share it or its QR code with the intended person. Anyone who opens the link and confirms becomes your friend immediately, without a second approval from you.', '打开「好友 → 我」，找到「我的好友链接」。若链接已关闭，先创建链接。把链接或二维码发给指定的人。拿到链接的人确认添加后会立即成为你的好友，无需你再次批准。'),
+        t('Reset link invalidates the previous link. Turn off link stops new additions through the link. If a link has expired, ask the sender for a new one.', '「重置链接」会让旧链接立即失效。「关闭链接」会停止通过链接添加好友。收到失效的链接时，请对方重新分享。'),
       ] },
       { id: 'requests', title: t('Answer friend requests', '处理好友请求'), paragraphs: [
         t('Friend requests → Received lists requests to Accept or Decline; Sent lets you Cancel request. If the other person already asked you, sending your own request accepts theirs. You can have 50 outgoing requests and 500 friends.', '在「好友请求 → 收到的」里接受或拒绝；在「发出的」里可以取消请求。对方已经向你发出请求时，你再发送请求会直接成为好友。最多可同时有 50 个待处理的发出请求，好友上限为 500 人。'),
@@ -236,7 +250,7 @@ export const collaborationPages: DocPage[] = [
       ], links: [{ label: t('Send a team message', '发送团队消息'), href: '/docs/teams#send-message' }] },
       { id: 'source-zip', title: t('Give someone a source ZIP privately', '单独分享源码 ZIP'), steps: [
         t('The Export source ZIP entry is available only on iOS and Android. On the device that holds the release, open Apps → app details → Export source ZIP and save the file. The archive contains the release source. Runtime databases, browser data and permissions stay with the original installation.', '「导出源码 ZIP」入口仅在 iOS 和 Android 提供。在保存该版本的移动设备上进入「应用 → 应用详情 → 导出源码 ZIP」并保存文件。压缩包包含发布版本的源码。运行数据库、浏览器数据和授权保存在原设备上。'),
-        t('Send the ZIP privately using a channel that accepts it, such as AirDrop or email. To share through a LingXi team DM, send a download link restricted to that person. Team attachments accept PNG, JPEG, PDF and plain text.', '通过隔空投送或邮件等支持 ZIP 的方式单独发送。要在灵犀团队私信里分享，可以发送仅接收者可访问的下载链接。团队附件支持 PNG、JPEG、PDF 和纯文本。'),
+        t('Send the ZIP privately using a channel that accepts it, such as AirDrop or email. To share through a LingXi team DM, send a download link restricted to that person. Team messages cannot attach ZIP files.', '通过隔空投送或邮件等支持 ZIP 的方式单独发送。要在灵犀团队私信里分享，可以发送仅接收者可访问的下载链接。团队消息不支持直接附加 ZIP 文件。'),
         t('On iOS in Code mode, open Apps → + → Import source folder and select the ZIP. On Android in Code mode, choose Import source in Apps and select the ZIP. Open the imported app from its details.', '接收者在 iOS 的 Code 模式打开「应用 → + → 导入源码文件夹」并选择 ZIP。在 Android 的 Code 模式打开「应用 → 导入源码」，选择 ZIP。导入完成后，在应用详情打开本机副本。'),
       ] },
       { id: 'paired-devices', title: t('Open the same running app on your own device', '在自己的设备访问同一运行实例'), steps: [

@@ -362,7 +362,7 @@ pub(crate) fn setting_source_flags(setting_sources: Option<&str>) -> (bool, bool
     }
 }
 
-fn status_line_source_flags(setting_sources: Option<&str>) -> (bool, bool, bool) {
+pub(crate) fn settings_file_source_flags(setting_sources: Option<&str>) -> (bool, bool, bool) {
     let Some(setting_sources) = setting_sources else {
         return (true, true, true);
     };
@@ -1297,7 +1297,7 @@ pub(crate) fn parse_flag_settings_checked(
 
 /// Read the exact parsed source text for `--settings`, preserving unknown
 /// fields such as the permission classifier's `autoMode` categories.
-fn read_flag_settings_source_checked(
+pub(crate) fn read_flag_settings_source_checked(
     settings: Option<&str>,
 ) -> Result<Option<String>, &'static str> {
     let Some(raw) = settings.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -2333,7 +2333,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         emoji_completion_enabled,
         startup_view_mode,
         flag_settings,
-        status_line_source_scope: status_line_source_flags(argv.setting_sources.as_deref()),
+        status_line_source_scope: settings_file_source_flags(argv.setting_sources.as_deref()),
     })
 }
 

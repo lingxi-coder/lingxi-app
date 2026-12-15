@@ -1,0 +1,325 @@
+{
+  "version": "2.1.347",
+  "darwinArm64Sha256": "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57",
+  "cases": [
+    {
+      "name": "default",
+      "stdout": "default"
+    },
+    {
+      "name": "user",
+      "user": {
+        "enabled": true
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "userOff",
+      "user": {
+        "enabled": false
+      },
+      "stdout": "default"
+    },
+    {
+      "name": "project",
+      "project": {
+        "enabled": true
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "local",
+      "local": {
+        "enabled": true
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "cli",
+      "flag": {
+        "enabled": true
+      },
+      "stdout": "cli"
+    },
+    {
+      "name": "strict",
+      "user": {
+        "enabled": true,
+        "strictMode": true,
+        "allowUnsandboxedCommands": false,
+        "failIfUnavailable": true
+      },
+      "stdout": "strict"
+    },
+    {
+      "name": "auto",
+      "user": {
+        "enabled": true,
+        "autoAllowBashIfSandboxed": true
+      },
+      "stdout": "auto"
+    },
+    {
+      "name": "manual",
+      "user": {
+        "enabled": true,
+        "autoAllowBashIfSandboxed": false
+      },
+      "stdout": "manual"
+    },
+    {
+      "name": "other",
+      "user": {
+        "enabled": true,
+        "enabledPlatforms": [
+          "linux"
+        ]
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "network",
+      "user": {
+        "enabled": true,
+        "network": {
+          "strictAllowlist": true
+        }
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "disabledFs",
+      "user": {
+        "enabled": true,
+        "filesystem": {
+          "disabled": true
+        }
+      },
+      "stdout": "disabledFs"
+    },
+    {
+      "name": "combined",
+      "user": {
+        "enabled": true,
+        "autoAllowBashIfSandboxed": true
+      },
+      "project": {
+        "enabled": false
+      },
+      "local": {
+        "enabled": true
+      },
+      "flag": {
+        "enabled": false
+      },
+      "stdout": "combined"
+    },
+    {
+      "name": "strictOnly",
+      "user": {
+        "strictMode": true
+      },
+      "stdout": "default"
+    },
+    {
+      "name": "enabledEnv",
+      "env": {
+        "CLAUDE_CODE_SANDBOX": "1"
+      },
+      "stdout": "default"
+    },
+    {
+      "name": "noFallback",
+      "user": {
+        "enabled": true,
+        "allowUnsandboxedCommands": false
+      },
+      "stdout": "strict"
+    },
+    {
+      "name": "required",
+      "user": {
+        "enabled": true,
+        "failIfUnavailable": true
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "settingEnv",
+      "env": {
+        "CLAUDE_CODE_SANDBOX_ENABLED": "1"
+      },
+      "stdout": "default"
+    },
+    {
+      "name": "cliStrict",
+      "flag": {
+        "enabled": true,
+        "strictMode": true,
+        "allowUnsandboxedCommands": false,
+        "autoAllowBashIfSandboxed": true
+      },
+      "stdout": "cliStrict"
+    },
+    {
+      "name": "projectFull",
+      "project": {
+        "enabled": true,
+        "strictMode": true,
+        "allowUnsandboxedCommands": false,
+        "autoAllowBashIfSandboxed": true
+      },
+      "stdout": "projectFull"
+    },
+    {
+      "name": "cliOff",
+      "flag": {
+        "enabled": false
+      },
+      "stdout": "cliOff"
+    },
+    {
+      "name": "strictOff",
+      "user": {
+        "allowUnsandboxedCommands": false
+      },
+      "stdout": "strictOff"
+    },
+    {
+      "name": "policyFallback",
+      "flag": {
+        "allowUnsandboxedCommands": true
+      },
+      "stdout": "policyFallback"
+    },
+    {
+      "name": "explicitFallback",
+      "user": {
+        "enabled": true,
+        "allowUnsandboxedCommands": true
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "policyManual",
+      "flag": {
+        "autoAllowBashIfSandboxed": false
+      },
+      "stdout": "policyManual"
+    },
+    {
+      "name": "override",
+      "user": {
+        "allowUnsandboxedCommands": false
+      },
+      "flag": {
+        "allowUnsandboxedCommands": true
+      },
+      "stdout": "policyFallback"
+    },
+    {
+      "name": "autoOff",
+      "user": {
+        "autoAllowBashIfSandboxed": true
+      },
+      "stdout": "autoOff"
+    },
+    {
+      "name": "scrub",
+      "user": {
+        "enabled": true,
+        "filesystem": {
+          "disabled": true
+        }
+      },
+      "env": {
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"
+      },
+      "stdout": "scrub"
+    },
+    {
+      "name": "fsProject",
+      "project": {
+        "enabled": true,
+        "filesystem": {
+          "disabled": true
+        }
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "fsLocal",
+      "local": {
+        "enabled": true,
+        "filesystem": {
+          "disabled": true
+        }
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "envDisable",
+      "user": {
+        "enabled": true
+      },
+      "env": {
+        "CLAUDE_CODE_DISABLE_SANDBOX": "1"
+      },
+      "stdout": "user"
+    },
+    {
+      "name": "mixed",
+      "user": {
+        "enabled": true,
+        "autoAllowBashIfSandboxed": true
+      },
+      "project": {
+        "enabled": false,
+        "autoAllowBashIfSandboxed": false
+      },
+      "stdout": "mixed"
+    },
+    {
+      "name": "cliFS",
+      "user": {
+        "enabled": true
+      },
+      "flag": {
+        "filesystem": {
+          "disabled": true
+        }
+      },
+      "stdout": "disabledFs"
+    },
+    {
+      "name": "cliTrusted",
+      "user": {
+        "autoAllowBashIfSandboxed": false
+      },
+      "flag": {
+        "autoAllowBashIfSandboxed": true
+      },
+      "stdout": "cliTrusted"
+    }
+  ],
+  "stdout": {
+    "default": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "user": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "cli": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"policy\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "strict": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":true,\"strictModeSource\":\"settings\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "auto": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
+    "manual": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
+    "disabledFs": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"relaxed\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "combined": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"policy\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
+    "cliStrict": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"policy\",\"unavailableReason\":null,\"strictMode\":true,\"strictModeSource\":\"policy\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"policy\"}\n",
+    "projectFull": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":true,\"strictModeSource\":\"settings\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
+    "cliOff": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"policy\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "strictOff": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":true,\"strictModeSource\":\"settings\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "policyFallback": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"policy\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"default\"}\n",
+    "policyManual": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"policy\"}\n",
+    "autoOff": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
+    "scrub": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"unsupported\"}\n",
+    "mixed": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
+    "cliTrusted": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"policy\"}\n"
+  }
+}

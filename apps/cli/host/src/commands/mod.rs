@@ -104,10 +104,7 @@ pub enum Commands {
     // (CLI-14) `r.command("import-conversations <exportPath>",{hidden:!0})`.
     #[command(name = "import-conversations", hide = true)]
     ImportConversations(import::ConversationsCli),
-    /// Windows sandbox provisioning (internal).
-    //
-    // (CLI-10, cc2.1.238) `r.command("sandbox",{hidden:!0})` with the
-    // `install` / `status` children — NEW in 2.1.238.
+    /// Sandbox status and Windows provisioning (internal).
     #[command(name = "sandbox", hide = true)]
     Sandbox(sandbox::Cli),
     /// Manage background agents
@@ -180,7 +177,7 @@ impl Commands {
     }
 
     /// Execute the chosen subcommand, returning the process exit code.
-    pub async fn run(&self) -> i32 {
+    pub async fn run(&self, argv: &crate::argv::Argv) -> i32 {
         match self {
             Commands::Open(c) => deep_links::open(c),
             Commands::Link(c) => deep_links::link(c),
@@ -196,7 +193,7 @@ impl Commands {
             Commands::RemoteControl(c) => remote_control::run(c).await,
             Commands::Import(c) => import::run(c).await,
             Commands::ImportConversations(c) => import::run_conversations(c).await,
-            Commands::Sandbox(c) => sandbox::run(c).await,
+            Commands::Sandbox(c) => sandbox::run(c, argv).await,
             Commands::Agents(c) => agents::run(c).await,
             Commands::Attach(c) => attach::run(c).await,
             Commands::Logs(c) => logs::run(c).await,

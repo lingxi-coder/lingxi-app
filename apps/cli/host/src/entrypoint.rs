@@ -538,7 +538,7 @@ pub async fn run_cli(args: Vec<OsString>) -> i32 {
                 .await;
             }
         }
-        return command.run().await;
+        return command.run(&parsed).await;
     }
 
     // Session-only network resources are resolved before any orchestrator/TUI

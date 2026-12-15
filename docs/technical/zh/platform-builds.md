@@ -66,18 +66,18 @@ Android store／full 标志描述编译能力，运行时仍须获得权限。iO
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/ios/native/scripts/build-xcframework.sh)
 
-- [lingxi-app/apps/ios/native/scripts/build-xcframework.sh](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/build-xcframework.sh) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/ios/native/scripts/build-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/build-linux-runtime.sh) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/ios/native/scripts/verify-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/verify-linux-runtime.sh) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/ios/native/project.yml](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/project.yml) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/android/native/scripts/build-jni.sh](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/scripts/build-jni.sh) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/android/native/app/build.gradle.kts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/app/build.gradle.kts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/android/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/ffi/uniffi.toml) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/ios/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/ffi/uniffi.toml) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/scripts/package-macos-flare.sh) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/ios/native/scripts/build-xcframework.sh](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/build-xcframework.sh) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/ios/native/scripts/build-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/build-linux-runtime.sh) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/ios/native/scripts/verify-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/verify-linux-runtime.sh) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/ios/native/project.yml](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/project.yml) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/android/native/scripts/build-jni.sh](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/scripts/build-jni.sh) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/android/native/app/build.gradle.kts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/app/build.gradle.kts) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/android/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/ffi/uniffi.toml) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/ios/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/ffi/uniffi.toml) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/scripts/package-macos-flare.sh) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
 - [mobile-linux-runtime/scripts/checks/check-resource-contracts.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/e3aa9fae09eabcb49ceec11fb077280cfb3e88b1/scripts/checks/check-resource-contracts.sh) — 已提交源码 (e3aa9fae09eabcb49ceec11fb077280cfb3e88b1)
 
-- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- lingxi-app: HEAD ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 - mobile-linux-runtime: HEAD e3aa9fae09eabcb49ceec11fb077280cfb3e88b1; 所据文件指纹 sha256:9189201a5576752d7ae338640bb04c2cff45f29fbdce87318940ae7ac4d7c245; 产品固定版本 e3aa9fae09eabcb49ceec11fb077280cfb3e88b1
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

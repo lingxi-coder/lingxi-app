@@ -4,10 +4,10 @@
   "repositories": [
     {
       "repo": "lingxi-app",
-      "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
+      "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
       "sourceUrl": "https://github.com/lingxi-coder/lingxi-app",
       "published": true,
-      "dirty": true,
+      "dirty": false,
       "treeFingerprint": "sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8"
     },
     {
@@ -44,8 +44,8 @@
         "repo": "lingxi-app",
         "path": "Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/Cargo.toml"
       },
       {
         "repo": "harness-runtime",
@@ -74,36 +74,36 @@
         "repo": "lingxi-app",
         "path": "packaging/npm/package.json",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packaging/npm/package.json"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packaging/npm/package.json"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/layouts/WorkspaceLayout.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/layouts/WorkspaceLayout.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/data/mockData.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/data/mockData.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/Cargo.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "README.md",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/README.md"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/README.md"
       }
     ],
     "first-session": [
@@ -111,29 +111,29 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/session.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/session.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/session.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/repl.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/repl.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/repl.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/doctor.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/doctor.rs"
       },
       {
         "repo": "harness-runtime",
@@ -162,29 +162,29 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/provider.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/provider.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/provider.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/agent/ProviderSettings.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/ProviderSettings.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/ProviderSettings.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui-core/src/recent_models.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui-core/src/recent_models.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui-core/src/recent_models.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       }
     ],
     "using-cli": [
@@ -192,43 +192,43 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/Cargo.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/doctor.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/doctor.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/command.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/command.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/command.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "packaging/npm/package.json",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packaging/npm/package.json"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packaging/npm/package.json"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/session.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/session.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/session.rs"
       }
     ],
     "sessions": [
@@ -236,15 +236,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/mod.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/mod.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/mod.rs"
       },
       {
         "repo": "harness-runtime",
@@ -264,15 +264,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/command.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/command.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/command.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/chat_widget.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/chat_widget.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/chat_widget.rs"
       }
     ],
     "tasks": [
@@ -280,8 +280,8 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "harness-runtime",
@@ -294,43 +294,43 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/mod.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/mod.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/mod.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/doctor.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/doctor.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/command.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/command.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/command.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/chat_widget.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/chat_widget.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/chat_widget.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/GoalStatus.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/GoalStatus.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/components/GoalStatus.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/BetaDesktop.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/BetaDesktop.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/components/BetaDesktop.tsx"
       }
     ],
     "using-desktop": [
@@ -338,22 +338,22 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/data/mockData.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/data/mockData.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/README.md",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/README.md"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/README.md"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/strings.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/strings.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/strings.ts"
       }
     ],
     "using-mobile": [
@@ -361,29 +361,29 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/data/mockData.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/data/mockData.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/README.md",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/README.md"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/README.md"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/strings.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/strings.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/strings.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "docs/MOBILE_LOCAL_APP_AGENT.md",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/docs/MOBILE_LOCAL_APP_AGENT.md"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/docs/MOBILE_LOCAL_APP_AGENT.md"
       }
     ],
     "using-web": [
@@ -391,120 +391,120 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/layouts/WorkspaceLayout.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/layouts/WorkspaceLayout.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/teams/SignInCard.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/teams/SignInCard.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/teams/SignInCard.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/LoginPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/LoginPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/LoginPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/ChatPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ChatPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/ChatPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/ChatSidebar.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatSidebar.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/ChatSidebar.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/ChatWorkspace.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatWorkspace.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/ChatWorkspace.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/agent/AgentPane.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/AgentPane.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/AgentPane.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/agent/ProviderSettings.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/ProviderSettings.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/ProviderSettings.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/agent/history.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/history.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/history.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/inbox/NotificationCenter.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/NotificationCenter.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/NotificationCenter.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/inbox/contracts.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/contracts.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/contracts.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/InboxPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/InboxPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/inbox/InboxList.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/InboxList.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/InboxList.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/inbox/controller.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/controller.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/controller.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/FriendsPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/FriendsPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/FriendsPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/ServicesPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ServicesPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/ServicesPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/HostedServices.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/HostedServices.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/HostedServices.tsx"
       }
     ],
     "permissions": [
@@ -519,15 +519,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/bottom_pane/permission_mode_indicator.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/bottom_pane/permission_mode_indicator.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/bottom_pane/permission_mode_indicator.rs"
       }
     ],
     "instructions": [
@@ -579,15 +579,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/plugin.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/plugin.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/plugin.rs"
       }
     ],
     "subagents": [
@@ -616,15 +616,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/agents.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/agents.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/agents.rs"
       }
     ],
     "hooks": [
@@ -655,15 +655,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/mcp.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/mcp.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/mcp.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       }
     ],
     "plugins": [
@@ -671,15 +671,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/plugin.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/plugin.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/plugin.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/plugin_tag.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/plugin_tag.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/plugin_tag.rs"
       }
     ],
     "settings": [
@@ -687,15 +687,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/permission_settings.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/permission_settings.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/permission_settings.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/run/resume.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/run/resume.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/run/resume.rs"
       },
       {
         "repo": "harness-runtime",
@@ -738,8 +738,8 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/run/resume.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/run/resume.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/run/resume.rs"
       }
     ],
     "cli-flags": [
@@ -747,15 +747,15 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/mod.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/mod.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/mod.rs"
       }
     ],
     "slash-commands": [
@@ -763,22 +763,22 @@
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/command.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/command.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/command.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/chat_widget.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/chat_widget.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/chat_widget.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/doctor.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/doctor.rs"
       },
       {
         "repo": "harness-runtime",
@@ -807,64 +807,64 @@
         "repo": "lingxi-app",
         "path": "packages/teams/TeamSidebar.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/TeamSidebar.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/TeamSidebar.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/NewConversationDialog.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/NewConversationDialog.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/NewConversationDialog.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/Composer.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/Composer.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/Composer.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/attachments.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/attachments.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/attachments.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/TeamDetailsDrawer.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/TeamDetailsDrawer.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/TeamDetailsDrawer.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/BotDirectory.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/BotDirectory.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/BotDirectory.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/AutoReplyDialog.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/AutoReplyDialog.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/AutoReplyDialog.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/firebase/src/shared-bots.mjs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/firebase/src/shared-bots.mjs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/firebase/src/shared-bots.mjs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/teams/replyTriage.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/teams/replyTriage.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/teams/replyTriage.ts"
       }
     ],
     "bots": [
@@ -872,29 +872,29 @@
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/bridge/botCreation.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/bridge/botCreation.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/bridge/botCreation.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/FriendBotsPanel.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendBotsPanel.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/FriendBotsPanel.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/HostedServices.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/HostedServices.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/HostedServices.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/bots/marketHost.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/bots/marketHost.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/bots/marketHost.ts"
       }
     ],
     "friends": [
@@ -902,57 +902,57 @@
         "repo": "lingxi-app",
         "path": "packages/teams/AddFriendView.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/AddFriendView.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/AddFriendView.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/FriendsSidebar.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendsSidebar.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/FriendsSidebar.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/MyFriendCard.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/MyFriendCard.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/MyFriendCard.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/friend-dialogs.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/friend-dialogs.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/friend-dialogs.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/FriendsMain.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendsMain.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/FriendsMain.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/FriendProfileSettings.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendProfileSettings.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/FriendProfileSettings.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/FriendBotsPanel.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/FriendBotsPanel.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/FriendBotsPanel.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/firebase/src/friends.mjs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/firebase/src/friends.mjs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/firebase/src/friends.mjs"
       }
     ],
     "datasets": [
@@ -960,57 +960,57 @@
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetsWorkspace.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/DatasetsWorkspace.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/DatasetsWorkspace.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/dataset-workspace-model.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/dataset-workspace-model.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/dataset-workspace-model.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetActivity.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/DatasetActivity.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/DatasetActivity.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetConversation.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/DatasetConversation.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/DatasetConversation.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/DatasetPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/DatasetPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/BotDatasetTaskSettings.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/BotDatasetTaskSettings.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/BotDatasetTaskSettings.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/LocalAppDatasets.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/LocalAppDatasets.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/components/LocalAppDatasets.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/LocalAppDataSettings.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/LocalAppDataSettings.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/components/LocalAppDataSettings.tsx"
       }
     ],
     "local-apps": [
@@ -1032,50 +1032,50 @@
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/LocalApps.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/LocalApps.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/components/LocalApps.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/LocalAppPublish.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/components/LocalAppPublish.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/components/LocalAppPublish.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/local-apps/remoteGateway.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/local-apps/remoteGateway.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/local-apps/remoteGateway.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/Sources/Apps/AppsPages.swift",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/Sources/Apps/AppsPages.swift"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/Sources/Apps/AppsPages.swift"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/attachments.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/attachments.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/attachments.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "docs/LOCAL_APP_REMOTE_ACCESS.md",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/docs/LOCAL_APP_REMOTE_ACCESS.md"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/docs/LOCAL_APP_REMOTE_ACCESS.md"
       }
     ],
     "models": [
@@ -1083,22 +1083,22 @@
         "repo": "lingxi-app",
         "path": "apps/cli/tui-core/src/recent_models.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui-core/src/recent_models.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui-core/src/recent_models.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/session.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/session.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/session.rs"
       }
     ],
     "remote-control": [
@@ -1106,64 +1106,64 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/strings.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/strings.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/strings.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemotePage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemotePage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemoteSignInPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemoteSignInPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemoteSignInPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/SessionView.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/SessionView.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/SessionView.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/Controls.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/Controls.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/Controls.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/Files.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/Files.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/Files.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/Prompts.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/Prompts.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/Prompts.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/DecisionSettings.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/DecisionSettings.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/DecisionSettings.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/remote_control.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/remote_control.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/remote_control.rs"
       }
     ],
     "mobile-execution": [
@@ -1171,8 +1171,8 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/data/mockData.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/data/mockData.ts"
       },
       {
         "repo": "mobile-linux-runtime",
@@ -1185,8 +1185,8 @@
         "repo": "lingxi-app",
         "path": "apps/README.md",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/README.md"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/README.md"
       }
     ],
     "related-products": [
@@ -1194,43 +1194,43 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemotePage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemotePage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/strings.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/strings.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/strings.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/LocalApps.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/LocalApps.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/LocalApps.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemoteSignInPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemoteSignInPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemoteSignInPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/InboxPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/InboxPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/layouts/WorkspaceLayout.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/layouts/WorkspaceLayout.tsx"
       }
     ],
     "help": [
@@ -1238,29 +1238,29 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/commands/doctor.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/commands/doctor.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/commands/doctor.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/PrivacyPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/PrivacyPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/PrivacyPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/LoginPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/LoginPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/LoginPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/teams/SignInCard.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/teams/SignInCard.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/teams/SignInCard.tsx"
       }
     ],
     "api-reference": [
@@ -1268,8 +1268,8 @@
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/protocol.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/protocol.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/protocol.ts"
       },
       {
         "repo": "harness-runtime",
@@ -1688,22 +1688,22 @@
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/client.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/client.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/client.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/server.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/server.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/server.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/router.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/router.rs"
       }
     ],
     "agent-first-turn": [
@@ -1841,15 +1841,15 @@
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/server.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/server.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/server.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/router.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/router.rs"
       }
     ],
     "agent-tool-workflows": [
@@ -2050,15 +2050,15 @@
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/router.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/router.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/router/tasks.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router/tasks.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/router/tasks.rs"
       }
     ],
     "llm-client": [
@@ -2066,8 +2066,8 @@
         "repo": "lingxi-app",
         "path": "Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/Cargo.toml"
       },
       {
         "repo": "llm-client",
@@ -3400,50 +3400,50 @@
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/client.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/client.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/client.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/protocol.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/protocol.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/protocol.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/version.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/version.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/version.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/lockfile.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/lockfile.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/lockfile.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/eventCorrelation.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/eventCorrelation.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/eventCorrelation.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/server.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/server.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/server.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/router.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/router.rs"
       },
       {
         "repo": "harness-runtime",
@@ -3486,71 +3486,71 @@
         "repo": "lingxi-app",
         "path": "apps/ios/ffi/src/host.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/ffi/src/host.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/ffi/src/host.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/ffi/src/host.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/ffi/src/host.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/ffi/src/host.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/ffi/src/callbacks.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/ffi/src/callbacks.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/ffi/src/callbacks.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/ffi/src/callbacks.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/ffi/src/callbacks.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/ffi/src/callbacks.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/ffi/src/configuration.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/ffi/src/configuration.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/ffi/src/configuration.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/ffi/src/configuration.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/ffi/src/configuration.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/ffi/src/configuration.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/scripts/build-xcframework.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/build-xcframework.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/build-xcframework.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/native/scripts/build-jni.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/scripts/build-jni.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/scripts/build-jni.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/Sources/Conversation/EngineConversationSource.swift",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/Sources/Conversation/EngineConversationSource.swift"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/Sources/Conversation/EngineConversationSource.swift"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt"
       },
       {
         "repo": "harness-runtime",
@@ -3572,71 +3572,71 @@
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/index.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/index.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/index.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/bridge.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/bridge.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/bridge.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/bridgeDiscovery.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/bridgeDiscovery.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/bridgeDiscovery.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/validation.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/validation.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/validation.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/main/host-utils.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/host-utils.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/host-utils.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/preload/index.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/preload/index.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/preload/index.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/preload/event-replay.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/preload/event-replay.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/preload/event-replay.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/bridge/useBridge.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/bridge/useBridge.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/bridge/useBridge.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/scripts/package-macos-flare.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/scripts/package-macos-flare.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/scripts/package-macos-flare.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/package.json",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/package.json"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/package.json"
       }
     ],
     "cli-tui": [
@@ -3644,64 +3644,64 @@
         "repo": "lingxi-app",
         "path": "apps/cli/host/Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/Cargo.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/entrypoint.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/entrypoint.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/entrypoint.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/argv.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/argv.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/argv.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/init.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/init.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/init.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/mode.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/mode.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/mode.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/headless_host.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/headless_host.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/headless_host.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/sigint.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/sigint.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/sigint.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/host/src/exit_codes.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/host/src/exit_codes.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/host/src/exit_codes.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/cli/tui/src/lib.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/cli/tui/src/lib.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/cli/tui/src/lib.rs"
       },
       {
         "repo": "harness-runtime",
@@ -3716,153 +3716,155 @@
         "repo": "lingxi-app",
         "path": "apps/web/src/app/App.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/App.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/app/App.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/app/router.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/router.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/app/router.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/app/docRoutes.ts",
-        "sourceState": "working-tree",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b"
+        "sourceState": "committed",
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/app/docRoutes.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/layouts/WorkspaceLayout.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/layouts/WorkspaceLayout.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/InboxPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/InboxPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/ChatPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ChatPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/ChatPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/ChatWorkspace.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatWorkspace.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/ChatWorkspace.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/agent/client.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/client.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/client.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/chat/agent/history.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/history.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/history.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemotePage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemotePage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemoteSignInPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemoteSignInPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemoteSignInPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/remote/viewerConnection.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/remote/viewerConnection.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/remote/viewerConnection.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/teams/SignInCard.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/teams/SignInCard.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/teams/SignInCard.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/vite.config.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/vite.config.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/vite.config.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/app/usePersistentState.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/usePersistentState.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/app/usePersistentState.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/DocsPage.tsx",
-        "sourceState": "working-tree",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b"
+        "sourceState": "committed",
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/DocsPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/LoginPage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/LoginPage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/LoginPage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/ConsolePages.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ConsolePages.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/ConsolePages.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/data/mockData.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/data/mockData.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/data/mockData.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/utils/apiKeys.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/utils/apiKeys.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/utils/apiKeys.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/package.json",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/package.json"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/package.json"
       },
       {
         "repo": "lingxi-app",
         "path": "firebase.json",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/firebase.json"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/firebase.json"
       }
     ],
     "platform-builds": [
@@ -3870,64 +3872,64 @@
         "repo": "lingxi-app",
         "path": "apps/ios/native/scripts/build-xcframework.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/build-xcframework.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/build-xcframework.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/scripts/build-linux-runtime.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/build-linux-runtime.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/build-linux-runtime.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/scripts/verify-linux-runtime.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/verify-linux-runtime.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/verify-linux-runtime.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/project.yml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/project.yml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/project.yml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/native/scripts/build-jni.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/scripts/build-jni.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/scripts/build-jni.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/native/app/build.gradle.kts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/native/app/build.gradle.kts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/native/app/build.gradle.kts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/android/ffi/uniffi.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/android/ffi/uniffi.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/android/ffi/uniffi.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/ffi/uniffi.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/ffi/uniffi.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/ffi/uniffi.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/scripts/package-macos-flare.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/scripts/package-macos-flare.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/scripts/package-macos-flare.sh"
       },
       {
         "repo": "mobile-linux-runtime",
@@ -4616,28 +4618,29 @@
         "repo": "lingxi-app",
         "path": "Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/Cargo.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/app/App.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/app/App.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/app/App.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/src/pages/RemotePage.tsx",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/RemotePage.tsx"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/RemotePage.tsx"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/generate-api-index.py",
-        "sourceState": "working-tree",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b"
+        "sourceState": "committed",
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/generate-api-index.py"
       },
       {
         "repo": "harness-runtime",
@@ -4673,29 +4676,29 @@
         "repo": "lingxi-app",
         "path": "Cargo.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/Cargo.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/Cargo.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "rust-toolchain.toml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/rust-toolchain.toml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/rust-toolchain.toml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/setup.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/setup.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/setup.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "scripts/lib/runtime_source.py",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/scripts/lib/runtime_source.py"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/scripts/lib/runtime_source.py"
       },
       {
         "repo": "harness-runtime",
@@ -4717,64 +4720,64 @@
         "repo": "lingxi-app",
         "path": ".github/workflows/lingxi-release.yml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/.github/workflows/lingxi-release.yml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/.github/workflows/lingxi-release.yml"
       },
       {
         "repo": "lingxi-app",
         "path": ".github/workflows/desktop-packages.yml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/.github/workflows/desktop-packages.yml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/.github/workflows/desktop-packages.yml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/electron/scripts/package-macos-flare.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/scripts/package-macos-flare.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/scripts/package-macos-flare.sh"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/package.json",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/package.json"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/package.json"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/build-rustdoc.py",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/scripts/build-rustdoc.py"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/build-rustdoc.py"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/rustdoc-availability.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/scripts/rustdoc-availability.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/rustdoc-availability.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/vite.config.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/vite.config.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/vite.config.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "resources/translations/generate.py",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/resources/translations/generate.py"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/resources/translations/generate.py"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/ios/native/scripts/build-xcframework.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/ios/native/scripts/build-xcframework.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/ios/native/scripts/build-xcframework.sh"
       }
     ],
     "validation-evidence": [
@@ -4782,57 +4785,57 @@
         "repo": "lingxi-app",
         "path": ".github/workflows/ci.yml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/.github/workflows/ci.yml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/.github/workflows/ci.yml"
       },
       {
         "repo": "lingxi-app",
         "path": "scripts/check-all.sh",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/scripts/check-all.sh"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/scripts/check-all.sh"
       },
       {
         "repo": "lingxi-app",
         "path": ".github/workflows/documentation.yml",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/.github/workflows/documentation.yml"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/.github/workflows/documentation.yml"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/sync-docs.mjs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/scripts/sync-docs.mjs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/sync-docs.mjs"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/generate-handbook.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/scripts/generate-handbook.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/generate-handbook.ts"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/generate-doc-baseline.py",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/scripts/generate-doc-baseline.py"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/generate-doc-baseline.py"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/scripts/check-doc-examples.py",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/scripts/check-doc-examples.py"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/scripts/check-doc-examples.py"
       },
       {
         "repo": "lingxi-app",
         "path": "apps/web/examples/sdk_tools.py",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/examples/sdk_tools.py"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/examples/sdk_tools.py"
       },
       {
         "repo": "harness-runtime",
@@ -4861,15 +4864,15 @@
         "repo": "lingxi-app",
         "path": "apps/bridge-server/src/server.rs",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/server.rs"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/server.rs"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/bridge-client/src/client.ts",
         "sourceState": "committed",
-        "revision": "13da0383fdfa534467872d5ccf274191dd9aae0b",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/client.ts"
+        "revision": "ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/client.ts"
       },
       {
         "repo": "harness-runtime",

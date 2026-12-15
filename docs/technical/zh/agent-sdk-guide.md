@@ -70,11 +70,11 @@
 - [harness-runtime/crates/client/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/client/src/lib.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
 - [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/004a70245f7dc0ecbd60bf5fee252d837f02aaa3/crates/client/src/protocol/commands.rs) — 已提交源码 (004a70245f7dc0ecbd60bf5fee252d837f02aaa3)
 - [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/9e6bf2f9cb5293623746f5bc2dd022cbec5776b5/src/lib.rs) — 已提交源码 (9e6bf2f9cb5293623746f5bc2dd022cbec5776b5)
-- [lingxi-app/packages/bridge-client/src/client.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/bridge-client/src/client.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/bridge-server/src/server.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/server.rs) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/bridge-server/src/router.rs](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/bridge-server/src/router.rs) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/packages/bridge-client/src/client.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/bridge-client/src/client.ts) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/bridge-server/src/server.rs](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/server.rs) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/bridge-server/src/router.rs](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/bridge-server/src/router.rs) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
 
-- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- lingxi-app: HEAD ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 - harness-runtime: HEAD 004a70245f7dc0ecbd60bf5fee252d837f02aaa3; 所据文件指纹 sha256:abf37c4a68c7b2e21eb3172ec5c7522369b8153235a2b6ee36314a9a7eabad5b; 产品固定版本 004a70245f7dc0ecbd60bf5fee252d837f02aaa3
 - llm-client: HEAD 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5; 所据文件指纹 sha256:943abca75dcdd980331889eb85a5c37bb2dfaa53e3d735e297dddc98fd93a523; 产品固定版本 9e6bf2f9cb5293623746f5bc2dd022cbec5776b5
 

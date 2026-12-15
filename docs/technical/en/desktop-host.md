@@ -80,17 +80,17 @@ Verification method: Environment validation
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/electron/src/main/bridge.ts)
 
-- [lingxi-app/apps/electron/src/main/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/index.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/main/bridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/bridge.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/main/bridgeDiscovery.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/bridgeDiscovery.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/main/validation.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/validation.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/main/host-utils.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/main/host-utils.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/preload/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/preload/index.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/preload/event-replay.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/preload/event-replay.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/src/renderer/bridge/useBridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/src/renderer/bridge/useBridge.ts) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/scripts/package-macos-flare.sh) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/electron/package.json](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/electron/package.json) — Committed source (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/electron/src/main/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/index.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/main/bridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/bridge.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/main/bridgeDiscovery.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/bridgeDiscovery.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/main/validation.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/validation.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/main/host-utils.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/main/host-utils.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/preload/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/preload/index.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/preload/event-replay.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/preload/event-replay.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/src/renderer/bridge/useBridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/src/renderer/bridge/useBridge.ts) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/scripts/package-macos-flare.sh) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/electron/package.json](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/electron/package.json) — Committed source (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
 
-- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- lingxi-app: HEAD ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d; Referenced input fingerprint sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

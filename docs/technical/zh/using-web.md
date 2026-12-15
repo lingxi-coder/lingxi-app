@@ -75,24 +75,24 @@
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/apps/web/src/layouts/WorkspaceLayout.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/layouts/WorkspaceLayout.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/teams/SignInCard.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/teams/SignInCard.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/LoginPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/pages/ChatPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ChatPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/chat/ChatSidebar.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatSidebar.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/chat/ChatWorkspace.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/ChatWorkspace.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/chat/agent/AgentPane.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/AgentPane.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/chat/agent/ProviderSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/ProviderSettings.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/chat/agent/history.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/chat/agent/history.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/packages/inbox/NotificationCenter.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/NotificationCenter.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/packages/inbox/contracts.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/contracts.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/pages/InboxPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/InboxPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/packages/inbox/InboxList.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/InboxList.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/packages/inbox/controller.ts](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/inbox/controller.ts) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/pages/FriendsPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/FriendsPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/apps/web/src/pages/ServicesPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/apps/web/src/pages/ServicesPage.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
-- [lingxi-app/packages/teams/HostedServices.tsx](https://github.com/lingxi-coder/lingxi-app/blob/13da0383fdfa534467872d5ccf274191dd9aae0b/packages/teams/HostedServices.tsx) — 已提交源码 (13da0383fdfa534467872d5ccf274191dd9aae0b)
+- [lingxi-app/apps/web/src/layouts/WorkspaceLayout.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/layouts/WorkspaceLayout.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/teams/SignInCard.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/teams/SignInCard.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/LoginPage.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/pages/ChatPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/ChatPage.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/chat/ChatSidebar.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/ChatSidebar.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/chat/ChatWorkspace.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/ChatWorkspace.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/chat/agent/AgentPane.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/AgentPane.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/chat/agent/ProviderSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/ProviderSettings.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/chat/agent/history.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/chat/agent/history.ts) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/packages/inbox/NotificationCenter.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/NotificationCenter.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/packages/inbox/contracts.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/contracts.ts) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/pages/InboxPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/InboxPage.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/packages/inbox/InboxList.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/InboxList.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/packages/inbox/controller.ts](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/inbox/controller.ts) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/pages/FriendsPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/FriendsPage.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/apps/web/src/pages/ServicesPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/apps/web/src/pages/ServicesPage.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
+- [lingxi-app/packages/teams/HostedServices.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d/packages/teams/HostedServices.tsx) — 已提交源码 (ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d)
 
-- lingxi-app: HEAD 13da0383fdfa534467872d5ccf274191dd9aae0b; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
+- lingxi-app: HEAD ae4296f1a6d4e38421f56e7a7dd82303dfbe4a8d; 所据文件指纹 sha256:ba8fc2376a02120c5ddbdb705eeab6d7b527b5bbccaf76e76150dc7d58aed9d8
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

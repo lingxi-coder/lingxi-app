@@ -649,6 +649,74 @@ fn load_routing(
         .and_then(|eff| eff.settings.routing)
 }
 
+/// Extract MCP entries from CLI rule lists. A comma inside a different
+/// tool's content rule must never become a separate MCP grant.
+fn cli_mcp_permission_rules(
+    allowed: Option<&[String]>,
+    denied: Option<&[String]>,
+) -> Vec<permission::PermissionRule> {
+    use permission::{
+        PermissionBehavior, PermissionRule, PermissionRuleSource, PermissionRuleValue,
+    };
+    let mut rules = Vec::new();
+    for (values, behavior) in [
+        (allowed, PermissionBehavior::Allow),
+        (denied, PermissionBehavior::Deny),
+    ] {
+        for value in values.unwrap_or_default() {
+            let mut depth = 0usize;
+            let mut escaped = false;
+            for entry in value.split(|c: char| {
+                if std::mem::take(&mut escaped) {
+                    return false;
+                }
+                match c {
+                    '\\' => escaped = true,
+                    '(' => depth += 1,
+                    ')' => depth = depth.saturating_sub(1),
+                    ',' if depth == 0 => return true,
+                    _ => {}
+                }
+                false
+            }) {
+                let name = entry.trim();
+                let Some(server) = name.strip_prefix("mcp__") else {
+                    continue;
+                };
+                if server.is_empty()
+                    || !server
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
+                {
+                    continue;
+                }
+                rules.push(PermissionRule {
+                    value: PermissionRuleValue::from_rule_string(name),
+                    behavior,
+                    source: PermissionRuleSource::CliArg,
+                });
+            }
+        }
+    }
+    rules
+}
+
+#[test]
+fn mcp_cli_rules_retain_provenance_and_skip_nested_text() {
+    let rules = cli_mcp_permission_rules(
+        Some(&["Bash(echo a,mcp__nested,b), mcp__fixture__echo".into()]),
+        Some(&["mcp__fixture__other".into(), "mcp__second__*".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[0].value.tool_name, "mcp__fixture__echo");
+    assert_eq!(rules[0].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Deny);
+    assert_eq!(rules[2].value.tool_name, "mcp__second__*");
+    assert!(rules
+        .iter()
+        .all(|r| r.source == permission::PermissionRuleSource::CliArg));
+}
+
 /// Resolve a deterministic [`DesktopConfig`] from `Argv` + `std::env`.
 ///
 /// **F2-01**: this is the *only* half of the old `build_runtime` that remains
@@ -1060,6 +1128,10 @@ pub(crate) fn resolve_desktop_config_at(
         // CLI `--mcp-config <configs...>` servers (parsed above), merged over the
         // discovered servers in `build()`.
         __desktop_config.cli_mcp_servers = cli_mcp_servers;
+        __desktop_config.cli_mcp_permission_rules = cli_mcp_permission_rules(
+            argv.allowed_tools.as_deref(),
+            argv.disallowed_tools.as_deref(),
+        );
         // `--strict-mcp-config` proper: the discovered paths were already nulled
         // above; the flag ALSO gates the agent-frontmatter MCP merge in `build()`
         // (claude `FWt`: frontmatter servers skipped under strict mode unless the

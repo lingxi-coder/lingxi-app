@@ -1019,7 +1019,7 @@ fn raw_literal_offset(raw: &[u8], needle: &[u8], description: &str) -> usize {
         .expect("counted raw byte literal")
 }
 
-// Pin every change between the captured 2.1.295 request and the 2.1.346 runtime.
+// Pin every change between the captured 2.1.295 request and the 2.1.347 runtime.
 fn replace_once(bytes: &mut Vec<u8>, before: &[u8], after: &[u8]) {
     let offset = raw_literal_offset(bytes, before, "version-specific wire field");
     bytes.splice(offset..offset + before.len(), after.iter().copied());
@@ -1027,7 +1027,7 @@ fn replace_once(bytes: &mut Vec<u8>, before: &[u8], after: &[u8]) {
 
 fn expected_headers(native: &[u8]) -> Vec<u8> {
     let mut expected = native.to_vec();
-    replace_once(&mut expected, b"claude-cli/2.1.295", b"claude-cli/2.1.346");
+    replace_once(&mut expected, b"claude-cli/2.1.295", b"claude-cli/2.1.347");
     replace_once(&mut expected, b"v26.3.0", b"v26.12.1");
     replace_once(
         &mut expected,
@@ -1066,7 +1066,7 @@ fn assert_versioned_body(actual: &[u8], native: &[u8]) {
     let mut normalized = actual.to_vec();
     replace_once(
         &mut normalized,
-        b"cc_version=2.1.346.06b",
+        b"cc_version=2.1.347.a31",
         b"cc_version=2.1.295.fa6",
     );
     replace_once(&mut normalized, br#",\"cc_entrypoint\":\"sdk-cli\""#, b"");

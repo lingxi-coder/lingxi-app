@@ -23,7 +23,19 @@ const shell = `<!doctype html><html><head><meta charset="UTF-8"><style>
   document.querySelector('#increment').addEventListener('click', () => { window.fixtureState.count++; document.querySelector('#count').textContent = String(window.fixtureState.count); });
   window.lingxiVisualization.onHostMessage(raw => {
     const message = JSON.parse(raw);
-    if (message.type === 'mount') { generation = message.generation; window.fixtureState.mountMessages++; window.fixtureState.expanded = message.expanded; post({ type: 'ready' }); post({ type: 'resize', height: 304, clamped: false }); }
+    if (message.type === 'mount') {
+      generation = message.generation;
+      window.fixtureState.mountMessages++;
+      window.fixtureState.expanded = message.expanded;
+      if (message.docUrl.endsWith('/silent')) return;
+      if (message.docUrl.endsWith('/crash')) return post({ type: 'crashed' });
+      post({ type: 'ready' });
+      post({ type: 'resize', height: 304, clamped: false });
+    }
+    if (message.type === 'suspend') {
+      if (window.delaySuspend) window.finishSuspend = () => post({ type: 'suspended' });
+      else post({ type: 'suspended' });
+    }
     if (message.type === 'expanded') window.fixtureState.expanded = message.expanded;
     if (message.type === 'theme') theme(message.theme);
   });
@@ -199,6 +211,31 @@ async function main() {
 
     await run('window.visualizationFixture.reset("ready")');
     await wait('document.querySelector("[data-visualization-id=weekly] .visualization-title")?.textContent === "A calmer week"');
+    await wait('document.querySelector(".visualization-content")?.getAttribute("aria-busy") === "false"');
+    const weekly = '[data-visualization-id=weekly]';
+    const previousId = await run('document.querySelector("[data-visualization-id=weekly] webview").getWebContentsId()');
+    const draining = webContents.fromId(previousId);
+    await draining.executeJavaScript('window.delaySuspend = true');
+    await run(`{
+      window.peakGuests = 0;
+      window.guestObserver = new MutationObserver(() => {
+        window.peakGuests = Math.max(window.peakGuests, document.querySelectorAll('webview').length);
+      });
+      window.guestObserver.observe(document.body, { childList: true, subtree: true });
+    }`);
+    // Cross the real IntersectionObserver margin in both directions while
+    // the old guest is still waiting to confirm its last save.
+    await run(`document.querySelector('${weekly}').style.transform = "translateY(-3000px)"`);
+    await delay(100);
+    await run('window.visualizationFixture.pool(4)');
+    await waitForFixture(draining, 'Boolean(window.finishSuspend)');
+    await run(`document.querySelector('${weekly}').style.transform = ""`);
+    await delay(120);
+    await draining.executeJavaScript('window.finishSuspend()');
+    await wait(`document.querySelector('${weekly} webview') && document.querySelector('${weekly} .visualization-content').getAttribute("aria-busy") === "false" && document.querySelector('${weekly} webview').getWebContentsId() !== ${previousId}`);
+    await run('window.visualizationFixture.pool(0)');
+    await run('window.visualizationFixture.reset("ready")');
+    await wait('document.querySelector(".visualization-content")?.getAttribute("aria-busy") === "false"');
     await run('window.visualizationFixture.pool(4)');
     await wait('document.querySelectorAll("[data-visualization-id^=pool-]").length === 4');
     await wait('!document.querySelector("[data-visualization-id=weekly] webview")');
@@ -211,6 +248,20 @@ async function main() {
     assert.equal(await run('document.querySelector("[data-visualization-id=weekly] webview")?.getWebContentsId()'), reactivatedGuest, 'expanded guest must remain pinned while other cards compete for slots');
     await collapse();
     await run('window.visualizationFixture.pool(0)');
+    assert.equal(await run('window.guestObserver.disconnect(); window.peakGuests'), 4, 'draining guests must still count against the limit');
+    trace('checking first-frame timeout and bounded crash retries');
+    await run('window.visualizationFixture.reset("silent")');
+    await waitForFixture(contents, 'Boolean(document.querySelector(".visualization-retry"))', 15_000);
+    await run('window.visualizationFixture.mode("ready")');
+    await click('.visualization-retry');
+    await wait('document.querySelector(".visualization-state") === null');
+    const before = await run('window.visualizationFixture.state().mounts');
+    await run('window.visualizationFixture.reset("crash")');
+    await waitForFixture(contents, 'Boolean(document.querySelector(".visualization-retry"))', 12_000);
+    assert.equal(await run('window.visualizationFixture.state().mounts') - before, 4);
+    await run('window.visualizationFixture.mode("ready")');
+    await click('.visualization-retry');
+    await wait('document.querySelector(".visualization-state") === null');
     process.stdout.write(JSON.stringify({ passed: true, preservedGuest: true, guestId, screenshots: process.env.LINGXI_VISUALIZATION_SCREENSHOTS ?? null }) + '\n');
   } finally {
     window.destroy();

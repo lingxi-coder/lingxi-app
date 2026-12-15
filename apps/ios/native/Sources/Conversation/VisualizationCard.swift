@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import OSLog
+import Synchronization
 
 /// Inline visualizations on iOS.
 ///
@@ -65,8 +66,32 @@ final class VisualizationWebHost {
     }
 }
 
+/// These four libraries ship with the executable. A new app process always
+/// starts empty. Documents and shell responses still go through the host.
+final class VisualizationLibraryCache: Sendable {
+    private static let paths: Set<String> = [
+        "/asset/floating-ui.core.umd.min.js", "/asset/floating-ui.dom.umd.min.js",
+        "/asset/d3.min.js", "/asset/lucide.min.js"
+    ]
+    private let responses = Mutex<[String: VisualizationResponseDto]>([:])
+
+    func response(for path: String, load: () -> VisualizationResponseDto) -> VisualizationResponseDto {
+        guard Self.paths.contains(path) else { return load() }
+        return responses.withLock { cached in
+            if let response = cached[path] { return response }
+            let response = load()
+            if response.status == 200, response.mimeType.hasPrefix("text/javascript"),
+               !response.body.isEmpty, response.body.count <= 1024 * 1024 {
+                cached[path] = response
+            }
+            return response
+        }
+    }
+}
+
 /// Answers `lingxi-viz://visualization/...` from the engine.
 final class VisualizationSchemeHandler: NSObject, WKURLSchemeHandler {
+    nonisolated private static let libraries = VisualizationLibraryCache()
     private let host: VisualizationHost
     private let queue: DispatchQueue
     private var stopped = Set<ObjectIdentifier>()
@@ -90,7 +115,7 @@ final class VisualizationSchemeHandler: NSObject, WKURLSchemeHandler {
         let path = url.path
         let key = ObjectIdentifier(urlSchemeTask)
         queue.async { [host, weak self] in
-            let response = host.serve(path: path)
+            let response = Self.libraries.response(for: path) { host.serve(path: path) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.lock.lock()

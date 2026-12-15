@@ -5,6 +5,58 @@ import XCTest
 
 @MainActor
 final class VisualizationWebHostTests: XCTestCase {
+    func testFirstFrameDeadlineAndRendererExitInvalidateOnlyTheirViewer() async throws {
+        let surface = TeamVisualizationWebSurface.self
+        let html = String(repeating: "x", count: TeamVisualizationTransfer.partBytes)
+        XCTAssertEqual(surface.firstFrameTimeout(["bundle": ["html": html]]), .seconds(10))
+        XCTAssertEqual(surface.firstFrameTimeout(["bundle": ["html": html, "assets": ["a": ["data": "YQ=="]]]]), .seconds(50))
+
+        let failed = expectation(description: "unresponsive surface times out")
+        let stalled = TeamVisualizationWebSurface.Coordinator()
+        stalled.receive = { packet in
+            XCTAssertEqual(packet["type"] as? String, "error")
+            failed.fulfill()
+        }
+        stalled.awaitFirstFrame(for: .milliseconds(1))
+        await fulfillment(of: [failed], timeout: 2)
+        XCTAssertNil(stalled.receive)
+
+        let view = WKWebView()
+        let rendered = TeamVisualizationWebSurface.Coordinator()
+        rendered.webView = view
+        var errors = 0
+        rendered.receive = { _ in errors += 1 }
+        rendered.awaitFirstFrame(for: .milliseconds(1))
+        rendered.didRender()
+        try await Task.sleep(for: .milliseconds(10))
+        XCTAssertEqual(errors, 0)
+        rendered.webViewWebContentProcessDidTerminate(view)
+        rendered.webViewWebContentProcessDidTerminate(view)
+        XCTAssertEqual(errors, 1)
+        XCTAssertNil(rendered.webView)
+    }
+
+    func testOnlySuccessfulPackagedLibrariesAreReused() {
+        let cache = VisualizationLibraryCache()
+        var loads = 0
+        func fetch(_ path: String, status: UInt16 = 200) -> VisualizationResponseDto {
+            cache.response(for: path) {
+                loads += 1
+                return VisualizationResponseDto(status: status, mimeType: "text/javascript; charset=utf-8",
+                                                headers: [], body: Data([UInt8(loads)]))
+            }
+        }
+        let path = "/asset/d3.min.js"
+        XCTAssertEqual(fetch(path, status: 404).status, 404)
+        let first = fetch(path)
+        XCTAssertEqual(fetch(path).body, first.body)
+        XCTAssertEqual(loads, 2)
+        for other in ["/doc/token", "/shell.js", "/asset/other.js"] {
+            XCTAssertNotEqual(fetch(other).body, fetch(other).body)
+        }
+        XCTAssertEqual(loads, 8)
+    }
+
     func testConcurrentWebViewRequestsShareOneDocument() async {
         VisualizationWebHost.shared.attach(ShellHost())
         defer { VisualizationWebHost.shared.attach(nil) }
@@ -177,6 +229,97 @@ private final class ShellHost: VisualizationHost, @unchecked Sendable {
 
 @MainActor
 final class TeamVisualizationTransferTests: XCTestCase {
+    func testDecodeAssetAndPartEnvelope() async throws {
+        let prepared = try await TeamVisualizationTransfer.prepare(["title": "Test", "html": "图",
+            "assets": ["x": ["mime": "text/plain", "data": "eA=="]]])
+        let encoded = try JSONSerialization.data(withJSONObject: ["data": prepared.payload.base64EncodedString()])
+        let opened = try await TeamVisualizationTransfer.open { command in
+            if command["action"] as? String == "open" { return ["package": prepared.manifest, "state": 1] }
+            return ["data": try await TeamVisualizationTransfer.partResponse(encoded)]
+        }
+        let bundle = try XCTUnwrap(opened["bundle"] as? [String: Any])
+        XCTAssertEqual(bundle["html"] as? String, "图")
+        XCTAssertEqual((bundle["assets"] as? [String: [String: String]])?["x"]?["data"], "eA==")
+    }
+
+    func testDownloadQueueHonorsBytesAndCountAndReleasesCancelledWaiters() async throws {
+        let budget = TeamVisualizationTransfer.DownloadBudget(limit: 10)
+        for sizes in [[8], [1, 1]] {
+            for size in sizes { try await budget.acquire(size) }
+            let pending = Task { @MainActor in
+                try await budget.acquire(3)
+                budget.release(3)
+                XCTFail("Work started while the session was full")
+            }
+            try await Task.sleep(for: .milliseconds(15))
+            pending.cancel()
+            do { try await pending.value; XCTFail("Cancelled waiter resumed") }
+            catch is CancellationError {}
+            for size in sizes { budget.release(size) }
+        }
+        try await budget.acquire(10)
+        budget.release(10)
+    }
+
+    func testTransientOpenStillRequiresFreshAuthorization() async throws {
+        let prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "x"])
+        let cache = TeamVisualizationTransfer.BundleCache()
+        var opens = 0, reads = 0
+        let request: TeamVisualizationTransfer.Request = { packet in
+            if packet["action"] as? String == "open" {
+                opens += 1
+                if opens == 2 { throw URLError(.networkConnectionLost) }
+                return ["package": prepared.manifest, "state": opens]
+            }
+            reads += 1
+            return ["data": prepared.payload.base64EncodedString()]
+        }
+        _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+        do {
+            _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+            XCTFail("Used stale authorization")
+        } catch let error as URLError { XCTAssertEqual(error.code, .networkConnectionLost) }
+        let latest = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+        XCTAssertEqual(latest["state"] as? Int, 3)
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testOldMountCannotReleaseNewEditorOrInterruptAConfirmedWrite() async throws {
+        let gate = VisualizationEditGate()
+        let old = UUID(), current = UUID()
+        let read = Task { @MainActor () throws -> [String: Any] in
+            try Task.checkCancellation()
+            return [:]
+        }
+        try gate.begin(old)
+        gate.startRead(read)
+        gate.retire(old)
+        XCTAssertTrue(read.isCancelled)
+        try gate.begin(current)
+        gate.finish(old)
+        XCTAssertEqual(gate.owner, current)
+        gate.confirm()
+        gate.retire(current)
+        XCTAssertThrowsError(try gate.begin(UUID()))
+        gate.finish(current)
+        XCTAssertNil(gate.owner)
+    }
+
+    func testRetryManifestChecksExactContentAndAssets() async throws {
+        var bundle: [String: Any] = ["title": "Chart", "html": "é", "assets": ["x": ["mime": "text/plain", "data": "eA=="]]]
+        let prepared = try await TeamVisualizationTransfer.prepare(bundle)
+        let retry = TeamVisualizationTransfer.RetryManifest(bundle: bundle, manifest: prepared.manifest)
+        let unchanged = await retry.matches(bundle)
+        XCTAssertTrue(unchanged)
+        bundle["html"] = "e\u{301}"
+        let normalized = await retry.matches(bundle)
+        XCTAssertFalse(normalized)
+        bundle["html"] = "é"
+        bundle["assets"] = ["x": ["mime": "text/plain", "data": "eQ=="]]
+        let changed = await retry.matches(bundle)
+        XCTAssertFalse(changed)
+    }
+
     private func package() async throws -> (TeamVisualizationTransfer.Prepared, String) {
         let size = TeamVisualizationTransfer.partBytes
         let html = String(repeating: "a", count: size - 1) + "订" + String(repeating: "b", count: size)
@@ -198,6 +341,20 @@ final class TeamVisualizationTransferTests: XCTestCase {
             return [:]
         }
         XCTAssertEqual(indices, [1])
+    }
+
+    func testUploadRefillsTheFreeSlotBeforeTheSlowPartCompletes() async throws {
+        let (prepared, _) = try await package()
+        let third = expectation(description: "third part uploaded")
+        var completed: [Int] = []
+        try await TeamVisualizationTransfer.upload(prepared, plan: ["message": "m", "version": "v", "missing": [0, 1, 2]]) { command in
+            let index = try XCTUnwrap(command["index"] as? Int)
+            if index == 0 { await self.fulfillment(of: [third], timeout: 3) }
+            completed.append(index)
+            if index == 2 { third.fulfill() }
+            return [:]
+        }
+        XCTAssertEqual(completed, [1, 2, 0])
     }
 
     func testUploadBodyKeepsDestinationAndBase64() async throws {
@@ -225,26 +382,37 @@ final class TeamVisualizationTransferTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    func testTwoPartWindowReassemblesOutOfOrderAcrossUnicodeBoundary() async throws {
+    func testDownloadRefillsFreeSlotAndReassemblesOutOfOrderAcrossUnicodeBoundary() async throws {
         let (prepared, html) = try await package()
-        let second = expectation(description: "second part returned")
+        let first = expectation(description: "first part started")
+        let third = expectation(description: "third part returned")
         var completed: [Int] = []
+        var active = 0, peak = 0
         let result = try await TeamVisualizationTransfer.open { body in
             guard let index = body["index"] as? Int else { return ["package": prepared.manifest, "state": "ready"] }
-            if index == 0 { await self.fulfillment(of: [second], timeout: 3) }
-            if index == 2 { XCTAssertEqual(completed, [1, 0]) }
+            active += 1
+            peak = max(peak, active)
+            defer { active -= 1 }
+            if index == 0 {
+                first.fulfill()
+                await self.fulfillment(of: [third], timeout: 3)
+            } else if index == 1 {
+                await self.fulfillment(of: [first], timeout: 3)
+            }
+            if index == 2 { XCTAssertEqual(completed, [1]) }
             completed.append(index)
-            if index == 1 { second.fulfill() }
+            if index == 2 { third.fulfill() }
             let start = index * TeamVisualizationTransfer.partBytes
             let end = min(start + TeamVisualizationTransfer.partBytes, prepared.payload.count)
             return ["data": prepared.payload[start..<end].base64EncodedString()]
         }
-        XCTAssertEqual(completed, [1, 0, 2])
+        XCTAssertEqual(peak, 2)
+        XCTAssertEqual(completed, [1, 2, 0])
         XCTAssertEqual((result["bundle"] as? [String: Any])?["html"] as? String, html)
         XCTAssertEqual(result["state"] as? String, "ready")
     }
 
-    func testFailedPartCancelsSiblingAndStopsBeforeNextWindow() async throws {
+    func testFailedPartCancelsSiblingAndStopsBeforeRefill() async throws {
         let (prepared, _) = try await package()
         let first = expectation(description: "first part started")
         var started: [Int] = [], cancelled = false
@@ -267,5 +435,109 @@ final class TeamVisualizationTransferTests: XCTestCase {
         }
         XCTAssertEqual(Set(started), [0, 1])
         XCTAssertTrue(cancelled)
+    }
+
+    func testBridgeStreamsByteBoundedUnicodeAndNamedAssetPackets() async throws {
+        let capacity = TeamVisualizationTransfer.bridgeBytes
+        let html = String(repeating: "a", count: capacity - 1) + "订阅🦋"
+        let asset = String(repeating: "YQ==", count: capacity / 4 + 1)
+        for (text, name) in [(html, nil as String?), (asset, "demo.js")] {
+            var joined = Data(), sizes: [Int] = []
+            try await TeamVisualizationTransfer.streamText(text, asset: name) { json in
+                let packet = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+                XCTAssertEqual(packet["type"] as? String, "initializePart")
+                let value = try XCTUnwrap(packet["value"] as? [String: String])
+                XCTAssertEqual(value["asset"], name)
+                let bytes = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(value["data"])))
+                sizes.append(bytes.count)
+                joined.append(bytes)
+            }
+            XCTAssertEqual(sizes, [capacity, text.utf8.count - capacity])
+            XCTAssertEqual(joined, Data(text.utf8))
+        }
+    }
+
+    func testBridgeCancellationStopsBeforeNextPacket() async throws {
+        let html = String(repeating: "x", count: TeamVisualizationTransfer.bridgeBytes * 2)
+        var sent = 0
+        let work = Task { @MainActor in
+            try await TeamVisualizationTransfer.streamText(html, asset: nil) { _ in
+                sent += 1
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do {
+            try await work.value
+            XCTFail("Cancelled bridge completed")
+        } catch is CancellationError {}
+        XCTAssertEqual(sent, 1)
+    }
+
+    private func card(_ uid: String = "owner", generation: Int = 1, channel: Int = 1) -> TeamVisualizationTransfer.CacheKey {
+        .init(uid: uid, teamID: "team", generation: generation, channelGeneration: channel,
+              conversation: "chat", message: "m", version: "v")
+    }
+
+    func testReopenAlwaysReauthorizesAndUsesFreshStateWithinExactScopeAndManifest() async throws {
+        let cache = TeamVisualizationTransfer.BundleCache()
+        var prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "abc"])
+        var opens = 0, reads = 0, denied = false
+        let request: TeamVisualizationTransfer.Request = { command in
+            if command["action"] as? String == "open" {
+                opens += 1
+                if denied { throw TeamMessageFailure(code: "DATA_ACCESS_REQUIRED") }
+                return ["package": prepared.manifest, "state": opens]
+            }
+            reads += 1
+            return ["data": prepared.payload.base64EncodedString()]
+        }
+        for key in [card(), card(), card("other"), card(generation: 2), card(channel: 2)] {
+            let opened = try await TeamVisualizationTransfer.open(cached: (cache, key), request: request)
+            XCTAssertEqual(opened["state"] as? Int, opens)
+        }
+        XCTAssertEqual(opens, 5)
+        XCTAssertEqual(reads, 4)
+        prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "def"])
+        let updated = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+        XCTAssertEqual((updated["bundle"] as? [String: Any])?["html"] as? String, "def")
+        XCTAssertEqual(reads, 5)
+        denied = true
+        do {
+            _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+            XCTFail("Denied open used a cached package")
+        } catch let failure as TeamMessageFailure {
+            XCTAssertEqual(failure.code, "DATA_ACCESS_REQUIRED")
+        }
+        denied = false
+        _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+        XCTAssertEqual(reads, 6)
+    }
+
+    func testCacheBoundsExpiryAndClearDuringDownload() async throws {
+        let prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "abc"])
+        let cache = TeamVisualizationTransfer.BundleCache(limit: 3)
+        var reads = 0, clearDuringRead = false
+        let request: TeamVisualizationTransfer.Request = { command in
+            if command["action"] as? String == "open" { return ["package": prepared.manifest, "state": "fresh"] }
+            reads += 1
+            if clearDuringRead { cache.removeAll() }
+            return ["data": prepared.payload.base64EncodedString()]
+        }
+        for key in [card(), card("other"), card()] {
+            _ = try await TeamVisualizationTransfer.open(cached: (cache, key), request: request)
+        }
+        XCTAssertEqual(reads, 3)
+        cache.removeAll()
+        clearDuringRead = true
+        _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+        clearDuringRead = false
+        _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
+        XCTAssertEqual(reads, 5)
+        for other in [TeamVisualizationTransfer.BundleCache(limit: 2), TeamVisualizationTransfer.BundleCache(ttl: .zero)] {
+            for _ in 0..<2 {
+                _ = try await TeamVisualizationTransfer.open(cached: (other, card()), request: request)
+            }
+        }
+        XCTAssertEqual(reads, 9)
     }
 }

@@ -2,7 +2,8 @@ import { maxCardImagePixels, rasterPixels } from './raster.js';
 
 const root = document.querySelector('#surface');
 const byId = new Map(), metadata = new WeakMap(), canvasRevisions = new WeakMap();
-const selectSelections = new WeakMap();
+const edits = new WeakMap(), composing = new WeakSet();
+let sequence = 0, priorityCanvas;
 const maxCanvases = 8, maxCanvasPixels = 8 * 1024 * 1024, maxDrawCommands = 6000;
 const htmlTags = new Set('div span section article header footer aside h1 h2 h3 h4 h5 h6 p pre code strong em b i small u s mark sub sup br hr ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col form fieldset legend label input button select option optgroup textarea output progress meter details summary canvas img figure figcaption style'.split(' '));
 const svgTags = new Map('svg g path line circle rect ellipse polyline polygon text tspan title desc defs symbol use clipPath mask linearGradient radialGradient stop pattern'.split(' ').map(tag => [tag.toLowerCase(), tag]));
@@ -38,6 +39,7 @@ function imageSource(value, budget) {
 }
 let frameSeen = false;
 let lastHeight = 0;
+let lastWidth, lastMode, lastExpanded;
 let budgetedCanvases = new Map();
 let initialization;
 const nativeChunkBytes = 256 * 1024;
@@ -92,10 +94,7 @@ function safeAttribute(element, name, value, budget) {
     else if (element.getAttribute('src') !== source) element.setAttribute('src', source);
     return;
   }
-  if (element.localName === 'use' && (lower === 'href' || lower === 'xlink:href') && /^#[A-Za-z0-9_-]+$/u.test(value)) {
-    element.setAttribute('href', value);
-    return;
-  }
+  if (lower === 'href' || lower === 'xlink:href') return;
   if (allowedAttributes.has(lower) || /^(?:aria|data)-[a-z0-9_-]+$/u.test(lower)) {
     const safeName = element.namespaceURI === namespaces.svg ? svgAttributes.get(lower) ?? lower : lower;
     if (/url\s*\(/iu.test(value) && !/^url\(#[A-Za-z0-9_-]+\)$/u.test(value) && lower !== 'style') return;
@@ -134,6 +133,12 @@ function paint(canvas, item, budget) {
   const [width, height] = size, drawing = item.canvas, commands = drawing?.commands;
   const sized = canvas.width === width && canvas.height === height;
   const current = sized && canvasRevisions.get(canvas) === drawing?.revision;
+  const delta = drawing?.base !== undefined;
+  if (!current && drawing && (!commands || (delta && (!sized || canvasRevisions.get(canvas) !== drawing.base)))) {
+    canvasRevisions.delete(canvas);
+    budget.retry = true;
+    return;
+  }
   const redraw = Array.isArray(commands) && !current;
   const work = redraw ? commands.length : 0;
   if (!sized) {
@@ -141,12 +146,20 @@ function paint(canvas, item, budget) {
     canvas.height = height;
     canvas.width = width;
   }
-  if (!redraw || budget.commands + work > maxDrawCommands) return;
+  if (!redraw) return;
+  if (budget.commands + work > maxDrawCommands) {
+    // Give the first deferred drawing priority in the next frame.
+    if (work <= maxDrawCommands && budget.commands > 0) {
+      priorityCanvas ??= item.id;
+      budget.retry = true;
+    }
+    return;
+  }
   budget.commands += work;
-  canvasRevisions.set(canvas, drawing.revision);
-  canvas.width = width; // Reset the accumulated transform and clip.
+  if (!delta) canvas.width = width; // Deltas continue the acknowledged context.
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  canvasRevisions.set(canvas, drawing.revision);
   for (const item of commands) {
     if (!Array.isArray(item)) continue;
     const [method, ...args] = item;
@@ -185,28 +198,38 @@ function reconcile(parent, nodes, seen, budget, svg = false) {
       const css = (item.children ?? []).map(child => child.text ?? '').join('');
       if (element.textContent !== css) element.textContent = styleSafe(css) ? css : '';
     } else {
-      const attributes = item.attributes ?? {};
+      const entries = Object.entries(item.attributes ?? {});
+      const keys = new Set(entries.map(([key]) => key.toLowerCase()));
       for (const attribute of Array.from(element.attributes)) {
-        if (!(tag === 'canvas' && ['width', 'height'].includes(attribute.name)) && !Object.keys(attributes).some(key => key.toLowerCase() === attribute.name.toLowerCase())
+        if (!(tag === 'canvas' && ['width', 'height'].includes(attribute.name)) && !keys.has(attribute.name.toLowerCase())
             && !['autocomplete', 'href'].includes(attribute.name)) element.removeAttribute(attribute.name);
       }
-      for (const [key, value] of Object.entries(attributes)) safeAttribute(element, key, value, budget);
-      if (tag === 'input') element.autocomplete = 'off';
+      for (const [key, value] of entries) safeAttribute(element, key, value, budget);
+      if (tag === 'use') {
+        const ref = entries.find(([key]) => key.toLowerCase() === 'href')
+          ?? entries.find(([key]) => key.toLowerCase() === 'xlink:href');
+        const value = ref?.[1];
+        if (typeof value !== 'string' || value.length > 32_768 || !/^#[A-Za-z0-9_-]+$/u.test(value)) {
+          if (element.hasAttribute('href')) element.removeAttribute('href');
+        } else if (element.getAttribute('href') !== value) element.setAttribute('href', value);
+      }
+      if (tag === 'input' && element.autocomplete !== 'off') element.autocomplete = 'off';
       reconcile(element, item.children ?? [], seen, budget, childSvg);
-      if (tag === 'select' && Array.isArray(item.selected)) {
-        const options = Array.from(element.options);
-        const selection = JSON.stringify([item.selected, options.map(option => metadata.get(option))]);
-        if (selectSelections.get(element) !== selection) {
+      if (!composing.has(element) && (edits.get(element) ?? 0) <= budget.sequence) {
+        if (tag === 'select' && Array.isArray(item.selected)) {
           if (element.multiple) {
             const selected = new Set(item.selected);
-            options.forEach((option, index) => { option.selected = selected.has(index); });
-          } else element.selectedIndex = item.selected[0] ?? -1;
-          selectSelections.set(element, selection);
+            Array.from(element.options).forEach((option, index) => {
+              if (option.selected !== selected.has(index)) option.selected = selected.has(index);
+            });
+          } else if (element.selectedIndex !== (item.selected[0] ?? -1)) {
+            element.selectedIndex = item.selected[0] ?? -1;
+          }
         }
+        if (item.value !== undefined && element.value !== item.value) element.value = item.value;
+        if (item.checked !== undefined && element.checked !== item.checked) element.checked = item.checked;
       }
-      if (item.value !== undefined && element.value !== item.value && element !== document.activeElement) element.value = item.value;
-      if (item.checked !== undefined && element.checked !== item.checked) element.checked = item.checked;
-      if (tag === 'canvas') paint(element, item, budget);
+      if (tag === 'canvas') budget.drawings.push([element, item]);
     }
     if (element === next) next = next.nextSibling;
     else parent.insertBefore(element, next);
@@ -214,7 +237,22 @@ function reconcile(parent, nodes, seen, budget, svg = false) {
   while (next) { const sibling = next.nextSibling; next.remove(); next = sibling; }
 }
 
+// Host messages and the inner ResizeObserver can describe the same resize.
+function layout(value) {
+  const width = Number.isFinite(value.width) ? value.width : lastWidth;
+  const mode = value.theme?.mode ?? lastMode;
+  const expanded = value.expanded ?? lastExpanded;
+  if (width === lastWidth && mode === lastMode && expanded === lastExpanded) return;
+  if (mode !== lastMode) document.documentElement.dataset.theme = mode;
+  lastWidth = width;
+  lastMode = mode;
+  lastExpanded = expanded;
+  worker.postMessage({ type: 'layout', value });
+}
+
 function measure() {
+  const width = root.clientWidth;
+  if (width !== lastWidth) layout({ width });
   const height = Math.min(4096, Math.max(32, Math.ceil(root.getBoundingClientRect().height)));
   if (lastHeight === height) return;
   lastHeight = height;
@@ -231,7 +269,7 @@ function receive(message) {
     const { bundle, aliases, state, theme, locale, expanded } = message.value;
     const assets = Object.entries(bundle.assets ?? {});
     const scripts = Object.fromEntries(assets.filter(([, asset]) => asset.mime === 'text/javascript')
-      .map(([key, asset]) => [key, textAsset(asset)]));
+      .map(([key, asset]) => [key, asset.data]));
     images = Object.fromEntries(assets.filter(([, asset]) => ['image/png', 'image/jpeg', 'image/webp'].includes(asset.mime))
       .map(([key, asset]) => [key, `data:${asset.mime};base64,${asset.data}`]));
     const css = assets.filter(([, asset]) => asset.mime === 'text/css').map(([, asset]) => textAsset(asset)).join('\n');
@@ -253,26 +291,53 @@ function receive(message) {
           canvasRevisions.delete(canvas);
         }
         const canvases = new Map();
-        reconcile(root, data.nodes, seen, {
+        const budget = {
           sizes: nextCanvasSizes, canvases, commands: 0, imageCount: 0, imagePixels: 0, imageProbes: 0,
-        });
+          retry: false, drawings: [], sequence: data.inputSequence ?? 0,
+        };
+        reconcile(root, data.nodes, seen, budget);
+        if (priorityCanvas !== undefined) {
+          const first = budget.drawings.findIndex(([, item]) => item.id === priorityCanvas);
+          if (first > 0) budget.drawings.push(...budget.drawings.splice(0, first));
+          priorityCanvas = undefined;
+        }
+        for (const [element, item] of budget.drawings) paint(element, item, budget);
+        if (canvases.size || budgetedCanvases.size) {
+          const revisions = [];
+          for (const [id, canvas] of canvases) {
+            if (canvasRevisions.has(canvas)) revisions.push([id, canvasRevisions.get(canvas)]);
+          }
+          worker.postMessage({ type: 'canvasAck', value: { revisions, retry: budget.retry } });
+        }
         budgetedCanvases = canvases;
         for (const id of byId.keys()) if (!seen.has(id)) byId.delete(id);
-        if (!frameSeen) { frameSeen = true; send?.({ type: 'rendered' }); }
-        measure();
+        if (!frameSeen) {
+          frameSeen = true;
+          send?.({ type: 'rendered' });
+          measure();
+        }
       } else if (data.type === 'request' || data.type === 'error') send?.(data);
     };
     document.documentElement.dataset.theme = theme.mode;
+    lastWidth = root.clientWidth;
+    lastMode = theme.mode;
+    lastExpanded = expanded ?? false;
     worker.postMessage({ type: 'initialize', value: { html: bundle.html, css: styleSafe(css) ? css : '',
-      aliases, scripts, state, theme, locale, expanded, width: root.clientWidth } });
-  } else if (worker && ['result', 'data', 'layout', 'suspend'].includes(message.type)) {
-    if (message.type === 'layout' && message.value.theme) document.documentElement.dataset.theme = message.value.theme.mode;
+      aliases, scripts, encodedScripts: true, state, theme, locale, expanded, width: lastWidth } });
+  } else if (worker && message.type === 'layout') {
+    layout(message.value);
+  } else if (worker && ['result', 'data', 'suspend', 'visibility'].includes(message.type)) {
     worker.postMessage(message);
   }
 }
 
 function textAsset(asset) { return new TextDecoder().decode(decode64(asset.data)); }
 
+root.addEventListener('compositionstart', event => composing.add(event.target));
+root.addEventListener('compositionend', event => {
+  composing.delete(event.target);
+  event.target.dispatchEvent(new Event('input', { bubbles: true }));
+});
 for (const kind of ['click', 'input', 'change', 'submit', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'pointermove']) {
   root.addEventListener(kind, event => {
     const node = event.target;
@@ -283,18 +348,19 @@ for (const kind of ['click', 'input', 'change', 'submit', 'keydown', 'keyup', 'p
         || (kind === 'keydown' && event.key === 'Enter' && node.localName === 'input' && node.closest('form'))) {
       event.preventDefault();
     }
-    const value = typeof node.value === 'string' ? node.value.slice(0, 32_768) : undefined;
+    const edit = kind === 'input' || kind === 'change';
+    if (edit) edits.set(node, ++sequence);
+    const value = edit && typeof node.value === 'string' ? node.value.slice(0, 32_768) : undefined;
     const selected = node.localName === 'select' && ['input', 'change'].includes(kind) ?
       Array.from(node.options).flatMap((option, index) => option.selected ? [index] : []) : undefined;
     const rect = node.getBoundingClientRect();
-    worker?.postMessage({ type: 'event', value: { id, kind, value, selected, checked: node.checked,
+    worker?.postMessage({ type: 'event', sequence, value: { id, kind, value, selected, checked: edit || kind === 'click' ? node.checked : undefined,
       key: event.key, code: event.code, button: event.button, buttons: event.buttons,
       clientX: event.clientX, clientY: event.clientY, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top } });
   });
 }
 new ResizeObserver(() => {
-  measure();
-  worker?.postMessage({ type: 'layout', value: { width: root.clientWidth } });
+  if (frameSeen) measure();
 }).observe(root);
 
 const native = globalThis.webkit?.messageHandlers?.teamVisualization ?? globalThis.teamVisualization;

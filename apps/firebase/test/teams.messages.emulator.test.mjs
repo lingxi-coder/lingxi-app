@@ -121,10 +121,12 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   const orders = db.doc('datasetV2/orders');
   await orders.set({ owner: { kind: 'user', id: owner.uid }, deleted: false });
   let missing = true;
+  let preparations = 0;
   const core = async (_token, data) => {
     const { command, dataset } = data;
     if (command.action === 'visualization') return { alias: command.alias, operation: data.operation };
     assert.equal(command.action, 'prepareShare');
+    preparations++;
     const { share } = command;
     const grant = `grant_${share.visualization.binding}`;
     const reference = share.reference ?? { kind: 'dataset', dataset };
@@ -168,7 +170,14 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   await datasetMember.set({ role: 'admin', generation: 1, duties: ['manageInvites'] });
   await assert.rejects(publish(publication), { code: 'DATA_SHARE_CHANGED' });
   await datasetMember.update({ role: 'owner' });
+  const before = preparations;
+  const reserved = await call({ ...publication, stage: 'prepare' });
+  assert.deepEqual(await call({ ...publication, stage: 'prepare' }), reserved);
+  await assert.rejects(call({ ...publication, stage: 'commit' }), { code: 'VISUALIZATION_UPLOAD_INCOMPLETE' });
+  await assert.rejects(call({ ...publication, stage: 'prepare', bindings: [] }), { code: 'MESSAGE_ID_CONFLICT' });
+  assert.equal(preparations - before, 2);
   const [delivered, duplicate] = await Promise.all([publish(publication), publish(publication)]);
+  assert.equal(preparations - before, 2);
   assert.deepEqual(duplicate, delivered);
   assert.deepEqual(await publish(publication), delivered);
   assert.equal((await db.collection(path + '/messages').get()).size, 1);

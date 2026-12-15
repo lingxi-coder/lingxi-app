@@ -26,6 +26,7 @@ import com.lingxi.code.BuildConfig
 import com.lingxi.code.conversation.ChatThumbnailInterceptor
 import com.lingxi.code.settings.NotificationPrefsStore
 import com.lingxi.code.settings.disabledInboxKinds
+import com.lingxi.code.teams.VisualizationBundleCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -40,6 +41,18 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class LingxiApplication : Application(), SingletonImageLoader.Factory {
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // A plain foreground/background transition is not a low-memory warning.
+        if (level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) VisualizationBundleCache.shared.clear()
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        VisualizationBundleCache.shared.clear()
+    }
+
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
         .components { add(ChatThumbnailInterceptor()) }
         .build()
@@ -52,6 +65,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
         firestore.firestoreSettings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder(firestore.firestoreSettings)
             .setLocalCacheSettings(com.google.firebase.firestore.PersistentCacheSettings.newBuilder().setSizeBytes(16L * 1024 * 1024).build())
             .build()
+        FirebaseAuth.getInstance().addAuthStateListener { VisualizationBundleCache.shared.clear() }
         PushRegistration.initialize(this)
     }
 }

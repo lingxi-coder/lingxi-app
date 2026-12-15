@@ -153,6 +153,7 @@ final class TeamMessagingModel {
         let version: String
     }
     @ObservationIgnored private var visibleVisualizations: [VisualizationCard: Int] = [:]
+    let visualizationBundles = TeamVisualizationTransfer.BundleCache()
     @ObservationIgnored private var visualizationChecks: [String: Task<[VisualizationCard: Bool], Error>] = [:]
     @ObservationIgnored private var visualizationLeases: [String: (until: ContinuousClock.Instant, results: [VisualizationCard: Bool])] = [:]
 
@@ -395,6 +396,7 @@ final class TeamMessagingModel {
     }
     private func denyThread(_ id: String) {
         guard deniedThreads[id] == nil else { return }
+        visualizationBundles.removeAll()
         let row = cache?.conversations.first(where: { $0.id == id })
         deniedThreads[id] = row?.channelGeneration(for: uid) ?? 0
         cache?.threads.removeValue(forKey: id)
@@ -471,6 +473,7 @@ final class TeamMessagingModel {
         return try JSONDecoder().decode(TeamMessage.self, from: JSONSerialization.data(withJSONObject: value))
     }
     func stop() {
+        visualizationBundles.removeAll()
         active = false; viewing = false; lifecycle += 1; task?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = nil; task = nil; retry = nil
         chatScheduleCommands = TeamChatScheduleCommands()
         listenerRetryTask?.cancel(); listenerRetryTask = nil; listenerRetry.reset()
@@ -1557,6 +1560,9 @@ final class TeamMessagingModel {
     func visualization(conversationId: String, body: [String: Any], from source: String? = nil) async throws -> [String: Any] {
         let bytes = try await response(body, life: lifecycle, timeout: 45, dataConversation: conversationId,
                                        visualization: true, sourceConversation: source)
+        if body["action"] as? String == "readPart" {
+            return ["data": try await TeamVisualizationTransfer.partResponse(bytes)]
+        }
         guard let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }

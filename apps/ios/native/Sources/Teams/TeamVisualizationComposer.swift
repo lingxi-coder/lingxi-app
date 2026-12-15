@@ -34,6 +34,7 @@ struct TeamVisualizationComposer: View {
     @State private var busy = false
     @State private var work: Task<Void, Never>?
     @State private var building = false
+    @State private var retryManifest: TeamVisualizationTransfer.RetryManifest?
     @State private var error: String?
 
     private var bundle: [String: Any] {
@@ -103,7 +104,8 @@ struct TeamVisualizationComposer: View {
             .task(id: destination) { await loadAudience() }
             .task(id: destination + ":" + location) { await discover() }
             .onChange(of: index) { _, _ in select() }
-            .onChange(of: html) { _, _ in preview = false }
+            .onChange(of: html) { _, _ in preview = false; retryManifest = nil; building = false }
+            .onChange(of: title) { _, _ in retryManifest = nil; building = false }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { response in
                 do {
                     let url = try response.get()
@@ -274,9 +276,19 @@ struct TeamVisualizationComposer: View {
         do {
             let target = destination
             let bindings = self.bindings
-            let transfer = try await TeamVisualizationTransfer.prepare(bundle)
+            let input = bundle
+            let transfer: TeamVisualizationTransfer.Prepared?
+            let manifest: [String: Any]
+            if let retryManifest, await retryManifest.matches(input) {
+                transfer = nil
+                manifest = retryManifest.manifest
+            } else {
+                let prepared = try await TeamVisualizationTransfer.prepare(input)
+                transfer = prepared
+                manifest = prepared.manifest
+            }
             try Task.checkCancellation()
-            var body: [String: Any] = ["action": "publish", "package": transfer.manifest, "bindings": bindings, "audienceDigest": digest]
+            var body: [String: Any] = ["action": "publish", "package": manifest, "bindings": bindings, "audienceDigest": digest]
             let encoded = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
             if intent?.0 != encoded { intent = (encoded, UUID().uuidString) }
             body["operation"] = intent?.1
@@ -287,11 +299,17 @@ struct TeamVisualizationComposer: View {
             body["stage"] = "prepare"
             var result = try await request(body)
             if result["status"] as? String == "uploading" {
-                try await TeamVisualizationTransfer.upload(transfer, plan: result, request: request)
+                let upload: TeamVisualizationTransfer.Prepared
+                if let transfer { upload = transfer }
+                else { upload = try await TeamVisualizationTransfer.prepare(input) }
+                try await TeamVisualizationTransfer.upload(upload, plan: result, request: request)
                 body["stage"] = "commit"
                 result = try await request(body)
             }
-            if result["status"] as? String == "building" { building = true } else { dismiss() }
+            if result["status"] as? String == "building" {
+                retryManifest = .init(bundle: input, manifest: manifest)
+                building = true
+            } else { dismiss() }
         } catch is CancellationError {
         } catch {
             self.error = (error as? TeamMessageFailure)?.code ?? "DATA_UNAVAILABLE"

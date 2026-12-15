@@ -2,6 +2,7 @@ package com.lingxi.code.teams
 
 import android.content.Context
 import android.util.Base64
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
@@ -20,18 +21,22 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -40,12 +45,14 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.lingxi.code.R
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
 import kotlin.random.Random
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -56,7 +63,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 import org.json.JSONObject
 
 internal data class TeamVisualizationReference(val page: String, val version: String, val title: String, val bindings: Map<String, String>) {
@@ -97,9 +103,51 @@ internal fun objectOf(vararg entries: Pair<String, Any?>): JSONObject = JSONObje
 
 internal fun surfacePacket(type: String, data: Any? = null): JSONObject = objectOf("type" to type, "value" to data)
 
-internal fun surfaceLoad(bundle: JSONObject, dark: Boolean, aliases: Collection<String> = emptyList(), state: Any? = null) =
+internal fun surfaceLoad(bundle: JSONObject, dark: Boolean, aliases: Collection<String> = emptyList(), state: Any? = null,
+    expanded: Boolean = false) =
     objectOf("bundle" to bundle, "aliases" to org.json.JSONArray(aliases), "locale" to Locale.getDefault().toLanguageTag(),
-        "theme" to objectOf("mode" to if (dark) "dark" else "light", "tokens" to JSONObject()), "state" to state)
+        "theme" to objectOf("mode" to if (dark) "dark" else "light", "tokens" to JSONObject()), "state" to state,
+        "expanded" to expanded)
+
+internal fun visualizationFirstFrameTimeout(bundle: JSONObject): Long {
+    val assets = bundle.getJSONObject("assets")
+    val size = bundle.getString("html").length.toLong() +
+        assets.keys().asSequence().sumOf { assets.getJSONObject(it).getString("data").length.toLong() }
+    return if (size > TeamVisualizationTransfer.partBytes) 50_000L else 10_000L
+}
+
+/** Main-thread lifetime of exactly one WebView, including the ready handshake and first paint. */
+internal class VisualizationSurfaceLifetime(private val failure: () -> Unit) {
+    private var deadline: Job? = null
+    var initialization: Job? = null
+    var closed = false
+        private set
+    var rendererGone = false
+        private set
+
+    fun start(scope: CoroutineScope, timeout: Long) {
+        deadline = scope.launch { delay(timeout); fail() }
+    }
+
+    fun rendered() {
+        deadline?.cancel()
+        deadline = null
+    }
+
+    fun close() {
+        closed = true
+        rendered()
+        initialization?.cancel()
+        initialization = null
+    }
+
+    fun fail(gone: Boolean = false) {
+        if (gone) rendererGone = true
+        if (closed) return
+        close()
+        failure()
+    }
+}
 
 /** The packaged shell is immutable for this app process. No card data or views are shared. */
 internal class VisualizationTemplate {
@@ -114,7 +162,7 @@ internal class VisualizationTemplate {
 
 private val surfaceTemplate = VisualizationTemplate()
 
-private fun webView(context: Context) = WebView(context).apply {
+private fun webView(context: Context, lifetime: VisualizationSurfaceLifetime) = WebView(context).apply {
     settings.javaScriptEnabled = true
     settings.domStorageEnabled = false
     settings.allowFileAccess = false
@@ -124,6 +172,10 @@ private fun webView(context: Context) = WebView(context).apply {
     settings.setSupportMultipleWindows(false)
     webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            lifetime.fail(gone = true)
+            return true
+        }
     }
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
 }
@@ -133,54 +185,80 @@ internal fun TeamVisualizationSurface(load: JSONObject, height: Int, connected: 
     val currentHandle by rememberUpdatedState(handle)
     val currentConnect by rememberUpdatedState(connected)
     val scope = rememberCoroutineScope()
+    val lifetime = remember {
+        VisualizationSurfaceLifetime { currentHandle(objectOf("type" to "error", "code" to "VISUALIZATION_SCRIPT_FAILED")) }
+    }
+    DisposableEffect(lifetime) {
+        lifetime.start(scope, visualizationFirstFrameTimeout(load.getJSONObject("bundle")))
+        onDispose { lifetime.close() }
+    }
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-        Text(stringResource(R.string.teams_data_unavailable))
+        LaunchedEffect(lifetime) { lifetime.fail() }
         return
     }
     val app = LocalContext.current.applicationContext
     var template by remember { mutableStateOf(surfaceTemplate.markup) }
-    var failed by remember { mutableStateOf(false) }
     LaunchedEffect(app) {
         try {
             template = surfaceTemplate.load { app.assets.open(surfacePath).bufferedReader().use { it.readText() } }
         } catch (_: java.io.IOException) {
-            failed = true
+            lifetime.fail()
         }
     }
-    if (failed) Text(stringResource(R.string.teams_data_unavailable))
     val html = template ?: return
     AndroidView(
         modifier = Modifier.fillMaxWidth().height(height.dp),
         factory = { context ->
-            webView(context).apply {
+            webView(context, lifetime).apply {
                 var ready = false
                 WebViewCompat.addWebMessageListener(this, bridgeName, setOf(surfaceOrigin)) { _, message, origin, mainFrame, reply ->
-                    if (!mainFrame || origin.toString().trimEnd('/') != surfaceOrigin) return@addWebMessageListener
+                    if (lifetime.closed || !mainFrame || origin.toString().trimEnd('/') != surfaceOrigin) return@addWebMessageListener
                     val input = message.data.orEmpty()
                     if (input.length > 131_072) return@addWebMessageListener
                     val frame = runCatching { JSONObject(input) }.getOrNull() ?: return@addWebMessageListener
                     if (!ready && frame.optString("type") == "ready") {
                         ready = true
-                        scope.launch {
+                        lifetime.initialization = scope.launch {
                             try {
-                                sendInitialization(reply, load) { currentConnect { send(reply, it) } }
+                                sendInitialization(reply, load) { currentConnect { if (!lifetime.closed) send(reply, it) } }
                             } catch (error: CancellationException) { throw error }
-                            catch (_: Exception) { currentHandle(objectOf("type" to "error", "code" to "VISUALIZATION_SCRIPT_FAILED")) }
+                            catch (_: Exception) { lifetime.fail() }
                         }
                     } else if (ready) {
-                        currentHandle(frame)
+                        when (frame.optString("type")) {
+                            "rendered" -> lifetime.rendered()
+                            "error" -> lifetime.fail()
+                            else -> currentHandle(frame)
+                        }
                     }
                 }
                 loadDataWithBaseURL("$surfaceOrigin/$surfacePath", html, "text/html", "utf-8", null)
             }
         },
         onRelease = { view ->
-            WebViewCompat.removeWebMessageListener(view, bridgeName)
-            view.stopLoading()
+            lifetime.close()
+            if (!lifetime.rendererGone) {
+                WebViewCompat.removeWebMessageListener(view, bridgeName)
+                view.stopLoading()
+            }
             view.destroy()
         },
     )
 }
+
+/** Consume each chunk before returning. The same bounded buffer is used for the next chunk. */
+internal suspend fun streamVisualizationText(text: String, consume: suspend (ByteArray, Int) -> Unit) =
+    withContext(Dispatchers.Default) {
+        if (text.isEmpty()) return@withContext
+        val encoder = VisualizationTextEncoder(text, Charsets.UTF_8)
+        val output = ByteBuffer.allocate(minOf(text.length.toLong() * 3, 256 * 1024L).toInt())
+        while (encoder.hasMore) {
+            ensureActive()
+            output.clear()
+            encoder.encodeNext(output)
+            consume(output.array(), output.position())
+        }
+    }
 
 private suspend fun sendInitialization(reply: JavaScriptReplyProxy, load: JSONObject, connect: () -> Unit) {
     val bundle = load.getJSONObject("bundle")
@@ -192,12 +270,10 @@ private suspend fun sendInitialization(reply: JavaScriptReplyProxy, load: JSONOb
     metadata.put("bundle", objectOf("title" to bundle.getString("title"), "assets" to manifest))
     reply.postMessage(surfacePacket("initializeStart", metadata).toString())
     suspend fun sendText(asset: String?, text: String) {
-        val bytes = withContext(Dispatchers.Default) { text.toByteArray() }
-        val capacity = 256 * 1024
-        for (start in bytes.indices step capacity) {
-            val data = Base64.encodeToString(bytes, start, minOf(capacity, bytes.size - start), Base64.NO_WRAP)
-            reply.postMessage(surfacePacket("initializePart", objectOf("asset" to asset, "data" to data)).toString())
-            yield()
+        streamVisualizationText(text) { bytes, size ->
+            val data = Base64.encodeToString(bytes, 0, size, Base64.NO_WRAP)
+            val packet = surfacePacket("initializePart", objectOf("asset" to asset, "data" to data)).toString()
+            withContext(Dispatchers.Main) { reply.postMessage(packet) }
         }
     }
     sendText(null, bundle.getString("html"))
@@ -221,49 +297,103 @@ private fun pageChanged(previous: JSONObject, fresh: JSONObject, value: Any): Bo
     else previous.get("data").toString() != value.toString()
 }
 
-private class WatchSubscription(val guestId: Long) {
+/** Confined to the UI dispatcher. Only a confirmed write can outlive its viewer. */
+internal class VisualizationEditGate {
+    private var owner: Job? = null
+    private var writing = false
+
+    fun retire() {
+        if (writing) return
+        val previous = owner
+        owner = null
+        previous?.cancel()
+    }
+
+    suspend fun <T> edit(block: suspend VisualizationEditGate.() -> T): T {
+        if (owner != null) throw TeamMessageFailure("DATA_BUSY")
+        val job = currentCoroutineContext()[Job]!!
+        owner = job
+        try {
+            return block()
+        } finally {
+            if (owner === job) owner = null
+        }
+    }
+
+    suspend fun <T> confirmed(write: suspend () -> T): T {
+        currentCoroutineContext().ensureActive()
+        writing = true
+        try {
+            return write()
+        } finally {
+            writing = false
+        }
+    }
+}
+
+internal class VisualizationWatchSubscription(val guestId: Long) {
     var snapshot: JSONObject? = null
     var task: Job? = null
-    val ready = CompletableDeferred<JSONObject>()
+    val ready = CompletableDeferred<Unit>()
+
+    suspend fun current(isCurrent: () -> Boolean): JSONObject {
+        ready.await()
+        if (!isCurrent()) throw TeamMessageFailure("DATA_CANCELLED")
+        return snapshot ?: throw TeamMessageFailure("DATA_CANCELLED")
+    }
 
     fun cancel() {
         task?.cancel()
-        ready.cancel()
+        snapshot = null
+        // Only this subscription ended. Return a terminal result to the
+        // mounted guest even when it was waiting for the first snapshot.
+        ready.completeExceptionally(TeamMessageFailure("DATA_CANCELLED"))
     }
 }
 
 @Composable
-internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conversation: String, model: TeamMessagingModel,
+internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identity: VisualizationBundleKey, model: TeamMessagingModel,
     online: Boolean, destinations: List<TeamMessageConversation>, person: (String) -> String) {
+    val conversation = identity.conversation
     val dark = isSystemInDarkTheme()
     val coroutines = rememberCoroutineScope()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     var opened by remember(reference) { mutableStateOf<JSONObject?>(null) }
+    var visible by remember(reference) { mutableStateOf(false) }
     var height by remember(reference) { mutableIntStateOf(44) }
     var attempt by remember(reference) { mutableIntStateOf(0) }
     var failed by remember(reference) { mutableStateOf(false) }
-    var expanded by remember(reference) { mutableStateOf(false) }
+    var expanded by rememberSaveable(reference) { mutableStateOf(false) }
+    var monitor by remember(reference) { mutableStateOf<Job?>(null) }
     var forwarding by remember(reference) { mutableStateOf(false) }
     var forwardTarget by remember(reference) { mutableStateOf<TeamMessageConversation?>(null) }
     var forwardAudience by remember(reference) { mutableStateOf<JSONObject?>(null) }
     var forwardFailed by remember(reference) { mutableStateOf(false) }
     var emit by remember(reference) { mutableStateOf<((JSONObject) -> Unit)?>(null) }
     var proposal by remember(reference) { mutableStateOf<PatchProposal?>(null) }
-    var submitting by remember(reference) { mutableStateOf(false) }
-    val subscriptions = remember(reference) { mutableMapOf<String, WatchSubscription>() }
+    val edits = remember(reference) { VisualizationEditGate() }
+    val subscriptions = remember(reference) { mutableMapOf<String, VisualizationWatchSubscription>() }
 
     fun approve(value: Boolean) {
         proposal?.answer?.complete(value)
         proposal = null
     }
     fun retire() {
+        monitor?.cancel()
+        monitor = null
         opened = null
         emit?.invoke(surfacePacket("suspend"))
         emit = null
-        subscriptions.values.forEach(WatchSubscription::cancel)
+        subscriptions.values.forEach(VisualizationWatchSubscription::cancel)
         subscriptions.clear()
+        edits.retire()
         approve(false)
+    }
+    fun fail(code: String? = null) {
+        if (terminalVisualizationFailure(code)) VisualizationBundleCache.shared.clear(identity)
+        retire()
+        failed = true
     }
 
     suspend fun request(action: String, fields: JSONObject = JSONObject()): JSONObject =
@@ -271,7 +401,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
     suspend fun data(alias: String, action: String, fields: JSONObject = JSONObject(), operation: String? = null): JSONObject =
         request("data", objectOf("alias" to alias, "request" to fields.put("action", action), "operation" to operation))
 
-    suspend fun poll(alias: String, viewer: JSONObject, subscription: WatchSubscription) {
+    suspend fun poll(alias: String, viewer: JSONObject, subscription: VisualizationWatchSubscription) {
         var retryMs = 250L
         var waitBeforeRead = true
         while (currentCoroutineContext().isActive && opened === viewer && subscriptions[alias] === subscription) {
@@ -308,7 +438,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 currentCoroutineContext().ensureActive()
                 if (opened !== viewer || subscriptions[alias] !== subscription) return
                 subscription.snapshot = fresh
-                if (last == null) subscription.ready.complete(fresh)
+                if (last == null) subscription.ready.complete(Unit)
                 else if (pageChanged(last, fresh, value)) {
                     emit?.invoke(surfacePacket("data", objectOf("alias" to alias, "subscription" to subscription.guestId, "value" to value)))
                 }
@@ -320,8 +450,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 if (opened !== viewer || subscriptions[alias] !== subscription) return
                 val code = (error as? TeamMessageFailure)?.code
                 if (terminalVisualizationFailure(code) || code == "INVALID_DATA_REQUEST") {
-                    retire()
-                    failed = true
+                    fail(code)
                     return
                 }
                 delay(Random.nextLong(retryMs * 4 / 5, retryMs + 1))
@@ -334,33 +463,36 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
         val viewer = opened ?: throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
         val record = raw.getString("record")
         val changes = raw.getJSONObject("changes")
-        if (reference.bindings[alias] != "edit" || submitting || changes.length() == 0) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
-        submitting = true
-        try {
+        if (reference.bindings[alias] != "edit" || changes.length() == 0) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
+        return edits.edit {
             repeat(2) { retry ->
+                if (opened !== viewer) throw TeamMessageFailure("DATA_CANCELLED")
                 val now = data(alias, "read", objectOf("record" to record))
+                currentCoroutineContext().ensureActive()
                 val row = now.getJSONObject("data").getJSONArray("records").getJSONObject(0)
                 if (opened !== viewer || now.optString("access") != "edit" || row.optBoolean("archived")) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
                 val answer = CompletableDeferred<Boolean>()
                 proposal = PatchProposal(alias, record, row.getJSONObject("value"), changes, retry != 0, answer)
                 if (!answer.await() || opened !== viewer) throw TeamMessageFailure("DATA_CANCELLED")
                 try {
-                    val result = data(alias, "patch", objectOf("record" to record, "changes" to changes,
-                        "schemaVersion" to now.getLong("schemaVersion"), "expectedRevision" to row.getJSONObject("reference").getLong("revision"),
-                        "partition" to row.getString("partition")), UUID.randomUUID().toString())
-                    return result
+                    return@edit confirmed {
+                        data(alias, "patch", objectOf("record" to record, "changes" to changes,
+                            "schemaVersion" to now.getLong("schemaVersion"), "expectedRevision" to row.getJSONObject("reference").getLong("revision"),
+                            "partition" to row.getString("partition")), UUID.randomUUID().toString())
+                    }
                 } catch (error: TeamMessageFailure) {
                     if (error.code != "DATA_CONFLICT" || retry != 0) throw error
                 }
             }
             throw TeamMessageFailure("DATA_CONFLICT")
-        } finally { submitting = false }
+        }
     }
 
     suspend fun handle(packet: JSONObject): Any {
         val viewer = opened ?: throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
         val action = packet.getString("action")
         if (action == "expand") { expanded = true; return JSONObject.NULL }
+        if (action == "viewerState") return request("open").getJSONObject("state")
         if (action == "state") return request("state", objectOf("expected" to packet.getLong("expected"), "state" to packet.getJSONObject("state")))
         val alias = packet.getString("alias")
         if (alias !in reference.bindings) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
@@ -372,14 +504,12 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 val existing = subscriptions[alias]
                 val subscription = if (existing != null && existing.guestId == guestId) existing else {
                     existing?.cancel()
-                    WatchSubscription(guestId).also {
+                    VisualizationWatchSubscription(guestId).also {
                         subscriptions[alias] = it
                         it.task = coroutines.launch { poll(alias, viewer, it) }
                     }
                 }
-                val snapshot = subscription.snapshot ?: subscription.ready.await()
-                if (opened !== viewer || subscriptions[alias] !== subscription) throw TeamMessageFailure("DATA_CANCELLED")
-                snapshot.get("data")
+                subscription.current { opened === viewer && subscriptions[alias] === subscription }.get("data")
             }
             "unwatch" -> {
                 if (subscriptions[alias]?.guestId == packet.getLong("subscription")) {
@@ -392,12 +522,18 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
         }
     }
 
-    LaunchedEffect(reference, conversation, model, online, foreground, attempt) {
+    // Lazy list prefetch may compose cards outside the viewport. Cancel only pending
+    // downloads when scrolling away, keeping mounted heights and explicit retry state.
+    val needed = visible || opened != null || failed
+    LaunchedEffect(reference, identity, model, online, foreground, attempt, needed) {
+        retire()
         failed = false
-        if (!online || !foreground) { retire(); return@LaunchedEffect }
+        if (!online || !foreground || !visible) return@LaunchedEffect
+        val owner = currentCoroutineContext()[Job]!!
+        monitor = owner
         var detach: (() -> Unit)? = null
         try {
-            val mounted = TeamVisualizationTransfer.open { fields ->
+            val mounted = TeamVisualizationTransfer.open(identity) { fields ->
                 request(fields.getString("action"), fields)
             }
             currentCoroutineContext().ensureActive()
@@ -415,17 +551,22 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 }
             }
         } catch (error: CancellationException) { throw error }
-        catch (_: Exception) { failed = true }
+        catch (error: Exception) {
+            if (monitor === owner) fail((error as? TeamMessageFailure)?.code)
+        }
         finally {
             detach?.invoke()
-            retire()
+            if (monitor === owner) {
+                monitor = null
+                retire()
+            }
         }
     }
-    LaunchedEffect(expanded, dark) {
+    LaunchedEffect(emit, expanded, dark) {
         emit?.invoke(surfacePacket("layout", objectOf("expanded" to expanded, "theme" to objectOf(
             "mode" to if (dark) "dark" else "light", "tokens" to JSONObject()))))
     }
-    OutlinedCard(Modifier.fillMaxWidth()) {
+    OutlinedCard(Modifier.fillMaxWidth().onVisibilityChanged(minFractionVisible = 0.01f) { visible = it }) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(reference.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -440,12 +581,14 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 Text(stringResource(R.string.teams_data_unavailable))
                 TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.teams_visualization_retry)) }
             }
-            if (!failed) opened?.let { value ->
-                val load = remember(value) { surfaceLoad(value.getJSONObject("bundle"), dark, reference.bindings.keys, value.opt("state")) }
-                TeamVisualizationSurface(load, height.coerceIn(32, if (expanded) 880 else 520), { emit = it }) { packet ->
+            val value = opened
+            if (!failed && value != null) key(value) {
+                val load = remember(value) { surfaceLoad(value.getJSONObject("bundle"), dark, reference.bindings.keys, value.opt("state"), expanded) }
+                TeamVisualizationSurface(load, height.coerceIn(32, if (expanded) 880 else 520), { if (opened === value) emit = it }) { packet ->
+                    if (opened !== value) return@TeamVisualizationSurface
                     when (packet.optString("type")) {
                         "height" -> height = packet.optInt("height", 44)
-                        "error" -> { retire(); failed = true }
+                        "error" -> fail()
                         "request" -> {
                             val id = packet.optLong("id", -1)
                             if (id >= 0) coroutines.launch {
@@ -457,8 +600,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                                     // A guest read or patch of a missing record is the guest's error, not lost access.
                                     val guestMiss = code == "DATA_NOT_FOUND" && packet.optString("action") != "watch"
                                     if (opened === value && !guestMiss && terminalVisualizationFailure(code)) {
-                                        retire()
-                                        failed = true
+                                        fail(code)
                                     }
                                     objectOf("id" to id, "error" to code)
                                 }

@@ -27,6 +27,7 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
   const [audience, setAudience] = useState<VisualizationAudience>();
   const [name, setName] = useState(source?.title ?? '');
   const [html, setHtml] = useState(source?.html ?? '');
+  const hasHtml = useMemo(() => !!html.trim(), [html]);
   const [preview, setPreview] = useState<VisualizationBundle>();
   const [error, setError] = useState('');
   const [sources, setSources] = useState<Source[]>([]);
@@ -65,6 +66,14 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
     return () => { alive = false; };
   }, [api, teamId, conversationId, generation, forwarding, checkAudience]);
   const showDialog = forwarding || (enabled && audience !== undefined && dialogOpen);
+  // A building snapshot may take multiple publish attempts. Only reuse the immutable
+  // bytes and manifest within this edit, never the audience or upload authorization.
+  const assets = source?.assets;
+  const prepareDraft = useMemo(() => {
+    if (!showDialog) return undefined;
+    let transfer: Awaited<ReturnType<typeof prepareVisualizationPackage>> | undefined;
+    return async () => transfer ??= await prepareVisualizationPackage({ title: name, html, assets });
+  }, [showDialog, name, html, assets]);
   useEffect(() => { if (showDialog && !dialog.current?.open) dialog.current?.showModal(); }, [showDialog]);
   useEffect(() => { if (!enabled) setDialogOpen(false); }, [enabled]);
 
@@ -121,14 +130,15 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
   }
   async function publish(event: FormEvent) {
     event.preventDefault();
-    if (!audience || busy) return;
+    if (!audience || busy || !prepareDraft) return;
     setBusy(true); setError('');
     try {
-      const transfer = await prepareVisualizationPackage(currentBundle());
+      const transfer = await prepareDraft();
       const body = { action: 'publish', package: transfer.package, bindings, audienceDigest: audience.audienceDigest };
       const digest = JSON.stringify(body);
       if (intent.current?.digest !== digest) intent.current = { digest, id: crypto.randomUUID() };
-      const request = <T,>(body: Record<string, unknown>) => visualizationRequest<T>(api, { teamId, conversationId, generation }, body);
+      const request = <T,>(body: Record<string, unknown>, signal?: AbortSignal) =>
+        visualizationRequest<T>(api, { teamId, conversationId, generation }, body, signal);
       const command = { ...body, operation: intent.current.id };
       const prepared = await request<VisualizationUpload | { status: 'published' | 'building' }>({ ...command, stage: 'prepare' });
       if (prepared.status === 'uploading') await uploadVisualizationParts(request, transfer, prepared);
@@ -173,7 +183,7 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
           {largeHtmlSize
             ? <p>{labels.source} · {largeHtmlSize} MiB</p>
             : <label>{labels.source}<textarea required rows={8} value={html} onChange={event => { setHtml(event.target.value); setPreview(undefined); }} /></label>}
-          <button type="button" className="tw-btn" disabled={!name.trim() || !html.trim()} onClick={() => setPreview(currentBundle())}>{labels.preview}</button>
+          <button type="button" className="tw-btn" disabled={!name.trim() || !hasHtml} onClick={() => setPreview(currentBundle())}>{labels.preview}</button>
           {preview && <VisualizationSurface bundle={preview} aliases={previewAliases} locale={locale}
             request={async request => {
               if (request.action === 'state') return { ...(request.state as object), version: Number(request.expected) + 1 };
@@ -217,7 +227,7 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
           {error && <p role="alert">{error === 'VISUALIZATION_TOO_LARGE' ? labels.tooLarge : error}</p>}
           {building && <p role="status">{labels.building}</p>}
           <button className="tw-btn" type="button" disabled={busy} onClick={() => dialog.current?.close()}>{labels.close}</button>
-          <button className="tw-primary" type="submit" disabled={!audience || busy || !name.trim() || !html.trim() || !!selected}>
+          <button className="tw-primary" type="submit" disabled={!audience || busy || !name.trim() || !hasHtml || !!selected}>
             {building ? labels.retry : labels.send}
           </button>
         </form>

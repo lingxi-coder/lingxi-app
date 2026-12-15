@@ -3,6 +3,7 @@ import { LingxiDataError } from './data-error.mjs';
 
 const keepSubscribedMs = 8000;
 const defaultCheckTimeoutMs = 4000;
+const firstMarkerGraceMs = 40;
 // A first check may scan every shard after a long idle period. With the wait and one later check it
 // stays inside the clients' 45 s timeout for waiting requests: 10 + 20 + 4 s.
 export const initialWatchCheckMs = 10_000;
@@ -43,8 +44,16 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
   return async function waitForDatasetChanges(source, cursors, check, signal, schemaVersion) {
     signal?.throwIfAborted();
     let feed = feeds.get(source.path);
+    // All callers reconnecting to a failed feed share one retry deadline.
+    if (feed?.failed.signal.aborted) {
+      const remaining = feed.retryAt - performance.now();
+      if (remaining > 0) await sleep(Math.ceil(remaining), undefined, { signal });
+      signal?.throwIfAborted();
+      if (feeds.get(source.path) === feed) feeds.delete(source.path);
+      feed = feeds.get(source.path);
+    }
     if (!feed) {
-      feed = { revision: 0, active: 0, listeners: new Set() };
+      feed = { revision: 0, active: 0, listeners: new Set(), failed: new AbortController() };
       const current = feed;
       const publish = () => {
         // The first snapshot counts too: a marker written during the first read may be only in it.
@@ -52,7 +61,8 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
         for (const listener of current.listeners) listener();
       };
       current.stop = source.onSnapshot(publish, () => {
-        if (feeds.get(source.path) === current) feeds.delete(source.path);
+        current.retryAt = performance.now() + 250 + Math.random() * 250;
+        current.failed.abort();
       });
       feeds.set(source.path, current);
     }
@@ -61,10 +71,12 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
 
     const deadline = new AbortController();
     const timeout = setTimeout(() => deadline.abort(), waitMs);
-    const budget = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
-    const pause = () => new Promise(resolve => {
+    const budget = AbortSignal.any([deadline.signal, feed.failed.signal, ...(signal ? [signal] : [])]);
+    const pause = maxMs => new Promise(resolve => {
       if (budget.aborted) { resolve(); return; }
+      const timer = maxMs && setTimeout(() => finish(), maxMs);
       const finish = () => {
+        clearTimeout(timer);
         budget.removeEventListener('abort', finish);
         feed.listeners.delete(finish);
         resolve();
@@ -77,6 +89,10 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
       initial ? initialCheckTimeoutMs : checkTimeoutMs);
 
     try {
+      // Only a marker received before the authorized read is covered by it.
+      // If the listener starts slowly, keep the normal revision recheck.
+      if (!feed.revision) await pause(firstMarkerGraceMs);
+      signal?.throwIfAborted();
       let observed = feed.revision;
       let response = await read(cursors, schemaVersion, true);
       const version = schemaVersion ?? response.schemaVersion;
@@ -85,7 +101,7 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
         if (observed === feed.revision) await pause();
         signal?.throwIfAborted();
         // The wait ran out with no marker: return the cursors as they are. The next request checks again.
-        if (observed === feed.revision) break;
+        if (feed.failed.signal.aborted || observed === feed.revision) break;
         const delay = nextWakeAt - performance.now();
         if (delay > 0 && !budget.aborted) {
           // Coalesce bursts while ensuring the last marker gets a check.
@@ -94,6 +110,7 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
           });
         }
         signal?.throwIfAborted();
+        if (feed.failed.signal.aborted) break;
         observed = feed.revision;
         nextWakeAt = performance.now() + minWakeIntervalMs;
         try {

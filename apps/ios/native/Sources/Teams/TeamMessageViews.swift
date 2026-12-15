@@ -266,9 +266,12 @@ struct TeamMessageCell: View {
                 GridRow { TeamMessageFilesView(message: message, context: context) }
             }
             if !recalled, message.kind == "visualization", let visualization = message.visualization,
-               visualization.page?.id == message.id {
+               let page = visualization.page, page.id == message.id {
                 GridRow {
                     TeamVisualizationView(reference: visualization, conversation: context.conversation.id, model: context.model,
+                                          cacheKey: .init(uid: context.uid, teamID: context.team.id, generation: context.team.generation,
+                                                          channelGeneration: context.channelAdmission, conversation: context.conversation.id,
+                                                          message: page.id, version: page.version),
                                           destinations: context.model.visualizationDestinations(), person: context.userName)
                 }
             }

@@ -493,9 +493,9 @@ export class TeamsService {
         ? parseVisualizationArtifact(visualization, (payload as { taskId: string }).taskId) : undefined;
       const completion = { ...command, payload };
       const file = artifact && await openVisualization?.(artifact).catch(() => undefined);
-      const call = <V>(path: string, body: Record<string, unknown>) => {
+      const call = <V>(path: string, body: Record<string, unknown>, signal?: AbortSignal) => {
         this.assertHostContext(context);
-        return this.checked<V>(context.uid, path, body);
+        return this.checked<V>(context.uid, path, body, signal);
       };
       if (!artifact || !file) return call<T>('/messages', completion);
       try {
@@ -506,8 +506,8 @@ export class TeamsService {
         if (response.status === 'completed') return response.result;
         const { teamId, conversationId, generation } = response;
         try {
-          await uploadVisualizationParts(<V>(part: Record<string, unknown>) =>
-            call<V>('/visualizations', { ...part, teamId, conversationId, generation }), file.transfer, response);
+          await uploadVisualizationParts(<V>(part: Record<string, unknown>, signal?: AbortSignal) =>
+            call<V>('/visualizations', { ...part, teamId, conversationId, generation }, signal), file.transfer, response);
         } catch (error) {
           // The commit path can settle this task as text if the channel limit was lowered.
           if (!(error instanceof TeamsApiError) || error.code !== 'VISUALIZATION_TOO_LARGE') throw error;

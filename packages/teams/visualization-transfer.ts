@@ -3,7 +3,7 @@ import type { VisualizationBundle, VisualizationScope } from './visualization.js
 export const visualizationPackageBytes = 50 * 1024 * 1024;
 export const visualizationPartBytes = 2 * 1024 * 1024;
 export const editableVisualizationChars = 128 * 1024;
-const concurrentReads = 2;
+const concurrentParts = 2;
 const maxParts = Math.ceil(visualizationPackageBytes / visualizationPartBytes);
 const hash = /^[a-f0-9]{64}$/u;
 const assetName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/u;
@@ -21,6 +21,7 @@ export type VisualizationPackage = {
 
 export type VisualizationUpload = VisualizationScope & {
   status: 'uploading';
+  binaryParts?: boolean;
   message: string;
   version: string;
   missing: number[];
@@ -87,11 +88,29 @@ function fromBase64(data: string): Uint8Array<ArrayBuffer> {
 export async function uploadVisualizationParts(request: Request, transfer: PreparedVisualization, upload: VisualizationUpload) {
   if (!Array.isArray(upload.missing) || upload.missing.length > maxParts) throw new Error('INVALID_DATA');
   const { message, version, missing } = upload;
+  if (new Set(missing).size !== missing.length) throw new Error('INVALID_DATA');
   for (const index of missing) {
     if (!Number.isSafeInteger(index) || !hash.test(transfer.package.parts[index] ?? '')) throw new Error('INVALID_DATA');
-    const bytes = await transfer.readPart(index);
-    if (await sha256(bytes) !== transfer.package.parts[index]) throw new Error('INVALID_DATA');
-    await request({ action: 'putPart', message, version, index, data: toBase64(bytes) });
+  }
+  const controller = new AbortController();
+  let next = 0;
+  async function send() {
+    while (!controller.signal.aborted && next < missing.length) {
+      const index = missing[next++];
+      const bytes = await transfer.readPart(index);
+      if (await sha256(bytes) !== transfer.package.parts[index]) throw new Error('INVALID_DATA');
+      if (controller.signal.aborted) return;
+      await request({ action: 'putPart', message, version, index, data: upload.binaryParts ? bytes : toBase64(bytes) }, controller.signal);
+    }
+  }
+  const uploads = Array.from({ length: Math.min(concurrentParts, missing.length) }, send);
+  try {
+    await Promise.all(uploads);
+  } catch (error) {
+    controller.abort();
+    // A caller may close the underlying file as soon as we return.
+    await Promise.allSettled(uploads);
+    throw error;
   }
 }
 
@@ -112,30 +131,65 @@ function packageSize(value: VisualizationPackage): number {
   return bytes;
 }
 
-export async function openVisualization(request: Request, signal?: AbortSignal): Promise<{ bundle: VisualizationBundle; state: unknown }> {
+// Each slot belongs to one mounted account/conversation/card. Only immutable,
+// verified content is reusable. Permission and viewer state always come from open.
+const cacheLimit = 16 * 1024 * 1024;
+const bundles = new Map<symbol, { manifest: string; bundle: VisualizationBundle; size: number; timer: ReturnType<typeof setTimeout> }>();
+let retained = 0;
+export function forgetVisualization(slot: symbol) {
+  const entry = bundles.get(slot);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  retained -= entry.size;
+  bundles.delete(slot);
+}
+
+function remember(slot: symbol, manifest: string, bundle: VisualizationBundle, size: number) {
+  if (size > cacheLimit) return;
+  forgetVisualization(slot);
+  for (const oldest of bundles.keys()) {
+    if (retained + size <= cacheLimit) break;
+    forgetVisualization(oldest);
+  }
+  const timer = setTimeout(() => forgetVisualization(slot), 60_000);
+  retained += size;
+  bundles.set(slot, { manifest, bundle, size, timer });
+}
+
+export async function openVisualization(request: Request, signal?: AbortSignal, slot?: symbol): Promise<{ bundle: VisualizationBundle; state: unknown }> {
   signal?.throwIfAborted();
   const opened = await request<{ package: VisualizationPackage; state: unknown }>({ action: 'open' }, signal);
   signal?.throwIfAborted();
   const info = opened.package;
-  const bytes = new Uint8Array(packageSize(info));
+  const size = packageSize(info);
+  const manifest = slot ? JSON.stringify(info) : '';
+  if (slot) {
+    const cached = bundles.get(slot);
+    if (cached?.manifest === manifest) return { bundle: cached.bundle, state: opened.state };
+    forgetVisualization(slot);
+  }
+  const bytes = new Uint8Array(size);
   const cancelParts = new AbortController();
   const readSignal = signal ? AbortSignal.any([signal, cancelParts.signal]) : cancelParts.signal;
   const readPart = async (index: number) => {
     readSignal.throwIfAborted();
-    const { data } = await request<{ data: string }>({ action: 'readPart', index }, readSignal);
+    const { data } = await request<{ data: string | ArrayBuffer }>({ action: 'readPart', index }, readSignal);
     readSignal.throwIfAborted();
     const offset = index * visualizationPartBytes, size = Math.min(visualizationPartBytes, bytes.length - offset);
-    if (typeof data !== 'string' || data.length !== Math.ceil(size / 3) * 4) throw new Error('INVALID_DATA');
-    const chunk = fromBase64(data);
+    if (!(data instanceof ArrayBuffer) && (typeof data !== 'string' || data.length !== Math.ceil(size / 3) * 4)) {
+      throw new Error('INVALID_DATA');
+    }
+    const chunk = data instanceof ArrayBuffer ? new Uint8Array(data) : fromBase64(data);
     if (chunk.length !== size || await sha256(chunk.buffer) !== info.parts[index]) throw new Error('INVALID_DATA');
     readSignal.throwIfAborted();
     bytes.set(chunk, offset);
   };
+  let next = 0;
+  async function download() {
+    while (next < info.parts.length) await readPart(next++);
+  }
   try {
-    for (let first = 0; first < info.parts.length; first += concurrentReads) {
-      const count = Math.min(concurrentReads, info.parts.length - first);
-      await Promise.all(Array.from({ length: count }, (_, offset) => readPart(first + offset)));
-    }
+    await Promise.all(Array.from({ length: Math.min(concurrentParts, info.parts.length) }, download));
   } catch (error) {
     cancelParts.abort(error);
     throw error;
@@ -151,5 +205,11 @@ export async function openVisualization(request: Request, signal?: AbortSignal):
     if (!base64.test(data)) throw new Error('INVALID_DATA');
     return [name, { mime, data }];
   }));
-  return { bundle: { title: info.title, html, assets }, state: opened.state };
+  const bundle = { title: info.title, html, assets };
+  if (slot) {
+    for (const asset of Object.values(assets)) Object.freeze(asset);
+    Object.freeze(assets);
+    remember(slot, manifest, Object.freeze(bundle), 2 * (size + manifest.length));
+  }
+  return { bundle, state: opened.state };
 }

@@ -73,6 +73,7 @@ import com.lingxi.code.BuildConfig
 import com.lingxi.code.R
 import com.lingxi.code.bindings.runtime.VisualizationHost
 import com.lingxi.code.bindings.runtime.VisualizationMountDto
+import com.lingxi.code.bindings.runtime.VisualizationResponseDto
 import com.lingxi.code.bindings.runtime.VisualizationThemeDto
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
@@ -117,6 +118,32 @@ internal fun visualizationRequestPath(url: Uri, method: String): String? {
 
 private fun blockedResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+/** Only these immutable runtime libraries are common to all mounts of one application build. */
+internal class VisualizationLibraryCache {
+    private val paths = setOf(
+        "/asset/floating-ui.core.umd.min.js", "/asset/floating-ui.dom.umd.min.js",
+        "/asset/d3.min.js", "/asset/lucide.min.js",
+    )
+    private val libraries = mutableMapOf<String, VisualizationResponseDto>()
+    private var build: Int? = null
+
+    fun serve(version: Int, path: String, load: () -> VisualizationResponseDto): VisualizationResponseDto {
+        if (path !in paths) return load()
+        return synchronized(libraries) {
+            if (build != version) {
+                libraries.clear()
+                build = version
+            }
+            libraries[path] ?: load().also {
+                if (it.status.toInt() == 200 && it.body.isNotEmpty() &&
+                    (it.mimeType == "text/javascript" || it.mimeType == "application/javascript")) libraries[path] = it
+            }
+        }
+    }
+}
+
+private val visualizationLibraries = VisualizationLibraryCache()
 
 /** One inline widget in the transcript: a placeholder, a live card or a note. */
 @Composable
@@ -479,7 +506,9 @@ private fun VisualizationLiveCard(context: VisualizationScreenContext, reference
                                 ): WebResourceResponse {
                                     val path = visualizationRequestPath(request.url, request.method)
                                         ?: return blockedResponse()
-                                    val response = runCatching { session.host.serve(path) }.getOrNull()
+                                    val response = runCatching {
+                                        visualizationLibraries.serve(BuildConfig.VERSION_CODE, path) { session.host.serve(path) }
+                                    }.getOrNull()
                                         ?: return blockedResponse()
                                     val headers = response.headers
                                         .filterNot { it.name.equals("Content-Type", ignoreCase = true) }

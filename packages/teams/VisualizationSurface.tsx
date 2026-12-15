@@ -20,6 +20,7 @@ interface Props {
 export function VisualizationSurface({ bundle, aliases, locale, expanded = false, initialState, channel, request, onFailure }: Props) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const connection = useRef<MessagePort>();
+  const updateLayout = useRef<() => void>();
   const latest = useRef({ request, onFailure, expanded });
   latest.current = { request, onFailure, expanded };
   const [height, setHeight] = useState(40);
@@ -29,12 +30,36 @@ export function VisualizationSurface({ bundle, aliases, locale, expanded = false
     let ready = false;
     const dark = window.matchMedia('(prefers-color-scheme: dark)');
     const theme = () => ({ mode: dark.matches ? 'dark' : 'light', tokens: {} });
-    const updateTheme = () => connection.current?.postMessage({ type: 'layout', value: {
-      width: iframe.current?.clientWidth ?? 0, theme: theme(), expanded: latest.current.expanded,
-    } });
+    const layout = () => ({ width: iframe.current?.clientWidth ?? 0, theme: theme(), expanded: latest.current.expanded });
+    let sent: ReturnType<typeof layout> | undefined;
+    const updateTheme = () => {
+      if (!ready) return;
+      const value = layout();
+      if (sent && sent.width === value.width && sent.theme.mode === value.theme.mode && sent.expanded === value.expanded) return;
+      sent = value;
+      connection.current?.postMessage({ type: 'layout', value });
+    };
+    updateLayout.current = updateTheme;
     const sourceSize = Object.values(bundle.assets ?? {}).reduce((size, asset) => size + asset.data.length, bundle.html.length);
-    const timeout = window.setTimeout(() => latest.current.onFailure('VISUALIZATION_SCRIPT_FAILED'),
-      sourceSize > 2 * 1024 * 1024 ? 50_000 : 10_000);
+    // A hidden surface can defer its first frame. Count only visible time
+    // against the startup deadline and keep the port open for pending replies.
+    let remaining = sourceSize > 2 * 1024 * 1024 ? 50_000 : 10_000;
+    let started = 0;
+    let timeout: number | undefined;
+    let waitingForFrame = true;
+    const visibility = () => {
+      const hidden = document.hidden;
+      if (ready) connection.current?.postMessage({ type: 'visibility', value: { hidden } });
+      if (!waitingForFrame) return;
+      if (hidden && timeout !== undefined) {
+        window.clearTimeout(timeout);
+        timeout = undefined;
+        remaining = Math.max(0, remaining - (performance.now() - started));
+      } else if (!hidden && timeout === undefined) {
+        started = performance.now();
+        timeout = window.setTimeout(() => latest.current.onFailure('VISUALIZATION_SCRIPT_FAILED'), remaining);
+      }
+    };
     const connect = (event: MessageEvent) => {
       const viewer = iframe.current?.contentWindow;
       if (!viewer || event.source !== viewer || event.origin !== 'null' || event.data?.type !== 'teamVisualizationReady' || connection.current) return;
@@ -45,11 +70,13 @@ export function VisualizationSurface({ bundle, aliases, locale, expanded = false
         if (!live || !data || typeof data !== 'object') return;
         if (data.type === 'ready' && !ready) {
           ready = true;
-          port1.postMessage({ type: 'initialize', value: { bundle, aliases, locale, state: initialState, theme: theme(),
-            width: iframe.current?.clientWidth ?? 0, expanded: latest.current.expanded } });
+          sent = layout();
+          port1.postMessage({ type: 'initialize', value: { bundle, aliases, locale, state: initialState, ...sent } });
+          if (document.hidden) visibility();
         } else if (data.type === 'height' && Number.isFinite(data.height)) {
           setHeight(Math.min(4096, Math.max(32, data.height as number)));
         } else if (data.type === 'rendered') {
+          waitingForFrame = false;
           window.clearTimeout(timeout);
           setRendered(true);
         } else if (data.type === 'error') {
@@ -65,6 +92,8 @@ export function VisualizationSurface({ bundle, aliases, locale, expanded = false
       viewer.postMessage({ type: 'connectTeamVisualization' }, '*', [port2]);
     };
     window.addEventListener('message', connect);
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
     dark.addEventListener('change', updateTheme);
     const element = iframe.current;
     if (element) element.src = surfaceDocument;
@@ -74,8 +103,10 @@ export function VisualizationSurface({ bundle, aliases, locale, expanded = false
       live = false;
       window.clearTimeout(timeout);
       dark.removeEventListener('change', updateTheme);
+      document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('message', connect);
       resize?.disconnect();
+      updateLayout.current = undefined;
       connection.current?.postMessage({ type: 'suspend' });
       connection.current?.close();
       connection.current = undefined;
@@ -83,7 +114,7 @@ export function VisualizationSurface({ bundle, aliases, locale, expanded = false
     };
   }, [bundle, aliases, locale, initialState, channel]);
   useEffect(() => {
-    connection.current?.postMessage({ type: 'layout', value: { width: iframe.current?.clientWidth ?? 0, expanded } });
+    updateLayout.current?.();
   }, [expanded]);
   return <iframe ref={iframe} title={bundle.title} sandbox="allow-scripts"
     referrerPolicy="no-referrer" className="tw-visualization-frame" aria-busy={!rendered}

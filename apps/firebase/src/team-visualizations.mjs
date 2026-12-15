@@ -41,7 +41,8 @@ const request = z.discriminatedUnion('action', [
     package: visualizationPackage, bindings: bindings.default([]) }).strict(),
   z.object({ action: z.literal('completeBot'), stage, completion: sharedBotCommand, artifact: a2aArtifact }).strict(),
   z.object({ action: z.literal('putPart'), ...locator, index,
-    data: z.string().min(4).max(Math.ceil(packagePartBytes / 3) * 4).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }).strict(),
+    data: z.union([z.string().min(4).max(Math.ceil(packagePartBytes / 3) * 4).regex(/^[A-Za-z0-9+/]+={0,2}$/u),
+      z.instanceof(Buffer).refine(bytes => bytes.length > 0 && bytes.length <= packagePartBytes)]) }).strict(),
   z.object({ action: z.literal('readPart'), ...locator, index }).strict(),
   z.object({ action: z.literal('open'), ...locator }).strict(),
   z.object({ action: z.literal('checkBatch'), ...scope, cards: z.array(z.object(cardLocator).strict()).min(1).max(40) }).strict(),
@@ -88,9 +89,12 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
 
   async function authority(tx, input, user) {
     const { ref, thread } = await threadAccess(tx, db, input, user.uid, { direct: true });
-    const value = authorized(input, user, thread, await tx.getAll(...authorityRefs(ref, input)));
+    const refs = authorityRefs(ref, input);
+    if (input.action === 'open' || input.action === 'state') refs.push(stateRef(input, user.uid));
+    const docs = await tx.getAll(...refs);
+    const value = authorized(input, user, thread, docs);
     if (!value) fail(403, 'DATA_ACCESS_REQUIRED');
-    return value;
+    return { ...value, stateDoc: docs[2] };
   }
 
   async function checkBatch(tx, input, user) {
@@ -109,24 +113,29 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
   async function prepareBindings(input, token, page, version, audience) {
     if (!input.bindings.length) return [];
     if (!core) fail(503, 'DATA_UNAVAILABLE');
+    const call = (spec, action, fields) => core(token, {
+      protocol: DATA_PROTOCOL_VERSION, dataset: spec.dataset, via: spec.via,
+      operation: key([page, spec.alias]), command: { action, ...fields },
+    });
+    // The schema caps the fan-out at four. Finish each snapshot step before
+    // creating any grants so polling a slow snapshot never repeats prepareShare.
+    const pending = input.bindings.filter(spec => spec.kind === 'share' && spec.mode === 'pinned' && !spec.reference);
+    const ready = new Map();
+    await waitForWork(pending.map(async spec => {
+      let snapshot = await call(spec, 'startSnapshot', { projection: spec.projection });
+      if (!snapshot.ready) snapshot = await call(spec, 'advanceSnapshot', { snapshot: snapshot.reference.snapshot });
+      if (snapshot.ready) ready.set(spec.alias, snapshot.reference);
+    }));
+    if (ready.size !== pending.length) return null;
+
     const results = [];
     for (const spec of input.bindings) {
       if (spec.kind === 'reuse') {
         results.push({ alias: spec.alias, reference: spec.reference, grant: spec.grant, mode: spec.mode });
         continue;
       }
-      const operation = key([page, spec.alias]);
-      const call = (action, fields) => core(token, {
-        protocol: DATA_PROTOCOL_VERSION, dataset: spec.dataset, via: spec.via, operation, command: { action, ...fields },
-      });
-      let reference = spec.reference;
-      if (spec.mode === 'pinned' && !reference) {
-        let snapshot = await call('startSnapshot', { projection: spec.projection });
-        if (!snapshot.ready) snapshot = await call('advanceSnapshot', { snapshot: snapshot.reference.snapshot });
-        if (!snapshot.ready) return null;
-        reference = snapshot.reference;
-      }
-      const prepared = await call('prepareShare', { share: {
+      const reference = spec.reference ?? ready.get(spec.alias);
+      const prepared = await call(spec, 'prepareShare', { share: {
         destination: target(input), mode: spec.mode, projection: spec.projection, reference,
         audienceDigest: key([target(input), audience]), textDigest: hash(input.package.title, 'base64url'),
         visualization: { message: page, version, binding: spec.alias },
@@ -144,8 +153,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     ? threadAccess(tx, db, { ...input, generation: requester.generation }, requester.uid, { write: true, direct: true })
     : threadAccess(tx, db, input, user.uid, { direct: true });
 
-  async function reserve(input, user, audience, prepared, page, version, intentDigest, task, directRequester) {
-
+  async function reserve(input, user, audience, prepared, page, version, intentDigest, { task, directRequester, resume = false }) {
     const ref = rowRef(db, page, version);
     return db.runTransaction(async tx => {
       const { team, thread, ref: channel } = await publicationAccess(tx, input, user, directRequester);
@@ -156,6 +164,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const existing = previous.data();
       if (existing && existing.intentDigest !== intentDigest) fail(409, 'MESSAGE_ID_CONFLICT');
       if (committed(existing)) return existing;
+      if (resume && !existing) fail(409, 'DATA_SHARE_CHANGED');
       const size = packageBytes(input.package);
       checkVisualizationSize(thread, size);
       const channelAuthorUid = task ? task.requester.uid : user.uid;
@@ -169,6 +178,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       }
       if (existing) {
         checkVisualizationChannel(thread, existing);
+        if (!sameAudience(existing.audience, audience)) fail(409, 'DATA_SHARE_CHANGED');
         const expiresAt = clock() + reservationMs;
         tx.update(ref, { expiresAt });
         scheduleVisualizationCleanup(tx, db, team, artifact(page, version), expiresAt);
@@ -215,7 +225,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       }
       return row;
     });
-    const bytes = Buffer.from(input.data, 'base64');
+    const bytes = Buffer.isBuffer(input.data) ? input.data : Buffer.from(input.data, 'base64');
     const expected = row.package.parts[input.index];
     if (bytes.length !== partSize(row.package, input.index) || hash(bytes) !== expected) fail(400, 'INVALID_DATA_REQUEST');
     if (row.uploaded.includes(input.index)) return { ok: true };
@@ -299,7 +309,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
         });
         return { audience: await visualizationAudience(tx, team, thread, task, prepared), prepared };
       });
-      const row = await reserve({ ...location, ...contents }, user, audience, prepared, page, version, intent, task, directRequester);
+      const row = await reserve({ ...location, ...contents }, user, audience, prepared, page, version, intent, { task, directRequester });
       if (committed(row)) return finish();
       if (input.stage === 'prepare') return uploadPlan(location, page, version, row);
       if (!completeUpload(row)) fail(409, 'VISUALIZATION_UPLOAD_INCOMPLETE');
@@ -311,7 +321,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     }
   }
 
-  async function execute(user, token, raw, signal) {
+  async function execute(user, token, raw, signal, { binaryRead = false } = {}) {
     const input = request.parse(raw);
     if (input.action === 'settings' || input.action === 'setLimit') return settings(input, user);
     if (!bucket) fail(404, 'VISUALIZATION_UNAVAILABLE');
@@ -326,27 +336,35 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const { stage, ...intent } = input;
       const intentDigest = key(intent);
       function receipt(row) {
-        if (!committed(row)) return false;
+        if (!row) return false;
         if (row.uid !== user.uid || row.destination.team !== input.teamId || row.destination.conversation !== input.conversationId
             || row.intentDigest !== intentDigest) fail(409, 'MESSAGE_ID_CONFLICT');
-        return true;
+        return committed(row);
       }
       try {
-        const audience = await db.runTransaction(async tx => {
+        const reservation = await db.runTransaction(async tx => {
           const { team, thread } = await threadAccess(tx, db, input, user.uid, { direct: true });
           const row = (await tx.get(rowRef(db, page, version))).data();
           if (receipt(row)) return null;
           if (!canPublish(input)) fail(404, 'VISUALIZATION_UNAVAILABLE');
           if (!thread.participants.includes(`user:${user.uid}`)) fail(403, 'DATA_ACCESS_REQUIRED');
-          if (row?.status === 'pending') checkVisualizationChannel(thread, row);
+          if (row) {
+            if (row.status !== 'pending' || !(row.expiresAt > clock())) fail(409, 'DATA_SHARE_CHANGED');
+            checkVisualizationChannel(thread, row);
+          }
           checkVisualizationSize(thread, packageBytes(input.package));
-          return visualizationAudience(tx, team, thread, undefined, input.bindings);
+          // A resumed reservation already has its prepared grants and original audience.
+          // reserve() rechecks current membership transactionally before extending it.
+          const audience = row ? row.audience : await visualizationAudience(tx, team, thread, undefined, input.bindings);
+          if (!audience) fail(409, 'DATA_SHARE_CHANGED');
+          return { audience, bindings: row?.bindings };
         });
-        if (!audience) return result;
+        if (!reservation) return result;
+        const { audience, bindings } = reservation;
         if (input.audienceDigest !== key([target(input), audience])) fail(409, 'DATA_SHARE_CHANGED');
-        const prepared = await prepareBindings(input, token, page, version, audience);
+        const prepared = bindings ?? await prepareBindings(input, token, page, version, audience);
         if (!prepared) return { status: 'building' };
-        const row = await reserve(input, user, audience, prepared, page, version, intentDigest);
+        const row = await reserve(input, user, audience, prepared, page, version, intentDigest, { resume: bindings != null });
         if (committed(row)) return result;
         if (stage === 'prepare') return uploadPlan(input, page, version, row);
         if (!completeUpload(row)) fail(409, 'VISUALIZATION_UPLOAD_INCOMPLETE');
@@ -368,19 +386,18 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     }
     if (input.action === 'state') {
       return db.runTransaction(async tx => {
-        await authority(tx, input, user);
-        const ref = stateRef(input, user.uid);
-        const previous = (await tx.get(ref)).data()?.version ?? 0;
+        const { stateDoc } = await authority(tx, input, user);
+        const previous = stateDoc.data()?.version ?? 0;
         if (previous !== input.expected) fail(409, 'DATA_CONFLICT');
         const next = { ...input.state, version: previous + 1 };
-        tx.set(ref, { version: next.version, json: JSON.stringify(input.state) });
+        tx.set(stateDoc.ref, { version: next.version, json: JSON.stringify(input.state) });
         return next;
       });
     }
     if (input.action === 'open') return db.runTransaction(async tx => {
-      const { row, descriptor } = await authority(tx, input, user);
+      const { row, descriptor, stateDoc } = await authority(tx, input, user);
       if (!completeUpload(row)) fail(403, 'DATA_ACCESS_REQUIRED');
-      const state = viewerState((await tx.get(stateRef(input, user.uid))).data());
+      const state = viewerState(stateDoc.data());
       return { package: row.package, bindings: descriptor.bindings, state };
     });
     const checkAuthority = readSignal => db.runTransaction(tx => {
@@ -437,7 +454,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     const [bytes] = await visualizationPart(bucket, input.message, input.version, input.index).download({ validation: 'crc32c' });
     if (bytes.length !== partSize(row.package, input.index) || hash(bytes) !== expected) fail(503, 'DATA_UNAVAILABLE');
     await db.runTransaction(tx => authority(tx, input, user));
-    return { data: bytes.toString('base64') };
+    return binaryRead ? bytes : { data: bytes.toString('base64') };
   }
 
   return { execute, sweep: async () => { if (bucket) await waitForWork([sweepVisualizations(db, bucket, clock()), sweepDatasetPages(db, bucket, clock())]); } };

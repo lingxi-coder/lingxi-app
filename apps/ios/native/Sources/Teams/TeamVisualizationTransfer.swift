@@ -1,13 +1,169 @@
 import CryptoKit
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 enum TeamVisualizationTransfer {
     nonisolated static let maximumBytes = 50 * 1024 * 1024
     nonisolated static let partBytes = 2 * 1024 * 1024
     static let editableChars = 128 * 1024
-    private static let concurrentReads = 2
+    nonisolated private static let concurrentParts = 2
+    nonisolated static let bridgeBytes = 256 * 1024
     typealias Request = @MainActor ([String: Any]) async throws -> [String: Any]
+
+    struct CacheKey: Hashable {
+        let uid: String
+        let teamID: String
+        let generation: Int
+        let channelGeneration: Int?
+        let conversation: String
+        let message: String
+        let version: String
+    }
+
+    // Bound payloads before allocation. A FIFO queue prevents starvation of large cards.
+    @MainActor final class DownloadBudget {
+        private struct Waiter {
+            let id: UUID
+            let bytes: Int
+            let continuation: CheckedContinuation<Void, Error>
+        }
+        private var queue: [Waiter] = []
+        private var used = 0
+        private var active = 0
+        private let limit: Int
+        init(limit: Int = maximumBytes) { self.limit = limit }
+
+        func acquire(_ bytes: Int) async throws {
+            try Task.checkCancellation()
+            guard (1...limit).contains(bytes) else { throw TeamMessageFailure(code: "VISUALIZATION_TOO_LARGE") }
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    queue.append(Waiter(id: id, bytes: bytes, continuation: continuation))
+                    drain()
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    guard let index = self.queue.firstIndex(where: { $0.id == id }) else { return }
+                    self.queue.remove(at: index).continuation.resume(throwing: CancellationError())
+                    self.drain()
+                }
+            }
+        }
+
+        func release(_ bytes: Int) {
+            used -= bytes
+            active -= 1
+            drain()
+        }
+
+        private func drain() {
+            while active < 2, let next = queue.first, next.bytes <= limit - used {
+                queue.removeFirst()
+                used += next.bytes
+                active += 1
+                next.continuation.resume()
+            }
+        }
+    }
+    private static let uncachedBudget = DownloadBudget()
+
+    // The messaging model owns one short-lived cache. Never retain personal state,
+    // grants, watch snapshots or cursors alongside the verified package.
+    @MainActor final class BundleCache {
+        fileprivate let budget = DownloadBudget()
+        private struct Entry {
+            let manifest: Data
+            let bundle: [String: Any]
+            let size: Int
+            let expires: ContinuousClock.Instant
+            let eviction: Task<Void, Never>
+        }
+        private var entries: [CacheKey: Entry] = [:]
+        private var retained = 0
+        private let limit: Int
+        private let ttl: Duration
+        fileprivate private(set) var epoch = 0
+        #if canImport(UIKit)
+        private var warning: NSObjectProtocol?
+        #endif
+
+        init(limit: Int = maximumBytes, ttl: Duration = .seconds(60)) {
+            self.limit = limit
+            self.ttl = ttl
+            #if canImport(UIKit)
+            warning = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                             object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.removeAll() }
+            }
+            #endif
+        }
+
+        deinit {
+            #if canImport(UIKit)
+            if let warning { NotificationCenter.default.removeObserver(warning) }
+            #endif
+            for entry in entries.values { entry.eviction.cancel() }
+        }
+
+        func forget(_ key: CacheKey) {
+            guard let entry = entries.removeValue(forKey: key) else { return }
+            entry.eviction.cancel()
+            retained -= entry.size
+        }
+
+        func removeAll() {
+            epoch &+= 1
+            for entry in entries.values { entry.eviction.cancel() }
+            entries.removeAll()
+            retained = 0
+        }
+
+        fileprivate func lookup(_ key: CacheKey, manifest: Data) -> [String: Any]? {
+            guard let entry = entries[key] else { return nil }
+            guard entry.expires > .now, entry.manifest == manifest else { forget(key); return nil }
+            return entry.bundle
+        }
+
+        fileprivate func remember(_ key: CacheKey, manifest: Data, bundle: [String: Any], size: Int) {
+            forget(key)
+            guard size <= limit else { return }
+            while retained + size > limit || entries.count >= 16 {
+                guard let oldest = entries.min(by: { $0.value.expires < $1.value.expires }) else { break }
+                forget(oldest.key)
+            }
+            let expires = ContinuousClock.now.advanced(by: ttl)
+            let eviction = Task { [weak self] in
+                try? await Task.sleep(until: expires, clock: .continuous)
+                guard !Task.isCancelled else { return }
+                self?.forget(key)
+            }
+            retained += size
+            entries[key] = Entry(manifest: manifest, bundle: bundle, size: size, expires: expires, eviction: eviction)
+        }
+    }
+
+    // Walk UTF-8 by byte offset. The surface's streaming TextDecoder reassembles
+    // scalars split across chunks. Await delivery before encoding the next one.
+    nonisolated static func streamText(_ text: String, asset: String?,
+                                       deliver: @MainActor (String) async throws -> Void) async throws {
+        let utf8 = text.utf8
+        var start = utf8.startIndex
+        while start != utf8.endIndex {
+            try Task.checkCancellation()
+            let end = utf8.index(start, offsetBy: bridgeBytes, limitedBy: utf8.endIndex) ?? utf8.endIndex
+            var value = ["data": Data(utf8[start..<end]).base64EncodedString()]
+            value["asset"] = asset
+            let packet: [String: Any] = ["type": "initializePart", "value": value]
+            let encoded = try JSONSerialization.data(withJSONObject: packet, options: .withoutEscapingSlashes)
+            try Task.checkCancellation()
+            try await deliver(String(decoding: encoded, as: UTF8.self))
+            start = end
+        }
+    }
 
     struct Prepared: Sendable {
         let title: String
@@ -19,6 +175,41 @@ enum TeamVisualizationTransfer {
         var manifest: [String: Any] {
             let values: [[String: Any]] = assets.map { ["name": $0.name, "mime": $0.mime, "bytes": $0.bytes] }
             return ["title": title, "htmlBytes": htmlBytes, "assets": values, "parts": parts]
+        }
+    }
+
+    // Keep only the immutable input and its manifest while the server builds.
+    // Swift String equality normalizes Unicode, but part hashes cover exact bytes.
+    struct RetryManifest {
+        let manifest: [String: Any]
+        private let title: String
+        private let html: String
+        private let assets: [String: [String: String]]
+
+        init(bundle: [String: Any], manifest: [String: Any]) {
+            self.manifest = manifest
+            title = bundle["title"] as? String ?? ""
+            html = bundle["html"] as? String ?? ""
+            assets = bundle["assets"] as? [String: [String: String]] ?? [:]
+        }
+
+        func matches(_ bundle: [String: Any]) async -> Bool {
+            guard let newTitle = bundle["title"] as? String, title.utf8.elementsEqual(newTitle.utf8),
+                  let newHTML = bundle["html"] as? String else { return false }
+            let newAssets = bundle["assets"] as? [String: [String: String]] ?? [:]
+            return await Self.sameContent(html, newHTML, assets, newAssets)
+        }
+
+        nonisolated private static func sameContent(_ html: String, _ newHTML: String,
+            _ assets: [String: [String: String]], _ newAssets: [String: [String: String]]) async -> Bool {
+            guard assets.count == newAssets.count, html.utf8.elementsEqual(newHTML.utf8) else { return false }
+            for (name, asset) in assets {
+                guard let index = newAssets.index(forKey: name), newAssets[index].key.utf8.elementsEqual(name.utf8),
+                      let mime = asset["mime"], let data = asset["data"],
+                      let otherMime = newAssets[index].value["mime"], let otherData = newAssets[index].value["data"],
+                      mime.utf8.elementsEqual(otherMime.utf8), data.utf8.elementsEqual(otherData.utf8) else { return false }
+            }
+            return true
         }
     }
 
@@ -91,18 +282,29 @@ enum TeamVisualizationTransfer {
         return try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
     }
 
-    static func upload(_ transfer: Prepared, plan: [String: Any], request: Request) async throws {
+    static func upload(_ transfer: Prepared, plan: [String: Any], request: @escaping Request) async throws {
         guard let message = plan["message"] as? String, let version = plan["version"] as? String,
               let missing = plan["missing"] as? [Int],
-              missing.count <= transfer.parts.count, missing.allSatisfy(transfer.parts.indices.contains) else {
+              missing.count <= transfer.parts.count, Set(missing).count == missing.count,
+              missing.allSatisfy(transfer.parts.indices.contains) else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }
-        for index in missing {
-            let encoded = try await encode(transfer.payload, index: index)
-            try Task.checkCancellation()
-            _ = try await request(["action": "putPart", "message": message, "version": version, "index": index,
-                                   "data": encoded])
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (position, index) in missing.enumerated() {
+                if position >= concurrentParts { try await group.next() }
+                try Task.checkCancellation()
+                group.addTask {
+                    let encoded = try await encode(transfer.payload, index: index)
+                    try await putPart(index, encoded, message, version, request)
+                }
+            }
+            while try await group.next() != nil {}
         }
+    }
+
+    private static func putPart(_ index: Int, _ data: String, _ message: String, _ version: String, _ request: Request) async throws {
+        try Task.checkCancellation()
+        _ = try await request(["action": "putPart", "message": message, "version": version, "index": index, "data": data])
     }
 
     private static func encodedPart(_ index: Int, request: Request) async throws -> String {
@@ -112,59 +314,117 @@ enum TeamVisualizationTransfer {
         return encoded
     }
 
-    static func open(_ request: @escaping Request) async throws -> [String: Any] {
+    static func transientNetworkFailure(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return true
+        default: return false
+        }
+    }
+
+    nonisolated static func partResponse(_ bytes: Data) async throws -> String {
         try Task.checkCancellation()
-        let opened = try await request(["action": "open"])
+        guard let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let encoded = response["data"] as? String else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return encoded
+    }
+
+    static func open(cached: (cache: BundleCache, key: CacheKey)? = nil, request: @escaping Request) async throws -> [String: Any] {
+        try Task.checkCancellation()
+        let epoch = cached?.cache.epoch
+        let opened: [String: Any]
+        do {
+            opened = try await request(["action": "open"])
+        } catch {
+            if let cached, !Task.isCancelled, epoch == cached.cache.epoch, !transientNetworkFailure(error) {
+                cached.cache.forget(cached.key)
+            }
+            throw error
+        }
+        try Task.checkCancellation()
         guard let manifest = opened["package"] as? [String: Any], let title = manifest["title"] as? String,
               let htmlBytes = manifest["htmlBytes"] as? Int, (1...maximumBytes).contains(htmlBytes),
               let assets = manifest["assets"] as? [[String: Any]], assets.count <= 32,
               let parts = manifest["parts"] as? [String], parts.count <= maximumBytes / partBytes,
               let state = opened["state"] else { throw TeamMessageFailure(code: "INVALID_DATA") }
         var total = htmlBytes
+        var descriptors: [(String, String, Int)] = []
         for asset in assets {
-            guard let bytes = asset["bytes"] as? Int, (0...(maximumBytes - total)).contains(bytes) else {
+            guard let name = asset["name"] as? String, let mime = asset["mime"] as? String,
+                  let bytes = asset["bytes"] as? Int, (0...(maximumBytes - total)).contains(bytes) else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
+            descriptors.append((name, mime, bytes))
             total += bytes
         }
         guard parts.count == (total + partBytes - 1) / partBytes else { throw TeamMessageFailure(code: "INVALID_DATA") }
-        var payload = Data(count: total)
-        for start in stride(from: 0, to: parts.count, by: concurrentReads) {
-            try Task.checkCancellation()
-            try await withThrowingTaskGroup(of: (Int, Data).self) { group in
-                for index in start..<min(start + concurrentReads, parts.count) {
-                    let offset = index * partBytes, size = min(partBytes, total - offset), expected = parts[index]
-                    group.addTask {
-                        let encoded = try await encodedPart(index, request: request)
-                        try Task.checkCancellation()
-                        guard encoded.utf8.count == (size + 2) / 3 * 4,
-                              let bytes = Data(base64Encoded: encoded), bytes.count == size, digest(bytes) == expected else {
-                            throw TeamMessageFailure(code: "INVALID_DATA")
-                        }
-                        return (offset, bytes)
-                    }
-                }
-                for try await (offset, bytes) in group {
-                    payload.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
-                }
-            }
+        let identity = try cached.map { _ in try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys) }
+        if let cached, let identity, epoch == cached.cache.epoch,
+           let bundle = cached.cache.lookup(cached.key, manifest: identity) {
+            return ["bundle": bundle, "state": state]
         }
+        let budget = cached?.cache.budget ?? uncachedBudget
+        try await budget.acquire(total)
+        defer { budget.release(total) }
         try Task.checkCancellation()
+        let (html, bundleAssets) = try await download(parts: parts, total: total, htmlBytes: htmlBytes,
+                                                      assets: descriptors, request: request)
+        try Task.checkCancellation()
+        let bundle: [String: Any] = ["title": title, "html": html, "assets": bundleAssets]
+        if let cached, let identity, epoch == cached.cache.epoch {
+            cached.cache.remember(cached.key, manifest: identity, bundle: bundle, size: total)
+        }
+        return ["bundle": bundle, "state": state]
+    }
+
+    nonisolated private static func decode(_ payload: Data, htmlBytes: Int,
+                                            assets: [(String, String, Int)]) throws -> (String, [String: [String: String]]) {
         guard let html = String(data: payload[..<htmlBytes], encoding: .utf8),
-              !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              html.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }
         var bundleAssets: [String: [String: String]] = [:]
         var start = htmlBytes
-        for asset in assets {
-            guard let name = asset["name"] as? String, let mime = asset["mime"] as? String,
-                  let count = asset["bytes"] as? Int, bundleAssets[name] == nil,
+        for (name, mime, count) in assets {
+            try Task.checkCancellation()
+            guard bundleAssets[name] == nil,
                   let data = String(data: payload[start..<(start + count)], encoding: .ascii) else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
             bundleAssets[name] = ["mime": mime, "data": data]
             start += count
         }
-        return ["bundle": ["title": title, "html": html, "assets": bundleAssets], "state": state]
+        return (html, bundleAssets)
+    }
+
+    nonisolated private static func download(parts: [String], total: Int, htmlBytes: Int,
+                                             assets: [(String, String, Int)], request: @escaping Request) async throws
+        -> (String, [String: [String: String]]) {
+        try Task.checkCancellation()
+        var payload = Data(count: total)
+        try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            for (index, expected) in parts.enumerated() {
+                if index >= concurrentParts, let (offset, bytes) = try await group.next() {
+                    payload.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+                }
+                try Task.checkCancellation()
+                let offset = index * partBytes, size = min(partBytes, total - offset)
+                group.addTask {
+                    let encoded = try await encodedPart(index, request: request)
+                    try Task.checkCancellation()
+                    guard encoded.utf8.count == (size + 2) / 3 * 4,
+                          let bytes = Data(base64Encoded: encoded), bytes.count == size, digest(bytes) == expected else {
+                        throw TeamMessageFailure(code: "INVALID_DATA")
+                    }
+                    return (offset, bytes)
+                }
+            }
+            for try await (offset, bytes) in group {
+                payload.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+            }
+        }
+        try Task.checkCancellation()
+        return try decode(payload, htmlBytes: htmlBytes, assets: assets)
     }
 }

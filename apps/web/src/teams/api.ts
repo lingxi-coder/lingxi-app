@@ -16,7 +16,12 @@ const indexRetryMinMs = 1_000, indexRetryMaxMs = 30_000;
 export function webTeamsApi(user: User, db: Firestore, currentUid: () => string | undefined = () => getAuth(db.app).currentUser?.uid,
   listenToIndex = onSnapshot): TeamsApi & { close(): void } {
   let closed = false;
-  const request = teamsTransport('', async () => { if (currentUid() !== user.uid) throw new Error('INVALID_SESSION'); const token = await user.getIdToken(); if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION'); return token; });
+  const request = teamsTransport('', async () => {
+    if (currentUid() !== user.uid) throw new Error('INVALID_SESSION');
+    const token = await user.getIdToken();
+    if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
+    return token;
+  }, fetch, { binaryVisualizationParts: true });
   const inboxRequest=createInboxRequest('/v1/inbox',async()=>{
     if(closed || currentUid()!==user.uid) throw new Error('INVALID_SESSION');
     const token=await user.getIdToken();if(closed || currentUid()!==user.uid) throw new Error('INVALID_SESSION');

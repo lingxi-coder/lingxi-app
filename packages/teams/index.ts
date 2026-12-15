@@ -121,7 +121,9 @@ export function teamVisualizationPath(body: unknown): string {
   return request?.action === 'data' && request.request?.action === 'changes' && request.request.wait === true
     ? visualizationWatchPath : '/visualizations';
 }
-export function teamsTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch) {
+const visualizationPartType = 'application/octet-stream';
+export function teamsTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch,
+  { binaryVisualizationParts = false } = {}) {
   return async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
     signal?.throwIfAborted();
     const action = path === '/messages' && body && typeof body === 'object' && 'action' in body ? body.action : undefined;
@@ -138,11 +140,31 @@ export function teamsTransport(base: string, token: () => Promise<string>, fetch
       token().then(resolve, reject);
     }).finally(() => requestSignal.removeEventListener('abort', abortCredential));
     requestSignal.throwIfAborted();
+    const visualization = binaryVisualizationParts && path === '/visualizations'
+      ? body as { action?: unknown; data?: unknown } | undefined : undefined;
+    const headers: Record<string, string> = { Authorization: `Bearer ${credential}` };
+    let payload: BodyInit | undefined;
+    if (visualization?.action === 'putPart' && visualization.data instanceof ArrayBuffer) {
+      const { data, ...locator } = visualization;
+      headers['Content-Type'] = visualizationPartType;
+      headers['X-Lingxi-Visualization-Part'] = JSON.stringify(locator);
+      payload = data;
+    } else if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      if (visualization?.action === 'readPart') headers.Accept = visualizationPartType + ', application/json';
+      payload = JSON.stringify(body);
+    }
     const response = await fetcher(`${base}/v1/teams${path}`, { method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${credential}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: requestSignal });
+      headers, body: payload, cache: 'no-store', redirect: 'error', signal: requestSignal });
+    if (visualization?.action === 'readPart' && response.ok && response.headers.get('Content-Type') === visualizationPartType) {
+      return { data: await response.arrayBuffer() } as T;
+    }
     const value = await response.json();
     if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status);
+    if (visualization?.action === 'publish' && value?.status === 'uploading'
+        && response.headers.get('Accept-Post')?.split(',').some(type => type.trim() === visualizationPartType)) {
+      return { ...value, binaryParts: true } as T;
+    }
     return value as T;
   };
 }

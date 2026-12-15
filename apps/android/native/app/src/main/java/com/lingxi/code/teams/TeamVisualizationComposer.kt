@@ -59,6 +59,24 @@ internal fun htmlByteLength(text: String): Long {
     return bytes
 }
 
+/** Cache only the small manifest. Keep the payload alive solely for this upload attempt. */
+internal class VisualizationDraft(private val bundle: JSONObject) {
+    private var cached: JSONObject? = null
+
+    suspend fun publish(
+        plan: suspend (JSONObject) -> JSONObject,
+        upload: suspend (TeamVisualizationTransfer.Prepared, JSONObject) -> JSONObject,
+    ): JSONObject {
+        val prepared = if (cached == null) TeamVisualizationTransfer.prepare(bundle) else null
+        val manifest = cached ?: checkNotNull(prepared).manifest.also { cached = it }
+        val result = plan(manifest)
+        if (result.optString("status") != "uploading") return result
+        val transfer = prepared ?: TeamVisualizationTransfer.prepare(bundle)
+        if (prepared == null && transfer.manifest.toString() != manifest.toString()) throw TeamMessageFailure("INVALID_DATA")
+        return upload(transfer, result)
+    }
+}
+
 @Composable
 internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagingModel, person: (String) -> String,
     initialAudience: JSONObject, source: JSONObject? = null, sourceHtmlBytes: Long? = null,
@@ -97,6 +115,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
     var bindings by remember { mutableStateOf(emptyList<JSONObject>()) }
     val valid = title.isNotBlank() && title.trim().length <= 80 && html.isNotBlank()
     val bundle = { objectOf("title" to title.trim(), "html" to html, "assets" to (source?.optJSONObject("assets") ?: JSONObject())) }
+    val draft = remember(title, html, source) { VisualizationDraft(bundle()) }
     val translator = mapOf("pinned" to stringResource(R.string.teams_dataset_open_fixed),
         "live" to stringResource(R.string.teams_dataset_open_live), "edit" to stringResource(R.string.teams_visualization_edit))
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -181,17 +200,17 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
         scope.launch {
             error = null
             try {
-                val transfer = TeamVisualizationTransfer.prepare(bundle())
-                val body = objectOf("action" to "publish", "package" to transfer.manifest, "bindings" to JSONArray(bindings),
+                val body = objectOf("action" to "publish", "bindings" to JSONArray(bindings),
                     "audienceDigest" to audience.getString("audienceDigest"))
-                val draft = body.toString()
-                if (intent?.first != draft) intent = draft to UUID.randomUUID().toString()
-                body.put("operation", intent?.second)
                 val request: suspend (JSONObject) -> JSONObject = { model.visualization(conversation, it, from = from) }
-                var result = request(body.put("stage", "prepare"))
-                if (result.optString("status") == "uploading") {
-                    TeamVisualizationTransfer.upload(transfer, result, request)
-                    result = request(body.put("stage", "commit"))
+                val result = draft.publish({ manifest ->
+                    val signature = body.put("package", manifest).toString()
+                    if (intent?.first != signature) intent = signature to UUID.randomUUID().toString()
+                    body.put("operation", intent?.second)
+                    request(body.put("stage", "prepare"))
+                }) { transfer, plan ->
+                    TeamVisualizationTransfer.upload(transfer, plan, request)
+                    request(body.put("stage", "commit"))
                 }
                 if (result.optString("status") == "building") building = true else close()
             } catch (cancel: CancellationException) { throw cancel }
@@ -233,7 +252,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                         TeamVisualizationSurface(surfaceLoad(content, dark, aliases), height.coerceIn(32, 360), { send = it }) { packet ->
                             when (packet.optString("type")) {
                                 "height" -> height = packet.optInt("height", 44)
-                                "error" -> error = "VISUALIZATION_SCRIPT_FAILED"
+                                "error" -> { preview = null; error = "VISUALIZATION_SCRIPT_FAILED" }
                                 "request" -> send?.invoke(surfacePacket("result", previewResult(packet, aliases)))
                             }
                         }

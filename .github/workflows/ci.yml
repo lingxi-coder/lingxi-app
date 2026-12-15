@@ -10,6 +10,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  team-visualization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: resources/team-visualization
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: resources/team-visualization
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: resources/team-visualization/package-lock.json
+      - run: npm ci
+      - name: Check packaged visualization HTML
+        run: npm run check
+      - name: Test the visualization guest
+        run: node --test *.test.mjs
+
   script-gates:
     runs-on: ubuntu-latest
     steps:

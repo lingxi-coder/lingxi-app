@@ -5,6 +5,9 @@ import { hash, SharedBotsStore } from '../src/shared-bots.mjs';
 import { wakeChatSchedulesOnTaskChange } from '../src/chat-schedules.mjs';
 import { confirmVisualizationBindings, confirmVisualizationDelivery } from '../src/team-visualization-contract.mjs';
 import { sweepVisualizations } from '../src/team-visualization-storage.mjs';
+import { createTeamVisualizations } from '../src/team-visualizations.mjs';
+import { createTeamsHandler, teamsHttpRequest } from '../src/teams.mjs';
+import { markupPackage } from './visualization-fixture.mjs';
 
 const teamPath = 'teams/team_demo', chatPath = teamPath + '/conversations/channel_demo';
 const owner = { uid: 'owner', generation: 1 }, alice = { uid: 'alice', generation: 1 };
@@ -34,8 +37,9 @@ function fixture() {
     };
   }
   function snapshot(ref) {
-    const value = structuredClone(rows.get(ref.path));
-    return { ref, id: ref.id, exists: value !== undefined, data: () => value, get: key => value?.[key] };
+    const original = rows.get(ref.path), value = structuredClone(original);
+    const updateTime = { original, isEqual: other => other.original === original };
+    return { ref, id: ref.id, exists: value !== undefined, updateTime, data: () => value, get: key => value?.[key] };
   }
   const set = (ref, value) => { rows.set(ref.path, value); writes.push(ref.path); };
   const tx = {
@@ -248,6 +252,218 @@ test('independent visualization bindings share parent documents and recheck ever
   await assert.rejects(verify(), { code: 'DATA_SHARE_CHANGED' });
 });
 
+test('publication advances independent snapshots together before preparing any grants', async () => {
+  const { db, rows } = fixture();
+  const operations = new Map(), advanced = [], prepared = [];
+  let active = 0, peak = 0, ready = false;
+  const core = async (token, { dataset, operation, command }) => {
+    assert.equal(token, 'token');
+    if (operations.has(dataset)) assert.equal(operation, operations.get(dataset));
+    operations.set(dataset, operation);
+    const reference = { kind: 'snapshot', dataset, snapshot: 'fixed-' + dataset };
+    if (command.action === 'startSnapshot') {
+      peak = Math.max(peak, ++active);
+      await setImmediate();
+      active--;
+      return { ready: false, reference };
+    }
+    if (command.action === 'advanceSnapshot') {
+      assert.equal(command.snapshot, reference.snapshot);
+      advanced.push(dataset);
+      return { ready: ready || dataset === 'fast', reference };
+    }
+    assert.equal(command.action, 'prepareShare');
+    const { share } = command;
+    const grant = 'grant_' + dataset, message = share.visualization.message;
+    const target = share.mode === 'pinned' ? reference : { kind: 'dataset', dataset };
+    if (share.mode === 'pinned') assert.deepEqual(share.reference, reference);
+    prepared.push(dataset);
+    rows.set('datasetV2/' + dataset, { owner: { kind: 'user', id: 'owner' }, deleted: false });
+    rows.set('datasetV2/' + dataset + '/grants/' + grant, { ...share, reference: target, message,
+      issuer: 'owner', status: 'pending', audience: { owner: 1, alice: 1 } });
+    return { grant, reference: target, messageId: message };
+  };
+  const service = createTeamVisualizations({ db, bucket: {}, core, channels: '*' });
+  const call = body => service.execute(owner, 'token', { teamId: 'team_demo', conversationId: 'channel_demo', generation: 1, ...body });
+  const { audienceDigest } = await call({ action: 'audience' });
+  const prepare = { action: 'publish', stage: 'prepare', operation: 'multi', audienceDigest,
+    package: markupPackage('Table', '<p>Table</p>').package,
+    bindings: ['live', 'slow', 'fast', 'existing'].map(dataset => ({ kind: 'share', alias: dataset, dataset,
+      mode: dataset === 'live' ? 'live' : 'pinned',
+      ...(dataset === 'existing' ? { reference: { kind: 'snapshot', dataset, snapshot: 'fixed-existing' } } : {}) })) };
+  assert.deepEqual(await call(prepare), { status: 'building' });
+  assert.equal(peak, 2);
+  assert.deepEqual(advanced.sort(), ['fast', 'slow']);
+  assert.deepEqual(prepared, []);
+  ready = true;
+  const plan = await call(prepare);
+  assert.equal(plan.status, 'uploading');
+  assert.deepEqual(await call(prepare), plan);
+  assert.deepEqual(prepared, ['live', 'slow', 'fast', 'existing']);
+  assert.equal(new Set(operations.values()).size, 4);
+});
+
+test('open and state batch the viewer document with card authority and still enforce recall and versions', async () => {
+  const { db, rows, batches } = fixture();
+  const service = createTeamVisualizations({ db, bucket: {}, channels: '*' });
+  const message = 'viz_demo', version = 'a'.repeat(64);
+  const publication = 'teamVisualizations/' + message + '/versions/' + version;
+  const card = chatPath + '/messages/' + message;
+  rows.set(publication, { status: 'active', audience: { owner: 1, alice: 1 },
+    destination: { team: 'team_demo', conversation: 'channel_demo' }, package: { parts: ['one'] }, uploaded: [0] });
+  rows.set(card, { visualization: { reference: { page: message, version }, bindings: [] } });
+  const call = (action, user = owner) => {
+    batches.length = 0;
+    return service.execute(user, 'token', { teamId: 'team_demo', conversationId: 'channel_demo', generation: 1,
+      message, version, action, ...(action === 'state' ? { expected: 0, state: { modelContent: null, privateContent: 'mine' } } : {}) });
+  };
+  assert.equal((await call('state')).version, 1);
+  const statePath = batches[1][2];
+  assert.ok(statePath.startsWith(publication + '/viewerState/'));
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1], [publication, card, statePath]);
+  assert.equal((await call('open')).state.privateContent, 'mine');
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1], [publication, card, statePath]);
+  assert.equal((await call('open', alice)).state.version, 0);
+  await assert.rejects(call('state'), { code: 'DATA_CONFLICT' });
+  rows.get(card).recalled = true;
+  rows.get(statePath).json = 'must not parse before authorization';
+  for (const action of ['open', 'state']) await assert.rejects(call(action), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(call('open', { uid: 'outsider' }), { code: 'DATA_ACCESS_REQUIRED' });
+  assert.equal(batches.length, 1);
+});
+
+test('resuming an upload reads the audience once and still rejects changes before renewal', async () => {
+  const { db, rows, batches } = fixture();
+  let now = 1;
+  const service = createTeamVisualizations({ db, bucket: {}, channels: '*', clock: () => now });
+  const call = body => service.execute(owner, 'token', { teamId: 'team_demo', conversationId: 'channel_demo', generation: 1, ...body });
+  const { audienceDigest } = await call({ action: 'audience' });
+  const prepare = { action: 'publish', stage: 'prepare', operation: 'resume', audienceDigest,
+    package: markupPackage('Table', '<p>Table</p>').package };
+  const plan = await call(prepare);
+  assert.deepEqual(plan.missing, [0]);
+  const job = 'teamVisualizationCleanup/' + plan.message + '_' + plan.version;
+  const deadline = rows.get(job).expiresAt;
+  now++;
+  batches.length = 0;
+  assert.deepEqual(await call(prepare), plan);
+  assert.equal(batches.flat().filter(path => path === teamPath + '/members/alice').length, 1);
+  assert.equal(rows.get(job).expiresAt, deadline + 1);
+  await assert.rejects(call({ ...prepare, stage: 'commit' }), { code: 'VISUALIZATION_UPLOAD_INCOMPLETE' });
+  now++;
+  rows.get(teamPath + '/members/alice').generation++;
+  await assert.rejects(call(prepare), { code: 'DATA_SHARE_CHANGED' });
+  assert.equal(rows.get(job).expiresAt, deadline + 1);
+  rows.get(teamPath + '/members/alice').generation--;
+  now = deadline + 1;
+  await assert.rejects(call(prepare), { code: 'DATA_SHARE_CHANGED' });
+});
+
+test('binary visualization parts share upload validation, authorization and hashes with JSON clients', async () => {
+  const { db, rows } = fixture();
+  const endpoint = 'https://fixture.test/v1/teams/visualizations';
+  const octets = 'application/octet-stream', metadata = 'X-Lingxi-Visualization-Part';
+  const scope = { teamId: 'team_demo', conversationId: 'channel_demo', generation: 1 };
+  let saved, onDownload;
+  const bucket = { file: () => ({
+    async save(bytes) { saved = Buffer.from(bytes); },
+    async download() { onDownload?.(); return [saved]; },
+  }) };
+  const visualizations = createTeamVisualizations({ db, bucket, channels: '*' });
+  const handler = createTeamsHandler({ visualizations, verifyToken: async uid => ({ uid }) });
+  const send = (headers, bytes) => handler(teamsHttpRequest(endpoint, 'POST', { Authorization: 'Bearer owner', ...headers }, bytes));
+  const json = (body, headers) => send(headers, Buffer.from(JSON.stringify({ ...scope, ...body })));
+  const sample = markupPackage('Table', '<p>订单</p>');
+  const { audienceDigest } = await (await json({ action: 'audience' })).json();
+  const prepare = await json({ action: 'publish', stage: 'prepare', operation: 'binary', audienceDigest, package: sample.package });
+  assert.match(prepare.headers.get('Accept-Post'), /application\/octet-stream/u);
+  const { message, version, binaryParts } = await prepare.json();
+  assert.equal(binaryParts, undefined);
+  const locator = { ...scope, message, version, index: 0 };
+  const put = { ...locator, action: 'putPart' };
+  const upload = (bytes, body = put, headers) => send({ 'Content-Type': octets, [metadata]: JSON.stringify(body), ...headers }, bytes);
+  const part = sample.chunks[0];
+  assert.equal((await upload(Buffer.alloc(part.length))).status, 400);
+  assert.equal((await upload(part.subarray(1))).status, 400);
+  assert.equal((await upload(Buffer.alloc(2 * 1024 * 1024 + 1))).status, 413);
+  assert.equal((await upload(part, { ...put, data: part.toString('base64') })).status, 400);
+  assert.equal((await upload(part, { ...put, action: 'readPart' })).status, 400);
+  assert.equal((await upload(part, put, { Authorization: 'Bearer alice' })).status, 403);
+  assert.equal(saved, undefined);
+  assert.deepEqual(await (await upload(part)).json(), { ok: true });
+  assert.deepEqual(saved, part);
+  assert.deepEqual(await (await json({ ...put, data: part.toString('base64') })).json(), { ok: true });
+  const read = { ...locator, action: 'readPart' };
+  const binaryRead = () => json(read, { Accept: octets + ', application/json' });
+  assert.equal((await binaryRead()).status, 403);
+  const publication = 'teamVisualizations/' + message + '/versions/' + version;
+  rows.get(publication).status = 'active';
+  const card = chatPath + '/messages/' + message;
+  rows.set(card, { visualization: { reference: { page: message, version } } });
+  const download = await binaryRead();
+  assert.equal(download.headers.get('Content-Type'), octets);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), part);
+  assert.deepEqual(await (await json(read)).json(), { data: part.toString('base64') });
+  saved[0] ^= 1;
+  assert.equal((await binaryRead()).status, 503);
+  saved[0] ^= 1;
+  onDownload = () => { rows.get(card).recalled = true; };
+  const withdrawn = await binaryRead();
+  assert.equal(withdrawn.status, 403);
+  assert.deepEqual(await withdrawn.json(), { error: { code: 'DATA_ACCESS_REQUIRED' } });
+});
+
+test('a failed cleanup page defers retries, advances to other work and preserves replacement jobs', async () => {
+  const { db, rows, snapshot, writes } = fixture();
+  const quota = teamPath + '/privateSettings/visualizations';
+  rows.set(quota, { bytes: 210 });
+  const jobs = Array.from({ length: 21 }, (_, index) => {
+    const message = 'viz_' + String(index).padStart(2, '0');
+    const job = 'teamVisualizationCleanup/' + message + '_v1';
+    rows.set(job, { team: 'team_demo', message, version: 'v1', expiresAt: index });
+    rows.set('teamVisualizations/' + message + '/versions/v1',
+      { uid: 'alice', bytes: 10, status: 'recalled', package: { parts: ['part'] } });
+    return job;
+  });
+  let now = 30, failing = true;
+  db.query = query => {
+    if (query.path.endsWith('/viewerState')) return { docs: [] };
+    assert.equal(query.path, 'teamVisualizationCleanup');
+    const docs = jobs.filter(path => rows.has(path) && rows.get(path).expiresAt <= now)
+      .map(path => snapshot(db.doc(path))).filter(doc => !query.after || doc.data().expiresAt > query.after.data().expiresAt)
+      .sort((a, b) => a.data().expiresAt - b.data().expiresAt);
+    return { docs: docs.slice(0, query.size) };
+  };
+  const bucket = { file: path => ({ async delete() {
+    if (!failing || path.includes('/viz_20/')) return;
+    if (path.includes('/viz_01/')) rows.set(jobs[1], { ...rows.get(jobs[1]), retired: true });
+    if (path.includes('/viz_02/')) rows.set(jobs[2], { ...rows.get(jobs[2]), expiresAt: now + 900_000 });
+    throw new Error('storage failure');
+  } }) };
+  const sweep = () => sweepVisualizations(db, bucket, now);
+  await assert.rejects(sweep(), error => error instanceof AggregateError && error.errors.length === 20);
+  assert.equal(rows.has(jobs[20]), false);
+  assert.equal(rows.get(quota).bytes, 200);
+  assert.equal(rows.get(jobs[0]).attempts, 1);
+  assert.ok(rows.get(jobs[0]).expiresAt > now + 300_000);
+  assert.equal(rows.get(jobs[1]).attempts, undefined);
+  assert.equal(rows.get(jobs[1]).retired, true);
+  assert.equal(rows.get(jobs[2]).expiresAt, now + 900_000);
+  now += 600_000;
+  await assert.rejects(sweep(), AggregateError);
+  assert.equal(rows.get(jobs[0]).attempts, 2);
+  assert.ok(rows.get(jobs[0]).expiresAt > now + 600_000);
+  now += 1_200_000;
+  failing = false;
+  await sweep();
+  await sweep();
+  assert.equal(rows.get(quota).bytes, 0);
+  assert.equal(writes.filter(path => path === quota).length, 21);
+  assert.equal(jobs.some(path => rows.has(path)), false);
+});
+
 test('visualization cleanup checkpoints successful part deletion across viewer pages and interrupted retries', async () => {
   for (const count of [79, 80, 81, 160]) {
     const { db, rows, snapshot, writes } = fixture();
@@ -275,11 +491,14 @@ test('visualization cleanup checkpoints successful part deletion across viewer p
       active--;
       if (failDelete && path.endsWith('/2')) { failDelete = false; throw new Error('storage interrupted'); }
     } }) };
-    const sweep = () => sweepVisualizations(db, bucket, 1);
+    let now = 1;
+    const sweep = () => sweepVisualizations(db, bucket, now);
     if (failDelete || failState) {
       await assert.rejects(sweep(), AggregateError);
       assert.equal(rows.get(quota).bytes, 100);
       assert.equal(!!rows.get(publication).partsDeleted, count === 81);
+      now = rows.get(job).expiresAt;
+      assert.ok(now > 1);
       if (count === 79) calls = 0;
     }
     await sweep();

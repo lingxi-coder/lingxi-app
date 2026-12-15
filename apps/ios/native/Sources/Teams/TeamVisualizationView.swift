@@ -25,11 +25,46 @@ extension View {
     }
 }
 
+// Retiring a mount cancels its read and confirmation only. A submitted write
+// still owns the edit slot until it settles, even across a background transition.
+@MainActor
+final class VisualizationEditGate {
+    private(set) var owner: UUID?
+    private var read: Task<[String: Any], Error>?
+    private var writing = false
+
+    func begin(_ mount: UUID) throws {
+        guard owner == nil else { throw TeamMessageFailure(code: "DATA_BUSY") }
+        owner = mount
+    }
+
+    func startRead(_ job: Task<[String: Any], Error>) {
+        writing = false
+        read = job
+    }
+
+    func confirm() { read = nil; writing = true }
+
+    func finish(_ mount: UUID) {
+        guard owner == mount else { return }
+        owner = nil
+        read = nil
+        writing = false
+    }
+
+    func retire(_ mount: UUID) {
+        guard owner == mount, !writing else { return }
+        read?.cancel()
+        finish(mount)
+    }
+}
+
 @MainActor
 struct TeamVisualizationView: View {
     let reference: TeamVisualizationReference
     let conversation: String
     let model: TeamMessagingModel
+    let cacheKey: TeamVisualizationTransfer.CacheKey
     var destinations: [TeamMessageConversation] = []
     var person: (String) -> String = { $0 }
 
@@ -44,9 +79,10 @@ struct TeamVisualizationView: View {
     @State private var attempt = 0
     @State private var mountID = UUID()
     @State private var ship: (([String: Any]) -> Void)?
+    @State private var detachObserver: (() -> Void)?
     @State private var watchSubscriptions: [String: WatchSubscription] = [:]
     @State private var edit: Edit?
-    @State private var handlingEdit = false
+    @State private var edits = VisualizationEditGate()
 
     private struct Edit: Identifiable {
         let id = UUID()
@@ -74,7 +110,10 @@ struct TeamVisualizationView: View {
                 }
             }
             if let payload, error == nil {
-                TeamVisualizationWebSurface(load: payload, receive: handle, connected: { ship = $0 })
+                let viewer = mountID
+                TeamVisualizationWebSurface(load: payload, receive: { if viewer == mountID { handle($0) } },
+                                            connected: { if viewer == mountID { ship = $0 } })
+                    .id(viewer)
                     .frame(height: min(height, expanded ? 880 : 520))
             }
             if let error {
@@ -84,7 +123,7 @@ struct TeamVisualizationView: View {
         }
         .visualizationPanel()
         .accessibilityIdentifier("teams.visualization." + (reference.page?.id ?? "unavailable"))
-        .task(id: TaskKey(reference: reference, conversation: conversation, offline: model.offline, attempt: attempt,
+        .task(id: TaskKey(reference: reference, cacheKey: cacheKey, offline: model.offline, attempt: attempt,
                           foreground: scenePhase == .active)) { await mount() }
         .onChange(of: expanded) { _, value in ship?(["type": "layout", "value": ["expanded": value]]) }
         .onChange(of: colorScheme) { _, _ in ship?(["type": "layout", "value": ["theme": theme]]) }
@@ -100,7 +139,7 @@ struct TeamVisualizationView: View {
 
     private struct TaskKey: Equatable {
         let reference: TeamVisualizationReference
-        let conversation: String
+        let cacheKey: TeamVisualizationTransfer.CacheKey
         let offline: Bool
         let attempt: Int
         let foreground: Bool
@@ -129,13 +168,22 @@ struct TeamVisualizationView: View {
     ]
 
     private func retire() {
+        edits.retire(mountID)
         mountID = UUID()
+        detachObserver?()
+        detachObserver = nil
         ship?(["type": "suspend"])
         ship = nil
         payload = nil
         for subscription in watchSubscriptions.values { subscription.cancel() }
         watchSubscriptions.removeAll()
         cancelEdit()
+    }
+
+    private func fail(preservingBundle: Bool = false) {
+        if !preservingBundle { model.visualizationBundles.forget(cacheKey) }
+        retire()
+        error = String(localized: "teams_data_unavailable")
     }
 
     private func cancelEdit() {
@@ -165,7 +213,7 @@ struct TeamVisualizationView: View {
         defer { if mountID == mounted { retire() } }
         error = nil
         do {
-            let opened = try await TeamVisualizationTransfer.open { input in
+            let opened = try await TeamVisualizationTransfer.open(cached: (model.visualizationBundles, cacheKey)) { input in
                 var body = input
                 body["message"] = page.id; body["version"] = page.version
                 return try await model.visualization(conversationId: conversation, body: body)
@@ -175,8 +223,7 @@ struct TeamVisualizationView: View {
             guard let bundle = opened["bundle"], let state = opened["state"] else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
-            let detach = model.observeVisualization(conversation: conversation, message: page.id, version: page.version)
-            defer { detach() }
+            detachObserver = model.observeVisualization(conversation: conversation, message: page.id, version: page.version)
             payload = ["bundle": bundle, "aliases": reference.bindings.map(\.alias),
                        "state": state, "theme": theme, "locale": locale.identifier(.bcp47), "expanded": expanded]
             while !Task.isCancelled && mountID == mounted {
@@ -194,8 +241,7 @@ struct TeamVisualizationView: View {
             return
         } catch {
             guard !Task.isCancelled, mountID == mounted else { return }
-            retire()
-            self.error = String(localized: "teams_data_unavailable")
+            fail(preservingBundle: TeamVisualizationTransfer.transientNetworkFailure(error))
         }
     }
 
@@ -294,8 +340,7 @@ struct TeamVisualizationView: View {
             } catch {
                 guard !Task.isCancelled, mountID == mounted, watchSubscriptions[alias] === subscription else { return }
                 if watchEnded(error) {
-                    retire()
-                    self.error = String(localized: "teams_data_unavailable")
+                    fail()
                     return
                 }
                 do { try await Task.sleep(for: .milliseconds(Int.random(in: (retryMs * 4 / 5)...retryMs))) }
@@ -310,8 +355,7 @@ struct TeamVisualizationView: View {
         case "height":
             if let value = packet["height"] as? Double, value.isFinite { height = CGFloat(min(4096, max(32, value))) }
         case "error":
-            retire()
-            error = String(localized: "teams_data_unavailable")
+            fail()
         case "request":
             guard let id = packet["id"] as? Int else { return }
             let receiver = mountID
@@ -328,8 +372,7 @@ struct TeamVisualizationView: View {
                     // A guest read or patch of a missing record is the guest's error, not lost access.
                     if (Self.authorizationFailures.contains(code) && (code != "DATA_NOT_FOUND" || action == "watch"))
                         || (action == "watch" && watchEnded(error)) {
-                        retire()
-                        self.error = String(localized: "teams_data_unavailable")
+                        fail()
                         return
                     }
                     ship?(["type": "result", "value": ["id": id, "error": code]])
@@ -342,6 +385,11 @@ struct TeamVisualizationView: View {
     private func respond(_ packet: [String: Any]) async throws -> Any {
         guard payload != nil, let action = packet["action"] as? String else { throw TeamMessageFailure(code: "DATA_ACCESS_REQUIRED") }
         if action == "expand" { expanded = true; return NSNull() }
+        if action == "viewerState" {
+            let opened = try await request("open")
+            guard let state = opened["state"] else { throw TeamMessageFailure(code: "DATA_UNAVAILABLE") }
+            return state
+        }
         if action == "state", let state = packet["state"], let expected = packet["expected"] as? Int {
             return try await request("state", fields: ["state": state, "expected": expected])
         }
@@ -386,9 +434,10 @@ struct TeamVisualizationView: View {
         }
         if action == "patch", reference.bindings.contains(where: { $0.alias == alias && $0.mode == "edit" }),
            let patch = packet["changes"] as? [String: Any], let record = patch["record"] as? String,
-           let updates = patch["changes"] as? [String: Any], !updates.isEmpty, !handlingEdit {
-            handlingEdit = true
-            defer { handlingEdit = false }
+           let updates = patch["changes"] as? [String: Any], !updates.isEmpty {
+            let mount = mountID
+            try edits.begin(mount)
+            defer { edits.finish(mount) }
             return try await confirmPatch(alias: alias, record: record, updates: updates)
         }
         throw TeamMessageFailure(code: "INVALID_DATA_REQUEST")
@@ -397,7 +446,13 @@ struct TeamVisualizationView: View {
     private func confirmPatch(alias: String, record: String, updates: [String: Any]) async throws -> [String: Any] {
         let receiver = mountID
         for attempt in 0..<2 {
-            let snapshot = try await data(alias, "read", fields: ["record": record])
+            guard mountID == receiver else { throw CancellationError() }
+            let read = Task { @MainActor in
+                try Task.checkCancellation()
+                return try await data(alias, "read", fields: ["record": record])
+            }
+            edits.startRead(read)
+            let snapshot = try await read.value
             guard mountID == receiver, payload != nil, snapshot["access"] as? String == "edit",
                   let records = (snapshot["data"] as? [String: Any])?["records"] as? [[String: Any]],
                   let recordData = records.first, recordData["archived"] as? Bool != true,
@@ -411,6 +466,7 @@ struct TeamVisualizationView: View {
                             confirmed: { continuation.resume(returning: $0) }, conflict: attempt != 0)
             }
             guard accepted, mountID == receiver, payload != nil else { throw TeamMessageFailure(code: "DATA_CANCELLED") }
+            edits.confirm()
             do {
                 let result = try await data(alias, "patch", fields: ["record": record, "changes": updates,
                     "expectedRevision": revision, "schemaVersion": schema, "partition": partition], operation: UUID().uuidString)
@@ -478,11 +534,12 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
         context.coordinator.load = load
         context.coordinator.receive = receive
         context.coordinator.connected = connected
+        context.coordinator.awaitFirstFrame(for: Self.firstFrameTimeout(load))
         context.coordinator.templateLoad = Task { @MainActor [weak view, weak coordinator = context.coordinator] in
             let markup = await Self.template.value
             guard !Task.isCancelled, let view, let coordinator, coordinator.webView === view else { return }
             guard let markup else {
-                coordinator.receive?(["type": "error", "code": "VISUALIZATION_SCRIPT_FAILED"])
+                coordinator.fail()
                 return
             }
             view.loadHTMLString(markup, baseURL: nil)
@@ -491,25 +548,79 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        guard context.coordinator.webView === view else { return }
         context.coordinator.receive = receive
     }
 
+    static func firstFrameTimeout(_ load: [String: Any]) -> Duration {
+        let bundle = load["bundle"] as? [String: Any]
+        let html = (bundle?["html"] as? String)?.utf8.count ?? 0
+        let assets = bundle?["assets"] as? [String: [String: String]] ?? [:]
+        let bytes = assets.values.reduce(html) { $0 + ($1["data"]?.utf8.count ?? 0) }
+        return bytes > TeamVisualizationTransfer.partBytes ? .seconds(50) : .seconds(10)
+    }
+
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.templateLoad?.cancel()
-        coordinator.templateLoad = nil
+        coordinator.invalidate()
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: name)
-        coordinator.webView = nil
     }
 
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var webView: WKWebView?
         var templateLoad: Task<Void, Never>?
+        private var initialization: Task<Void, Never>?
+        private var firstFrame: Task<Void, Never>?
         var load: [String: Any] = [:]
         var receive: (([String: Any]) -> Void)?
         var connected: ((@escaping ([String: Any]) -> Void) -> Void)?
         private var didStart = false
         private var beganNavigation = false
+
+        func awaitFirstFrame(for timeout: Duration) {
+            firstFrame?.cancel()
+            firstFrame = Task { [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.fail()
+            }
+        }
+
+        func didRender() {
+            firstFrame?.cancel()
+            firstFrame = nil
+        }
+
+        func invalidate() {
+            didRender()
+            templateLoad?.cancel()
+            templateLoad = nil
+            initialization?.cancel()
+            initialization = nil
+            webView?.navigationDelegate = nil
+            webView = nil
+            load = [:]
+            connected = nil
+            receive = nil
+        }
+
+        func fail() {
+            guard let receive else { return }
+            invalidate()
+            receive(["type": "error", "code": "VISUALIZATION_SCRIPT_FAILED"])
+        }
+
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+            if view === webView { fail() }
+        }
+
+        func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if view === webView { fail() }
+        }
+
+        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if view === webView { fail() }
+        }
 
         func webView(_ view: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard !beganNavigation, navigationAction.targetFrame?.isMainFrame == true,
@@ -519,20 +630,23 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, message.webView === webView, message.name == TeamVisualizationWebSurface.name,
+            guard let webView, message.frameInfo.isMainFrame, message.webView === webView, message.name == TeamVisualizationWebSurface.name,
                   let input = message.body as? String, input.utf8.count <= 131_072,
                   let value = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any] else { return }
-            if value["type"] as? String == "ready", !didStart {
+            let type = value["type"] as? String
+            if type == "error" { fail(); return }
+            if type == "ready", !didStart {
                 didStart = true
-                Task { [weak self] in await self?.initialize() }
+                initialization = Task { [weak self] in await self?.initialize() }
             } else if didStart {
+                if type == "rendered" { didRender() }
                 receive?(value)
             }
         }
 
         private func initialize() async {
             guard let webView, var bundle = load["bundle"] as? [String: Any],
-                  let html = bundle.removeValue(forKey: "html") as? String else { return }
+                  let html = bundle.removeValue(forKey: "html") as? String else { fail(); return }
             let assets = bundle["assets"] as? [String: [String: String]] ?? [:]
             bundle["assets"] = assets.mapValues { ["mime": $0["mime"] ?? ""] }
             var metadata = load
@@ -544,29 +658,30 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
                 for (name, asset) in assets {
                     try await sendText(asset["data"] ?? "", asset: name, to: webView)
                 }
+                try Task.checkCancellation()
                 connected? { [weak self] packet in self?.send(packet) }
                 try await deliver(["type": "initializeEnd"], to: webView)
             } catch {
-                if self.webView != nil { receive?(["type": "error", "code": "VISUALIZATION_SCRIPT_FAILED"]) }
+                if !Task.isCancelled, self.webView === webView { fail() }
             }
         }
 
         private func sendText(_ text: String, asset: String?, to view: WKWebView) async throws {
-            let bytes = Data(text.utf8)
-            let capacity = 256 * 1024
-            for start in stride(from: 0, to: bytes.count, by: capacity) {
-                guard webView === view else { throw CancellationError() }
-                let part = bytes[start..<min(start + capacity, bytes.count)]
-                var value = ["data": part.base64EncodedString()]
-                value["asset"] = asset
-                try await deliver(["type": "initializePart", "value": value], to: view)
+            try await TeamVisualizationTransfer.streamText(text, asset: asset) { packet in
+                try await self.deliver(packet, to: view)
             }
         }
 
         private func deliver(_ value: [String: Any], to view: WKWebView) async throws {
             let data = try JSONSerialization.data(withJSONObject: value)
+            try await deliver(String(decoding: data, as: UTF8.self), to: view)
+        }
+
+        private func deliver(_ payload: String, to view: WKWebView) async throws {
+            try Task.checkCancellation()
+            guard webView === view else { throw CancellationError() }
             _ = try await view.callAsyncJavaScript("receiveTeamVisualization(payload)",
-                arguments: ["payload": String(decoding: data, as: UTF8.self)], in: nil, contentWorld: .page)
+                arguments: ["payload": payload], in: nil, contentWorld: .page)
         }
 
         private func send(_ value: [String: Any]) {

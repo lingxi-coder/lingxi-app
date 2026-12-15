@@ -36,7 +36,7 @@ export function retireTeamVisualizations(tx, team, expiresAt) {
 async function enqueueRetiredVersions(db, team, item, now) {
   await db.runTransaction(async tx => {
     const [job, root] = await tx.getAll(item.ref, team);
-    if (!job.exists || root.data()?.state !== 'deleted') return;
+    if (!job.exists || job.data().expiresAt > now || root.data()?.state !== 'deleted') return;
     let query = inventoryRef(team).orderBy('__name__').limit(20);
     if (job.data().after) query = query.startAfter(job.data().after);
     const versions = (await tx.get(query)).docs;
@@ -49,16 +49,39 @@ async function enqueueRetiredVersions(db, team, item, now) {
   });
 }
 
+async function deferFailedCleanup(db, item, now) {
+  await db.runTransaction(async tx => {
+    const job = await tx.get(item.ref);
+    // A concurrent renewal, a fresh recall or a successful sweep owns its own deadline.
+    if (!job.exists || job.data().expiresAt > now || !job.updateTime.isEqual(item.updateTime)) return;
+    const attempts = Math.min((job.data().attempts ?? 0) + 1, 6);
+    // The first retry skips at least one five-minute tick. Cap the backoff at 320 minutes.
+    const delay = 10 * 60_000 * 2 ** (attempts - 1);
+    tx.update(item.ref, { attempts, expiresAt: now + Math.floor(delay * (0.8 + Math.random() * 0.2)) });
+  });
+}
+
 export async function sweepVisualizations(db, bucket, now) {
-  const due = await db.collection(cleanupQueue).where('expiresAt', '<=', now).orderBy('expiresAt').limit(20).get();
+  const query = db.collection(cleanupQueue).where('expiresAt', '<=', now).orderBy('expiresAt').limit(20);
   const failures = [];
-  for (const item of due.docs) {
-    const { team, message } = item.data();
-    const teamRef = db.collection('teams').doc(team);
-    try {
-      if (message) await reclaimVisualization(db, bucket, teamRef, item, now);
-      else await enqueueRetiredVersions(db, teamRef, item, now);
-    } catch (error) { failures.push(error); }
+  let cursor;
+  // Bound each run, but allow a full page of failures to make way for other teams.
+  for (let page = 0; page < 2; page++) {
+    const due = await (cursor ? query.startAfter(cursor) : query).get();
+    for (const item of due.docs) {
+      try {
+        const { team, message } = item.data();
+        const teamRef = db.collection('teams').doc(team);
+        if (message) await reclaimVisualization(db, bucket, teamRef, item, now);
+        else await enqueueRetiredVersions(db, teamRef, item, now);
+      } catch (error) {
+        failures.push(error);
+        try { await deferFailedCleanup(db, item, now); }
+        catch (retryError) { failures.push(retryError); }
+      }
+    }
+    if (!failures.length || due.docs.length < 20) break;
+    cursor = due.docs.at(-1);
   }
   if (failures.length) throw new AggregateError(failures, 'Visualization cleanup failed');
 }

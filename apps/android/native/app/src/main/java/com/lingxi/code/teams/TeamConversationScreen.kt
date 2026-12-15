@@ -1103,8 +1103,14 @@ private fun MessageCell(
                     // Attachments and their controls remain reachable independently of the message text.
                     if (message.files.isNotEmpty()) TeamMessageFiles(message, own, workspace, pictures)
                     if (!message.recalled) message.visualization?.let { visualization ->
-                        TeamVisualizationCard(visualization, conversation.id, workspace.messagingModel, online = !messaging.offline,
-                            destinations = forwardTargets.value, person = personName)
+                        messaging.cache?.let { cache ->
+                            val identity = VisualizationBundleKey(cache.uid, cache.teamId, cache.generation,
+                                conversation.channelGeneration("user:$uid"), conversation.id, visualization.page, visualization.version)
+                            androidx.compose.runtime.key(identity) {
+                                TeamVisualizationCard(visualization, identity, workspace.messagingModel, online = !messaging.offline,
+                                    destinations = forwardTargets.value, person = personName)
+                            }
+                        }
                     }
                     if (!message.recalled) (message.resourceRef as? DatasetResourceRef.PageVersion)?.let { reference ->
                         val context = androidx.compose.ui.platform.LocalContext.current

@@ -5,9 +5,13 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const opts = { absWorkingDir: root, bundle: true, minify: true, legalComments: 'inline',
   write: false, charset: 'ascii', target: 'es2020', format: 'iife', platform: 'browser' };
-const guest = (await build({ ...opts, entryPoints: ['guest.js'] })).outputFiles[0].text;
+const [guest, d3] = await Promise.all([
+  build({ ...opts, entryPoints: ['guest.js'] }),
+  build({ ...opts, entryPoints: ['d3'], globalName: 'd3Library' }),
+]);
 const worker = (await build({ ...opts, entryPoints: ['worker.js'],
-  define: { LINGXI_GUEST: JSON.stringify(guest) } })).outputFiles[0].text;
+  define: { LINGXI_GUEST: JSON.stringify(guest.outputFiles[0].text),
+    LINGXI_D3: JSON.stringify(`(() => { ${d3.outputFiles[0].text}\nreturn d3Library; })()`) } })).outputFiles[0].text;
 const surface = (await build({ ...opts, entryPoints: ['surface.js'],
   define: { LINGXI_WORKER: JSON.stringify(worker) } })).outputFiles[0].text;
 const theme = await readFile(new URL('theme.css', import.meta.url), 'utf8');
@@ -17,9 +21,11 @@ const doc = `<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; worker-src blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <style>${theme}</style></head><body><main id="surface"></main><script>${surface.replace(/<\/script/giu, '<\\/script')}</script></body></html>\n`;
 const output = new URL('assets/team-visualization.html', import.meta.url);
-if (process.argv.includes('--check')) {
-  if (doc !== await readFile(output, 'utf8')) throw new Error('Team visualization bundle needs regeneration');
-} else {
+const previous = await readFile(output, 'utf8').catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+});
+if (previous !== doc) {
+  if (process.argv.includes('--check')) throw new Error('Team visualization bundle needs regeneration');
   await mkdir(new URL('assets/', import.meta.url), { recursive: true });
   await writeFile(output, doc);
 }

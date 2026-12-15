@@ -1,5 +1,6 @@
 import { LingxiDataError } from './data-error.mjs';
 import { retireTeamVisualizations } from './team-visualization-storage.mjs';
+import { packagePartBytes } from './team-visualization-contract.mjs';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -468,6 +469,8 @@ const datasetPath = '/v1/teams/datasets';
 const capturePath = '/v1/teams/dataset-captures';
 const pagesPath = '/v1/teams/dataset-pages';
 const visualizationsPath = '/v1/teams/visualizations';
+const partType = 'application/octet-stream';
+const partHeader = 'X-Lingxi-Visualization-Part';
 // Waiting `changes` checks hold their request open, so they have their own route and function
 // (teamsWatchApi) and cannot use up teamsApi's instances.
 export const visualizationWatchPath = '/v1/teams/visualization-watch';
@@ -484,25 +487,43 @@ export function teamProfileBodyLimit(path) {
   return TEAM_PROFILE_PATH.test(path) ? 80 * 1024 : undefined;
 }
 
-async function boundedBody(request, limit) {
+async function boundedBody(request, limit, binary = false) {
   if (Number(request.headers.get('Content-Length')) > limit) fail(413, 'REQUEST_TOO_LARGE');
   const reader = request.body?.getReader();
   let raw = '';
-  if (!reader) return raw;
+  if (!reader) return binary ? Buffer.alloc(0) : raw;
+  const chunks = [];
   const decoder = new TextDecoder();
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return raw + decoder.decode();
+      if (done) {
+        if (binary) return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size);
+        return raw + decoder.decode();
+      }
       size += value.byteLength;
       if (size > limit) {
         void reader.cancel().catch(() => undefined);
         fail(413, 'REQUEST_TOO_LARGE');
       }
-      raw += decoder.decode(value, { stream: true });
+      if (binary) chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      else raw += decoder.decode(value, { stream: true });
     }
   } finally { reader.releaseLock(); }
+}
+
+async function visualizationBody(request, path) {
+  const binary = path === visualizationsPath && request.headers.get('Content-Type') === partType;
+  const raw = binary ? request.headers.get(partHeader) : await boundedBody(request, datasetBodyLimit(path));
+  if (binary && (!raw || raw.length > 1024)) fail(400, 'INVALID_INPUT');
+  let body;
+  try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
+  if (binary) {
+    if (body?.action !== 'putPart' || Object.hasOwn(body, 'data')) fail(400, 'INVALID_INPUT');
+    body.data = await boundedBody(request, packagePartBytes, true);
+  }
+  return body;
 }
 
 export function createTeamsHandler({ store, friends, inbox, botData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
@@ -518,7 +539,8 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       if (origin) headers.set('Access-Control-Allow-Origin', origin);
       if (request.method === 'OPTIONS') {
         headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        headers.set('Access-Control-Allow-Headers', new URL(request.url).pathname === visualizationsPath
+          ? 'Authorization, Content-Type, ' + partHeader : 'Authorization, Content-Type');
         return new Response(null, { status: 204, headers });
       }
       const path = new URL(request.url).pathname;
@@ -544,12 +566,22 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       if ((path === visualizationsPath || path === visualizationWatchPath) && request.method === 'POST') {
         if (!visualizations) fail(404, 'VISUALIZATION_UNAVAILABLE');
         const user = await identity();
-        const raw = await boundedBody(request, datasetBodyLimit(path));
-        let body;
-        try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
+        const body = await visualizationBody(request, path);
         // Each route serves only its own kind of request.
         if (waitingChanges(body) !== (path === visualizationWatchPath)) fail(400, 'INVALID_INPUT');
-        return reply(await visualizations.execute(user, bearer[1], body, request.signal));
+        const binaryRead = body?.action === 'readPart'
+          && request.headers.get('Accept')?.split(',').some(type => type.trim() === partType);
+        const result = await visualizations.execute(user, bearer[1], body, request.signal, { binaryRead });
+        if (binaryRead && Buffer.isBuffer(result)) {
+          headers.set('Content-Type', partType);
+          return new Response(result, { headers });
+        }
+        if (body?.action === 'publish' && result?.status === 'uploading') {
+          // Old clients keep the exact same JSON plan. New ones opt in only after this response.
+          headers.set('Accept-Post', 'application/json, ' + partType);
+          headers.set('Access-Control-Expose-Headers', 'Accept-Post');
+        }
+        return reply(result);
       }
       // Core authenticates forwarded commands. Product-side operations still
       // require the full verified identity before touching product resources.

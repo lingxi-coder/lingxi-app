@@ -11,7 +11,7 @@ import '../../src/renderer/global.css';
 
 // The product renderer and guest preload are real. Only the host's durable
 // backend is replaced: this fixture never opens user sessions or credentials.
-type Mode = 'ready' | 'loading' | 'unavailable';
+type Mode = 'ready' | 'loading' | 'unavailable' | 'silent' | 'crash';
 let mode: Mode = 'ready';
 let mounts = 0;
 const listeners = new Set<(event: VisualizationGuestEvent) => void>();
@@ -29,7 +29,7 @@ Object.assign(window, { lingxi: { visualization: {
     mounts += 1;
     if (mode === 'loading') return new Promise(() => undefined);
     if (mode === 'unavailable') return null;
-    return { token: 'a'.repeat(64), generation: mounts, docUrl: 'lingxi-viz://visualization/doc/fixture', title: 'A calmer week' };
+    return { token: 'a'.repeat(64), generation: mounts, docUrl: 'lingxi-viz://visualization/doc/' + mode, title: 'A calmer week' };
   },
   async unmount() {},
   async writeState() { return { saved: true, version: 1 }; },
@@ -48,6 +48,7 @@ function Fixture() {
   const palette = tokens(dark);
   Object.assign(window, { visualizationFixture: {
     theme(next: boolean) { flushSync(() => setDark(next)); },
+    mode(next: Mode) { mode = next; },
     reset(next: Mode = 'ready', expanded = false) {
       mode = next;
       flushSync(() => { setStartExpanded(expanded); setCardKey(current => current + 1); });

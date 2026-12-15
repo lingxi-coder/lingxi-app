@@ -5,19 +5,61 @@ import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { createTeamsHandler, teamsHttpRequest } from '../src/teams.mjs';
 import { createDatasetChangeWaiter } from '../src/team-visualization-watch.mjs';
 
-function markers() {
-  let observe, listeners = 0;
+function markers(initial = true) {
+  let observe, fail, listeners = 0;
   return {
     path: 'datasets/fixture',
-    onSnapshot(callback) {
+    onSnapshot(callback, error) {
       observe = callback;
+      fail = error;
       listeners += 1;
+      if (initial) callback();
       return () => { listeners -= 1; };
     },
     notify: () => observe(),
+    fail: () => fail(new Error('listener ended')),
     listeners: () => listeners,
   };
 }
+
+test('a cold snapshot before the authorized read is covered by the first check', async () => {
+  const source = markers(false);
+  const wait = createDatasetChangeWaiter({ waitMs: 85 });
+  let checks = 0;
+  const poll = wait(source, [], async () => ({ changed: false, cursors: [String(++checks)] }));
+  assert.equal(checks, 0);
+  source.notify();
+  assert.deepEqual((await poll).cursors, ['1']);
+  assert.equal(checks, 1);
+});
+
+test('a first marker arriving during a slow initial read still requires a second check', async () => {
+  const source = markers(false);
+  const wait = createDatasetChangeWaiter({ waitMs: 1000 });
+  let checks = 0;
+  const poll = wait(source, [], async () => {
+    if (++checks === 1) source.notify();
+    return { changed: checks > 1, cursors: [String(checks)] };
+  });
+  assert.deepEqual((await poll).cursors, ['2']);
+  assert.equal(checks, 2);
+});
+
+test('a terminal marker failure releases all waiters including one still reading', async () => {
+  const wait = createDatasetChangeWaiter({ waitMs: 10_000 });
+  const source = markers();
+  const delayed = Promise.withResolvers();
+  const current = { changed: false, cursors: ['authorized'] };
+  const end = AbortSignal.timeout(1500);
+  const a = wait(source, [], async () => current, end);
+  const b = wait(source, [], () => delayed.promise, end);
+  await new Promise(resolve => setImmediate(resolve));
+  source.fail();
+  delayed.resolve(current);
+  assert.deepEqual(await Promise.all([a, b]), [current, current]);
+  const fresh = { changed: true, cursors: ['new'] };
+  assert.equal(await wait(source, [], async () => fresh, end), fresh);
+});
 
 test('Dataset markers wake Core without exposing unprojected events', async () => {
   const waitForDatasetChanges = createDatasetChangeWaiter();

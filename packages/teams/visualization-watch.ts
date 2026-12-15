@@ -49,10 +49,9 @@ export async function readVisualizationWatch<T>(request: WatchRequest, signal: A
 }
 
 // One invocation per alias. Only the active caller can advance the checkpoint.
-export async function watchVisualization<T>(initial: VisualizationSnapshot<T>, signal: AbortSignal,
+export async function watchVisualization<T>(snapshot: VisualizationSnapshot<T>, signal: AbortSignal,
   request: WatchRequest,
   update: (snapshot: VisualizationSnapshot<T>) => void, retire: (error: Error) => void): Promise<void> {
-  let snapshot = initial;
   let retryMs = 250;
   let waitBeforeRead = true;
   while (!signal.aborted) {

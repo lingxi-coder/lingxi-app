@@ -7,6 +7,7 @@ import com.lingxi.code.bindings.client.MessageDto
 import com.lingxi.code.bindings.client.VisualizationBlockStatusDto
 import com.lingxi.code.bindings.client.VisualizationContextDto
 import com.lingxi.code.bindings.client.VisualizationRefDto
+import com.lingxi.code.bindings.runtime.VisualizationResponseDto
 import com.lingxi.code.model.Message
 import com.lingxi.code.model.Role
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,28 @@ import org.junit.Test
 /** Inline visualizations: live slots, replay, the retained decoder and follow-ups. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VisualizationTest {
+    @Test fun cacheOnlySuccessfulBundledScriptsForTheRunningBuild() {
+        val cache = VisualizationLibraryCache()
+        var calls = 0
+        fun fetch(path: String, version: Int = 1, status: Int = 200) = cache.serve(version, path) {
+            VisualizationResponseDto(status.toUShort(), "text/javascript", emptyList(), byteArrayOf((++calls).toByte()))
+        }
+        val path = "/asset/d3.min.js"
+        fetch(path, status = 404)
+        val first = fetch(path).body.inputStream()
+        val second = fetch(path).body.inputStream()
+        assertEquals(2, calls)
+        assertEquals(2, first.read())
+        assertEquals(-1, first.read())
+        assertEquals(2, second.read())
+        fetch(path, version = 2)
+        assertEquals(3, calls)
+        for (resource in listOf("/document/one", "/shell.html", "/asset/unknown.js", "/preferences", "/dataset")) {
+            repeat(2) { fetch(resource) }
+        }
+        assertEquals(13, calls)
+    }
+
     private val dispatcher = UnconfinedTestDispatcher()
     private val chart = VisualizationRef("chart", 2u)
 

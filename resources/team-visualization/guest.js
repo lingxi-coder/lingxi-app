@@ -1,7 +1,8 @@
 import { EventTarget, parseHTML } from 'linkedom/worker';
-import * as d3 from 'd3';
 
-const { document, Event } = parseHTML('<!doctype html><html><head></head><body></body></html>');
+const { document, Event, MutationObserver } = parseHTML('<!doctype html><html><head></head><body></body></html>');
+let dirty = true;
+const mutations = new MutationObserver(records => { if (records.length) dirty = true; });
 const emit = globalThis.__lingxiEmit;
 const schedule = globalThis.__lingxiSchedule;
 const cancel = globalThis.__lingxiCancel;
@@ -11,7 +12,16 @@ delete globalThis.__lingxiCancel;
 const windowEvents = new EventTarget();
 let readyState = 'loading';
 Object.defineProperty(document, 'readyState', { get: () => readyState });
-Object.assign(globalThis, { document, Event, d3, window: globalThis, self: globalThis,
+const loadD3 = globalThis.__lingxiD3;
+delete globalThis.__lingxiD3;
+function setD3(value) {
+  Object.defineProperty(globalThis, 'd3', { configurable: true, enumerable: true, writable: true, value });
+  return value;
+}
+Object.defineProperty(globalThis, 'd3', {
+  configurable: true, enumerable: true, get: () => setD3((0, eval)(loadD3())), set: setD3,
+});
+Object.assign(globalThis, { document, Event, window: globalThis, self: globalThis,
   addEventListener: windowEvents.addEventListener.bind(windowEvents),
   removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
   dispatchEvent: windowEvents.dispatchEvent.bind(windowEvents),
@@ -23,17 +33,27 @@ Object.assign(globalThis, { document, Event, d3, window: globalThis, self: globa
 const callbacks = new Map(), timers = new Map(), watchers = new Map(), themeListeners = new Set();
 const stateListeners = new Set(), expandListeners = new Set(), suspendListeners = new Set();
 const elementIds = new WeakMap(), elements = new Map(), canvases = new WeakMap();
+let painted = new Map();
 let next = 0, renderWidth = 400, theme = { mode: 'light', tokens: {} }, locale = 'en', expanded = false;
 let state = { version: 0, modelContent: null, privateContent: null };
 let aliases = [];
 let initialScripts;
+const loadScript = globalThis.__lingxiScript;
+delete globalThis.__lingxiScript;
 
-function request(action, payload) {
+function request(action, payload, subscription) {
   if (callbacks.size >= 16) return Promise.reject(new Error('Too many pending requests'));
   const id = ++next;
   return new Promise((resolve, reject) => {
+    const packet = JSON.stringify({ type: 'request', id, action, ...payload });
     callbacks.set(id, { resolve, reject });
-    emit(JSON.stringify({ type: 'request', id, action, ...payload }));
+    if (subscription) subscription.requestId = id;
+    try {
+      if (!emit(packet)) throw new Error('VISUALIZATION_TOO_LARGE');
+    } catch (error) {
+      callbacks.delete(id);
+      reject(error);
+    }
   });
 }
 
@@ -67,7 +87,21 @@ function deliver(alias, subscription, value) {
   if (!entry || subscription !== entry.subscription) return;
   entry.value = value;
   entry.ready = true;
-  for (const callback of entry.callbacks) callback(value);
+  for (const callback of [...entry.callbacks]) {
+    if (entry.callbacks.has(callback)) callback(value);
+  }
+}
+
+// At most one pending start per declared alias.
+function startWatches() {
+  for (const [alias, entry] of watchers) {
+    if (callbacks.size >= 16) return;
+    if (entry.requestId !== undefined) continue;
+    const { subscription } = entry;
+    void request('watch', { alias, subscription }, entry).then(value => {
+      if (watchers.get(alias) === entry && !entry.ready) deliver(alias, subscription, value);
+    }, () => { if (watchers.get(alias) === entry) watchers.delete(alias); });
+  }
 }
 
 const data = Object.freeze({
@@ -83,18 +117,23 @@ const data = Object.freeze({
       const subscription = ++next;
       entry = { subscription, callbacks: new Set(), ready: false };
       watchers.set(alias, entry);
-      const watched = entry;
-      void request('watch', { alias, subscription }).then(value => {
-        if (watchers.get(alias) === watched && !watched.ready) deliver(alias, subscription, value);
-      }, () => { if (watchers.get(alias) === watched) watchers.delete(alias); });
+      startWatches();
     }
-    const listener = value => callback(value);
+    const listener = value => {
+      try { Promise.resolve(callback(value)).catch(error => console.error(error)); }
+      catch (error) { console.error(error); }
+    };
     const unsubscribe = subscribe(entry.callbacks, listener);
     if (entry.ready) listener(entry.value);
     return () => {
       unsubscribe();
       if (watchers.get(alias) === entry && entry.callbacks.size === 0) {
         watchers.delete(alias);
+        if (entry.requestId === undefined) return;
+        const pendingRead = callbacks.get(entry.requestId);
+        callbacks.delete(entry.requestId);
+        pendingRead?.reject(new Error('DATA_CANCELLED'));
+        startWatches();
         emit(JSON.stringify({ type: 'request', id: ++next, action: 'unwatch', alias, subscription: entry.subscription }));
       }
     };
@@ -104,21 +143,65 @@ const data = Object.freeze({
     return request('patch', { alias, changes });
   },
 });
+// Keep only one viewer-state request in flight. A newer local choice must
+// not be replaced by a delayed acknowledgement of the previous choice.
+let saving = false, pending;
+function saveState(update) {
+  let fields;
+  try {
+    fields = JSON.parse(JSON.stringify({
+      modelContent: update.modelContent, privateContent: update.privateContent,
+    }));
+  } catch (error) { return Promise.reject(error); }
+  if (!pending) {
+    const batch = { fields: {} };
+    batch.promise = new Promise((resolve, reject) => Object.assign(batch, { resolve, reject }));
+    pending = batch;
+  }
+  Object.assign(pending.fields, fields);
+  const result = pending.promise;
+  if (!saving) void flushState();
+  return result;
+}
+
+async function flushState() {
+  saving = true;
+  while (pending) {
+    const batch = pending;
+    pending = undefined;
+    let updated = false;
+    try {
+      state = await request('state', { expected: state.version, state: {
+        modelContent: state.modelContent, privateContent: state.privateContent, ...batch.fields,
+      } });
+      batch.resolve(state);
+      updated = true;
+    } catch (error) {
+      if (error.message === 'DATA_CONFLICT') {
+        // Only read the winning state. Never automatically replay a rejected edit.
+        try { state = await request('viewerState', {}); updated = true; }
+        catch (refreshError) { error = refreshError; }
+        pending?.reject(error);
+        pending = undefined;
+      }
+      batch.reject(error);
+    }
+    if (updated && !pending) {
+      for (const callback of stateListeners) {
+        try { callback(state); } catch (error) { console.error(error); }
+      }
+    }
+  }
+  saving = false;
+}
+
 Object.defineProperty(globalThis, 'lingxi', { value: Object.freeze({
   data,
   get theme() { return theme; },
   get locale() { return locale; },
   get expanded() { return expanded; },
   get state() { return state; },
-  async saveState(update) {
-    const saved = await request('state', { expected: state.version, state: {
-      modelContent: update.modelContent === undefined ? state.modelContent : update.modelContent,
-      privateContent: update.privateContent === undefined ? state.privateContent : update.privateContent,
-    } });
-    state = saved;
-    for (const callback of stateListeners) callback(state);
-    return saved;
-  },
+  saveState,
   requestExpand: () => request('expand', {}),
   onTheme: callback => subscribe(themeListeners, callback),
   onExpanded: callback => subscribe(expandListeners, callback),
@@ -138,7 +221,6 @@ const drawProperties = new Set(['fillStyle', 'strokeStyle', 'lineWidth', 'font',
 const pixelMethods = new Set(['clearRect', 'fillRect', 'strokeRect', 'fillText', 'strokeText', 'fill', 'stroke']);
 const pathMethods = new Set(['beginPath', 'closePath', 'moveTo', 'lineTo', 'arc', 'arcTo', 'ellipse',
   'rect', 'roundRect', 'bezierCurveTo', 'quadraticCurveTo']);
-const complexState = new Set(['save', 'restore', 'clip', 'translate', 'rotate', 'scale', 'setTransform', 'resetTransform']);
 
 function compactCanvas(commands) {
   const lastPath = commands.findLastIndex(([command]) => command === 'beginPath');
@@ -158,25 +240,31 @@ function compactCanvas(commands) {
     if (pathMethods.has(command) && scopes.length) scopes.at(-1).path = true;
     state.push(operation);
   }
-  if (state.some(([command]) => complexState.has(command))) return state;
+  if (state.some(([op]) => ['save', 'restore', 'clip'].includes(op))) return state;
+  // Path coordinates capture the transform at construction. Only discard
+  // transforms superseded before the first surviving path operation.
+  const firstPath = state.findIndex(([op]) => pathMethods.has(op));
+  let start = firstPath;
+  while (start > 0 && !['resetTransform', 'setTransform'].includes(state[start - 1][0])) start--;
+  if (start > 0 && state[start - 1][0] === 'setTransform') start--;
   const setters = new Map();
-  let path = [];
-  for (const operation of state) {
+  const replay = [];
+  for (const [index, operation] of state.entries()) {
     const [command, property] = operation;
-    if (command === 'beginPath') path = [operation];
-    else if (pathMethods.has(command)) path.push(operation);
-    else setters.set(command === 'set' ? property : command, operation);
+    if (command === 'set' || command === 'setLineDash') setters.set(command === 'set' ? property : command, operation);
+    else if (index >= start && firstPath >= 0) replay.push(operation);
   }
-  return [...setters.values(), ...path];
+  return [...setters.values(), ...replay];
 }
 
 function canvasContext(canvas) {
   if (canvases.has(canvas)) return canvases.get(canvas).context;
-  const state = { commands: [], revision: 0 };
+  const state = { commands: [], revision: 0, reset: 0 };
   const stack = [];
   let current = { identity: true, clipped: false, properties: {} };
   function push(command) {
     if (state.commands.length < 6000) {
+      dirty = true;
       state.commands.push(command);
       state.revision++;
     }
@@ -190,7 +278,8 @@ function canvasContext(canvas) {
             && args[2] >= (Number(canvas.getAttribute('width')) || 300)
             && args[3] >= (Number(canvas.getAttribute('height')) || 150)) {
           state.commands = compactCanvas(state.commands);
-          state.revision++;
+          dirty = true;
+          state.reset = ++state.revision;
           return; // Replay starts from an empty backing buffer.
         }
         if (state.commands.length >= 6000) return;
@@ -230,8 +319,7 @@ canvas.getContext = function (context) { return context === '2d' ? canvasContext
 const select = Object.getPrototypeOf(document.createElement('select'));
 const option = Object.getPrototypeOf(document.createElement('option'));
 const emptySelections = new WeakSet();
-function selectedOptions(node) {
-  const options = Array.from(node.options);
+function selectedOptions(node, options = Array.from(node.options)) {
   const explicit = options.flatMap((item, index) => item.hasAttribute('selected') ? [index] : []);
   if (node.hasAttribute('multiple')) return explicit;
   if (explicit.length) return explicit.slice(-1);
@@ -241,6 +329,7 @@ function selectedOptions(node) {
   return first >= 0 ? [first] : [];
 }
 function selectOptions(node, indices) {
+  dirty = true;
   const selected = new Set(indices);
   emptySelections.add(node);
   Array.from(node.options).forEach((item, index) => {
@@ -257,7 +346,10 @@ Object.defineProperties(select, {
     get() { return selectedOptions(this)[0] ?? -1; },
     set(index) { selectOptions(this, [Math.trunc(Number(index))]); },
   },
-  selectedOptions: { get() { return selectedOptions(this).map(index => this.options[index]); } },
+  selectedOptions: { get() {
+    const options = Array.from(this.options);
+    return selectedOptions(this, options).map(index => options[index]);
+  } },
   multiple: {
     get() { return this.hasAttribute('multiple'); },
     set(value) { this.toggleAttribute('multiple', Boolean(value)); },
@@ -271,7 +363,7 @@ Object.defineProperties(option, {
   selected: {
     get() {
       const parent = this.closest('select');
-      return parent ? parent.selectedOptions.includes(this) : this.hasAttribute('selected');
+      return parent && !parent.multiple ? parent.selectedOptions.includes(this) : this.hasAttribute('selected');
     },
     set(value) {
       const parent = this.closest('select');
@@ -314,6 +406,7 @@ Object.defineProperties(inputControl, {
   checked: {
     get() { return inputChecked(this); },
     set(value) {
+      dirty = true;
       if (value) for (const other of radioGroup(this)) if (other !== this) checkedState.set(other, false);
       checkedState.set(this, Boolean(value));
     },
@@ -327,25 +420,83 @@ function nodeId(node) {
   return id;
 }
 
+function radioSelections(owner) {
+  const forms = new Map();
+  for (const node of document.querySelectorAll('input')) {
+    const name = node.getAttribute('name');
+    if (!name || inputType(node) !== 'radio' || !(checkedState.get(node) ?? node.defaultChecked)) continue;
+    const form = owner(node);
+    if (!forms.has(form)) forms.set(form, new Map());
+    const group = forms.get(form);
+    // Within a form the last default wins, unless the user already chose a radio.
+    if (!checkedState.get(group.get(name)) || checkedState.get(node)) group.set(name, node);
+  }
+  return forms;
+}
+
 function snapshot() {
+  // Form properties and canvas draws can change without a DOM mutation.
+  const changed = mutations.takeRecords().length;
+  if (!dirty && !changed) return null;
+  dirty = false;
   elements.clear();
   let count = 0;
+  let radios, ids;
+  function owner(node) {
+    const id = node.getAttribute('form');
+    if (!id) return node.closest('form');
+    if (!ids) {
+      ids = new Map();
+      for (const item of document.querySelectorAll('[id]')) if (!ids.has(item.id)) ids.set(item.id, item);
+    }
+    return ids.get(id) ?? null;
+  }
+  function checkedValue(node) {
+    if (node.localName !== 'input' || !hasCheckedState(node)) return undefined;
+    const name = node.getAttribute('name');
+    if (inputType(node) !== 'radio' || !name) return node.checked;
+    radios ??= radioSelections(owner);
+    return radios.get(owner(node))?.get(name) === node;
+  }
+  function childrenOf(parent, depth) {
+    const children = [];
+    if (depth > 48) return children;
+    for (let child = parent.firstChild; child && count < 2500; child = child.nextSibling) {
+      const result = serialize(child, depth);
+      if (result) children.push(result);
+    }
+    return children;
+  }
+  function drawing(id, canvas) {
+    if (!canvas) return undefined;
+    const { revision, commands, reset } = canvas;
+    const base = painted.get(id);
+    if (base === revision) return { revision };
+    if (base >= reset && base < revision) {
+      return { revision, base, commands: commands.slice(commands.length - (revision - base)) };
+    }
+    return { revision, commands };
+  }
   function serialize(node, depth) {
     if (++count > 2500 || depth > 48) return null;
     const id = nodeId(node);
     if (node.nodeType === 3) return { id, text: node.textContent.slice(0, 32768) };
     if (node.nodeType !== 1 || node.localName === 'script') return null;
-    const attributes = Object.fromEntries(Array.from(node.attributes).slice(0, 64)
-      .map(item => [item.name, item.value.slice(0, 32768)]));
-    const children = Array.from(node.childNodes, child => serialize(child, depth + 1)).filter(Boolean);
+    const attributes = Object.create(null);
+    let remaining = 64;
+    for (const attr of node.attributes) {
+      if (!remaining--) break;
+      attributes[attr.name] = attr.value.slice(0, 32768);
+    }
+    const children = childrenOf(node, depth + 1);
     const value = ['input', 'textarea'].includes(node.localName) ? String(node.value ?? '') : undefined;
-    const checked = node.localName === 'input' && hasCheckedState(node) ? node.checked : undefined;
+    const checked = checkedValue(node);
     const canvas = canvases.get(node);
     const selected = node.localName === 'select' ? selectedOptions(node) : undefined;
     return { id, tag: node.localName, attributes, children, value, checked, selected,
-      canvas: canvas && { revision: canvas.revision, commands: canvas.commands } };
+      canvas: drawing(id, canvas) };
   }
-  return Array.from(document.body.childNodes, node => serialize(node, 0)).filter(Boolean);
+  return childrenOf(document.body, 0);
 }
 
 function initialize(input) {
@@ -372,12 +523,13 @@ function initialize(input) {
 }
 
 function start() {
-  const packages = initialScripts;
+  const packages = new Map(Object.entries(initialScripts ?? {}));
   initialScripts = undefined;
   const scripts = Array.from(document.querySelectorAll('script'));
   for (const script of scripts) {
     const source = script.getAttribute('src');
-    const text = source ? packages[source] : script.textContent;
+    if (source && !packages.has(source)) packages.set(source, loadScript?.(source));
+    const text = source ? packages.get(source) : script.textContent;
     script.remove();
     if (text && (!script.type || ['text/javascript', 'application/javascript'].includes(script.type))) (0, eval)(text);
   }
@@ -390,12 +542,17 @@ function start() {
   const loaded = new Event('load');
   windowEvents.dispatchEvent(loaded);
   if (typeof globalThis.onload === 'function') globalThis.onload(loaded);
+  mutations.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
 }
 
 Object.defineProperty(globalThis, '__lingxiSurface', { value: Object.freeze({
   initialize,
   start,
   snapshot,
+  canvasAck({ revisions, retry }) {
+    painted = new Map(revisions);
+    if (retry) dirty = true;
+  },
   timer(id) {
     const timer = timers.get(id);
     if (!timer) return;
@@ -403,12 +560,13 @@ Object.defineProperty(globalThis, '__lingxiSurface', { value: Object.freeze({
     timer.callback(...timer.args);
   },
   event({ id, kind, value, checked, selected, ...fields }) {
+    if (kind === 'input' || kind === 'change') dirty = true;
     const node = elements.get(id);
     if (!node) return;
     if (node.localName === 'select') {
       if (Array.isArray(selected)) selectOptions(node, selected);
-    } else if (value !== undefined) node.value = value;
-    if (checked !== undefined) node.checked = checked;
+    } else if (value !== undefined && node.value !== value) node.value = value;
+    if (checked !== undefined && node.checked !== checked) node.checked = checked;
     const event = new Event(kind, { bubbles: true, cancelable: true });
     Object.assign(event, fields);
     if (!node.dispatchEvent(event)) return;
@@ -425,6 +583,7 @@ Object.defineProperty(globalThis, '__lingxiSurface', { value: Object.freeze({
     const call = callbacks.get(id);
     if (!call) return;
     callbacks.delete(id);
+    startWatches();
     if (error) call.reject(new Error(error)); else call.resolve(value);
   },
   data({ alias, subscription, value }) { deliver(alias, subscription, value); },

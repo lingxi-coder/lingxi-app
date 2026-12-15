@@ -12,13 +12,14 @@ import { useI18n } from '../i18n/useI18n';
  * fixed overlay, so a widget never runs twice.
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { WebviewTag } from 'electron';
 
 import type { VisualizationContextChip, VisualizationFollowup } from '../model/runItem';
 import { useT } from '../theme/ThemeContext';
 import type { Tokens } from '../theme/tokens';
 import { Icon } from './Icon';
+import { ErrorBanner } from './ErrorBanner';
 import { PublishVisualization } from './PublishVisualization.js';
 import {
   MAX_ACTIVE_VISUALIZATIONS,
@@ -55,28 +56,47 @@ export function visualizationTheme(t: Tokens): VisualizationTheme {
   };
 }
 
-/**
- * Least-recently-visible eviction across every card: at most
- * {@link MAX_ACTIVE_VISUALIZATIONS} webviews run at once.
- */
-const activeCards = new Map<symbol, { lastVisible: number; expanded: boolean; release: () => void }>();
+interface CardSlot {
+  expanded: boolean;
+  draining: boolean;
+  start(): void;
+  drain(): void;
+}
 
-function claimSlot(key: symbol, release: () => void, expanded: boolean): void {
-  activeCards.set(key, { lastVisible: Date.now(), expanded, release });
-  while (activeCards.size > MAX_ACTIVE_VISUALIZATIONS) {
-    let oldest: [symbol, { lastVisible: number; expanded: boolean; release: () => void }] | undefined;
-    for (const entry of activeCards) {
-      if (entry[0] !== key && !entry[1].expanded && (!oldest || entry[1].lastVisible < oldest[1].lastVisible)) oldest = entry;
-    }
-    if (!oldest) break;
-    activeCards.delete(oldest[0]);
-    oldest[1].release();
+// A card that re-enters during suspension gets a new request. Its old
+// webview continues to count until React has actually removed the node.
+const requested = new Set<CardSlot>();
+const admitted = new Set<CardSlot>();
+
+function admitWaiting() {
+  for (const card of requested) {
+    if (admitted.size >= MAX_ACTIVE_VISUALIZATIONS) break;
+    if (admitted.has(card)) continue;
+    admitted.add(card);
+    card.start();
   }
 }
 
-function touchSlot(key: symbol): void {
-  const entry = activeCards.get(key);
-  if (entry) entry.lastVisible = Date.now();
+function requestSlot(card: CardSlot) {
+  requested.delete(card);
+  requested.add(card);
+  if (requested.size > MAX_ACTIVE_VISUALIZATIONS) {
+    const oldest = [...requested].find(candidate => !candidate.expanded);
+    if (oldest) {
+      requested.delete(oldest);
+      if (admitted.has(oldest) && !oldest.draining) {
+        oldest.draining = true;
+        oldest.drain();
+      }
+    }
+  }
+  admitWaiting();
+}
+
+function releaseSlot(card: CardSlot) {
+  card.draining = false;
+  admitted.delete(card);
+  admitWaiting();
 }
 
 type ShellMessage = Record<string, unknown> & { type?: unknown; generation?: unknown };
@@ -101,8 +121,17 @@ interface CardProps {
 }
 
 type Phase = 'idle' | 'loading' | 'ready' | 'unavailable' | 'crashed';
+const FIRST_FRAME_MS = 8_000;
+const CRASH_BACKOFF_MS = [400, 800, 1_600];
+const STABLE_FRAME_MS = 20_000;
 
-export const VisualizationCard = memo(function VisualizationCard({ sessionId, reference, onFollowup, startExpanded = false, onClose }: CardProps) {
+// Keep a retiring guest's listeners, token and timers separate from its successor.
+export const VisualizationCard = memo(function VisualizationCard(props: CardProps) {
+  const { sessionId, reference } = props;
+  return <MountedVisualization key={JSON.stringify([sessionId, reference.id, reference.revision])} {...props} />;
+});
+
+function MountedVisualization({ sessionId, reference, onFollowup, startExpanded = false, onClose }: CardProps) {
   const t = useT();
   useI18n();
   const theme = useMemo(() => visualizationTheme(t), [t]);
@@ -111,15 +140,21 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
   const expandButton = useRef<HTMLButtonElement | null>(null);
   const webview = useRef<WebviewTag | null>(null);
   const mount = useRef<VisualizationMount | null>(null);
-  const slot = useMemo(() => Symbol('visualization'), []);
-  const [visible, setVisible] = useState(startExpanded);
-  const [active, setActive] = useState(startExpanded);
+  const suspension = useRef<{
+    timer: number;
+    after: () => void;
+    finish: (failed: boolean) => void;
+  } | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [active, setActive] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [height, setHeight] = useState(VISUALIZATION_MIN_HEIGHT * 4);
   const [clamped, setClamped] = useState(false);
   const [expanded, setExpanded] = useState(startExpanded);
   const [title, setTitle] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const failures = useRef(0);
+  const mountRequest = useRef(0);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const themeRef = useRef(theme);
@@ -136,10 +171,63 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
   }, []);
 
   const retire = useCallback(() => {
+    mountRequest.current++;
     const current = mount.current;
+    window.clearTimeout(suspension.current?.timer);
+    suspension.current = null;
     mount.current = null;
     if (current) void window.lingxi?.visualization.unmount(sessionId, current.token).catch(() => undefined);
   }, [sessionId]);
+
+  // Keep the bridge and token live through the shell's 1.5 s drain window.
+  const suspend = useCallback((after: () => void) => {
+    const current = mount.current;
+    if (!current) { after(); return; }
+    if (suspension.current) {
+      suspension.current.after = after;
+      return;
+    }
+    const finish = (failed: boolean) => {
+      const pending = suspension.current;
+      if (!pending || current !== mount.current) return;
+      retire();
+      if (failed && webview.current) setSaveFailed(true);
+      pending.after();
+    };
+    suspension.current = { after, finish, timer: window.setTimeout(() => finish(true), 1_600) };
+    post({ type: 'suspend', generation: current.generation });
+  }, [post, retire]);
+
+  const slot = useMemo<CardSlot>(() => ({
+    expanded: false,
+    draining: false,
+    start() {
+      setPhase('loading');
+      setActive(true);
+    },
+    drain() {
+      suspend(() => {
+        setPhase('idle');
+        setActive(false);
+        // Also commit a release if admission and eviction were batched.
+        setAttempt(value => value + 1);
+      });
+    },
+  }), [suspend]);
+
+  useLayoutEffect(() => {
+    if (!active && slot.draining) releaseSlot(slot);
+  }, [active, attempt, slot]);
+
+  useEffect(() => () => {
+    requested.delete(slot);
+    releaseSlot(slot);
+  }, [slot]);
+
+  useEffect(() => {
+    slot.expanded = expanded;
+    if (expanded || (admitted.has(slot) && !slot.draining)) requestSlot(slot);
+  }, [expanded, slot]);
 
   // Mount only while near the viewport.
   useEffect(() => {
@@ -147,35 +235,15 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
     const node = container.current;
     if (!node) return;
     const observer = new IntersectionObserver((entries) => {
-      const isVisible = entries.some((entry) => entry.isIntersecting);
-      setVisible(isVisible);
-      if (isVisible) setActive(true);
+      if (entries.at(-1)?.isIntersecting) requestSlot(slot);
+      else if (!slot.expanded && (!admitted.has(slot) || slot.draining)) requested.delete(slot);
     }, { rootMargin: '600px 0px' });
     observer.observe(node);
-    return () => observer.disconnect();
-  }, [startExpanded]);
-
-  useEffect(() => {
-    if (!active) return;
-    let evictionTimer: number | undefined;
-    claimSlot(slot, () => {
-      post({ type: 'suspend', generation: mount.current?.generation ?? 0 });
-      evictionTimer = window.setTimeout(() => {
-        if (expandedRef.current) return;
-        retire();
-        setActive(false);
-        setPhase('idle');
-      }, 1_600);
-    }, expanded);
     return () => {
-      window.clearTimeout(evictionTimer);
-      activeCards.delete(slot);
+      observer.disconnect();
+      observer.takeRecords();
     };
-  }, [active, expanded, slot, post, retire]);
-
-  useEffect(() => {
-    if (visible) touchSlot(slot);
-  }, [visible, slot]);
+  }, [slot, startExpanded]);
 
   // Theme follows the app without remounting.
   useEffect(() => {
@@ -183,11 +251,13 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
   }, [theme, post]);
 
   const setExpandedState = useCallback((next: boolean) => {
-    if (next) setActive(true);
+    if (!next && onClose) {
+      suspend(onClose);
+      return;
+    }
     setExpanded(next);
     if (mount.current) post({ type: 'expanded', generation: mount.current.generation, expanded: next });
-    if (!next) onClose?.();
-  }, [post, onClose]);
+  }, [post, onClose, suspend]);
 
   // The same panel enters the top layer: no second widget, lost state or
   // transcript stacking context. Native dialogs also contain keyboard focus.
@@ -210,14 +280,26 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
     };
   }, [expanded]);
 
+  const crashed = useCallback(() => {
+    if (suspension.current) suspension.current.finish(true);
+    else setPhase('crashed');
+  }, []);
+
   const handleShellMessage = useCallback(async (message: ShellMessage) => {
     const current = mount.current;
     if (message.type === 'shell.ready') {
+      if (slot.draining || suspension.current) return;
+      const view = webview.current;
       retire();
+      const request = mountRequest.current;
       setPhase('loading');
       const ticket = await (window.lingxi?.visualization.mount(
         sessionId, reference, themeRef.current, navigator.language || 'en', expandedRef.current,
       ) ?? Promise.resolve(null)).catch(() => null);
+      if (!view || webview.current !== view || request !== mountRequest.current || slot.draining) {
+        if (ticket) void window.lingxi?.visualization.unmount(sessionId, ticket.token).catch(() => undefined);
+        return;
+      }
       if (!ticket) {
         setPhase('unavailable');
         return;
@@ -254,6 +336,12 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
         ) ?? Promise.reject(new Error('host unavailable'));
         const result = await write.catch(() => ({ saved: false, version: 0, reason: 'unavailable' as string }));
         if (mount.current !== current) return;
+        if (!webview.current) {
+          // A forced React teardown can destroy the view before its reply.
+          // The host write has settled, so the token can now be released.
+          suspension.current?.finish(!result.saved);
+          return;
+        }
         post(result.saved
           ? { type: 'state.saved', generation: current.generation, requestId, version: result.version }
           : { type: 'state.rejected', generation: current.generation, requestId, reason: result.reason ?? 'rejected', state: 'currentState' in result ? result.currentState ?? null : null });
@@ -268,19 +356,22 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
         setExpandedState(true);
         break;
       case 'crashed':
-        setPhase('crashed');
+        crashed();
         break;
       case 'suspended':
+        suspension.current?.finish(message.saveFailed === true || message.timedOut === true);
+        break;
       case 'error':
       default:
         break;
     }
-  }, [sessionId, reference, post, retire, onFollowup, setExpandedState]);
+  }, [sessionId, reference, post, retire, onFollowup, setExpandedState, crashed, slot]);
 
   // Wire the guest once it is in the DOM.
+  const showingGuest = active && phase !== 'unavailable' && phase !== 'crashed';
   useEffect(() => {
     const view = webview.current;
-    if (!view || !active) return;
+    if (!view || !showingGuest) return;
     let guestId: number | null = null;
     const onMessage = (event: Electron.IpcMessageEvent) => {
       if (event.channel !== VISUALIZATION_GUEST_CHANNEL) return;
@@ -294,7 +385,7 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
         guestId = null;
       }
     };
-    const onFail = () => setPhase('crashed');
+    const onFail = () => crashed();
     view.addEventListener('ipc-message', onMessage);
     view.addEventListener('dom-ready', onDomReady);
     view.addEventListener('did-fail-load', onFail);
@@ -303,7 +394,7 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
     onDomReady();
     const unsubscribe = window.lingxi?.visualization.onGuestEvent((event) => {
       if (guestId === null || event.webContentsId !== guestId) return;
-      if (event.reason === 'crashed') setPhase('crashed');
+      if (event.reason === 'crashed') crashed();
       if (event.reason === 'escape' && expandedRef.current) setExpandedState(false);
     });
     return () => {
@@ -312,20 +403,40 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
       view.removeEventListener('did-fail-load', onFail);
       unsubscribe?.();
     };
-  }, [active, attempt, handleShellMessage, setExpandedState]);
+  }, [showingGuest, attempt, handleShellMessage, setExpandedState, crashed]);
 
-  // A crashed or reloaded widget restarts from its confirmed state.
-  useEffect(() => {
-    if (phase !== 'crashed') return;
-    retire();
-    const timer = window.setTimeout(() => setAttempt((value) => value + 1), 400);
+  // The shell or its nested document may load without ever replying.
+  // Scope deadlines to this guest, not to callback or theme identity.
+  useLayoutEffect(() => {
+    if (!active) return;
+    let timer: number;
+    if (phase === 'loading') {
+      timer = window.setTimeout(() => {
+        if (suspension.current) return;
+        retire();
+        setPhase('unavailable');
+      }, FIRST_FRAME_MS);
+    } else if (phase === 'ready') {
+      timer = window.setTimeout(() => { failures.current = 0; }, STABLE_FRAME_MS);
+    } else if (phase === 'crashed') {
+      if (suspension.current) { suspension.current.finish(true); return; }
+      retire();
+      const delay = CRASH_BACKOFF_MS[failures.current];
+      if (delay === undefined) { setPhase('unavailable'); return; }
+      timer = window.setTimeout(() => {
+        failures.current++;
+        setPhase('loading');
+        setAttempt(value => value + 1);
+      }, delay);
+    } else return;
     return () => window.clearTimeout(timer);
-  }, [phase, retire]);
+  }, [active, attempt, phase, retire]);
 
-  useEffect(() => () => {
-    post({ type: 'suspend', generation: mount.current?.generation ?? 0 });
-    retire();
-  }, [post, retire]);
+  // A parent can remove the whole transcript without a close event. Ask
+  // before refs detach and allow an already dispatched host write to finish.
+  useLayoutEffect(() => () => {
+    suspend(() => {});
+  }, [suspend]);
 
   const unavailable = phase === 'unavailable';
   const pending = phase !== 'ready';
@@ -343,6 +454,10 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
   return (
     <div ref={container} className="visualization-card" data-visualization-id={reference.id}
       style={{ ...variables, minHeight: expanded ? height + 45 : undefined }}>
+      {saveFailed && <ErrorBanner bridge={{
+        error: tr('settings_provider_save_failed_fmt', label),
+        clearError: () => setSaveFailed(false),
+      }} />}
       <dialog ref={panel} className="visualization-panel" data-expanded={expanded} data-clamped={clamped}
         role={expanded ? 'dialog' : 'group'} aria-modal={expanded || undefined} aria-label={label}
         onCancel={(event) => { event.preventDefault(); setExpandedState(false); }}
@@ -365,7 +480,7 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
         </header>
         <div className="visualization-content" aria-busy={pending && !unavailable}
           style={{ height: expanded ? undefined : pending ? Math.max(128, height) : height }}>
-          {active && <webview
+          {showingGuest && <webview
             key={attempt}
             ref={(node: WebviewTag | null) => { webview.current = node; }}
             src={VISUALIZATION_SHELL_URL}
@@ -377,14 +492,15 @@ export const VisualizationCard = memo(function VisualizationCard({ sessionId, re
             <span>{unavailable ? tr("desktop_ui_visualization_missing")
               : phase === 'crashed' ? tr("desktop_ui_visualization_reloading") : tr("visualization_loading")}</span>
             {unavailable && <button type="button" className="visualization-retry" onClick={() => {
-              retire(); setPhase('loading'); setActive(true); setAttempt((value) => value + 1);
+              failures.current = 0;
+              retire(); setPhase('loading'); setAttempt((value) => value + 1);
             }}>{tr("desktop_ui_retry")}</button>}
           </div>}
         </div>
       </dialog>
     </div>
   );
-});
+}
 
 /** A slot whose reference line is still streaming. */
 export function VisualizationPlaceholder() {

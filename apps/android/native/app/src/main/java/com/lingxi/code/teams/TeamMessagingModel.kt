@@ -497,6 +497,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     fun reset() { stop(); mutable.value = TeamMessagingState() }
     private fun invalidate() {
         if (!active) return
+        VisualizationBundleCache.shared.clear()
         val retire = onDeliveryIdle
         val owner = uid; val team = teamId; val epoch = generation
         mutable.value = TeamMessagingState(error = "MEMBERSHIP_REQUIRED", revoked = true)

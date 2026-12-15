@@ -16,7 +16,7 @@ test('the bundled preload preserves the desktop global ABI', async () => {
   runInNewContext(result.outputFiles[0].text, {
     module: { exports: {} }, exports: {},
     require(name) { assert.equal(name, 'electron'); return electron; },
-    process: { platform: 'darwin', env: {} }, console, setTimeout, clearTimeout, Buffer, URL,
+    process: { platform: 'darwin', argv: [], env: {} }, console, setTimeout, clearTimeout, Buffer, URL,
   });
   assert.equal(exposed.length, 1);
   assert.equal(exposed[0][0], 'lingxi');

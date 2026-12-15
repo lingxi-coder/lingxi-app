@@ -485,7 +485,7 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
     let (mut expected_product_names, native_remainder) = parse_runtime_command_preview(native);
 
     // The desktop catalog replaces Native's API guide with LingXi's guide in
-    // the same position and registers the product document skill immediately
+    // the same position and registers the product document and Bot skills immediately
     // after plugin-authoring. Keep every other captured name and its order.
     let guide_positions = expected_product_names
         .iter()
@@ -504,7 +504,17 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
         1,
         "Native capture has one plugin guide"
     );
-    expected_product_names.insert(plugin_positions[0] + 1, "docs".into());
+    let position = plugin_positions[0] + 1;
+    expected_product_names.splice(
+        position..position,
+        [
+            "document-authoring",
+            "artifact-design",
+            "plan-artifact",
+            "create-bot",
+        ]
+        .map(String::from),
+    );
     assert_eq!(
         actual_names, expected_product_names,
         "the headless preview keeps Native filtering and order with the two documented product changes"
@@ -621,7 +631,6 @@ impl CliFixtureEnvironment {
                 "LINGXI_NATIVE_ANTHROPIC_ENDPOINT",
                 format!("http://{}", stub.address),
             )
-            .env("ANTHROPIC_API_KEY", API_KEY)
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("DISABLE_TELEMETRY", "1")
             .env("DO_NOT_TRACK", "1")
@@ -656,6 +665,7 @@ fn run_cli_case(
     fixture_root: &Path,
 ) -> (std::process::Output, Vec<Vec<u8>>, String, Vec<u8>) {
     let environment = CliFixtureEnvironment::new();
+    account::install(environment.config.path(), API_KEY);
     let input = receipt
         .input_file
         .as_deref()
@@ -951,12 +961,17 @@ fn actual_cli_matches_native_2_1_295_slash_skill_and_stream_json_fixed_fields() 
         } else {
             let native_frames = stream_frames(&native_stdout);
             let actual_frames = stream_frames(&output.stdout);
+            let mut signatures = actual_frames
+                .iter()
+                .map(event_signature)
+                .collect::<Vec<_>>();
+            let routing = signatures.remove(1);
+            assert_eq!(routing.type_name, "system");
+            assert_eq!(routing.subtype.as_deref(), Some("provider_account_routing"));
+            assert_eq!(actual_frames[1]["session_id"], case.session_id);
+            assert!(actual_frames[1]["routing"]["selectedAccountId"].is_string());
             assert_eq!(
-                actual_frames
-                    .iter()
-                    .map(event_signature)
-                    .collect::<Vec<_>>(),
-                captured.event_types,
+                signatures, captured.event_types,
                 "Native stream-json event sequence for {}",
                 case.id
             );
@@ -1106,6 +1121,7 @@ fn cli_cold_resume_preserves_skill_source_and_normalizes_anthropic_wire() {
         .unwrap();
     let input = fixture_file(&fixture_root, native_case.input_file.as_deref().unwrap());
     let environment = CliFixtureEnvironment::new();
+    account::install(environment.config.path(), API_KEY);
 
     let (first_output, first_requests) = environment.run_cli(&native_case.argv, &input, &case.id);
     assert_eq!(
@@ -1223,6 +1239,7 @@ fn cli_cold_resume_projects_object_tool_result_at_native_utf16_boundary() {
         .find(|case| case.id == "unicode-skill-name")
         .unwrap();
     let environment = CliFixtureEnvironment::new();
+    account::install(environment.config.path(), API_KEY);
     let (initial, _) = environment.run_cli(&case.argv, &[], "cold-tool-result-seed");
     assert_eq!(
         initial.status.code(),
@@ -1457,6 +1474,7 @@ fn public_cli_sigint_during_stream_open_matches_native_2_1_295() {
     let started = Instant::now();
     let deadline = started + Duration::from_secs(60);
     let environment = CliFixtureEnvironment::new();
+    account::install(environment.config.path(), KEY);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
@@ -1528,7 +1546,6 @@ fn public_cli_sigint_during_stream_open_matches_native_2_1_295() {
         .env("LINGXI_API_BASE_URL", &base_url)
         .env("LINGXI_NATIVE_ANTHROPIC_ENDPOINT", &base_url)
         .env("ANTHROPIC_BASE_URL", &base_url)
-        .env("ANTHROPIC_API_KEY", KEY)
         .env("ANTHROPIC_MAX_RETRIES", "0")
         .env(branding::SIMPLE_ENV, "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -1683,3 +1700,6 @@ fn public_cli_sigint_during_stream_open_matches_native_2_1_295() {
         native_interrupt.as_slice()
     );
 }
+
+#[path = "common/account.rs"]
+mod account;

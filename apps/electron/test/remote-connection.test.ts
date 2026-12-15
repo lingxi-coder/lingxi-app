@@ -26,7 +26,7 @@ import {
 
 import { Harness, drive, elapse, settle, until, type FakePeerLink, type SimViewer } from './remote-helpers.js';
 
-const HOST_INFO = { name: 'Test Mac', platform: 'darwin', app_version: '9.9.9' };
+const HOST_INFO = { name: 'Test Mac', platform: 'darwin', app_version: '9.9.9', cancel_image_requests: true };
 
 async function withHarness(run: (h: Harness) => Promise<void>, options: Parameters<typeof Harness.create>[0] = {}): Promise<void> {
   const h = await Harness.create(options);

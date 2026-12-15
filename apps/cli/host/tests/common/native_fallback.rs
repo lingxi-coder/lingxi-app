@@ -67,6 +67,7 @@ impl LocalMessagesStub {
         cwd: &Path,
         api_key: &str,
     ) {
+        account::install(home, api_key);
         let base_url = format!("http://{}", self.address);
         command
             .env_clear()
@@ -81,7 +82,6 @@ impl LocalMessagesStub {
             .env("CLAUDE_CONFIG_DIR", home)
             .env("LINGXI_API_BASE_URL", &base_url)
             .env("LINGXI_NATIVE_ANTHROPIC_ENDPOINT", &base_url)
-            .env("ANTHROPIC_API_KEY", api_key)
             .env("ANTHROPIC_MAX_RETRIES", "0")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("DISABLE_TELEMETRY", "1")
@@ -236,3 +236,6 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .windows(needle.len())
         .position(|window| window == needle)
 }
+
+#[path = "account.rs"]
+pub(crate) mod account;

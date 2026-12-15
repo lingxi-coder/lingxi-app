@@ -56,7 +56,7 @@ class UnifiedLocalAppAuthoringTest {
             val sourceDirectory = prepared.path
             val sourceFile = apps.hostFile(sourceDirectory)
             sourceFile.listFiles().orEmpty().forEach { check(it.deleteRecursively()) }
-            check(File(context.filesDir, "local-app-acceptance-fixtures/static").copyRecursively(sourceFile, overwrite = true))
+            check(File(localAppFixtures(context), "static").copyRecursively(sourceFile, overwrite = true))
             val selection = AuthoringIntent(selectionId, prepared.sourceId, prepared.requestId, sourceDirectory, projectId, workspaceId, null)
             intents.savePrepared(selection, SessionMode.Code)
             val project = projectStore.registerAuthoringWorkspace(request.name, sourceDirectory, SessionMode.Code, projectId, selectionId)

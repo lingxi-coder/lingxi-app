@@ -15,7 +15,7 @@ import java.util.UUID
 class LocalAppDistributionChannelTest {
     @Test fun installedChannelDoesNotAdvertiseUnavailableLinuxCapabilities() {
         val target = appTarget("web")
-        assertEquals(listOf(BuildConfig.FLAVOR), target.getJSONArray("channels").strings())
+        assertEquals(listOf(if (BuildConfig.MOBILE_LINUX_FULL) "full" else "store"), target.getJSONArray("channels").strings())
         assertEquals("android", target.getString("platform"))
         val capabilities = target.getJSONArray("capabilities").strings()
         assertEquals(BuildConfig.MOBILE_LINUX_FULL, "process" in capabilities)

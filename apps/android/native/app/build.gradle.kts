@@ -229,6 +229,7 @@ android {
         // agent-avatar-identities.json): the unit suites load them from the
         // class loader so Android and iOS pass the very same table.
         getByName("test").resources.srcDir(rootProject.file("../../../packages/bridge-client/fixtures"))
+        getByName("androidTest").assets.srcDir("build/generated/localAppTestAssets")
         getByName("main").assets.srcDir(rootProject.file("../../../resources/extensions"))
         getByName("test").resources.srcDir(rootProject.file("../../../resources/extensions"))
         getByName("main").res.srcDir(rootProject.file("../../../resources/extension-artwork"))

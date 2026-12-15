@@ -98,7 +98,7 @@ export class BotMarketHost {
     if (request.action === 'browse') {
       const url = new URL(localAppMarketUrl);
       url.searchParams.set('resourceKind', 'bot');
-      url.searchParams.set('platform', 'macos');
+      url.searchParams.set('platform', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux');
       await shell.openExternal(url.href);
       return;
     }

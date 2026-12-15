@@ -67,7 +67,7 @@ test('file and tool summaries translate counts, truncation, and accessible label
       group: { type: 'tool-group', id: 'group', tools: [tool, failed] },
       open: true, toolOpen: () => false, onSetOpen() {},
     }));
-    const groupLabel = `RawTool · ${translate('desktop_ui_tool_call_count', locale, 2)}`;
+    const groupLabel = 'RawTool';
     assert.ok(group.includes(`aria-label="${escaped(groupLabel)}"`), `${locale}: mixed group label`);
     contains(group, locale, 'desktop_ui_tool_attempt_unsuccessful');
     assert.ok(group.includes('Raw machine tool title'));
@@ -75,7 +75,7 @@ test('file and tool summaries translate counts, truncation, and accessible label
       group: { type: 'tool-group', id: 'failed-group', tools: [failed, { ...failed, id: 'failed-2' }] },
       open: false, toolOpen: () => false, onSetOpen() {},
     }));
-    const failedLabel = `${groupLabel} · ${translate('desktop_ui_tool_calls_unsuccessful', locale)}`;
+    const failedLabel = `${groupLabel} · ${translate('chat_status_failed', locale)}`;
     assert.ok(failedGroup.includes(`aria-label="${escaped(failedLabel)}"`), `${locale}: failed group label`);
     assert.doesNotMatch(group + failedGroup, /desktop_ui_tool_/);
   }

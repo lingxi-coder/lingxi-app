@@ -1182,7 +1182,10 @@ async fn overflowing_live_records_during_a_snapshot_requests_a_fresh_base() {
     );
     assert_eq!(
         io.calls("session.attach"),
-        vec![json!({ "session_id": "s1" }), json!({ "session_id": "s1" })]
+        vec![
+            json!({ "session_id": "s1", "preview": true }),
+            json!({ "session_id": "s1", "preview": true })
+        ]
     );
     // The new full snapshot covers every record we could not retain.
     feed(&controller, full_snapshot("e1", 0, 4));
@@ -1243,7 +1246,7 @@ async fn overflowing_live_records_during_a_delta_attach_retries_without_a_cursor
     assert_eq!(
         io.calls("session.attach"),
         vec![
-            json!({ "session_id": "s1" }),
+            json!({ "session_id": "s1", "preview": true }),
             json!({ "session_id": "s1", "resume": { "epoch": "e1", "after_seq": 2 } }),
             json!({ "session_id": "s1" }),
         ]
@@ -1262,7 +1265,7 @@ async fn attach_assembles_a_snapshot_and_holds_live_events() {
     settle().await;
     assert_eq!(
         io.calls("session.attach"),
-        vec![json!({ "session_id": "s1" })]
+        vec![json!({ "session_id": "s1", "preview": true })]
     );
     assert_eq!(controller.state().status, SessionStatus::Loading);
 
@@ -1272,7 +1275,7 @@ async fn attach_assembles_a_snapshot_and_holds_live_events() {
     controller.handle_event(prompt(3, 8));
     controller.handle_event(prompt(2, 7)); // covered
     controller.handle_event(event(4, json!({ "type": "turn_ended", "outcome": { "type": "end_turn" }, "cost": {
-        "total_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "api_calls": 0, "session_duration_secs": 0, "formatted": "$0" } })));
+        "total_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "api_calls": 0, "session_duration_secs": 0, "formatted": "$0", "by_account": [] } })));
     for part in parts {
         controller.handle_snapshot(part);
     }

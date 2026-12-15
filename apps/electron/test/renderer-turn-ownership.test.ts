@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { isGoalClearCommand } from '../src/shared/clientCommands.js';
 import { SlashCommandTerminalRegistry } from '../src/renderer/bridge/slashCommandTerminals';
 import * as tracked from '../src/renderer/bridge/trackedTurns';
 import { matchesComposerSubmission } from '../src/renderer/bridge/composerSubmission';
@@ -38,7 +39,7 @@ function deferred<T>() {
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 function eventHarness(purpose: 'flow' | 'composer' = 'flow') {
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...tracked, useCallback: (fn: any) => fn,
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...tracked, useCallback: (fn: any) => fn,
     activeTrackedTurns: { current: new Map() }, pendingTrackedTurns: { current: new Map() }, trackedSpeechListeners: { current: new Map() },
     removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: null }, pendingSessionRef: { current: null }, sharedDesktopCacheRef: { current: new Map() },
     turnActiveRefs: { current: new Map() }, engineTurnActiveRefs: { current: new Map() }, slashPendingRefs: { current: new Map() }, pendingFusionDispatches: { current: new Map() }, sideQuestionTurns: { current: new Map() },
@@ -141,23 +142,24 @@ function composerHarness() {
   const queued = deferred<void>(), notices: unknown[] = [], revoked: string[] = [], dispatches: any[][] = [];
   let images: any[] = [];
   const editor = { innerHTML: 'First prompt', replaceChildren() { this.innerHTML = ''; } };
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ready: true, flowModeRef: { current: false }, voiceState: 'idle', text: 'First prompt', selectedFiles: [], imageAttachments: images,
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ready: true, flowModeRef: { current: false }, voiceState: 'idle', text: 'First prompt', selectedFiles: [], imageAttachments: images,
     draftSessionId: { current: 'A' }, draftsBySession: { current: new Map() }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageAttachmentsRef: { current: images },
     input: { current: editor }, promptHistory: { current: { entries: ['First prompt'], index: 0, html: 'First prompt' } },
     richPromptSnapshot: () => ({ text: editor.innerHTML, files: [] }), promptWithFileMentions: (text: string) => text,
-    sideCreationInput, onCreateSide: undefined,
+    isGoalClearCommand, sideCreationInput, onCreateSide: undefined,
     bridge: { running: false, desktop: { slashCommands: [] }, sendTrackedPrompt: (...args: any[]) => {
       dispatches.push(args); return { token: { sessionId: 'A', clientTurnId: 'A:1' }, queued: queued.promise };
     } },
     autoplayOwner: { current: null }, autoplaySubscription: { current: null },
     voicePrefs: { autoPlayReplies: false }, audio: undefined, URL: { revokeObjectURL: (url: string) => revoked.push(url) }, slashDismissed: { current: false },
     setText: () => {}, setSelectedFiles: () => {}, setImageAttachments: (update: any) => { images = update(images); context.imageAttachmentsRef.current = images; },
+    tr: (key: string) => key, setSendFailure: (failure: unknown) => { context.failure = failure; },
     setImageNotice: (notice: unknown) => notices.push(notice), setFilePicker: () => {}, setSlashQuery: () => {}, matchesComposerSubmission,
     visualizationChip: null, setVisualizationChip: () => {},
   };
   for (const name of ['savedEditorSelection', 'activeMentionRange', 'activeSlashRange', 'activeSlashQuery']) context[name] = { current: null };
   context.sessionDraftGenerations = { current: new Map() };
-  for (const name of ['draftGenerationFor', 'bumpDraftGeneration', 'markDraftEdited']) {
+  for (const name of ['notifySendFailure', 'draftGenerationFor', 'bumpDraftGeneration', 'markDraftEdited']) {
     evaluate(`globalThis.${name} = ${declaration(composerSource, name)};`, context);
   }
   evaluate('globalThis.clearComposer = ' + declaration(composerSource, 'clearComposer'), context);
@@ -276,7 +278,8 @@ test('a failed send retains the current draft and reports the failure', async ()
   const h = composerHarness(), sent = h.context.submit(), history = h.context.promptHistory.current;
   h.queued.reject(new Error('dispatch failed')); await sent;
   assert.equal(h.editor.innerHTML, 'First prompt'); assert.equal(h.context.promptHistory.current, history);
-  assert.deepEqual(h.notices, ['发送失败，图片附件已保留，可以重试。']);
+  assert.equal(h.context.failure.sessionId, 'A');
+  assert.equal(h.context.failure.message, 'remote_send_failed');
 });
 
 test('Flow stop and interruption cancel their captured prompt before any ID-bearing engine event', async () => {

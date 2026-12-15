@@ -161,6 +161,8 @@ test('remote cursors in rewritten spans resnapshot while recent cursors receive 
   assert.equal(suffix[0]?.seq, 1_001);
   assert.deepEqual(suffix[0]?.record, { type: 'event', event: { type: 'text_delta', text: 'x'.repeat(101) } });
 
+  // A remote attachment publishes snapshots only after the host is connected.
+  Object.assign(runtime, { state: { status: 'connected' } });
   const channel = new RecordingChannel();
   const attachment = new SessionAttachment({ runtime, channel, clock: newClock() });
   t.after(() => attachment.close());

@@ -31,10 +31,11 @@ fn version_flag_prints_version_without_api() {
 #[test]
 fn slash_help_dispatch_works_without_api() {
     let home = tempfile::tempdir().unwrap();
+    native_fallback::account::install(home.path(), "sk-test-fake");
     Command::cargo_bin("lingxi-cli")
         .unwrap()
-        .env("ANTHROPIC_API_KEY", "sk-test-fake")
         .env("LINGXI_CONFIG_DIR", home.path())
+        .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
         .args(["--model", "claude-sonnet-4-5", "/help"])
         .assert()
         .success();
@@ -95,10 +96,11 @@ fn json_mode_emits_command_output_event() {
     // `/clear` is a Native-supported non-interactive local command. Under
     // `--json` its stable result is emitted as a `command_output` event.
     let home = tempfile::tempdir().unwrap();
+    native_fallback::account::install(home.path(), "sk-test-fake");
     Command::cargo_bin("lingxi-cli")
         .unwrap()
-        .env("ANTHROPIC_API_KEY", "sk-test-fake")
         .env("LINGXI_CONFIG_DIR", home.path())
+        .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
         .args(["--model", "anthropic/claude-sonnet-4-5", "--json", "/clear"])
         .assert()
         .success()

@@ -9,10 +9,11 @@ fn every_print_format_rejects_a_missing_resume_session_before_dispatch() {
     let session_id = "00000000-0000-4000-8000-000000000001";
     for format in ["text", "json", "stream-json"] {
         let home = tempfile::tempdir().unwrap();
+        crate::account::install(home.path(), "sk-test-fake");
         let mut command = Command::cargo_bin("lingxi-cli").unwrap();
         command
             .env("LINGXI_CONFIG_DIR", home.path())
-            .env("ANTHROPIC_API_KEY", "sk-test-fake")
+            .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
             .args(["--print", "--verbose", "--output-format", format])
             .args(["--resume", session_id, "/version"])
             .assert()
@@ -28,10 +29,11 @@ fn every_print_format_rejects_a_missing_resume_session_before_dispatch() {
 fn every_print_format_rejects_continue_when_the_project_has_no_session() {
     for format in ["text", "json", "stream-json"] {
         let home = tempfile::tempdir().unwrap();
+        crate::account::install(home.path(), "sk-test-fake");
         Command::cargo_bin("lingxi-cli")
             .unwrap()
             .env("LINGXI_CONFIG_DIR", home.path())
-            .env("ANTHROPIC_API_KEY", "sk-test-fake")
+            .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
             .args(["--print", "--verbose", "--output-format", format])
             .args(["--continue", "/version"])
             .assert()
@@ -58,10 +60,11 @@ mod process_io {
     impl HeadlessChild {
         fn spawn() -> Self {
             let home = tempfile::tempdir().unwrap();
+            crate::account::install(home.path(), "sk-test-fake");
             let child = Command::new(env!("CARGO_BIN_EXE_lingxi-cli"))
                 .current_dir(home.path())
                 .env("LINGXI_CONFIG_DIR", home.path())
-                .env("ANTHROPIC_API_KEY", "sk-test-fake")
+                .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
                 .args([
                     "--print",
                     "--model",
@@ -268,6 +271,7 @@ mod process_io {
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
         let home = tempfile::tempdir().unwrap();
+        crate::account::install(home.path(), "sk-test-fake");
         let (output, mut reader) = UnixStream::pair().unwrap();
         let flags = rustix::fs::fcntl_getfl(&output).unwrap();
         let stdout: OwnedFd = output.try_clone().unwrap().into();
@@ -275,7 +279,7 @@ mod process_io {
         let child = Command::new(env!("CARGO_BIN_EXE_lingxi-cli"))
             .current_dir(home.path())
             .env("LINGXI_CONFIG_DIR", home.path())
-            .env("ANTHROPIC_API_KEY", "sk-test-fake")
+            .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
             .args(["--model", "anthropic/claude-sonnet-4-5", "/clear"])
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
@@ -319,6 +323,7 @@ mod process_io {
     #[test]
     fn print_mode_reads_and_writes_redirected_regular_files() {
         let home = tempfile::tempdir().unwrap();
+        crate::account::install(home.path(), "sk-test-fake");
         let mut input = tempfile::NamedTempFile::new().unwrap();
         input.write_all(b"/clear\n").unwrap();
         let output = tempfile::NamedTempFile::new().unwrap();
@@ -326,7 +331,7 @@ mod process_io {
         let child = Command::new(env!("CARGO_BIN_EXE_lingxi-cli"))
             .current_dir(home.path())
             .env("LINGXI_CONFIG_DIR", home.path())
-            .env("ANTHROPIC_API_KEY", "sk-test-fake")
+            .env("LINGXI_API_BASE_URL", "http://127.0.0.1:1")
             .args(["--print", "--model", "anthropic/claude-sonnet-4-5"])
             .stdin(Stdio::from(input.reopen().unwrap()))
             .stdout(Stdio::from(output.reopen().unwrap()))
@@ -350,3 +355,6 @@ mod process_io {
             .starts_with("Conversation cleared."));
     }
 }
+
+#[path = "common/account.rs"]
+mod account;

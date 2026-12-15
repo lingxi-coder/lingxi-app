@@ -358,7 +358,7 @@ export function SessionUsage({ report, source }: { report: Report; source?: Usag
             </div>
             <Rows
               values={ctx.categories.map((row) => [
-                categoryKeys.includes(row.kind) ? tr('su_' + row.kind) : row.kind,
+                categoryKeys.includes(row.kind) ? tr(`su_${row.kind}`) : row.kind,
                 format.count(row.tokens) + ' · ' + format.percent(row.tokens / ctx.capacity),
               ])}
             />

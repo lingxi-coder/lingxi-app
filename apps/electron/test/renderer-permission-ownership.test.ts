@@ -49,7 +49,7 @@ function harness() {
   const states = new Map([['A', runtime.emptyRuntimeState({ status: 'connected' })],
     ['B', runtime.emptyRuntimeState({ status: 'connected' })]]);
   const calls: Array<{ action: string; sessionId: string; requestId?: number }> = [], visibleErrors: string[] = [];
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...runtime, ...conversation, ...desktop, ...center, ...tracked,
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...runtime, ...conversation, ...desktop, ...center, ...tracked,
     bootstrapRequest: 0,
     accountSnapshotRefresh: { refresh: async () => {} },
     useCallback: (callback: any) => callback, isPermissionRequestGone, messageFrom,

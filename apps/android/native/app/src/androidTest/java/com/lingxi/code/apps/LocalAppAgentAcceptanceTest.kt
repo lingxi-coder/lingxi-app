@@ -1642,7 +1642,7 @@ class LocalAppAgentAcceptanceTest {
         val source = File(com.lingxi.code.project.MobileUserStorage.directories(context).home,
             "local-app-acceptance-projects/${UUID.randomUUID()}")
         check(source.mkdirs())
-        check(File(context.filesDir, "local-app-acceptance-fixtures/calorie-agent").copyRecursively(source, overwrite = true))
+        check(File(localAppFixtures(context), "calorie-agent").copyRecursively(source, overwrite = true))
         sources.add(source)
         if (pageHtml != null) File(source, "index.html").writeText(pageHtml)
         if (tools.isNotEmpty()) {
@@ -1706,7 +1706,7 @@ class LocalAppAgentAcceptanceTest {
     @Test fun externalBrowserFileTaskUsesPublicFileApi() = runBlocking<Unit> {
         val apps = UnifiedLocalApps.get(context)
         val sources = mutableListOf<File>(); val ids = mutableListOf<String>()
-        val photo = File(context.filesDir, "local-app-acceptance-fixtures/test-photo.jpg").readBytes()
+        val photo = File(localAppFixtures(context), "test-photo.jpg").readBytes()
         val photoSha256 = java.security.MessageDigest.getInstance("SHA-256").digest(photo)
             .joinToString("") { "%02x".format(it) }
         assertEquals("File acceptance uses only the approved public image fixture",

@@ -30,6 +30,10 @@ def android(address, port, rootfs_evidence, variant, include_regressions):
         f"-PlingxiRootfsEvidenceDir={rootfs_evidence}",
         f":app:connected{variant.capitalize()}DebugAndroidTest",
     ]
+    if include_regressions:
+        assets = ANDROID / "app/build/generated/localAppTestAssets/UnifiedAppFixtures"
+        assets.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["python3", ROOT / "apps/ios/native/scripts/stage-local-app-fixtures.py", assets], check=True)
     test_class = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
     subprocess.run(["adb", "reverse", socket, socket], check=True)
     try:
@@ -57,7 +61,18 @@ def android(address, port, rootfs_evidence, variant, include_regressions):
     finally:
         subprocess.run(["adb", "reverse", "--remove", socket], check=True)
     if include_regressions:
-        subprocess.run(command, cwd=ANDROID, check=True)
+        started = time.time()
+        regression = subprocess.run(command, cwd=ANDROID, check=False)
+        if regression.returncode:
+            for report in results.rglob("TEST-*.xml"):
+                if report.stat().st_mtime < started:
+                    continue
+                for case in ET.parse(report).iter("testcase"):
+                    for detail in case:
+                        if detail.tag in {"failure", "error"}:
+                            print(f"Failed {case.get('classname')}.{case.get('name')} "
+                                  f"({detail.get('type')})", flush=True)
+            regression.check_returncode()
 
 
 def ios(address, simulator, include_regressions):

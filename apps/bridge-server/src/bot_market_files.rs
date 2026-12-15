@@ -325,7 +325,7 @@ fn restore_or_preserve(
     Ok(dir.sync()?)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod concurrency_tests {
     use super::*;
 

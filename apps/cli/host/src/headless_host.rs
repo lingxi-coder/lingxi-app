@@ -391,7 +391,11 @@ async fn select_session_start(
     };
     let selected = if argv.continue_session {
         let rows = load_catalog().await?;
-        rows.into_iter().next().map(|row| (row.uuid, row.path))
+        let row = rows
+            .into_iter()
+            .next()
+            .ok_or("No conversation found to continue")?;
+        Some((row.uuid, row.path))
     } else if let Some(raw) = argv.resume.as_deref() {
         let arg = raw.trim();
         let selected = if let Some(id) = lingxi_core::types::SessionId::parse_prefixed(arg) {

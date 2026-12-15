@@ -82,7 +82,8 @@ test('provider accounts remain reachable without a project or settings snapshot'
   const detail = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens('light') },
     createElement(SettingsScreen, { bridge: bridge as never, initialProviderId: 'openai', theme: 'light',
       onTheme: () => {}, onClose: () => {} })));
-  assert.match(detail, /Provider presets are shown/);
+  assert.match(detail, /data-testid="provider-list-back"/);
+  assert.match(detail, /<h2>OpenAI<\/h2>/);
   assert.doesNotMatch(detail, /type="checkbox"/);
   assert.doesNotMatch(detail, /data-layer="(?:user|project|local)"/);
 });
@@ -166,7 +167,7 @@ function imageHarness() {
   const pendingFile = { name: 'private-A.png', size: 8, arrayBuffer: () => bytes } as File;
   let current: any[] = [];
   const revoked: string[] = [], notices: unknown[] = [];
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     ready: true, activeSessionId: 'A', imageAttachments: [], MAX_IMAGE_ATTACHMENTS: 4,
     tr: (key: string, ...args: (string | number)[]) => translate(key, 'en', ...args),
     draftSessionId: { current: 'A' }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageFileToAttachment,
@@ -222,7 +223,7 @@ test('the real useBridge event handler settles A after the UI navigates to B', a
   const wait = requestConfigurationOperation(pending, 'A', 'hook', 7, async () => {}, 1_000);
   const file = source('src/renderer/bridge/useBridge.ts');
   const call = findNode(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'host.onEvent') as ts.CallExpression;
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: { runtimes: [] } }, pendingSessionRef: { current: null },
     sideQuestionTurns: { current: new Map() }, pendingFusionDispatches: { current: new Map() }, isPendingFusionSessionRestore: () => false,
     updateRuntime: () => {}, activeSessionIdRef: { current: 'B' }, pendingConfigurationOperations: { current: pending }, settleConfigurationOperation,
@@ -270,7 +271,7 @@ test('the real connection-disposal handler rejects its pending configuration ope
   const file = source('src/renderer/bridge/useBridge.ts');
   const call = findNode(file, (node) => ts.isCallExpression(node)
     && node.expression.getText(file) === 'host.onConnectionStateChanged') as ts.CallExpression;
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     bootstrapRequest: 0,
     pendingConfigurationOperations: { current: pending }, interruptConfigurationOperations,
     removedRuntimeIds: { current: new Set() }, isRuntimeRemovedState: () => true,
@@ -279,6 +280,7 @@ test('the real connection-disposal handler rejects its pending configuration ope
   for (const name of ['turnActiveRefs', 'engineTurnActiveRefs', 'slashPendingRefs', 'pendingFusionDispatches', 'sideQuestionTurns', 'cancellingRefs', 'cancellationTasks']) {
     context[name] = { current: new Map() };
   }
+  context.host ??= {};
   evaluate(`globalThis.handleState = ${call.arguments[0].getText(file)};`, context);
   context.handleState({ sessionId: 'A', event: { status: 'disconnected', reason: 'session runtime disposed' } });
   await rejected; assert.equal(pending.size, 0);
@@ -297,7 +299,7 @@ test('a failed configuration dispatch retains A ownership without surfacing its 
   const initializer = dispatch.initializer as ts.CallExpression;
   const operationId = findNode(file, (node) => ts.isFunctionDeclaration(node)
     && node.name?.getText(file) === 'configurationOperationId');
-  const context: any = { slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     pendingConfigurationOperations: { current: pending }, requestConfigurationOperation,
     sessionLoadingRef: { current: false }, activeSessionIdRef: { current: 'A' },
     CONFIGURATION_OPERATION_TIMEOUT_MS: 1_000,
@@ -340,6 +342,7 @@ test('an intentional runtime replacement remains routable and does not surface a
     setError: (message: string) => errors.push(message) };
   for (const name of ['turnActiveRefs', 'engineTurnActiveRefs', 'slashPendingRefs', 'pendingFusionDispatches',
     'sideQuestionTurns', 'cancellingRefs', 'cancellationTasks']) context[name] = { current: new Map() };
+  context.host ??= {};
   evaluate(`globalThis.handleState = ${call.arguments[0].getText(file)};`, context);
   context.handleState({ sessionId: 'A', event: { status: 'disconnected', reason: 'session runtime replaced' } });
   assert.deepEqual(errors, []);

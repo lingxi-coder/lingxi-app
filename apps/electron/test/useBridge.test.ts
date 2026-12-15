@@ -487,7 +487,7 @@ test('a slash release resets the cancellation runtime, not just the turn claims 
   const errorReleaseBody = sliceBetweenMarkers(
     source,
     "if (event.type === 'error' && shouldReleaseSlashTurn",
-    'updateRuntime(sessionId, (state) => {\n        let next = { ...state, conversation: reduceEvent',
+    'if (event.type === \'text_delta\' || event.type === \'tool_use_started\' ',
     'the error release branch',
   );
   assert.match(

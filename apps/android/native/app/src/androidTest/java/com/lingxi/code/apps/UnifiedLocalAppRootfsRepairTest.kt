@@ -28,7 +28,7 @@ class UnifiedLocalAppRootfsRepairTest {
         val mode = LinuxRuntimeMode.MobileLinux
         val directories = com.lingxi.code.project.MobileUserStorage.directories(context)
         val source = apps.hostFile(directories.codeGuestCwd.trimEnd('/') + "/repair-acceptance-${UUID.randomUUID()}")
-        check(File(context.filesDir, "local-app-acceptance-fixtures/python").copyRecursively(source))
+        check(File(localAppFixtures(context), "python").copyRecursively(source))
         val sourceBytes = File(source, "server.py").readBytes()
         val value = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
         val record = value.getJSONObject("record").appRecord()

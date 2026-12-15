@@ -28,6 +28,7 @@ try {
     assert.equal(await run('Boolean(document.querySelector(".desktop-update-trigger"))'), false);
     await run('window.updateFixture.show()');
     await waitFor(wc, 'Boolean(document.querySelector(".desktop-update-trigger"))');
+    await waitFor(wc, 'document.querySelector(".desktop-update-trigger")?.title === "发现新版本 0.2.0"');
     const style = await run(`(() => {
       const button = document.querySelector('.desktop-update-trigger');
       const rect = button.getBoundingClientRect(); const css = getComputedStyle(button);
@@ -74,7 +75,7 @@ try {
     assert.equal(await run('window.updateFixture.listeners()'), 0);
   }
   console.log(JSON.stringify({ light: true, dark: true, downloadRetry: true, snooze: true, keyboard: true, cleanup: true }));
-} catch (error) { console.error(error); process.exitCode = 1; }
+} catch (error) { console.error(error); app.exit(1); }
 finally { window.destroy(); app.quit(); }
 }
 void main().catch(error => { console.error(error); app.exit(1); });

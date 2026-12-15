@@ -53,8 +53,12 @@ test('RTC rejects writes, credential headers and unsafe paths before dispatch', 
     { id: 1, method: 'GET', path: '/__lingxi_remote_invoke', headers: {} },
   ]) {
     let calls = 0; const { client, rtc } = await setup(async () => { calls++; return new Response(); });
-    const closed = new Promise<void>(resolve => client.onClose(() => resolve()));
-    await client.send(JSON.stringify(message)); await closed; assert.equal(calls, 0); rtc.dispose();
+    const closed = new Promise<string>(resolve => client.onClose(resolve));
+    // An in-memory peer can close synchronously before send resolves.
+    await client.send(JSON.stringify(message)).catch(error => assert.match(error.message, /^transport closed: protocol_error$/));
+    assert.equal(await closed, 'protocol_error');
+    assert.equal(calls, 0);
+    rtc.dispose();
   }
 });
 

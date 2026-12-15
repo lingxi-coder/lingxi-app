@@ -247,7 +247,8 @@ test('a long user message keeps its images visible while only its text folds', (
     images: [{ media_type: 'image/png', url: 'data:image/png;base64,iVBORw0KGgo=' }],
   });
   assert.match(html, /aria-label="Attached images"/);
-  assert.match(html, /<img/);
+  assert.match(html, /aria-label="View full screen: Attached image 1"/);
+  assert.match(html, /data-image-phase="idle"/);
   assert.match(html, /Show more/);
 });
 
@@ -352,7 +353,7 @@ test('active agent thinking shimmers inside the shared collapsed activity header
     sessionKey: 'session-a',
   }));
 
-  assert.match(html, /class="transcript-activity-label running-sweep"[^>]*>Working</);
+  assert.match(html, /class="transcript-activity-label running-sweep"[^>]*>Thinking</);
   assert.doesNotMatch(html, />Thinking…</);
   assert.doesNotMatch(html, /width:10px;height:10px|border-radius:99px|box-shadow:0 0 0 4px/);
   assert.doesNotMatch(html, /cursor-blink[^>]*>Thinking…|<svg[^>]*>[^<]*Thinking…/);
@@ -914,7 +915,7 @@ test('a multi-key permission payload is labelled, redacted, and never dropped', 
   assert.match(html, /\[REDACTED\]/);
 });
 
-test('thinking summarizes received content in the collapsed activity before following prose', () => {
+test('collapsed thinking precedes prose without exposing its body in the header', () => {
   const html = render(React.createElement(Stage, {
     running: true,
     liveItems: [
@@ -922,22 +923,22 @@ test('thinking summarizes received content in the collapsed activity before foll
       { type: 'narration', id: 'after-thinking', role: 'assistant', text: 'Following message' },
     ],
   }));
-  assert.match(html, />Reasoning body</);
-  assert.match(html, /title="Reasoning body"/);
+  assert.doesNotMatch(html, /Reasoning body/);
+  assert.match(html, /title="Thinking"/);
   assert.match(html, /running-sweep/);
   assert.doesNotMatch(html, />Thinking…</);
   assert.match(html, /class="[^"]*transcript-activity-trigger"[^>]*aria-expanded="false"/);
   assert.doesNotMatch(html, /class="transcript-activity-details"/);
-  assert.ok(html.indexOf('Reasoning body') < html.indexOf('Following message'));
+  assert.ok(html.indexOf('title="Thinking"') < html.indexOf('Following message'));
 });
 
-test('thinking uses the generic label only until nonblank content arrives', () => {
+test('blank streamed thought keeps its localized progress label', () => {
   for (const text of ['', ' \n\t ']) {
     const html = render(React.createElement(Stage, {
       running: true,
       liveItems: [{ type: 'thinking', id: 'thought-empty', text, streamed: true }],
     }));
-    assert.match(html, />Thinking…</);
+    assert.match(html, />Thinking</);
   }
 });
 
@@ -955,7 +956,8 @@ test('thinking remains inspectable in a collapsed activity whose animation follo
       }));
       assert.match(html, /data-run-type="activity"/);
       assert.match(html, /class="[^"]*transcript-activity-trigger"[^>]*aria-expanded="false"/);
-      assert.match(html, />Reasoning body</);
+      assert.doesNotMatch(html, /Reasoning body/);
+      assert.ok(html.includes(state.running ? '>Thinking<' : '>Activity<'));
       assert.doesNotMatch(html, /class="transcript-activity-details"|data-run-type="thinking"/);
       assert.equal(html.includes('data-active="true"'), state.running);
       assert.equal(html.includes('running-sweep'), state.running);

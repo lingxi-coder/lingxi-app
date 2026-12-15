@@ -1485,7 +1485,7 @@ async fn pairing_attach_prompt_and_commands_over_the_tunnel() {
     .await;
     assert_eq!(
         requests_of(&rig.host, "session.attach")[0],
-        json!({ "session_id": "s1" })
+        json!({ "session_id": "s1", "preview": true })
     );
     for part in [
         json!({ "phase": "begin", "session_id": "s1", "epoch": "e1", "first_message_index": 0, "session_mode": "code" }),

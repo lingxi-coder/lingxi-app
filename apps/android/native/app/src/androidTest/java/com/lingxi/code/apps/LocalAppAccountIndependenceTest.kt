@@ -40,7 +40,7 @@ class LocalAppAccountIndependenceTest {
                 val rows = listOf("static").map { name ->
                     val source = apps.hostFile(MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/account-$name-${UUID.randomUUID()}")
                     sources.add(source)
-                    check(File(context.filesDir, "local-app-acceptance-fixtures/$name").copyRecursively(source))
+                    check(File(localAppFixtures(context), "$name").copyRecursively(source))
                     val value = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.path); put("expectedRevision", 0) } as JSONObject
                     val record = value.getJSONObject("record").appRecord()
                     val release = value.getJSONObject("release").appRelease()

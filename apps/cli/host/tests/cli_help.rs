@@ -155,14 +155,14 @@ fn help_omits_leaked_engineering_notes() {
 #[test]
 fn help_bare_flag_lists_skipped_subsystems() {
     // FIX 2: the `--bare` help must name the skipped subsystems and the
-    // strict-auth clause (2.1.199+ wording, LINGXI_SIMPLE naming).
+    // named account authentication requirement.
     Command::cargo_bin("lingxi-cli")
         .unwrap()
         .arg("--help")
         .assert()
         .success()
         .stdout(predicate::str::contains("auto-memory"))
-        .stdout(predicate::str::contains("keychain"))
+        .stdout(predicate::str::is_match(r"named provider\s+accounts").unwrap())
         .stdout(predicate::str::contains("LINGXI_SIMPLE=1"));
 }
 

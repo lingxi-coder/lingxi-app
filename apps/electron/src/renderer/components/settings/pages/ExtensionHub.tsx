@@ -206,7 +206,7 @@ export function ExtensionCatalogTabs({ label, value, onChange, scopes, locked = 
       {projects.map((path, index) => (
         <button key={path} type="button" data-catalog-tab="project" data-project-path={path}
           aria-pressed={activeProject === path}
-          title={path}
+          aria-label={`${projectLabel(index)} — ${path}`}
           disabled={locked} onClick={() => scopes?.selectProject(path)}>
           <Icon name="folder" size={14} /><bdi>{projectLabel(index)}</bdi>
         </button>

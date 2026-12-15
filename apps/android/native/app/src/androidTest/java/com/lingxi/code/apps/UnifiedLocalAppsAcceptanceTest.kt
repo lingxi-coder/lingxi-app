@@ -37,7 +37,7 @@ class UnifiedLocalAppsAcceptanceTest {
         val context = instrumentation.targetContext
         val apps = UnifiedLocalApps.get(context)
         val source = apps.hostFile(MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/picker-acceptance-${UUID.randomUUID()}")
-        check(File(context.filesDir, "local-app-acceptance-fixtures/static").copyRecursively(source))
+        check(File(localAppFixtures(context), "static").copyRecursively(source))
         File(source, "index.html").writeText("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
             <button id="pick">Choose acceptance photo</button><pre id="result">Waiting</pre>
@@ -50,7 +50,7 @@ class UnifiedLocalAppsAcceptanceTest {
         val published = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
         val record = published.getJSONObject("record").appRecord()
         val filename = "LingXi-External-Browser-${UUID.randomUUID()}.jpg"
-        val bytes = File(context.filesDir, "local-app-acceptance-fixtures/test-photo.jpg").readBytes()
+        val bytes = File(localAppFixtures(context), "test-photo.jpg").readBytes()
         val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, filename)
@@ -122,7 +122,7 @@ class UnifiedLocalAppsAcceptanceTest {
         val context = instrumentation.targetContext
         val apps = UnifiedLocalApps.get(context)
         val source = apps.hostFile(MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/background-acceptance-${UUID.randomUUID()}")
-        check(File(context.filesDir, "local-app-acceptance-fixtures/python").copyRecursively(source))
+        check(File(localAppFixtures(context), "python").copyRecursively(source))
         val value = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
         val record = value.getJSONObject("record").appRecord()
         val release = value.getJSONObject("release").appRelease()
@@ -261,7 +261,7 @@ class UnifiedLocalAppsAcceptanceTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val apps = UnifiedLocalApps.get(context)
-        val fixture = File(context.filesDir, "local-app-acceptance-fixtures/static")
+        val fixture = File(localAppFixtures(context), "static")
         val created = mutableListOf<String>()
         val sources = mutableListOf<File>()
         val browserPackages = LocalAppBrowser.installedHandlerPackages(context, "http://127.0.0.1/")
@@ -344,7 +344,7 @@ class UnifiedLocalAppsAcceptanceTest {
     fun staticPythonNodeAndOwnedLifecycle() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val fixtures = File(context.filesDir, "local-app-acceptance-fixtures")
+        val fixtures = localAppFixtures(context)
         check(File(fixtures, "node/package-lock.json").isFile) { "Stage the reviewed cross-platform fixtures before running acceptance" }
         val apps = UnifiedLocalApps.get(context)
         val created = mutableListOf<String>()

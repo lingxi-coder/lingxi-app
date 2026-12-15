@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { isGoalClearCommand } from '../src/shared/clientCommands';
 import { runInNewContext } from 'node:vm';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -125,7 +126,7 @@ test('App releases the picker background for approvals and the current read-only
   const context: any = { sessionPicker: { id: 1 }, settingsRoute: null, page: 'teams', assistantNoticeTarget: null,
     bridge: { projectCreationOpen: false, sessionLoading: true, pendingPermission: null, pendingAskUserQuestion: null, pendingComputerAccess: null } };
   const evaluatePreviewSurface = () => {
-    for (const name of ['pickerPreview', 'sessionPickerSuspended', 'showTranscript']) {
+    for (const name of ['pickerPreview', 'sessionPickerSuspended', 'conversationCovered', 'showTranscript']) {
       evaluate(`globalThis.${name} = ` + initializer(appSource, name), context);
     }
     evaluate('globalThis.backgroundActive = ' + backgroundActive!.getText(appSource), context);
@@ -136,7 +137,7 @@ test('App releases the picker background for approvals and the current read-only
     assert.equal(context.sessionPickerSuspended, true, request);
     assert.equal(context.backgroundActive, false, request);
     context.bridge.projectCreationOpen = true;
-    evaluate('globalThis.backgroundActive = ' + backgroundActive.getText(appSource), context);
+    evaluatePreviewSurface();
     assert.equal(context.backgroundActive, true, 'a project dialog keeps the app shell inert');
     context.bridge.projectCreationOpen = false;
     context.bridge[request] = null;
@@ -230,7 +231,7 @@ test('page navigation stays available during session loading and respects an ope
   const calls: unknown[] = [];
   const context: any = {
     useCallback: (fn: unknown) => fn, localAppBridge: { current: { sessionLoading: true, projectCreationOpen: false } },
-    cancelLocalAppNavigation: () => calls.push('cancel-local'), setPage: (page: string) => calls.push(['page', page]),
+    clearInboxPreview: () => {}, cancelLocalAppNavigation: () => calls.push('cancel-local'), setPage: (page: string) => calls.push(['page', page]),
   };
   evaluate('globalThis.sessionNavigationBlocked = ' + initializer(appSource, 'sessionNavigationBlocked'), context);
   evaluate('globalThis.openPage = ' + initializer(appSource, 'openPage'), context);
@@ -406,6 +407,9 @@ test('read-only preview matches the exact open attempt, even for two copies with
     isCurrentNavigationOperation: (operation: number) => operation === context.navigationOperationRef.current,
     applyBootstrap: (snapshot: unknown) => selected.push(snapshot), capture(cause: unknown) { throw cause; },
   };
+  const previewFn = bridgeSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'previewConversation');
+  assert.ok(previewFn);
+  evaluate(previewFn.getText(bridgeSource), context);
   for (const name of ['clearResumePreview', 'acceptResumePreview', 'beginNavigationOperation', 'openSession']) {
     evaluate(`globalThis.${name} = ` + initializer(bridgeSource, name), context);
   }
@@ -1010,7 +1014,7 @@ test('the composer reports a local workspace failure against its original sessio
     ready: true, flowModeRef: { current: false }, onCreateSide: undefined,
     sideCreationInput: () => null, fusionInvocation: () => null,
     activeSessionId: 'A', draftSessionId: { current: 'A' }, voiceState: 'idle',
-    ALL_DESKTOP_COMMANDS, resolveDesktopCommand, desktopCommandIsShadowed,
+    ALL_DESKTOP_COMMANDS, resolveDesktopCommand, desktopCommandIsShadowed, isGoalClearCommand,
     commandContext: { updateSessionWorkspace: async () => {
       context.draftSessionId.current = 'B';
       throw new Error('Directory does not exist.');
@@ -1036,7 +1040,7 @@ test('a delayed local resume is canceled when its originating session changes be
       ready: true, flowModeRef: { current: false }, onCreateSide: undefined,
       sideCreationInput: () => null, fusionInvocation: () => null,
       activeSessionId: 'A', draftSessionId: { current: 'A' }, voiceState: 'idle',
-      ALL_DESKTOP_COMMANDS, resolveDesktopCommand, desktopCommandIsShadowed,
+      ALL_DESKTOP_COMMANDS, resolveDesktopCommand, desktopCommandIsShadowed, isGoalClearCommand,
       commandContext: { resumeSession: (query: string) => resumed.push(query) },
       clearComposer() {}, setSendFailure() {}, setImageNotice() {},
       bridge: { running: false, desktop: { slashCommands: [] }, beginLocalCommand: () => admission.promise,

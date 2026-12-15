@@ -1,3 +1,4 @@
+import { SIDE_QUESTION_AGENT_PREFIX } from '../bridge/sideQuestion';
 import { createPortal } from 'react-dom';
 import { useInspectorMotion } from './useInspectorMotion';
 import { SideChatTabs } from './SideChatPanel';
@@ -523,6 +524,7 @@ function AgentDetail({ agent, bridge }: { agent: SessionAgentSummaryDto | undefi
         }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7" /></svg></button>
         <AgentAvatar agentId={agent.agent_id} size={24} />
         <strong className="runtime-agent-name" title={agent.name || agent.agent_type}>{agent.name || agent.agent_type}</strong>
+        {agent.agent_id.startsWith(SIDE_QUESTION_AGENT_PREFIX) && <span className="runtime-agent-status" role="status">{runtimeStatusLabel(agent.status)}</span>}
         {model && <span className="runtime-agent-model" title={[model, effort].filter(Boolean).join(' · ')}>{model}{effort && ` · ${effort.charAt(0).toUpperCase()}${effort.slice(1)}`}</span>}
       </header>
       <Stage onReviewFiles={(id, files, path) => bridge.openRuntimeItem({ kind: 'turn-review', id: `agent:${agent.agent_id}:${id}`, files, path })} liveItems={conversation.items} running={agent.status === 'running'} sessionKey={`agent:${agent.agent_id}`} emptyMessage={tr('desktop_runtime_agent_waiting')}

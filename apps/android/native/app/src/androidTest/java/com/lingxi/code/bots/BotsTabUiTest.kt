@@ -156,9 +156,9 @@ class BotsTabUiTest {
         assertEvents("signIn")
     }
 
-    @Test fun theTabTitlesItselfBots() {
+    @Test fun theTabUsesTheRemoteControllersDrawerTitle() {
         showRoot(RootState.NoComputers)
-        compose.onNodeWithText(text(R.string.remote_bots)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.drawer_remote_controllers)).assertIsDisplayed()
     }
 
     @Test fun listedComputersLoadingShowsASpinnerAndLoadingText() {

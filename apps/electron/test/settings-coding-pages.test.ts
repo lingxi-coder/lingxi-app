@@ -1,3 +1,6 @@
+import { before as beforeLocale } from 'node:test';
+import { loadLocaleCatalog, DESKTOP_LOCALES as testLocales } from '../src/renderer/i18n/locale';
+beforeLocale(async () => { await Promise.all(testLocales.map(loadLocaleCatalog)); });
 import { LANGUAGE_STORAGE_KEY } from '../src/renderer/i18n/locale';
 
 // Behavior assertions use an explicit interface language across developer machines.

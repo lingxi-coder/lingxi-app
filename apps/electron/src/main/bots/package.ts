@@ -292,7 +292,7 @@ export async function prepareBotPackage(
     runtime: {
       minimumBotPackageVersion: 1,
       requiresTeamExecutionVersion: 2,
-      hostingTargets: ['macos'],
+      hostingTargets: ['macos', 'windows', 'linux'],
       memberClients: ['web', 'desktop', 'ios', 'android'],
     },
     examples: selection.examples,

@@ -25,6 +25,7 @@ apps/web/public/api-index.json:LINGXI_ENABLE_TODO_TOOLS  # Generated Harness SDK
 apps/web/public/api-index.json:LINGXI_ENABLE_TOOL_SEARCH  # Generated Harness SDK summary of the supported tool-search environment ABI; keep the upstream public contract exact.
 
 # R30 reviewed identities: Native reference fixtures and current product/host APIs.
+apps/cli/host/tests/cli_headless_session.rs:LINGXI_API_BASE_URL  # Force local-only provider routing for process I/O tests.
 apps/cli/host/tests/cli_headless_session.rs:LINGXI_CONFIG_DIR  # Regression fixture names the actual host environment or persisted namespace contract; preserve the exact input identity.
 apps/cli/host/tests/commands_native_cli.rs:LINGXI_CONFIG_DIR  # Regression fixture names the actual host environment or persisted namespace contract; preserve the exact input identity.
 apps/cli/host/tests/commands_native_cli.rs:LINGXI_API_BASE_URL  # Regression fixture names the actual host environment or persisted namespace contract; preserve the exact input identity.
@@ -146,7 +147,6 @@ apps/android/native/app/src/test/java/com/lingxi/code/settings/PermissionModeSet
 apps/android/native/app/src/test/java/com/lingxi/code/settings/PermissionModeSettingsJsonTest.kt:@line:val target = File(temporary.root, "persistent/lingxi/.lingxi")  # Fixture exercises real product config path in permissionModeLegacySettingsDirectory.
 apps/bridge-server/src/browser_native_host.rs:@line:let headers = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nX-LingXi-Browser-Peer: {peer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",descriptor.token,body.len());  # Browser peer header is generated here and checked by apps/electron/src/main/browserIntegration.ts.
 apps/cli/host/tests/provider_error_cli.rs:@line:.env_remove("LINGXI_R379_CAPTURE_DIR")  # Fixture capture output override is read here; expected product prompt bytes originate in Harness locked_templates.rs.
-apps/cli/host/tests/provider_error_cli.rs:@line:b"You are LingXi, an agentic command-line coding assistant.";  # Fixture capture output override is read here; expected product prompt bytes originate in Harness locked_templates.rs.
 apps/cli/host/tests/provider_error_cli.rs:@line:let Some(root) = std::env::var_os("LINGXI_R379_CAPTURE_DIR") else {  # Fixture capture output override is read here; expected product prompt bytes originate in Harness locked_templates.rs.
 apps/electron/scripts/packaged-app-smoke.mjs:@line{LINGXI_CONFIG_DIR}:LINGXI_CONFIG_DIR: join(tempHome, ".lingxi"),  # Packaged smoke sets actual CONFIG_DIR_ENV consumed by the host.
 apps/electron/scripts/protocol-registration.mjs:@line:awk '/^x-scheme-handler\/lingxi=/ { count = split(substr($0, index($0, "=") + 1), handlers, ";"); value = ""; for (i = 1; i <= count; i++) if (handlers[i] != "" && handlers[i] != "lingxi-code.desktop") value = value handlers[i] ";"; if (value != "") print "x-scheme-handler/lingxi=" value; next } { print }' "$mimeapps" > "$mimeapps.lingxi-tmp"  # Script reads and writes its actual desktop registration backup and atomic staging markers.

@@ -1,8 +1,9 @@
-import { LANGUAGE_STORAGE_KEY } from '../src/renderer/i18n/locale';
+import { LANGUAGE_STORAGE_KEY, loadLocaleCatalog } from '../src/renderer/i18n/locale';
 
 // These behavior assertions pin Chinese copy; locale matching has separate coverage.
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => key === LANGUAGE_STORAGE_KEY ? 'zh-Hans' : null } });
-import { test } from 'node:test';
+import { before, test } from 'node:test';
+before(() => loadLocaleCatalog('zh-Hans'));
 import assert from 'node:assert/strict';
 
 import {

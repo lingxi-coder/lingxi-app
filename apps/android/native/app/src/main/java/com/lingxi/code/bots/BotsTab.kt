@@ -657,7 +657,7 @@ private fun HostStateRow(row: TreeRow.State, actions: BotsActions) {
         BodyKind.NoBots -> {
             TeamsMessageState(
                 stringResource(R.string.mobile_bots_none_title), Modifier.testTag(BotsTags.state(row.hostId)), body = stringResource(R.string.mobile_bots_none_hint), fill = false,
-                action = { OutlinedButton(onClick = { actions.onConnect(row.hostId) }, modifier = Modifier.testTag(BotsTags.checkAgain(row.hostId))) { Text(stringResource(R.string.mobile_bots_none_check_again)) } },
+                action = { OutlinedButton(onClick = { actions.onConnect(row.hostId) }, modifier = Modifier.heightIn(min = 48.dp).testTag(BotsTags.checkAgain(row.hostId))) { Text(stringResource(R.string.mobile_bots_none_check_again)) } },
             )
             return
         }

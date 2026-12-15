@@ -138,7 +138,7 @@ export function ProviderCredentials({ bridge, onLayerLockChange, initialProvider
           }}
         />
       </label>
-      <button type="button" className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} title={tr('provider_accounts_refresh')} aria-disabled={refreshingAccounts} onClick={() => {
+      <button type="button" className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} aria-disabled={refreshingAccounts} onClick={() => {
         if (refreshingAccounts) return;
         void refreshAccounts();
         void bridge.refreshModelPicker('manual').catch(() => undefined);

@@ -22,7 +22,7 @@ const result = {};
 try {
   await win.loadURL(url);
   await wait(`document.querySelector('${review} .desktop-rail-count')?.textContent === '1'`);
-  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`), ['Home', 'Teams', 'Friends', 'Apps', 'Scheduled tasks', 'Review changes', 'Settings']);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`), ['Private chats', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   await run(`window.changesFixture.showSideChat()`);
   await wait(`document.querySelector('[aria-label="Reopen Side Chat"]')`);
   await click('[aria-label="Reopen Side Chat"]');
@@ -31,10 +31,10 @@ try {
   await run(`(() => { const editor = document.querySelector('.beta-rich-prompt'); editor.textContent = 'Keep my draft'; editor.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
   await click(review);
   await wait(`document.querySelector('.desktop-changes-page .git-hunk')`);
-  // The changes are a page, not a sidebar mode: Home stays marked as the mode while the page marks itself.
-  assert.equal(await run(`document.querySelector('${review}').getAttribute('aria-current') === 'page' && document.querySelector('.desktop-nav-rail [aria-label="Home"]').hasAttribute('data-active') && !document.querySelector('.side-chat-panel')`), true);
+  // Review is a page. The rail distinguishes the active page from workspace navigation.
+  assert.equal(await run(`document.querySelector('${review}').getAttribute('aria-current') === 'page' && !document.querySelector('.desktop-rail-projects[aria-current]') && !document.querySelector('.side-chat-panel')`), true);
   result.sideChatDoesNotHideReview = true;
-  await click('.desktop-nav-rail [aria-label="Home"]');
+  await click('.desktop-nav-rail [aria-label="Projects"]');
   await wait(`document.querySelector('.side-chat-panel')`);
   assert.equal(await run(`document.querySelector('.beta-rich-prompt').textContent === 'Keep my draft'`), true);
   assert.equal(await run(`document.querySelector('.side-chat-panel textarea').value === 'Keep my side draft'`), true);

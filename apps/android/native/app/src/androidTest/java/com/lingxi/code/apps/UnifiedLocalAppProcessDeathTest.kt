@@ -33,7 +33,7 @@ class UnifiedLocalAppProcessDeathTest {
             if (phase == "prepare") {
                 check(!receipt.exists()) { "A previous acceptance receipt must be recovered first" }
                 val source = apps.hostFile(com.lingxi.code.project.MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/owner-death-${UUID.randomUUID()}")
-                check(File(context.filesDir, "local-app-acceptance-fixtures/python").copyRecursively(source))
+                check(File(localAppFixtures(context), "python").copyRecursively(source))
                 val value = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
                 val record = value.getJSONObject("record").appRecord()
                 val release = value.getJSONObject("release").appRelease()

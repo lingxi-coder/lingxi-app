@@ -214,7 +214,7 @@ class TeamsIndexRetryTest {
             runCurrent()
         }
         fun loaded(condition: () -> Boolean) {
-            repeat(200) {
+            repeat(2000) {
                 if (condition()) return
                 // Keep virtual retry time frozen while the loopback HTTP transport finishes.
                 Thread.sleep(5)

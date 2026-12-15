@@ -23,7 +23,7 @@ class UnifiedLocalAppFailureMatrixTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val apps = UnifiedLocalApps.get(context)
         val source = apps.hostFile(com.lingxi.code.project.MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/failure-matrix-${UUID.randomUUID()}")
-        check(File(context.filesDir, "local-app-acceptance-fixtures/python").copyRecursively(source))
+        check(File(localAppFixtures(context), "python").copyRecursively(source))
         val manifestFile = File(source, "lingxi-app.json")
         val original = manifestFile.readText()
         val published = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.path); put("expectedRevision", 0) } as JSONObject
@@ -85,7 +85,7 @@ class UnifiedLocalAppFailureMatrixTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val apps = UnifiedLocalApps.get(context)
         val source = apps.hostFile(com.lingxi.code.project.MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/conflict-matrix-${UUID.randomUUID()}")
-        check(File(context.filesDir, "local-app-acceptance-fixtures/static").copyRecursively(source))
+        check(File(localAppFixtures(context), "static").copyRecursively(source))
         val published = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.path); put("expectedRevision", 0) } as JSONObject
         val record = published.getJSONObject("record").appRecord()
         try {

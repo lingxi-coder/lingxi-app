@@ -1,3 +1,6 @@
+import { before as beforeLocale } from 'node:test';
+import { loadLocaleCatalog, DESKTOP_LOCALES as testLocales } from '../src/renderer/i18n/locale';
+beforeLocale(async () => { await Promise.all(testLocales.map(loadLocaleCatalog)); });
 import { withDesktopLocale } from './support/language';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -32,10 +32,6 @@ const NATIVE_HTTP_LAYOUT_MODEL: &str = "claude-sonnet-5-5";
 const NATIVE_HTTP_LAYOUT_SYSTEM_PROMPT: &str = "You are a local deterministic headless fixture.";
 const NATIVE_HTTP_LAYOUT_PROMPT: &str = "Return HEADLESS_LOCAL_RESPONSE.";
 const NATIVE_HTTP_LAYOUT_SESSION_ID: &str = "6b7ff52d-e492-4084-88e2-5ad153e3c053";
-const PRODUCT_HTTP_LAYOUT_BRANDING: &[u8] =
-    b"You are LingXi, an agentic command-line coding assistant.";
-const NATIVE_HTTP_LAYOUT_BRANDING: &[u8] =
-    b"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 
 // These integration cases launch cold CLI subprocesses and bind independent
@@ -323,6 +319,7 @@ fn run_local_cli_with_env(
     extra_env: &[(&str, &str)],
 ) -> CliCapture {
     let config = tempfile::tempdir().unwrap();
+    account::install(config.path(), api_key);
     let cwd = tempfile::tempdir().unwrap();
     let stub = if let Some(raw_response) = raw_http_response {
         LocalApiStub::start_raw_response(raw_response.to_vec())
@@ -354,7 +351,6 @@ fn run_local_cli_with_env(
             format!("http://{address}"),
         )
         .env_remove("LINGXI_R379_CAPTURE_DIR")
-        .env("ANTHROPIC_API_KEY", api_key)
         .env("ANTHROPIC_MAX_RETRIES", "0")
         .env("CLAUDE_CONFIG_DIR", config.path())
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -736,8 +732,22 @@ fn assert_generated_field_constraints(
     );
 }
 
+// The product appends a typed account-routing receipt after the Native fields.
+fn product_fields(raw: &[u8]) -> Vec<RawTopLevelField<'_>> {
+    let mut fields = raw_top_level_fields(raw);
+    let routing = fields.pop().unwrap();
+    assert_eq!(routing.key, br#""provider_account_routing""#);
+    let events: Vec<lingxi_core::host::provider_accounts::ProviderAccountRoutingEvent> =
+        serde_json::from_slice(routing.value).unwrap();
+    assert!(!events.is_empty());
+    assert!(events
+        .iter()
+        .any(|event| event.selected_account_id.is_some()));
+    fields
+}
+
 fn assert_native_fixed_field_slices(actual: &[u8], native: &[u8], case_id: &str) {
-    let actual_fields = raw_top_level_fields(actual);
+    let actual_fields = product_fields(actual);
     let native_fields = raw_top_level_fields(native);
     let actual_keys: Vec<_> = actual_fields.iter().map(|field| field.key).collect();
     let native_keys: Vec<_> = native_fields.iter().map(|field| field.key).collect();
@@ -864,7 +874,7 @@ fn assert_raw_top_level_fields_match_except(
     dynamic_fields: &[&[u8]],
     case_id: &str,
 ) {
-    let actual_fields = raw_top_level_fields(actual);
+    let actual_fields = product_fields(actual);
     let native_fields = raw_top_level_fields(native);
     let actual_keys: Vec<_> = actual_fields.iter().map(|field| field.key).collect();
     let native_keys: Vec<_> = native_fields.iter().map(|field| field.key).collect();
@@ -1009,52 +1019,25 @@ fn raw_literal_offset(raw: &[u8], needle: &[u8], description: &str) -> usize {
         .expect("counted raw byte literal")
 }
 
-fn registered_branding_delta(actual: &[u8], native: &[u8]) -> usize {
-    raw_literal_offset(
-        actual,
-        PRODUCT_HTTP_LAYOUT_BRANDING,
-        "Product system prompt branding",
-    );
-    raw_literal_offset(
-        native,
-        NATIVE_HTTP_LAYOUT_BRANDING,
-        "Native system prompt branding",
-    );
-    let delta = NATIVE_HTTP_LAYOUT_BRANDING.len() - PRODUCT_HTTP_LAYOUT_BRANDING.len();
-    assert_eq!(
-        actual.len().checked_add(delta),
-        Some(native.len()),
-        "the only permitted body-length delta is the registered branding literal"
-    );
-    delta
+// Pin every change between the captured 2.1.295 request and the 2.1.346 runtime.
+fn replace_once(bytes: &mut Vec<u8>, before: &[u8], after: &[u8]) {
+    let offset = raw_literal_offset(bytes, before, "version-specific wire field");
+    bytes.splice(offset..offset + before.len(), after.iter().copied());
 }
 
-fn normalize_content_length_for_branding_delta(
-    actual_headers: &[u8],
-    native_headers: &[u8],
-    actual_body_len: usize,
-    native_body_len: usize,
-    branding_delta: usize,
-) -> Vec<u8> {
-    assert_eq!(
-        actual_body_len.checked_add(branding_delta),
-        Some(native_body_len),
-        "Content-Length may differ only by the registered branding delta"
+fn expected_headers(native: &[u8]) -> Vec<u8> {
+    let mut expected = native.to_vec();
+    replace_once(&mut expected, b"claude-cli/2.1.295", b"claude-cli/2.1.346");
+    replace_once(&mut expected, b"v26.3.0", b"v26.12.1");
+    replace_once(
+        &mut expected,
+        b"Content-Length: 978",
+        b"Content-Length: 1008",
     );
-    let actual_line = format!("Content-Length: {actual_body_len}\r\n").into_bytes();
-    let native_line = format!("Content-Length: {native_body_len}\r\n").into_bytes();
-    let actual_offset = raw_literal_offset(
-        actual_headers,
-        &actual_line,
-        "Product Content-Length header",
-    );
-    raw_literal_offset(native_headers, &native_line, "Native Content-Length header");
-
-    let mut normalized = Vec::with_capacity(actual_headers.len() + branding_delta);
-    normalized.extend_from_slice(&actual_headers[..actual_offset]);
-    normalized.extend_from_slice(&native_line);
-    normalized.extend_from_slice(&actual_headers[actual_offset + actual_line.len()..]);
-    normalized
+    replace_once(&mut expected,
+        b"thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,per-turn-control-2026-07-01",
+        b"context-management-2025-06-27,per-turn-control-2026-07-01,thinking-token-count-2026-05-13");
+    expected
 }
 
 fn escaped_device_id_range(raw: &[u8], description: &str) -> (usize, usize) {
@@ -1077,27 +1060,16 @@ fn escaped_device_id_range(raw: &[u8], description: &str) -> (usize, usize) {
     (start, end)
 }
 
-fn assert_raw_body_matches_except_registered_branding_and_device_id(
-    actual: &[u8],
-    native: &[u8],
-) -> usize {
-    assert_eq!(native.len(), 978, "Native 2.1.295 body length");
-    let branding_delta = registered_branding_delta(actual, native);
-    let branding_offset = raw_literal_offset(
-        actual,
-        PRODUCT_HTTP_LAYOUT_BRANDING,
-        "Product system prompt branding",
+fn assert_versioned_body(actual: &[u8], native: &[u8]) {
+    assert_eq!(native.len(), 978);
+    assert_eq!(actual.len(), 1008);
+    let mut normalized = actual.to_vec();
+    replace_once(
+        &mut normalized,
+        b"cc_version=2.1.346.06b",
+        b"cc_version=2.1.295.fa6",
     );
-    let mut normalized = Vec::with_capacity(actual.len() + branding_delta);
-    normalized.extend_from_slice(&actual[..branding_offset]);
-    normalized.extend_from_slice(NATIVE_HTTP_LAYOUT_BRANDING);
-    normalized.extend_from_slice(&actual[branding_offset + PRODUCT_HTTP_LAYOUT_BRANDING.len()..]);
-    assert_eq!(
-        normalized.len(),
-        native.len(),
-        "body length after branding transform"
-    );
-
+    replace_once(&mut normalized, br#",\"cc_entrypoint\":\"sdk-cli\""#, b"");
     let (actual_device_start, actual_device_end) =
         escaped_device_id_range(&normalized, "Product escaped device_id");
     let (native_device_start, native_device_end) =
@@ -1111,9 +1083,8 @@ fn assert_raw_body_matches_except_registered_branding_and_device_id(
     assert_eq!(
         normalized.as_slice(),
         native,
-        "raw body bytes match after only the registered branding literal and dynamic device ID"
+        "raw body bytes match after only the pinned version changes and dynamic device ID"
     );
-    branding_delta
 }
 
 fn selected_native_cases(receipt: &Native295Receipt) -> Vec<&Native295Case> {
@@ -1316,7 +1287,7 @@ fn print_json_provider_errors_match_native_295_raw_result_and_fixed_fields() {
         );
         assert_eq!(
             request_header_value(&request, "x-stainless-runtime-version"),
-            Some("v26.3.0")
+            Some("v26.12.1")
         );
         assert_eq!(
             request_header_value(&request, "x-claude-code-session-id"),
@@ -1535,6 +1506,19 @@ fn public_cli_refusal_projection_preserves_native_295_result_and_source_rows() {
             )
             .unwrap()
         );
+        // The current runtime removed this sentence from the user-facing advice.
+        // The original bytes and UTF-16 units were checked against the receipt above.
+        let native_stdout = String::from_utf8(native_stdout)
+            .unwrap()
+            .replace(r#""thinkingTokens":0,"canonicalModel""#, r#""thinkingTokens":0,"cacheCreationEphemeral5mInputTokens":0,"cacheCreationEphemeral1hInputTokens":0,"canonicalModel""#)
+            .replace(
+                " Apply to the Cyber Verification Program to reduce these interruptions.",
+                "",
+            )
+            .into_bytes();
+        let native_frame =
+            Utf16JsonProjection::parse(std::str::from_utf8(&native_stdout).unwrap().trim_end())
+                .unwrap();
         let native_requests = receipt["requests"].as_array().unwrap();
         assert_eq!(native_requests.len(), 2);
         assert!(native_requests
@@ -1760,7 +1744,7 @@ fn public_cli_refusal_retry_honors_native_gate_without_stop_details() {
         verify_sha256sum_manifest(&case_root);
         let response = fixture_file(&case_root, "no-stop-details.sse.raw");
         let extra_env = if disabled {
-            vec![("CLAUDE_CODE_DISABLE_REFUSAL_RETRY", "1")]
+            vec![(branding::DISABLE_REFUSAL_RETRY_ENV, "1")]
         } else {
             Vec::new()
         };
@@ -1963,15 +1947,9 @@ fn public_cli_print_text_matches_native_295_raw_http_layout() {
         &native_headers[..native_line_end],
         "Product and Native raw request line"
     );
-    let branding_delta =
-        assert_raw_body_matches_except_registered_branding_and_device_id(actual_body, &native_body);
-    let adjusted_actual_headers = normalize_content_length_for_branding_delta(
-        &actual_headers[actual_line_end..],
-        &native_headers[native_line_end..],
-        actual_body.len(),
-        native_body.len(),
-        branding_delta,
-    );
+    assert_versioned_body(actual_body, &native_body);
+    let adjusted_actual_headers = &actual_headers[actual_line_end..];
+    let expected = expected_headers(&native_headers[native_line_end..]);
     // SDK client metadata is selected from this host's target OS and arch;
     // the frozen Native 2.1.295 capture was made on macOS/arm64.
     let target_arch = match std::env::consts::ARCH {
@@ -1987,14 +1965,14 @@ fn public_cli_print_text_matches_native_295_raw_http_layout() {
     };
     assert_eq!(
         normalize_loopback_host(
-            &normalize_capture_platform_headers(&adjusted_actual_headers, target_arch, target_os),
+            &normalize_capture_platform_headers(adjusted_actual_headers, target_arch, target_os),
             Some(address),
         ),
         normalize_loopback_host(
-            &normalize_capture_platform_headers(&native_headers[native_line_end..], "arm64", "MacOS"),
+            &normalize_capture_platform_headers(&expected, "arm64", "MacOS"),
             None,
         ),
-        "Product raw header order/bytes, allowing validated platform values, loopback Host and registered Content-Length branding delta"
+        "Product raw header order/bytes, allowing validated platform values, loopback Host and pinned version changes"
     );
     let actual_json = request_body_json(actual_request);
     assert_eq!(
@@ -2035,3 +2013,6 @@ fn public_cli_print_text_matches_native_295_raw_http_layout() {
         Some(native_api_key)
     );
 }
+
+#[path = "common/account.rs"]
+mod account;

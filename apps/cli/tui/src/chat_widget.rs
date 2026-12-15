@@ -10416,7 +10416,11 @@ mod tests {
         // cells: [UserText "/goal finish the task", SystemText status].
         let status = cell::<crate::history_cell::system::SystemTextCell>(&widget, 1);
         assert!(
-            status.body().contains("Goal active: finish the task"),
+            status.body().lines().next() == Some("Goal active")
+                && status
+                    .body()
+                    .lines()
+                    .any(|line| line == "Goal: finish the task"),
             "status echoes the persisted goal: {}",
             status.body()
         );

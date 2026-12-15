@@ -226,7 +226,7 @@ export function ScheduledTasks({ bridge, visible, onOpenChat, initialTarget, sid
   }
   const t = useT();
   const variables = { '--scheduled-bg': t.windowBg, '--scheduled-text': t.text, '--scheduled-secondary': t.text2,
-    '--scheduled-muted': t.text3, '--scheduled-border': t.border, '--scheduled-hover': t.surfaceHover, '--scheduled-accent': t.accent } as CSSProperties;
+    '--scheduled-danger': t.danger, '--scheduled-muted': t.text3, '--scheduled-border': t.border, '--scheduled-hover': t.surfaceHover, '--scheduled-accent': t.accent } as CSSProperties;
   const query = search.trim().toLocaleLowerCase();
   const filtered = jobs.filter(({ job, scopeId }) => (filter === 'all' || (job.automation?.status ?? 'active') === filter)
     && `${job.prompt} ${job.cron} ${scopeLabel(scopeId)}`.toLocaleLowerCase().includes(query));
@@ -275,7 +275,7 @@ export function ScheduledTasks({ bridge, visible, onOpenChat, initialTarget, sid
             </div>;
           })}</section>;
         })}
-        {!loading && filtered.length === 0 && <p className="scheduled-empty">{query || filter !== 'all' ? tr('desktop_scheduled_no_matches') : tr('cron_no_tasks_yet')}</p>}
+        {!loading && !error && filtered.length === 0 && <p role="status" className="scheduled-empty">{query || filter !== 'all' ? tr('desktop_scheduled_no_matches') : tr('cron_no_tasks_yet')}</p>}
       </div>
     </div>);
   return <section className={`scheduled-tasks${editing ? ' scheduled-has-detail' : ''}`} style={variables} aria-label={tr('settings_title_cron')}>

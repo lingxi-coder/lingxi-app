@@ -224,3 +224,13 @@
   .git-branch-create { align-items:stretch; flex-direction:column!important; }
   .git-branch-create .git-primary { justify-content:center; }
 }
+
+:is(.git-review, .git-topbar, .git-dialog) button:focus-visible, .git-branch-row:focus-visible {
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 14%, transparent);
+}
+@media (forced-colors: active) {
+  :is(.git-review, .git-topbar, .git-dialog) button:focus-visible, .git-branch-row:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

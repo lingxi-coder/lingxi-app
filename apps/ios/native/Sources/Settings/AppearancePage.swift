@@ -3,6 +3,7 @@ import SwiftUI
 struct AppearancePage: View {
     @Environment(AppState.self) private var app
     @Environment(\.theme) private var t
+    @Environment(\.messageBodySize) private var messageSize
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -39,15 +40,17 @@ struct AppearancePage: View {
                             footer: String(localized: "settings_font_size_footer \(Int(app.fontSize))")) {
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
-                        Text("A").font(.caption).foregroundColor(t.text4)
+                        Text("A").font(.caption).foregroundColor(t.text4).accessibilityHidden(true)
                         Slider(value: $app.fontSize, in: 13...19, step: 1).tint(t.accent)
-                        Text("A").font(.body).foregroundColor(t.text4)
+                            .accessibilityLabel(Text("settings_section_font_size"))
+                            .accessibilityValue(Text(verbatim: String(Int(app.fontSize))))
+                        Text("A").font(.body).foregroundColor(t.text4).accessibilityHidden(true)
                     }
                     Text("settings_font_size_preview")
-                        .font(.scaledSystem(app.fontSize, relativeTo: .body)).foregroundColor(t.text).lineSpacing(app.fontSize * 0.5)
+                        .font(.system(size: messageSize)).foregroundColor(t.text).lineSpacing(messageSize * 0.25)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12).padding(.vertical, 10)
-                        .background(t.windowBg).clipShape(RoundedRectangle(cornerRadius: 9))
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                        .background(t.surfaceHover, in: .rect(cornerRadius: 16))
                 }
                 .padding(.horizontal, 18).padding(.vertical, 16)
             }
@@ -70,7 +73,8 @@ struct AppearancePage: View {
                                         .foregroundStyle(t.windowBg)
                                 }
                             }
-                        Text(accent.name).font(.caption).foregroundStyle(t.text2)
+                        Text(accent.name).font(.caption).foregroundStyle(app.accentId == accent.id ? t.accent : t.text2)
+                            .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(minWidth: 44, minHeight: 60)

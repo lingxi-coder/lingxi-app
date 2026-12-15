@@ -408,3 +408,9 @@ body:has(.developer-mobile-menu[open], .developer-search-modal[open]) { overflow
   .developer-shell *, .developer-shell *::before, .developer-shell *::after { transition: none !important; scroll-behavior: auto !important; }
   .developer-sdk-card:hover { transform: none; }
 }
+
+@media (pointer: coarse) {
+  .developer-language, .developer-search-input button, .developer-copy-page,
+  .developer-nav-group a, .developer-search-result { min-height: 44px; }
+  .developer-search-input input { font-size: max(16px, 1rem); }
+}

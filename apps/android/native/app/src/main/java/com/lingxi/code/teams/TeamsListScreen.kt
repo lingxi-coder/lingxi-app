@@ -173,7 +173,15 @@ internal fun TeamsListScreen(
                 messaging.revoked -> TeamsMessageState(stringResource(R.string.teams_stale_error), action = { TextButton(onClick = onReconnect) { Text(stringResource(R.string.common_retry)) } })
                 !messaging.directoryReady -> {
                     if (messaging.error.isNotEmpty()) TeamsMessageState(stringResource(teamsErrorRes(messaging.error)), action = { TextButton(onClick = onReconnect) { Text(stringResource(R.string.common_retry)) } })
-                    else Box(Modifier.fillMaxSize().testTag(TeamsTags.LOADING), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
+                    else Column(
+                        Modifier.fillMaxSize().testTag(TeamsTags.LOADING),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(28.dp))
+                        Text(stringResource(R.string.teams_loading), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 conversations.isEmpty() && messaging.cache?.creation == null && bots.isEmpty() && messaging.tasks.isEmpty() -> TeamsMessageState(
                     stringResource(R.string.teams_no_conversations), Modifier.testTag(TeamsTags.NO_CONVERSATIONS), body = stringResource(R.string.teams_no_conversations_hint),

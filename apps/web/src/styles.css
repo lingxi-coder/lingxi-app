@@ -291,3 +291,41 @@ table { width: 100%; border-collapse: collapse; font-size: 11px; }th { padding: 
 .console-usage .console-title { display: block; }
 .console-usage-content { container: usage-pane / inline-size; }
 .console-usage-content .usage-dashboard { margin-inline: 0; }
+
+/* Keep every destination available when the desktop header no longer fits. */
+.announcement-bar .eyebrow { color: var(--feature-text); }
+.login-page > *, .login-form :is(input, label), .modal-form :is(input, label) { min-width: 0; }
+.login-page .auth-methods { grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr)); }
+.login-page .auth-methods button, .login-page .login-form label { font-size: .8125rem; }
+.login-card input:focus, .modal-form input:focus { background-color: var(--accent-soft); }
+.console-nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+@media (max-width: 1080px) {
+  .public-header .topnav {
+    display: flex;
+    grid-area: 2 / 1 / auto / -1;
+    justify-content: space-evenly;
+    gap: 4px;
+    width: 100%;
+  }
+  .topnav a { display: grid; place-items: center; min-height: 44px; padding: 0 6px; }
+  .public-header .topbar { grid-template-rows: minmax(58px, auto) auto; }
+  .public-header .announcement-bar { display: none; }
+}
+@media (max-width: 760px) {
+  .public-header .wordmark { min-width: 0; }
+  .public-header .product-brand img { width: min(30vw, 128px); }
+  .public-header .header-controls { gap: 6px; }
+  .public-header .primary-link { min-height: 44px; padding-inline: 9px; }
+  .login-page { gap: 24px; padding-top: 24px; }
+  .login-page .login-card { grid-row: 1; }
+  .login-story h1 { font-size: clamp(1.625rem, 7vw, 2.25rem); line-height: 1.2; }
+  .console-nav a { flex-direction: column; gap: 4px; font-size: .6875rem; text-align: center; }
+  .console-nav a span { display: block; }
+  .console-sidebar { height: auto; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); }
+  .console-content { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+}
+@media (pointer: coarse) {
+  .header-controls .control-chip { min-height: 44px; min-width: 44px; }
+  .login-page :is(input, .auth-methods button), .modal-form input { min-height: 44px; }
+  .login-card input, .modal-form input { font-size: max(16px, 1rem); }
+}

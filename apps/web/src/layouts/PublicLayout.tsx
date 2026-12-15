@@ -114,14 +114,14 @@ export function PublicLayout({
           <RouteLink href="/" className="wordmark">
             <Brand compact />
           </RouteLink>
-          <nav className="topnav" aria-label="Main navigation">
+          <nav className="topnav" aria-label={locale === 'zh' ? '主导航' : 'Main navigation'}>
             <RouteLink href="/">
               {pickLocaleText(locale, labels.home)}
             </RouteLink>
-            <RouteLink href="/download" className={activeRoute === '/download' ? 'active' : ''}>
+            <RouteLink href="/download" aria-current={activeRoute === '/download' ? 'page' : undefined} className={activeRoute === '/download' ? 'active' : ''}>
               {pickLocaleText(locale, labels.download)}
             </RouteLink>
-            <RouteLink href="/pricing" className={activeRoute === '/pricing' ? 'active' : ''}>
+            <RouteLink href="/pricing" aria-current={activeRoute === '/pricing' ? 'page' : undefined} className={activeRoute === '/pricing' ? 'active' : ''}>
               {pickLocaleText(locale, labels.pricing)}
             </RouteLink>
             <RouteLink href="/docs" className={activeRoute === '/docs' ? 'active' : ''}>

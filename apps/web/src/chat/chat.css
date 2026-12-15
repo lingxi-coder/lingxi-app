@@ -99,8 +99,8 @@
 
 /* Agent chat: a centred column like a reading page; the composer is the one large control. */
 .agent-pane { --agent-width: 768px; display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.agent-home { align-items: center; justify-content: center; overflow-y: auto; padding: 32px 24px 12vh; }
-.agent-home-inner { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: var(--agent-width); }
+.agent-home { align-items: center; justify-content: safe center; overflow-y: auto; padding: 32px 24px 12vh; }
+.agent-home-inner { flex: none; display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: var(--agent-width); }
 .agent-home h2 { margin: 0; color: var(--ink); font-size: clamp(24px, 3.2vw, 30px); font-weight: 650; letter-spacing: -.01em; text-align: center; }
 .agent-home-sub { margin: -4px 0 12px; color: var(--ink-2); font-size: 15px; text-align: center; }
 .agent-composer { --conversation-width: var(--agent-width); --composer-border: color-mix(in srgb, var(--ink) 20%, var(--surface)); --composer-surface: var(--surface); --composer-accent: var(--accent); }
@@ -108,7 +108,16 @@
 .agent-composer .composer-editor-control { min-block-size: 64px; padding: 14px 16px 6px; color: var(--ink); font-size: 15px; resize: none; }
 .agent-composer .composer-editor-control::placeholder { color: var(--ink-3); }
 .agent-home .agent-composer .composer-editor-control { min-block-size: 88px; }
-.agent-toolbar-gap { flex: 1; }
+/* Fit the available pane even when the sidebar is open or a dataset has a long name. */
+.agent-composer > .composer-toolbar { flex-wrap: wrap; gap: 6px; }
+.agent-composer .chat-button { min-height: 36px; max-width: 100%; padding-inline: 12px; }
+.agent-composer .chat-button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-strong); }
+.agent-composer .agent-attachment { gap: 6px; max-width: min(18rem, 100% - 50px); }
+.agent-attachment span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-composer .tw-link { min-height: 36px; padding: 0 8px; color: var(--accent); background: transparent; border: 0; border-radius: 10px; font-size: .875rem; }
+.agent-composer .agent-model-chip { min-width: 0; max-width: calc(100% - 50px); }
+.agent-composer .agent-model-chip select { min-width: 0; min-height: 0; text-overflow: ellipsis; }
+.agent-composer .agent-send { flex: none; margin-inline-start: auto; }
 .agent-model-chip { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
 .agent-model-chip select { height: 32px; max-width: 260px; padding: 0 16px 0 0; border: 0; background: transparent; color: inherit; font: inherit; appearance: none; cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: right 5px center, right 1px center; background-size: 4px 4px; background-repeat: no-repeat; }
@@ -119,6 +128,24 @@
 .agent-stop { background: var(--danger); }
 .agent-send:focus-visible { background: var(--ink); color: var(--bg); }
 .agent-send:enabled:active { opacity: .76; transition: none; }
+.chat-side-me:focus-visible, .chat-side-menu button:focus-visible, .chat-icon-button:focus-visible,
+.agent-preset:focus-visible, .agent-model-chip:focus-within, .agent-composer .tw-link:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.chat-side-new:focus-visible, .chat-button:focus-visible, .agent-composer .chat-button:focus-visible {
+  background: var(--ink);
+  color: var(--bg);
+}
+@media (pointer: coarse) {
+  .agent-composer .composer-editor-control { font-size: max(1rem, 16px); }
+  .agent-composer :is(.agent-model-chip, .chat-button, .tw-link), .chat-side-menu button, .chat-side-agent { min-height: 44px; }
+  .agent-composer .agent-model-chip select { height: 42px; }
+  .agent-send, .chat-icon-button { width: 44px; height: 44px; }
+}
+@media (forced-colors: active) {
+  .chat-shell :is(button, a, select):focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .agent-setup-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line)); border-radius: 16px; background: var(--accent-soft); color: var(--ink); }
 .agent-setup-card strong { font-size: 14px; }
 .agent-setup-card p { margin: 4px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.6; }

@@ -60,6 +60,7 @@ struct AppsPage: View {
     let onRecoverCreation: (LocalAppSourceCreateIntent) -> Void
     var onResumeBotHandoff: ((BotMarketHandoff) -> Void)? = nil
     @State private var query = ""
+    @State private var checkingLibrary = true
     @State private var creating = false
     @State private var importing = false
     @State private var importingMode: SessionMode?
@@ -96,7 +97,15 @@ struct AppsPage: View {
                     }.padding(.vertical, 4)
                 }
             }
-            if filtered.isEmpty { ContentUnavailableView("local_app_empty_title", systemImage: "square.grid.2x2", description: Text("local_app_empty_body")) }
+            if filtered.isEmpty && error == nil && library.error == nil {
+                if checkingLibrary {
+                    ProgressView("remote_loading").frame(maxWidth: .infinity).padding(.vertical, 16)
+                } else if !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ContentUnavailableView("local_app_empty_title", systemImage: "square.grid.2x2", description: Text("local_app_empty_body"))
+                }
+            }
         }
         .listStyle(.plain)
         .background(t.windowBg)
@@ -122,7 +131,11 @@ struct AppsPage: View {
                     label: { Image(systemName: "plus") }.accessibilityLabel("local_app_create_or_import")
             }
         }
-        .task { await library.refresh(); await projectStore.refreshPendingLocalAppCreations() }
+        .task {
+            await library.refresh()
+            checkingLibrary = false
+            await projectStore.refreshPendingLocalAppCreations()
+        }
         .sheet(isPresented: $creating) { LocalAppCreateSheet(onCreate: onCreate) }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.folder, .zip]) { result in
             let admittedMode = importingMode

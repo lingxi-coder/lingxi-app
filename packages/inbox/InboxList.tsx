@@ -414,8 +414,15 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
             );
           })}
         </ol>
+        {!rows.length && !state.offline && !state.error && !error && !state.batchBusy ? (
+          <p role="status" className="lx-inbox-empty">
+            {state.busy ? (cn ? '正在加载会话…' : 'Loading conversations…')
+              : prefix || state.filter !== 'all' ? (cn ? '没有匹配的会话' : 'No matching conversations')
+              : state.archived ? (cn ? '没有已归档的会话' : 'No archived conversations')
+              : (cn ? '没有会话' : 'No conversations')}
+          </p>
+        ) : null}
       </div>
-      {!state.busy && !rows.length ? <p>{cn ? '没有会话' : 'No conversations'}</p> : null}
       {state.hasMore ? (
         <button type="button" disabled={state.busy} onClick={() => run(() => controller.more())}>
           {search ? (cn ? '在更多会话中搜索' : 'Search more conversations') : cn ? '加载更多' : 'Load more'}

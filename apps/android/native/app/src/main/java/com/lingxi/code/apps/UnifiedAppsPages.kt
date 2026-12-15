@@ -93,6 +93,7 @@ fun UnifiedAppsPage(apps: UnifiedLocalApps, onBack: () -> Unit, onOpen: (String)
         if (busy || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         (error ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
         OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.local_app_v2_search)) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = lingxiOutlinedColors())
+        val visibleApps = state.apps.filter { query.isBlank() || it.name.contains(query, true) }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(pendingAuthoring, key = { "pending-authoring:${it.selectionId}" }) { pending ->
                 ElevatedCard(Modifier.fillMaxWidth().testTag("pending-authoring:${pending.selectionId}")) {
@@ -104,8 +105,19 @@ fun UnifiedAppsPage(apps: UnifiedLocalApps, onBack: () -> Unit, onOpen: (String)
                     }
                 }
             }
-            if (state.apps.isEmpty() && !state.loading) item { Text(stringResource(R.string.local_app_v2_empty)) }
-            items(state.apps.filter { query.isBlank() || it.name.contains(query, true) }, key = { it.id }) { app ->
+            if (visibleApps.isEmpty() && !state.loading && !busy && error == null && state.error == null) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(if (query.isBlank()) R.string.local_app_empty_title else R.string.apps_market_empty),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (query.isBlank()) Text(stringResource(R.string.local_app_empty_body),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            items(visibleApps, key = { it.id }) { app ->
                 ElevatedCard(Modifier.fillMaxWidth().testTag(UiTags.appTile(app.id))) {
                     Column(Modifier.padding(16.dp)) {
                         Text(app.name, style = MaterialTheme.typography.titleMedium)

@@ -122,7 +122,7 @@ fun ProjectsPage(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .testTag(UiTags.PROJECTS_CREATE)
                         .clickable(onClick = onCreateProject),
@@ -152,12 +152,22 @@ fun ProjectsPage(
                 )
             }
             if (sorted.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.drawer_no_projects_detail),
-                    color = t.text4,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LXIcon(name = LXIconName.Folder, size = 36.dp, color = t.accent)
+                    Text(
+                        text = stringResource(R.string.drawer_no_projects_detail),
+                        color = t.text2,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    androidx.compose.material3.Button(onClick = onCreateProject) {
+                        Text(stringResource(R.string.drawer_new_or_import_project))
+                    }
+                }
             } else {
                 SettingsSection {
                     sorted.forEachIndexed { index, project ->

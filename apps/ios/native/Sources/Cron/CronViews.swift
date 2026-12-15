@@ -136,8 +136,16 @@ private struct CronListView: View {
                         }
                     }
                 }
-                if visibleTasks.isEmpty {
-                    if query.isEmpty {
+                if visibleTasks.isEmpty && repository.state.errorMessage == nil {
+                    if repository.state.loading {
+                        ProgressView("remote_loading").frame(maxWidth: .infinity).padding(.vertical, 16)
+                    } else if filter != "all" {
+                        ContentUnavailableView {
+                            Label("drawer_no_match", systemImage: "line.3.horizontal.decrease.circle")
+                        } actions: {
+                            Button("drawer_filter_all") { filter = "all"; query = "" }
+                        }
+                    } else if query.isEmpty {
                         ContentUnavailableView(String(localized: "cron_no_tasks_yet"), systemImage: "clock", description: Text(String(localized: "cron_empty_help")))
                     } else { ContentUnavailableView.search(text: query) }
                 }

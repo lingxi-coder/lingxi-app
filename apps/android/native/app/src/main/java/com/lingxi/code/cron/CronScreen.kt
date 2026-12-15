@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -214,17 +215,28 @@ fun CronScreen(
                     OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.cron_search_tasks)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                     Button(onClick = { navigate { create() } }) { Text(stringResource(R.string.common_create)) }
                     if (state.loading) CircularProgressIndicator()
-                    state.tasks.filter { task ->
+                    val visibleTasks = state.tasks.filter { task ->
                         (filter == "all" || CronAutomation.from(task.task).status == filter) &&
                             (query.isBlank() || "${CronAutomation.from(task.task).name} ${task.task.prompt} ${task.scope.projectName}".contains(query, ignoreCase = true))
-                    }.forEach { task ->
+                    }
+                    visibleTasks.forEach { task ->
                         CronTaskCard(task,
                             onEdit = { navigate { select(task) } },
                             onRunNow = { vm.runNow(task.scope.scopeId, task.task.id) { formError = it } },
                             onDelete = { vm.delete(task.scope.scopeId, task.task.id) { formError = it } },
                         )
                     }
-                    if (state.tasks.isEmpty() && !state.loading) Text(stringResource(R.string.cron_no_tasks_yet))
+                    if (visibleTasks.isEmpty() && !state.loading && state.errorMessage == null) {
+                        if (query.isNotBlank() || filter != "all") {
+                            Text(stringResource(R.string.drawer_no_match))
+                            TextButton(onClick = { query = ""; filter = "all" }) {
+                                Text(stringResource(R.string.drawer_filter_all))
+                            }
+                        } else {
+                            Text(stringResource(R.string.cron_no_tasks_yet), style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(R.string.cron_empty_help), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     SchedulingSummary(state)
                 }
                 if (detail) Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {

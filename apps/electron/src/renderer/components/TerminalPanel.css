@@ -26,7 +26,10 @@
 .terminal-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-terminal button { border: 0; color: inherit; background: transparent; font: inherit; font-size: 13px; cursor: pointer; }
 .desktop-terminal button:disabled { opacity: .4; cursor: default; }
-.desktop-terminal button:focus-visible { outline: 2px solid var(--terminal-muted); outline-offset: -2px; border-radius: 5px; }
+.desktop-terminal button:focus-visible { outline: none; background: var(--terminal-hover); border-radius: 7px; }
+@media (forced-colors: active) {
+  .desktop-terminal button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .terminal-icon-button { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; color: var(--terminal-muted) !important; flex-shrink: 0; }
 .terminal-icon-button:hover { background: var(--terminal-hover); color: var(--terminal-text) !important; }
 .terminal-toolbar-spacer { flex: 1; }

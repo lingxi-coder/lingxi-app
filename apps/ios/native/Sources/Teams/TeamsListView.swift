@@ -119,9 +119,9 @@ struct TeamsListView: View {
                 }
                 if let creation = model?.cache?.creation { creationRow(creation) }
                 if !ready && all.isEmpty && (model?.error.isEmpty ?? true) {
-                    HStack { Spacer(); ProgressView(); Spacer() }
+                    ProgressView("teams_loading")
+                        .frame(maxWidth: .infinity).padding(.vertical, 16)
                         .listRowSeparator(.hidden)
-                        .accessibilityLabel(Text("teams_loading"))
                 } else if all.isEmpty && model?.cache?.creation == nil {
                     emptyState.listRowSeparator(.hidden).listRowBackground(Color.clear)
                 } else if visible.isEmpty {

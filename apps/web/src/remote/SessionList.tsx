@@ -41,7 +41,10 @@ export function SessionList({ locale, client, currentSession, botId, onOpen }: S
       <section aria-label={t(locale, 'sharedSessions')}>
         <h3>{t(locale, 'sharedSessions')}</h3>
         {state.sessions === undefined && <p className="rc-note" role="status">{t(locale, 'loading')}</p>}
-        {state.sessions?.length === 0 && <p className="rc-note" title={t(locale, 'noSessionsHelp')}>{t(locale, 'noSessions')}</p>}
+        {state.sessions?.length === 0 && <div role="status" className="rc-session-empty">
+          <p className="rc-note">{t(locale, 'noSessions')}</p>
+          <p>{t(locale, 'noSessionsHelp')}</p>
+        </div>}
         {state.sessions?.length ? <ul className="rc-list">{rows(state.sessions)}</ul> : null}
       </section>
       {bot && threads?.length ? (

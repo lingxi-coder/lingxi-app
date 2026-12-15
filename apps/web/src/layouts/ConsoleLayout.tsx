@@ -41,11 +41,11 @@ export function ConsoleLayout({
         <RouteLink href="/" className="wordmark">
           <Brand compact />
         </RouteLink>
-        <nav className="console-nav" aria-label="Console navigation">
+        <nav className="console-nav" aria-label={locale === 'zh' ? '控制台导航' : 'Console navigation'}>
           {consoleNav.map((item) => {
             const Icon = item.icon;
             return (
-              <RouteLink key={item.route} href={item.route} aria-label={pickLocaleText(locale, item.label)} aria-current={activeRoute === item.route ? 'page' : undefined} className={activeRoute === item.route ? 'active' : ''}>
+              <RouteLink key={item.route} href={item.route} title={pickLocaleText(locale, item.label)} aria-label={pickLocaleText(locale, item.label)} aria-current={activeRoute === item.route ? 'page' : undefined} className={activeRoute === item.route ? 'active' : ''}>
                 <Icon width={17} height={17} />
                 <span>{pickLocaleText(locale, item.label)}</span>
               </RouteLink>

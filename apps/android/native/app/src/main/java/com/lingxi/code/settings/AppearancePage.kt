@@ -27,7 +27,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextAlign
+import com.lingxi.code.theme.LXRadius
+import com.lingxi.code.theme.messageTextStyle
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
@@ -131,8 +137,9 @@ fun AppearancePage(
 
         // 字号 (live preview) -------------------------------------------------
         val fontSize = prefs.fontSize
+        val fontLabel = stringResource(R.string.settings_section_font_size)
         SettingsSection(
-            label = stringResource(R.string.settings_section_font_size),
+            label = fontLabel,
             footer = stringResource(R.string.settings_font_size_footer_fmt, fontSize.roundToInt()),
         ) {
             Column(
@@ -140,7 +147,7 @@ fun AppearancePage(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("A", color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                    Text("A", modifier = Modifier.clearAndSetSemantics {}, color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
                     Slider(
                         value = fontSize,
                         onValueChange = { v -> scope.launch { store.setFontSize(v.roundToInt().toFloat()) } },
@@ -151,20 +158,22 @@ fun AppearancePage(
                             activeTrackColor = t.accent,
                             inactiveTrackColor = t.surfaceActive,
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).semantics {
+                            contentDescription = fontLabel
+                            stateDescription = fontSize.roundToInt().toString()
+                        },
                     )
-                    Text("A", color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                    Text("A", modifier = Modifier.clearAndSetSemantics {}, color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
                 }
                 Text(
                     text = stringResource(R.string.settings_font_size_preview_android),
                     color = t.text,
-                    fontSize = fontSize.sp,
-                    lineHeight = (fontSize * 1.5f).sp,
+                    style = messageTextStyle(fontSize),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(t.windowBg)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .clip(LXRadius.bubble)
+                        .background(t.surfaceHover)
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                 )
             }
         }
@@ -201,8 +210,9 @@ private fun AccentGrid(
                 }
                 Text(
                     a.localizedName(),
-                    color = t.text3,
-                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                    color = if (selected) t.accent else t.text2,
+                    textAlign = TextAlign.Center,
+                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
                 )
             }
         }

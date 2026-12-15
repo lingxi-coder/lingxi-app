@@ -10,7 +10,7 @@
 .bots-sidebar-add { width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--bots-sidebar-text3); cursor: pointer; }
 
 /* What the list says in words: loading, a failure with its retry, no Bots yet, no chats yet. */
-.bots-sidebar-note { margin: 0; padding: 8px 10px 8px 9px; color: var(--bots-sidebar-text4); font-size: 11.5px; line-height: 1.5; }
+.bots-sidebar-note { margin: 0; padding: 8px 10px 8px 9px; color: var(--bots-sidebar-text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .bots-sidebar-note[data-tone='danger'] { color: var(--bots-sidebar-danger); }
 /* Under a Bot, the note starts where its chats' titles do. */
 .bots-sidebar-note[data-nested] { padding-left: 30px; }
@@ -55,3 +55,6 @@
   .bots-sidebar-activity[data-state='working'] { background: CanvasText; }
   .bots-sidebar-activity[data-state='waiting'] { border-color: CanvasText; }
 }
+
+.bots-sidebar-note[data-tone="danger"] { background: color-mix(in srgb, var(--bots-sidebar-danger) 8%, transparent); border-radius: 10px; }
+.bots-sidebar-empty > span:first-child { font-weight: 600; }

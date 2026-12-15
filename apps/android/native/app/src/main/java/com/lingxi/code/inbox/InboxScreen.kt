@@ -258,9 +258,15 @@ internal fun InboxScreenContent(
                             Text(stringResource(R.string.inbox_more))
                         }
                     }
-                } else if (rows.isEmpty() && !state.loading) {
+                } else if (rows.isEmpty() && !state.loading && !state.failed && state.writeError == null && !state.rejected) {
                     item("empty") {
-                        Text(stringResource(R.string.inbox_empty), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            stringResource(R.string.inbox_empty),
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

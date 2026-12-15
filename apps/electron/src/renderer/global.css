@@ -130,6 +130,9 @@ body {
   box-shadow: 0 0 0 .5px var(--nav-panel-border);
 }
 .desktop-nav-rail {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
   width: var(--desktop-rail-width);
   padding: var(--desktop-shell-gap) 4px 10px;
   display: flex;
@@ -166,7 +169,13 @@ body {
   color: var(--nav-accent);
   background: color-mix(in srgb, var(--nav-accent) 10%, transparent);
 }
-.desktop-rail-button:enabled:active { scale: .96; opacity: .76; transition: none; }
+.desktop-rail-button:is([data-active='true'], [aria-current='page']):focus-visible {
+  background: color-mix(in srgb, var(--nav-accent) 20%, transparent);
+}
+.desktop-rail-button:enabled:active { opacity: .76; transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-rail-button:enabled:active { scale: .96; }
+}
 @media (pointer: coarse) {
   .desktop-navigation { --desktop-rail-width: 52px; }
   .desktop-nav-rail > .desktop-rail-button { width: 44px; height: 44px; }
@@ -1053,8 +1062,8 @@ body {
   background-color: color-mix(in oklab, currentColor 6%, transparent);
 }
 .composer-toolbar button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: inset 0 0 0 32px color-mix(in srgb, var(--composer-accent) 16%, transparent);
 }
 @media (max-width: 760px) {
   :root { --conversation-gutter: 16px; }
@@ -1124,6 +1133,7 @@ body {
   color: var(--dialog-text);
 }
 .desktop-dialog-heading-copy {
+  overflow-wrap: anywhere;
   min-width: 0;
   display: grid;
   flex: 1;
@@ -1270,6 +1280,7 @@ body {
 }
 .desktop-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 9px;
 }
@@ -1285,7 +1296,9 @@ body {
   font-size: 12.5px;
   font-weight: 620;
   line-height: 1.2;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
   transition-property: scale, background-color, color, box-shadow, filter;
   transition-duration: 150ms;
   transition-timing-function: cubic-bezier(.2, 0, 0, 1);
@@ -1339,11 +1352,16 @@ body {
   background: color-mix(in srgb, var(--dialog-danger) 72%, #000);
   box-shadow: 0 0 0 1px color-mix(in oklab, var(--dialog-danger) 86%, #ff4a4a);
 }
-.desktop-dialog-action:focus-visible {
+.desktop-dialog-action:focus-visible, .workspace-sign-in:focus-visible {
   outline: none;
+  box-shadow: inset 0 0 0 32px color-mix(in srgb, currentColor 18%, transparent);
 }
-.desktop-dialog-action:active {
-  scale: .96;
+.workspace-sign-in:hover { filter: brightness(1.08); }
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-dialog-action:active, .workspace-sign-in:active { scale: .96; }
+}
+@media (forced-colors: active) {
+  .desktop-dialog-action:focus-visible, .workspace-sign-in:focus-visible { outline: 2px solid Highlight; }
 }
 .ask-user-question-inline { --dialog-accent: var(--dialog-text); --dialog-accent-border: var(--dialog-border-strong); }
 .ask-user-question-inline .inline-interaction-heading-icon { background: var(--dialog-surface-hover); }
@@ -2540,6 +2558,12 @@ textarea, input, select { font-family: inherit; }
   .composer-stop-presence,
   .composer-icon-action,
   .composer-submit-button { transition: none; }
+  .composer-icon-action:active:not(:disabled),
+  .composer-submit-button:active:not(:disabled) { scale: none; }
+}
+@media (forced-colors: active) {
+  .composer-toolbar button:focus-visible,
+  .desktop-nav-rail .desktop-rail-button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
 /* Match the 40px tool trigger in every activity state, including an empty slot. */

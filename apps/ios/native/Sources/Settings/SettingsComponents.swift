@@ -13,12 +13,13 @@ struct SettingsSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             if let label {
                 Text(label)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(t.text2)
+                    .accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
             VStack(spacing: 0) { content }
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .background(t.surface)
                 .clipShape(.rect(cornerRadius: 16))
             if let footer {
                 Text(footer).font(.footnote).foregroundStyle(.secondary)
@@ -89,7 +90,7 @@ struct SettingsRow<Trailing: View>: View {
                         if let labelView { labelView }
                         else {
                             Text(label).font(.body)
-                                .foregroundStyle(danger ? Color.red : Color.primary)
+                                .foregroundStyle(danger ? t.danger : t.text)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if let subView { subView }
@@ -164,7 +165,10 @@ struct RadioList: View {
                             Spacer()
                             if value == o.value { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(t.accent) }
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .frame(minHeight: 48)
+                        .background(value == o.value ? t.accent.opacity(0.10) : Color.clear)
+                        .contentShape(.rect)
                         if i < options.count - 1 { Divider().padding(.leading, 16) }
                     }
                 }
@@ -172,8 +176,8 @@ struct RadioList: View {
                 .accessibilityAddTraits(value == o.value ? [.isSelected] : [])
             }
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background(t.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
 
     }
 }
@@ -207,6 +211,7 @@ struct SettingsField: View {
     var mono: Bool = true
     var secure: Bool = false
     var trailingPadding: CGFloat = 12
+    @FocusState private var focused: Bool
 
     var body: some View {
         Group {
@@ -221,7 +226,9 @@ struct SettingsField: View {
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .padding(.vertical, 11).padding(.leading, 12).padding(.trailing, trailingPadding)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .frame(minHeight: 44)
+        .focused($focused)
+        .background(focused ? t.accent.opacity(0.10) : t.surface)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(t.border, lineWidth: 0.5))
     }

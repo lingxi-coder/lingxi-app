@@ -26,7 +26,8 @@ const DocsPage = lazy(async () => {
   const [page] = await Promise.all([import('../pages/DocsPage'), import('../docs.css')]);
   return { default: page.DocsPage };
 });
-const RemoteSignInPage = lazy(() => import('../pages/RemoteSignInPage'));
+const loadRemoteSignIn = () => import('../pages/RemoteSignInPage');
+const RemoteSignInPage = lazy(loadRemoteSignIn);
 const workspacePages = {
   remote: () => import('../pages/RemotePage'),
   inbox: () => import('../pages/InboxPage'),
@@ -56,7 +57,8 @@ export function App() {
   const teams = route === '/teams' || route === '/teams/join';
   const friends = route === '/friends' || route === '/friends/add';
   const services = route === '/services' || route.startsWith('/services/');
-  const preparePage = route === '/console/usage' ? loadUsagePage : chat ? workspacePages.chat : remote ? workspacePages.remote : inbox ? workspacePages.inbox
+  const preparePage = route === '/login/remote' ? loadRemoteSignIn
+    : route === '/console/usage' ? loadUsagePage : chat ? workspacePages.chat : remote ? workspacePages.remote : inbox ? workspacePages.inbox
     : teams ? workspacePages.teams : friends ? workspacePages.friends : services ? workspacePages.services : undefined;
   const [catalog, setCatalog] = useState<{ locale: Locale; failed: boolean }>();
   const [languageSwitchFailed, setLanguageSwitchFailed] = useState(false);

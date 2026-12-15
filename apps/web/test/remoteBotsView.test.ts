@@ -147,6 +147,9 @@ test('the shared session list shows loading and empty states without a Bot', asy
     try {
       assert.deepEqual(page.texts('h3'), ['Shared sessions']);
       assert.deepEqual(page.texts('.rc-note'), [expected]);
+      const help = page.texts('.rc-session-empty p');
+      if (sessions === undefined) assert.deepEqual(help, []);
+      else assert.match(help[1] ?? '', /allow remote access/);
       assert.deepEqual(page.texts('.rc-row-button'), []);
     } finally {
       await page.unmount();

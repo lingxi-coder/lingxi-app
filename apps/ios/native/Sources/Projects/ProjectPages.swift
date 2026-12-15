@@ -22,11 +22,22 @@ struct ProjectsPage: View {
     var body: some View {
         List {
             if projects.isEmpty {
-                Text("drawer_no_projects_detail")
-                    .font(.footnote)
-                    .foregroundStyle(t.text4)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("projects.empty")
+                VStack(spacing: 12) {
+                    Image(systemName: "folder").font(.largeTitle).foregroundStyle(t.accent).accessibilityHidden(true)
+                    Text("drawer_no_projects_detail")
+                        .font(.subheadline).foregroundStyle(t.text2).multilineTextAlignment(.center)
+                        .accessibilityIdentifier("projects.empty")
+                    Menu {
+                        projectActions
+                    } label: {
+                        Text("drawer_new_or_import_project").frame(minHeight: 32)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(t.accent)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+                .listRowBackground(Color.clear)
             }
             ForEach(projects) { project in
                 Button { onOpenProject(project.id) } label: {
@@ -66,11 +77,7 @@ struct ProjectsPage: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("drawer_new_local_project") {
-                        createName = ""
-                        showCreateAlert = true
-                    }
-                    Button("drawer_import_folder") { showFolderPicker = true }
+                    projectActions
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -93,6 +100,14 @@ struct ProjectsPage: View {
             onCompletion: importFolder
         )
         .accessibilityIdentifier("projects.page")
+    }
+
+    @ViewBuilder private var projectActions: some View {
+        Button("drawer_new_local_project") {
+            createName = ""
+            showCreateAlert = true
+        }
+        Button("drawer_import_folder") { showFolderPicker = true }
     }
 
     private func createProject() {

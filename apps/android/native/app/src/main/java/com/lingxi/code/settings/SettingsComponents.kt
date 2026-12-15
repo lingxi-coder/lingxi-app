@@ -2,6 +2,9 @@ package com.lingxi.code.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
@@ -24,11 +27,12 @@ fun SettingsSection(
     modifier: Modifier = Modifier, label: String? = null,
     footer: String? = null, content: @Composable () -> Unit,
 ) {
-    Column(modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-        if (label != null) Text(label, color = MaterialTheme.colorScheme.primary,
+    val t = LingXiTheme.palette
+    Column(modifier.fillMaxWidth().padding(bottom = 22.dp)) {
+        if (label != null) Text(label, color = t.text2,
             style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.semantics { heading() }.padding(horizontal = 16.dp).padding(bottom = 8.dp))
+        Surface(color = t.surface,
             shape = MaterialTheme.shapes.large) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
@@ -67,7 +71,7 @@ fun SettingsRow(
                     }
                 }} else null,
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.fillMaxWidth().then(if (onTap != null) Modifier.clickable(onClick = onTap) else Modifier),
+                modifier = Modifier.fillMaxWidth().then(if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap) else Modifier),
             )
         }
         if (!isLast) HorizontalDivider(color = t.border,
@@ -83,12 +87,14 @@ fun RadioList(options: List<RadioOption>, selected: String, onSelect: (String) -
     Column(modifier.fillMaxWidth().selectableGroup()) {
         options.forEach { option ->
             Row(verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().selectable(
+                modifier = Modifier.fillMaxWidth()
+                    .background(if (selected == option.value) LingXiTheme.palette.selection else Color.Transparent)
+                    .selectable(
                     selected = selected == option.value, role = Role.RadioButton,
                     onClick = { onSelect(option.value) }).padding(horizontal = 16.dp, vertical = 8.dp)) {
                 RadioButton(selected = selected == option.value, onClick = null)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                     Text(option.label, style = MaterialTheme.typography.bodyLarge)
                     option.sub?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant) }

@@ -39,8 +39,11 @@ struct UnifiedInboxView: View {
             }
             if selecting { batchMenu }
             if inbox.visible.isEmpty {
-                if inbox.loading { ProgressView().accessibilityLabel("inbox_loading") }
-                else { ContentUnavailableView("inbox_empty", systemImage: "tray") }
+                if inbox.loading {
+                    ProgressView("inbox_loading").frame(maxWidth: .infinity).padding(.vertical, 16)
+                } else if inbox.issue == nil && !inbox.offline {
+                    ContentUnavailableView("inbox_empty", systemImage: "tray")
+                }
             }
             ForEach(inbox.visible) { row in
                 Button { choose(row) } label: {

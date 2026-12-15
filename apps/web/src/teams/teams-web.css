@@ -41,69 +41,6 @@
 
 .teams-web-chat-slot { display: flex; flex: 1; min-width: 0; }
 .teams-web-chat-slot:empty { display: none; }
-/* Keep sign-in close to its contents and scroll inside short viewports. */
-.teams-web .workspace-auth {
-  align-self: center;
-  max-block-size: calc(100% - 24px);
-  overflow: auto;
-  inline-size: min(26rem, calc(100% - 32px));
-  box-shadow: 0 8px 32px rgb(0 0 0 / 6%);
-  margin-inline: auto;
-  border-radius: 20px;
-  padding: clamp(20px, 4vw, 32px);
-}
-.teams-web .workspace-auth h2 {
-  margin: 0 0 6px;
-  font-size: 1.5rem;
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: -.02em;
-}
-.teams-web .workspace-auth > p { margin: 0 0 18px; font-size: .875rem; line-height: 1.5; text-wrap: pretty; }
-.teams-web .workspace-auth > p:last-child { margin: 12px 0 0; text-align: center; }
-.teams-web .workspace-auth > p:has(+ .rc-note) { margin-bottom: 6px; }
-.teams-web .workspace-auth > [role='alert'] { color: var(--danger); }
-.workspace-auth .button { width: 100%; border-radius: 10px; font-size: .875rem; }
-.workspace-auth .button.secondary { background: var(--bg); border-color: var(--line-strong); }
-.workspace-auth .button.secondary:hover { background: var(--surface-2); }
-.workspace-auth .button.primary:hover { background: var(--accent-strong); }
-.workspace-auth .button:focus-visible { background: var(--ink); color: var(--bg); }
-.workspace-google::before {
-  content: '';
-  inline-size: 20px;
-  block-size: 20px;
-  background: url('../assets/google-g.png') center / contain no-repeat;
-}
-.teams-web .workspace-auth form { gap: 16px; }
-.teams-web .workspace-auth label { font-size: .8125rem; font-weight: 500; gap: 6px; }
-.teams-web .workspace-auth input {
-  inline-size: 100%;
-  min-inline-size: 0;
-  min-block-size: 44px;
-  border-radius: 10px;
-  font-size: 1rem;
-  font-weight: 400;
-  background: var(--surface-2);
-  caret-color: var(--accent);
-}
-.teams-web .workspace-auth input:focus { background: var(--accent-soft); }
-.workspace-auth-switch {
-  display: block;
-  margin: 8px auto -8px;
-  min-block-size: 44px;
-  padding-inline: 12px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--accent);
-  font-size: .875rem;
-  font-weight: 500;
-}
-.workspace-auth-switch:is(:hover, :focus-visible) { background: var(--accent-soft); }
-@media (prefers-contrast: more) {
-  .teams-web .workspace-auth :is(input, .button.secondary) { border-color: var(--ink-2); }
-}
-
 /* Signed in: sidebar | conversation | details. */
 .teams-web-body { container: teams-web-workspace / inline-size; position: relative; display: flex; flex: 1; min-height: 0; }
 .teams-web-sidebar { display: flex; flex: none; flex-direction: column; width: 304px; min-height: 0; border-right: 1px solid var(--line); background: var(--teams-sidebar-bg); }

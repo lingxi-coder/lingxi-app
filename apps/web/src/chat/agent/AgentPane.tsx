@@ -340,10 +340,11 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
         disabled={!!streaming || !!pendingData} onClick={() => setUseData(current => !current)}>{t('Dataset', '数据集')}</button> : null}
       {client.datasetTurn && datasetApi?.datasets && <PersonalDatasetPicker api={datasetApi} locale={locale}
         disabled={!!streaming || !!pendingData} onPick={setAttachment} />}
-      {attachment && <button type="button" className="chat-button chat-button-quiet"
+      {attachment && <button type="button" className="chat-button chat-button-quiet agent-attachment" title={attachment.dataset}
         aria-label={t('Remove attached Dataset ', '移除已添加的数据集 ') + attachment.dataset}
-        onClick={() => setAttachment(undefined)}>{attachment.dataset} ×</button>}
-      <span className="agent-toolbar-gap" />
+        onClick={() => setAttachment(undefined)}>
+        <span>{attachment.dataset}</span> ×
+      </button>}
       {streaming
         ? <button type="button" className="agent-send agent-stop" aria-label={t('Stop', '停止')} onClick={() => streaming.abort()}><IconStop width={16} height={16} /></button>
         : <button type="button" className="agent-send" aria-label={t('Send', '发送')} disabled={!draft.trim() || !!pendingData || providers.state !== 'ready'} onClick={send}><IconArrowUp width={18} height={18} /></button>}

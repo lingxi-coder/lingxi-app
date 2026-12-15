@@ -177,15 +177,16 @@ try {
   // Exercise classic scrollbars even on macOS with overlay scrollbars enabled.
   const scrollbarStyle = await win.webContents.insertCSS(`
     .tw-dialog.bots-settings-dialog:modal { animation: none !important; }
-    .bots-settings-dialog .bots-tabpanel { scrollbar-color: auto; scrollbar-width: auto; }
-    .bots-settings-dialog .bots-tabpanel::-webkit-scrollbar { width: 12px; }
+    .bots-settings-dialog .bots-settings-scroll { scrollbar-color: auto; scrollbar-width: auto; }
+    .bots-settings-dialog .bots-settings-scroll::-webkit-scrollbar { width: 12px; }
   `);
   const selectSettingsTab = name => run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent.trim() === ${JSON.stringify(name)}).click()`);
   const layout = () => run(`(() => {
     const nav = document.querySelector('.bots-settings-nav').getBoundingClientRect();
     const title = document.querySelector('.bots-detail-section-title').getBoundingClientRect();
-    const body = document.querySelector('.bots-tabpanel').children[1];
-    const card = body.querySelector('.bots-general-group, .bots-market-header') ?? body;
+    const body = document.querySelector('.bots-settings-scroll');
+    const card = body.querySelector('.bots-general-group, .bots-settings-card, :scope > .bots-panel, :scope > .bots-requests, :scope > .bots-fields:not(.bots-general-fields)');
+    if (!card) throw new Error('Missing settings card for ' + document.querySelector('.bots-detail-section-title').textContent);
     const { x, width } = card.getBoundingClientRect();
     return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, cardX: x, cardWidth: width, padding: getComputedStyle(card).padding };
   })()`);
@@ -199,10 +200,10 @@ try {
   const general = await layout();
   await selectSettingsTab('Tasks');
   await wait(`document.querySelectorAll('.bots-task').length === 16`);
-  assert.equal(await run(`(() => { const page = document.querySelector('.bots-tabpanel'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
+  assert.equal(await run(`(() => { const page = document.querySelector('.bots-settings-scroll'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
   assert.deepEqual(await layout(), general, 'the Tasks scrollbar and card keep the General layout');
-  await run(`document.querySelector('.bots-tabpanel').scrollTop = 120`);
-  assert.equal(await run(`document.querySelector('.bots-tabpanel').scrollTop`), 120);
+  await run(`document.querySelector('.bots-settings-scroll').scrollTop = 120`);
+  assert.equal(await run(`document.querySelector('.bots-settings-scroll').scrollTop`), 120);
   assert.equal((await layout()).navY, general.navY, 'scrolling Tasks keeps the navigation anchored');
   await selectSettingsTab('General');
   assert.deepEqual(await layout(), general, 'switching back from scrolled Tasks restores the common inset');

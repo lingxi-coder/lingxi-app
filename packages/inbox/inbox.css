@@ -354,3 +354,22 @@
   border-radius: 50%;
   background: var(--lx-accent, Highlight);
 }
+
+.lx-inbox-empty, .lx-inbox > :is([role="status"], [role="alert"]) {
+  margin: 0;
+  padding: .625rem .75rem;
+  font-size: .875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.lx-inbox-empty { text-align: center; color: var(--row-muted); padding-block: 2rem; }
+.lx-inbox > [role="alert"] {
+  background: color-mix(in srgb, var(--teams-danger, currentColor) 9%, transparent);
+  border-radius: 10px;
+}
+.lx-inbox :is(button:not(.lx-inbox-row), input, select, summary):focus-visible {
+  background-color: color-mix(in srgb, var(--teams-accent, currentColor) 16%, transparent);
+}
+@media (forced-colors: active) {
+  .lx-inbox :is(button, input, select, summary):focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}

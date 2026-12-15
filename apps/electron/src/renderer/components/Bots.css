@@ -201,7 +201,6 @@
 .bots-settings-scroll .bots-access-settings {
   display: grid;
   gap: .75rem;
-  padding: 1rem;
 }
 .bots-access-settings > .bots-fields { gap: .5rem; }
 .bots-access-settings .bots-remote { border-block-start: 1px solid var(--bots-line); padding-block-start: .75rem; }

@@ -46,9 +46,9 @@ struct FriendsListView: View {
                 if friends.profile?.displayName == FriendsLogic.placeholderName { namePrompt }
                 // The empty state also waits for the offers: they are a listener of their own, and an invitation is something to show.
                 if friends.loading || (friends.list.isEmpty && !friends.cardsFailed && !friends.offersAnswered) {
-                    HStack { Spacer(); ProgressView(); Spacer() }
+                    ProgressView("friends_loading")
+                        .frame(maxWidth: .infinity).padding(.vertical, 16)
                         .listRowSeparator(.hidden)
-                        .accessibilityLabel(Text("friends_loading"))
                         .accessibilityIdentifier("friends.loading")
                 } else if friends.list.isEmpty && offers.isEmpty {
                     if friends.cardsFailed { failedState } else { emptyState }

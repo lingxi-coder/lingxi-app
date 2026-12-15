@@ -642,3 +642,7 @@
 .rc-form .rc-decision-check { display: flex; align-items: center; min-height: 36px; gap: 8px; }
 .rc-decision-check input { width: auto; min-height: 0; }
 .rc-decision-provider[aria-pressed="true"] { border-color: var(--accent); }
+
+.rc-session-empty { padding: 12px 8px; font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
+.rc-session-empty p { margin: 0 8px; }
+.rc-session-empty .rc-note { margin-bottom: 4px; color: var(--ink); font-size: .875rem; font-weight: 600; }

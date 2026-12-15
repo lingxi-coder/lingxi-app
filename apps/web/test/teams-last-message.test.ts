@@ -114,7 +114,7 @@ test('roster reattaches its terminal listener and waits for server confirmation'
   assert.equal(stops, 2);
 });
 
-function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknown>; getDocs(): Promise<unknown> }, authorize = true) {
+function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknown>; getDocs(): Promise<unknown>; getDocFromCache?(): Promise<unknown> }, authorize = true) {
   const listeners: Listener[] = [];
   let stopped = 0;
   const target = (kind: string, path: unknown[]) => ({ kind, path: path.filter(part => typeof part === 'string').join('/') });
@@ -130,7 +130,7 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
     ...reads,
   } as unknown as typeof import('firebase/firestore');
   const received: MessageSnapshot[] = [];
-  const stop = watchFirestoreMessages(sdk, {} as never, uid, scope, conversationId, value => received.push(value), () => true);
+  const stop = watchFirestoreMessages(sdk, {} as never, uid, scope, conversationId, value => received.push(value), () => true, undefined, !!reads?.getDocFromCache);
   const on = (path: string) => listeners.find(value => value.path === path)!;
   const confirm = () => on('doc:teams/test-team/members/alice').next({ data: () => ({ generation: 1 }), metadata: { fromCache: false } });
   if (authorize) confirm();
@@ -140,6 +140,37 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   const member = on('doc:teams/test-team/members/alice');
   return { received, directory, document, confirm, stop, stopped: () => stopped, indexBuilding, member };
 }
+
+test('Desktop directory cache needs a matching member lease and cannot replace a faster live result', async context => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  context.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  let lease = Date.now();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => String(lease) } });
+  for (const mode of ['hit', 'expired', 'stale', 'live', 'closed']) {
+    lease = Date.now() - (mode === 'expired' ? 301000 : 0);
+    const metadata = { fromCache: true };
+    let reads = 0;
+    const chat = watch('', {
+      getDocFromCache: async () => ({ metadata, data: () => ({ generation: mode === 'stale' ? 2 : 1 }) }),
+      getDocsFromCache: async () => {
+        reads++;
+        await Promise.resolve();
+        return { metadata, docs: [chat.document('cached-row', {})] };
+      },
+      getDocs: async () => { throw new Error('unexpected network read'); },
+    }, false);
+    if (mode === 'live') { chat.confirm(); chat.directory([chat.document('live-row', {})]); }
+    if (mode === 'closed') chat.stop();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, mode === 'expired' ? 0 : 1);
+    const ids = chat.received.flatMap(event => event.kind === 'directory' ? event.conversations.map(row => row.id) : []);
+    assert.deepEqual(ids, mode === 'hit' ? ['cached-row'] : mode === 'live' ? ['live-row'] : [], mode);
+    chat.stop();
+  }
+});
 
 test('only an initial server-confirmed missing member is eligible for a cache check', () => {
   for (const reason of ['initial', 'lost', 'generation', 'denied']) {

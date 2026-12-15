@@ -244,7 +244,11 @@ test('cached rows and selected messages are usable while HTTP is pending, then r
   assert.equal(snapshot().messaging, model);
   assert.equal(active.open, true);
   assert.equal(snapshot().selectedConversationId, 'chan-a');
+  fake.invalidate();
+  assert.equal(snapshot().directoryDuringRefresh, true);
+  assert.equal(snapshot().detail, null);
   active.next({ ...active.scope, uid, kind: 'directory', conversations: [], fromCache: false });
+  assert.equal(snapshot().directoryDuringRefresh, false);
   assert.equal(snapshot().conversations.length, 0);
 });
 

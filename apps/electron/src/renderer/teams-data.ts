@@ -18,6 +18,7 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
   let session: Awaited<ReturnType<typeof open>> | undefined;
   let reader: ReturnType<typeof createChatSourceReader> | undefined;
   let history: ReturnType<typeof createDesktopHistoryReader> | undefined;
+  const primed = new Set<string>();
   const stops = new Map<string, () => void>();
   port.onmessage = event => { void handle(event.data).catch(() => port.postMessage({ type: 'error' })); };
   port.start();
@@ -102,11 +103,15 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
       }
       return;
     }
-    if (message.type === 'watch') stops.set(message.id, watchFirestoreMessages(firestore, session.db, session.uid, message.scope, message.conversationId,
+    if (message.type !== 'watch') return;
+    const key = JSON.stringify([message.scope.teamId, message.scope.generation]);
+    const prime = !message.postId && !primed.has(key);
+    if (prime) primed.add(key);
+    stops.set(message.id, watchFirestoreMessages(firestore, session.db, session.uid, message.scope, message.conversationId,
       snapshot => {
         if(snapshot.kind==='error' || snapshot.kind==='directory' && !snapshot.conversations.some(row=>row.id===message.conversationId))
           history?.revoke(message.scope,message.conversationId);
         port.postMessage({type:'snapshot',id:message.id,snapshot});
-      }, () => !!session && session.auth.currentUser?.uid === session.uid, message.postId));
+      }, () => !!session && session.auth.currentUser?.uid === session.uid, message.postId, prime));
   }
 });

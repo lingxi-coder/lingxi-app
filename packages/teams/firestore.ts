@@ -238,7 +238,7 @@ export function prefetchFirestoreMessages(sdk: FirestoreReads, db: Firestore, sc
 
 /** SDK snapshots are the only ordinary-message read path, including offline reads. */
 export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: string, scope: MessageScope, conversationId: string,
-  next: (snapshot: MessageSnapshot) => void, isCurrent: () => boolean, postId?: string): () => void {
+  next: (snapshot: MessageSnapshot) => void, isCurrent: () => boolean, postId?: string, primeDirectory = false): () => void {
   if (postId) return watchPostStats(sdk, db, uid, scope, conversationId, postId, next, isCurrent);
   const { collection, doc, onSnapshot, orderBy, query, where } = sdk;
   let closed = false;
@@ -444,7 +444,11 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
     directory={fromCache:windowCache,conversations:rows};
     publish();
   }
-  stops.push(onSnapshot(doc(db, ...root, 'members', uid), { includeMetadataChanges: true }, snapshot => {
+  const membership = doc(db, ...root, 'members', uid);
+  const directoryQuery = query(memberConversations, sdk.limit(50));
+  let memberSeen = false;
+  function receiveMember(snapshot: import('firebase/firestore').DocumentSnapshot) {
+    memberSeen = true;
     if (closed) return;
     clearTimeout(offlineExpiry);
     const member = snapshot.data();
@@ -462,7 +466,7 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
         ...(!authorized && !member ? { initialMemberMissing: true } : {}) });
       close();
     }
-  }, fail));
+  }
   type DirectoryPage = import('firebase/firestore').QuerySnapshot;
   let idPage: DirectoryPage | undefined, recentPage: DirectoryPage | undefined;
   let recentIndexAvailable = true;
@@ -503,7 +507,20 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
       emit({ kind: 'signal', fromCache: false, signal: { conversationId } });
     }
   }
-  stops.push(onSnapshot(query(memberConversations, sdk.limit(50)), { includeMetadataChanges: true }, snapshot => {
+  // On Desktop, read IndexedDB before starting the first network listen. Neither result
+  // may replace a newer listener event, and the ordinary member lease gates publication.
+  if (primeDirectory && verifiedAt > 0 && verifiedAt <= Date.now() && Date.now() - verifiedAt < AUTHORITY_LEASE_MS) {
+    void sdk.getDocFromCache(membership).then(snapshot => {
+      if (!closed && !memberSeen && snapshot.data()?.generation === scope.generation) receiveMember(snapshot);
+    }).catch(() => { /* The live listener handles a cache miss. */ });
+    void sdk.getDocsFromCache(directoryQuery).then(page => {
+      if (closed || idPage || page.empty) return;
+      idPage = page;
+      receiveDirectory(page);
+    }).catch(() => { /* The live listener handles a cache miss. */ });
+  }
+  stops.push(onSnapshot(membership, { includeMetadataChanges: true }, receiveMember, fail));
+  stops.push(onSnapshot(directoryQuery, { includeMetadataChanges: true }, snapshot => {
     if (closed) return;
     idPage = snapshot;
     if (snapshot.docs.length < 50) {

@@ -4,7 +4,7 @@ import type { TeamsSnapshot } from './workspace.js';
 
 /** A cached list is usable immediately. A settled offline connection can offer recovery. */
 export function teamLoadingState(snapshot: TeamsSnapshot) {
-  if (snapshot.teamPreview && snapshot.conversations.length) return;
+  if (snapshot.directoryDuringRefresh || (snapshot.teamPreview && snapshot.conversations.length)) return;
   if (snapshot.loading) return snapshot.teamPreview ? 'tw_sidebar_opening_team' : 'tw_sidebar_loading_teams';
   if (snapshot.loadError || snapshot.messagingError || snapshot.conversations.length) return;
   if (!snapshot.team && snapshot.teams.length) return 'tw_sidebar_opening_team';

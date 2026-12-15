@@ -251,6 +251,8 @@ export interface TeamsSnapshot {
   readonly teams: TeamSummary[];
   /** Cached switcher labels, kept separate from the verified list used by links and commands. */
   readonly teamPreview?: TeamListPreview;
+  /** Desktop directory access is guarded by the live member listener independently of the team index. */
+  readonly directoryDuringRefresh?: boolean;
   readonly selectedTeamId: string;
   /** The selected team. Survives an invalidation while its conversations stay open. */
   readonly team: TeamSummary | undefined;
@@ -1169,6 +1171,8 @@ export class TeamsWorkspace {
     return {
       uid: this.uid, authority: this.authority, loading: !this.listed, busy: this.busy, messageBusy: this.messageBusy,
       error: this.error, loadError: this.loadError, actionError: this.actionError,
+      directoryDuringRefresh: !!this.listCache && !this.listed && !this.busy && !this.detail
+        && !!model && !model.isClosed && !model.error && conversations.length > 0,
       teams: this.teams, teamPreview: this.teamPreview, selectedTeamId: this.selection, team, detail: this.detail,
       detailLoading: !!this.selection && this.detail === null && this.refreshing > 0,
       directory: this.detail?.members ?? this.directories.get(this.selection) ?? EMPTY_MEMBERS,

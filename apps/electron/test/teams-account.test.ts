@@ -42,7 +42,10 @@ test('Desktop restores an index listener on the cached SDK session and cancels r
     sdk: { collection: (_db: unknown, ...path: string[]) => path, onSnapshot(path: string[], _options: unknown,
       next: (snapshot: { metadata: { fromCache: boolean } }) => void, fail: () => void) {
       assert.deepEqual(path, ['users', 'alice', 'teams']);
-      const watch = { snapshot: (fromCache: boolean) => next({ metadata: { fromCache } }), fail, stops: 0 };
+      const watch = { snapshot: (fromCache: boolean) => {
+        const value = { metadata: { fromCache }, docs: [], docChanges: () => [{}] };
+        next(value);
+      }, fail, stops: 0 };
       watches.push(watch);
       return () => { watch.stops++; };
     } },
@@ -67,4 +70,57 @@ test('Desktop restores an index listener on the cached SDK session and cancels r
   context.mock.timers.tick(60_000);
   assert.equal(watches.length, 2);
   assert.deepEqual(events, [true, false, false, true, true]);
+});
+
+test('a cold Teams list runs alongside SDK sign-in and shares one HTTP read per account', async context => {
+  let uid = 'alice', changed = () => {};
+  const service = new TeamsService({ snapshot: () => ({ user: { uid } }),
+    getIdToken: async () => 'fixture', onChanged(callback) { changed = callback; return () => {}; } }, {});
+  context.after(() => service.close());
+  let reads = 0, sessions = 0;
+  const pending: Array<(value: Response) => void> = [];
+  context.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/session')) { sessions++; return new Promise(() => {}); }
+    assert.ok(url.endsWith('/v1/teams'));
+    reads++;
+    return new Promise<Response>(resolve => pending.push(resolve));
+  });
+  Object.assign(service, { sdk: {} });
+  const a = service.list(uid), b = service.list(uid);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sessions, 1); assert.equal(reads, 1);
+  await assert.rejects(service.list('bob'), /INVALID_SESSION/);
+  uid = 'bob'; changed();
+  const c = service.list(uid);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  pending[0]!(Response.json({ teams: [] }));
+  await Promise.all([assert.rejects(a, /INVALID_SESSION/), assert.rejects(b, /INVALID_SESSION/)]);
+  pending[1]!(Response.json({ teams: [] }));
+  assert.deepEqual(await c, { teams: [] });
+});
+
+test('a matching first index snapshot does not restart a slow list, while a membership change refreshes it', async context => {
+  const service = new TeamsService({ snapshot: () => ({ user: { uid: 'alice' } }),
+    getIdToken: async () => 'fixture', onChanged: () => () => {} }, {});
+  context.after(() => service.close());
+  let send!: (value: unknown) => void, finish!: (response: Response) => void;
+  Object.assign(service, { session: { db: {}, close: async () => {} }, sdk: { collection: () => ({}),
+    onSnapshot(_path: unknown, _options: unknown, next: typeof send) { send = next; return () => {}; } } });
+  context.mock.method(globalThis, 'fetch', () => new Promise<Response>(resolve => { finish = resolve; }));
+  const events: Array<boolean | undefined> = [];
+  service.onChanged(event => events.push(event.invalidated));
+  const request = service.list('alice');
+  await new Promise(resolve => setImmediate(resolve));
+  const team = { id: 'team-aaaa', name: 'Alpha', generation: 1, memberCount: 2, role: 'owner', duties: ['editProfile'] };
+  const server = { metadata: { fromCache: false }, docs: [{ id: team.id, data: () => ({ role: 'owner', generation: 1 }) }], docChanges: () => [] };
+  send({ metadata: { fromCache: true } }); send(server);
+  finish(Response.json({ teams: [team] }));
+  await request;
+  send({ metadata: { fromCache: true } }); send(server);
+  assert.deepEqual(events, []);
+  send({ ...server, docChanges: () => [{}] });
+  assert.deepEqual(events, [false], 'profile-only changes refresh in place');
+  send({ ...server, docs: [], docChanges: () => [{}] });
+  assert.deepEqual(events, [false, true]);
 });

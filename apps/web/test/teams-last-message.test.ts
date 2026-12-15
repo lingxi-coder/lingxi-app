@@ -100,6 +100,8 @@ test('roster reattaches its terminal listener and waits for server confirmation'
   context.after(stop);
   const value = (seconds: number, fromCache = false) => ({ metadata: { fromCache }, get: () => ({ seconds, nanoseconds: 0 }) });
   watches[0]!.next(value(1));
+  watches[0]!.next(value(1, true));
+  assert.deepEqual(updates, [{ revision: '1:0' }], 'a metadata-only cache transition keeps the confirmed roster');
   watches[0]!.fail({ code: 'unavailable' });
   watches[0]!.next(value(2));
   assert.deepEqual(updates, [{ revision: '1:0' }, { invalidated: true }]);

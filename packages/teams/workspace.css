@@ -260,6 +260,8 @@
 .tw-switcher-wrap { position: relative; flex: 1; min-width: 0; }
 .tw-scope .tw-switcher { width: 100%; justify-content: flex-start; border-color: transparent; min-height: 36px; padding: 4px 8px; font-size: 14px; font-weight: 700; gap: 8px; }
 .tw-switcher-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tw-team-placeholder { color: var(--tw-accent-text); background: var(--tw-selected); }
+.tw-scope .tw-switcher:focus-visible { background: var(--tw-selected); }
 .tw-conn, .tw-banner { display: flex; border-radius: 8px; font-size: 12px; background: var(--tw-hover); }
 .tw-conn[data-kind='error'], .tw-banner[data-kind='error'] { box-shadow: inset 3px 0 0 var(--tw-danger); }
 .tw-conn[data-kind='offline'], .tw-banner[data-kind='offline'] { box-shadow: inset 3px 0 0 var(--tw-muted); }
@@ -274,6 +276,23 @@
 .tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: .125rem .375rem 1rem; }
 .tw-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
 .tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
+.tw-sections[aria-busy] .tw-section-head { min-block-size: 46px; }
+.tw-placeholder {
+  display: flex; align-items: center; min-block-size: var(--row-height);
+  gap: var(--row-gap); padding-inline: var(--row-inset);
+}
+.tw-placeholder-lines { flex: 1; display: grid; gap: .5rem; }
+.tw-placeholder .tw-row-lead, .tw-placeholder-lines::before, .tw-placeholder-lines::after {
+  background: color-mix(in srgb, var(--tw-fg) 10%, var(--tw-sidebar-bg));
+}
+.tw-placeholder-lines::before, .tw-placeholder-lines::after {
+  content: ""; block-size: .5rem; inline-size: 55%; border-radius: 1rem;
+}
+.tw-placeholder-lines::after {
+  inline-size: 87%; background: color-mix(in srgb, var(--tw-fg) 6%, var(--tw-sidebar-bg));
+}
+.tw-placeholder:nth-child(even) .tw-placeholder-lines::before { inline-size: 41%; }
+.tw-placeholder:nth-child(even) .tw-placeholder-lines::after { inline-size: 72%; }
 .tw-row { position: relative; --row-divider: var(--tw-line); --row-muted: var(--tw-muted); }
 .tw-scope .tw-me-main { width: 100%; min-height: 44px; padding: 6px 8px; justify-content: flex-start; gap: 10px; text-align: start; border-color: transparent; border-radius: 10px; }
 .tw-scope .tw-row-main {
@@ -302,6 +321,17 @@
 }
 .tw-conv:has(> .tw-chat-thread[data-posts-mode]) { --tw-conv-width: 40rem; --tw-conv-gutter: 1rem; }
 .tw-conv-empty { align-items: center; justify-content: center; }
+.tw-loading {
+  display: grid; justify-items: center; gap: .625rem; padding: 1rem;
+  color: var(--tw-muted); font-size: .8125rem; text-align: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tw-loading svg { animation: tw-spin .8s steps(8) infinite; }
+}
+@media (prefers-contrast: more) {
+  .tw-loading { color: var(--tw-fg); }
+  .tw-placeholder .tw-row-lead, .tw-placeholder-lines::before, .tw-placeholder-lines::after { background: var(--tw-border); }
+}
 .tw-conv-head { display: flex; align-items: center; gap: 6px; min-height: 64px; padding: 6px clamp(10px, 2.5%, 20px); border-bottom: 1px solid var(--tw-line); background: var(--tw-bg); flex: none; }
 .tw-conv-identity { position: relative; display: flex; align-items: center; gap: 10px; flex: 1; min-inline-size: 0; padding: 5px 6px; border-radius: 12px; }
 .tw-conv-identity:has(.tw-conv-identity-button:hover) { background: var(--tw-hover); }
@@ -1256,7 +1286,13 @@ button.tw-lookup-who { text-align: start; }
 .hosted-service-note { margin: 0; padding: 4px 20px; font-size: 12px; line-height: 1.5; color: var(--tw-muted); }
 .tw-msg-body.hosted-service-note { padding: 0; }
 .hosted-service-note[role='alert'] { color: var(--tw-danger); }
-.tw-sidebar-services { flex: none; margin: 4px 12px 10px; padding: 6px 8px; text-align: start; }
+.tw-scope .tw-sidebar-services {
+  flex: none; margin: 4px 8px 8px; min-height: 34px; padding: 6px 10px;
+  justify-content: flex-start; gap: 8px; border: 0; color: var(--tw-muted); font-weight: 500;
+}
+.tw-scope .tw-sidebar-services:focus-visible, .tw-scope .tw-sidebar-services:active:enabled {
+  color: var(--tw-accent-text); background: var(--tw-selected); transition: none;
+}
 
 /* Member projections and draft-only examples share the existing cards and composer. */
 .tw-bot-member-details { min-inline-size: 0; }
@@ -1307,6 +1343,8 @@ button.tw-lookup-who { text-align: start; }
 .tw-task-export a { display: inline-block; padding-block: .4rem; }
 /* U6: on a touch screen no control is smaller than 44 x 44. Last in the file on purpose: the base rules of the same weight (`.tw-embed button`, `.tw-mention`, `.tw-target`) come before it and so give way. */
 @media (hover: none) and (pointer: coarse) {
+  .tw-sections[aria-busy] .tw-section-head { min-block-size: 62px; }
+  .tw-scope .tw-sidebar-services { min-height: 44px; }
   .tw-scope button, .tw-dialog button, .tw-embed button, .tw-scope .tw-menu-item, .tw-scope .tw-tab, .tw-scope .tw-switcher { min-height: 44px; }
   .tw-scope .tw-icon-btn, .tw-dialog .tw-icon-btn, .tw-scope .tw-row-more { min-width: 44px; }
   .tw-scope input:not([type='checkbox']):not([type='radio']), .tw-scope select, .tw-dialog input:not([type='checkbox']):not([type='radio']), .tw-dialog select, .tw-embed select, .tw-embed input:not([type='checkbox']) { min-height: 44px; }

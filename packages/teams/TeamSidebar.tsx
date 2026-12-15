@@ -5,6 +5,7 @@ import { createsMessage, pendingPayload, type TeamConversation, type VisiblePend
 import { snippet } from './compose.js';
 import { NewBotDmDialog, NewConversationDialog } from './NewConversationDialog';
 import { formatListTime } from './stream.js';
+import { teamHeading, teamLoadingState } from './TeamLoading';
 import { CreateTeamDialog, JoinTeamDialog } from './team-dialogs';
 import { Avatar, ConversationLead, Icon, platformNotice, PopupMenu, rovingKeys, TeamMark, UnreadBadge, type MenuItem, type RenderAvatar } from './ui';
 import { conversationLabel, conversationPreviewParts, formatPreview, groupConversations, unreadCount, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
@@ -73,7 +74,8 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
     handled.current?.(initialInvite);
   }, [initialInvite]);
   // A change of account or membership drops transient UI that belonged to the old view.
-  useEffect(() => { setMenuFor(''); setSwitcherOpen(false); }, [snapshot.authority, snapshot.selectedTeamId]);
+  const switcherId = snapshot.teamPreview?.selectedTeamId ?? snapshot.selectedTeamId;
+  useEffect(() => { setMenuFor(''); setSwitcherOpen(false); }, [snapshot.authority, switcherId]);
 
   const groups = useMemo(() => groupConversations(snapshot.conversations, snapshot.uid), [snapshot.conversations, snapshot.uid]);
   const selectedId = snapshot.selectedConversationId, uid = snapshot.uid;
@@ -150,9 +152,10 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
 
   const otherUnread = snapshot.totalUnread - (snapshot.unreadByTeam[snapshot.selectedTeamId] ?? 0);
   const team = snapshot.team;
+  const heading = teamHeading(snapshot);
   const teamItems: MenuItem[] | undefined = switcherOpen ? [
-    ...snapshot.teams.map(value => ({
-      id: `team:${value.id}`, label: value.name, radio: true, checked: value.id === snapshot.selectedTeamId,
+    ...(snapshot.teamPreview?.teams ?? snapshot.teams).map(value => ({
+      id: `team:${value.id}`, label: value.name, radio: true, checked: value.id === switcherId,
       detail: (snapshot.unreadByTeam[value.id] ?? 0) > 0 && value.id !== snapshot.selectedTeamId ? <UnreadBadge count={snapshot.unreadByTeam[value.id]!} locale={locale} /> : undefined,
       onSelect: () => { workspace.selectTeam(value.id); onTeamSelected?.(value.id); },
     })),
@@ -162,15 +165,16 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   ] : undefined;
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const status = hasTopbar ? undefined : connectionStatus(snapshot, locale);
-  const loadingRows = !!snapshot.selectedTeamId && snapshot.offline && snapshot.conversations.length === 0 && !snapshot.messagingError;
+  const loading = teamLoadingState(snapshot);
 
   return <nav className="tw-scope tw-sidebar" aria-label={t('teams_title')}>
     <header className="tw-sidebar-head">
       <div className="tw-switcher-wrap">
         <button ref={switcherRef} type="button" className="tw-switcher" aria-haspopup="menu" aria-expanded={switcherOpen}
           onClick={() => setSwitcherOpen(open => !open)}>
-          {team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.team.id === team.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
-          <span className="tw-switcher-name">{team?.name ?? (snapshot.loading ? t('teams_loading') : t('tw_sidebar_no_team'))}</span>
+          {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} />
+            : loading ? <span className="tw-team-mark tw-team-placeholder"><Icon name="users" /></span> : null}
+          <span className="tw-switcher-name">{heading?.name ?? t(loading ? 'teams_title' : 'tw_sidebar_no_team')}</span>
           {otherUnread > 0 ? <UnreadBadge count={otherUnread} locale={locale} /> : null}
           <Icon name="chevronDown" size={14} />
         </button>
@@ -185,8 +189,11 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
       {status.action ? <button type="button" className="tw-link" onClick={() => status.action === 'refresh' ? void workspace.refresh() : workspace.reconnect()}>{status.action === 'refresh' ? t('common_retry') : t('teams_reconnect')}</button> : null}
     </div> : null}
 
-    {snapshot.loading ? <p className="tw-empty-line" role="status">{t('tw_sidebar_loading_teams')}</p>
-      : !snapshot.teams.length ? <div className="tw-empty">
+    {snapshot.teamPreview && snapshot.loadError ? <div className="tw-empty">
+        <p>{t('tw_sidebar_refresh_failed')}</p>
+        <button type="button" onClick={() => void workspace.refresh()}>{t('common_retry')}</button>
+      </div>
+      : !loading && !snapshot.teams.length ? <div className="tw-empty">
         <h2>{t('tw_sidebar_welcome')}</h2>
         <p>{snapshot.loadError ? t('teams_load_failed') : t('tw_sidebar_empty_hint')}</p>
         <div className="tw-empty-actions">
@@ -195,30 +202,29 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
         </div>
         <p className="tw-hint">{platformNotice(locale)}</p>
       </div>
-      : !team ? <p className="tw-empty-line" role="status">{t('tw_sidebar_opening_team')}</p>
-      : <div className="tw-sections" onKeyDown={rovingKeys}>
-        {loadingRows ? <p className="tw-empty-line" role="status">{t('tw_sidebar_loading_conversations')}</p> : null}
-        {searching && !loadingRows && !flat.length ? <p className="tw-empty-line" role="status">{t('teams_no_matches')}</p> : null}
+      : <div className="tw-sections" onKeyDown={rovingKeys} aria-busy={loading ? true : undefined}
+          role={loading ? 'group' : undefined} aria-label={loading ? t(loading) : undefined}>
+        {searching && !loading && !flat.length ? <p className="tw-empty-line" role="status">{t('teams_no_matches')}</p> : null}
         {shown.map(section => {
           const headId = `tw-section-${section.id}`;
           return <section key={section.id} className="tw-section" aria-labelledby={headId}>
             <div className="tw-section-head">
               <h3 id={headId}>{section.title}</h3>
-              <button type="button" className="tw-icon-btn" aria-label={section.add} title={section.add} onClick={() => setDialog(section.dialog)}><Icon name="plus" /></button>
+              {team && !snapshot.loading ? <button type="button" className="tw-icon-btn" aria-label={section.add} title={section.add} onClick={() => setDialog(section.dialog)}><Icon name="plus" /></button> : null}
             </div>
-            {section.visible.length ? <ul className="tw-rows">
+            {loading ? <ConversationPlaceholders count={section.id === 'botDirect' ? 1 : 2} /> : section.visible.length ? <ul className="tw-rows">
               {section.visible.map(conversation => <ConversationRow key={conversation.id} conversation={conversation} label={labels.get(conversation.id) ?? ''} snapshot={snapshot} renderAvatar={renderAvatar} {...summary(conversation)}
                 selected={conversation.id === selectedId} tabStop={conversation.id === tabStop} locale={tag} now={nowMs}
                 menuOpen={menuFor === conversation.id} onMenu={setMenuFor} onFocusRow={setFocusId}
                 onSelect={select} onMarkRead={id => void workspace.markRead(id)} onOpenDetails={onOpenDetails} settingsInDialog={settingsInDialog}
                 onPrefetch={workspace.prefetchConversation} onCancelPrefetch={workspace.cancelConversationPrefetch} />)}
-            </ul> : loadingRows || searching ? null : <p className="tw-empty-line">{section.empty}</p>}
-            {section.hidden > 0 ? <button type="button" className="tw-link tw-more" onClick={() => setLimits(old => ({ ...old, [section.id]: old[section.id] + ROW_LIMIT }))}>{t('mobile_bots_show_more_fmt', section.hidden)}</button> : null}
+            </ul> : searching ? null : <p className="tw-empty-line">{section.empty}</p>}
+            {!loading && section.hidden > 0 ? <button type="button" className="tw-link tw-more" onClick={() => setLimits(old => ({ ...old, [section.id]: old[section.id] + ROW_LIMIT }))}>{t('mobile_bots_show_more_fmt', section.hidden)}</button> : null}
           </section>;
         })}
       </div>}
 
-    {onOpenServices ? <button type="button" className="tw-link tw-sidebar-services" onClick={onOpenServices}>{t('services_title')}</button> : null}
+    {onOpenServices ? <button type="button" className="tw-sidebar-services" onClick={onOpenServices}><Icon name="bot" />{t('services_title')}</button> : null}
     {dialog?.kind === 'createTeam' ? <CreateTeamDialog workspace={workspace} snapshot={snapshot} locale={locale} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'joinTeam' ? <JoinTeamDialog key={dialog.code} workspace={workspace} snapshot={snapshot} locale={locale} initialCode={dialog.code}
       isCurrent={() => currentDialog.current === dialog && (!dialog.code || isCurrentInvite?.(dialog.code) !== false)} onClose={() => {
@@ -230,6 +236,15 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
     {dialog?.kind === 'direct' ? <NewConversationDialog workspace={workspace} snapshot={snapshot} locale={locale} mode="direct" renderAvatar={renderAvatar} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'botDm' ? <NewBotDmDialog workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar} onClose={() => setDialog(null)} /> : null}
   </nav>;
+}
+
+function ConversationPlaceholders({ count }: { count: number }) {
+  return <div className="tw-rows" aria-hidden="true">
+    {Array.from({ length: count }, (_, i) => <div key={i} className="tw-row tw-placeholder">
+      <span className="tw-row-lead" />
+      <span className="tw-placeholder-lines" />
+    </div>)}
+  </div>;
 }
 
 function ConversationRow({ conversation, label, snapshot, renderAvatar, selected, tabStop, locale, now, byline, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, settingsInDialog, onPrefetch, onCancelPrefetch }: {

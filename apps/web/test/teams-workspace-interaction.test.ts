@@ -1058,7 +1058,11 @@ scenario('sidebar: an invitation link opens the join dialog without joining; a b
   assert.equal(snapshot().detail?.members.find(member => member.uid === uid)?.generation, 1);
   assert.equal(snapshot().detail?.team.id, 'team-aaaa');
   assert.equal(snapshot().loading, true);
-  assert.match(page.text(), /Loading teams/);
+  const sections = page.oneByClass('tw-sections');
+  assert.equal(sections.props['aria-busy'], true);
+  assert.equal(sections.props['aria-label'], 'Loading teams…');
+  assert.equal(page.find(node => node.props['data-row']).length, 0, 'previous rows stay hidden until membership is refreshed');
+  assert.equal(page.find(node => node.props['aria-label'] === 'New channel').length, 0);
 });
 
 scenario('a replacement Team invitation opens its own form while an earlier confirmation is pending', async context => {

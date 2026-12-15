@@ -27,6 +27,14 @@ const ago = (minutes: number) => new Date(now - minutes * MINUTE).toISOString();
 
 // ---- Teams ----
 const fake = new FakeTeams();
+if (params.has('loading')) {
+  const list = fake.list;
+  const deliver = fake.deliver.bind(fake);
+  const teams = new Promise<void>(resolve => Object.assign(window, { finishTeams: resolve }));
+  const conversations = new Promise<void>(resolve => Object.assign(window, { finishConversations: resolve }));
+  fake.list = () => teams.then(list);
+  fake.deliver = (watch, cached) => { void conversations.then(() => { if (watch.open) deliver(watch, cached); }); };
+}
 const teamBotUi = params.get('teamBotUi') === '1';
 const ownerBot = botCard({ autoReply: { daily: 7 }, ...(teamBotUi ? {
   maintainer: { uid: 'alice', generation: 1 }, availability: 'ready', computer: { name: 'Studio Mac', platform: 'darwin' },
@@ -163,6 +171,7 @@ fake.execute = async command => {
 };
 
 const desktopTeams = {
+  inviteProjectId: 'demo-team-loading',
   localBots: async () => [],
   selectSharedFiles: async () => [],
   publishLocalBot: async () => { throw new Error('unexpected publication'); },

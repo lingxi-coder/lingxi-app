@@ -427,14 +427,26 @@ test('sidebar: empty, loading, offline and failed states', async context => {
 
   const slow = new FakeTeams(); slow.list = () => new Promise(() => {});
   const waiting = new TeamsWorkspace(slow.api, uid, { storage: memoryStorage, environment: new EventTarget() }); context.after(() => waiting.close());
-  assert.match(html(sidebar(waiting, waiting.getSnapshot())), /Loading teams…/);
-  assert.match(html(view(waiting, waiting.getSnapshot())), /Loading…/);
+  const pending = html(sidebar(waiting, waiting.getSnapshot(), { query: 'general' }));
+  assert.match(pending, /aria-busy="true"/);
+  assert.match(pending, /aria-label="Loading teams…"/);
+  assert.doesNotMatch(pending, /role="status"|data-row=|No matches|>Loading/);
+  const initial = html(view(waiting, waiting.getSnapshot()));
+  assert.match(initial, /role="status"/);
+  assert.match(initial, /Loading teams…/);
+  assert.match(html(view(waiting, waiting.getSnapshot(), { locale: 'zh-Hans' })), /正在加载团队…/);
 
   const { fake, workspace, snapshot } = await open(); context.after(() => workspace.close());
   const [watch] = fake.open('team-aaaa'); assert.ok(watch);
+  const connecting = { ...snapshot(), conversations: [], offline: true, messagingConnecting: true };
+  assert.match(html(view(workspace, connecting, { showMemberHome: false })), /Loading conversations…/);
+  assert.doesNotMatch(html(sidebar(workspace, { ...connecting, messagingConnecting: false })), /tw-placeholder/);
+  assert.doesNotMatch(html(view(workspace, { ...connecting, messagingError: 'SERVICE_UNAVAILABLE' }, { showMemberHome: false })), /tw-loading/);
   fake.emit(watch, { kind: 'directory', fromCache: true, conversations: fake.conversations.get('team-aaaa')! });
   await until(() => snapshot().offline, 'offline');
   const offline = html(sidebar(workspace, snapshot()));
+  assert.doesNotMatch(offline, /tw-placeholder/);
+  assert.match(offline, /data-row="chan-general"/);
   assert.match(offline, /data-kind="offline"/); assert.match(offline, /Offline · saved messages/); assert.match(offline, />Reconnect</); assert.match(offline, /role="status"/);
   fake.list = async () => { throw new Error('SERVICE_UNAVAILABLE'); };
   await workspace.refresh(); await until(() => snapshot().loadError === 'SERVICE_UNAVAILABLE', 'the failed refetch');
@@ -453,6 +465,7 @@ test('sidebar: a long list shows its first fifty rows and "Show more", and alway
   const rows = () => rowTags(html(sidebar(workspace, snapshot()))).map(row => row.id);
   assert.equal(rows().length, 50); assert.deepEqual([rows()[0], rows()[49]], ['c-00', 'c-49'], 'newest first');
   assert.match(html(sidebar(workspace, snapshot())), />Show 10 more</);
+  assert.doesNotMatch(html(sidebar(workspace, { ...snapshot(), loading: true, teams: [] })), /Show 10 more|data-row=/);
   workspace.selectConversation('c-59'); await until(() => snapshot().selectedConversationId === 'c-59', 'selection');
   assert.equal(rows().length, 60, 'the open conversation is never hidden behind "Show more"'); assert.doesNotMatch(html(sidebar(workspace, snapshot())), /Show \d+ more/);
 });

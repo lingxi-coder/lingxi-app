@@ -15,6 +15,10 @@ test('the Teams mode of the sidebar works in the whole window: rail count, conve
   for (const name of ['railBadge', 'teamsMode', 'search', 'stream', 'sends', 'settingsPopup', 'settingsMenu', 'appsWorkspace', 'pageForward', 'badgeFollowsReading', 'focus', 'invite', 'dialogs', 'restored', 'signedOut', 'cappedBadge', 'botAvatar']) assert.equal(result[name], true, name);
 });
 
+test('Teams loading keeps a single status and a stable sidebar while conversations arrive', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAM_LOADING: '1' })).teamLoading, true);
+});
+
 test('Teams chat bubbles, dataset action and settings window work together', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAMS_CHAT_CHROME: '1' })).chatChrome, true);
 });

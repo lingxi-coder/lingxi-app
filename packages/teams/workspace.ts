@@ -1,4 +1,5 @@
 import type { MessageFormat } from './message-format.js';
+import type { TeamListCache, TeamListPreview } from './team-list-cache.js';
 import { shiftMentionEntities, type MentionEntity } from './mentions.js';
 import { onTeamDraft, readTeamDraft, saveTeamDraft, teamDraftKey, type TeamDraft } from './drafts.js';
 import { executionCommand, sharedBotUsable, type SharedBotCard } from './execution.js';
@@ -248,6 +249,8 @@ export interface TeamsSnapshot {
   /** Code of the last failed messaging action; translate with `messageErrorText`. */
   readonly actionError: string;
   readonly teams: TeamSummary[];
+  /** Cached switcher labels, kept separate from the verified list used by links and commands. */
+  readonly teamPreview?: TeamListPreview;
   readonly selectedTeamId: string;
   /** The selected team. Survives an invalidation while its conversations stay open. */
   readonly team: TeamSummary | undefined;
@@ -294,6 +297,7 @@ export interface TeamsSnapshot {
 }
 
 export interface TeamsWorkspaceOptions {
+  listCache?: TeamListCache;
   /** Pending-command storage for each team's controller. IndexedDB by default. */
   storage?: () => CommandStorage;
   /** Where `online` and `focus` come from. `window` by default; none when there is no window. */
@@ -402,6 +406,9 @@ export class TeamsWorkspace {
   private readonly refreshDelay: number;
   private readonly maxWatchedTeams: number;
   private readonly pair: TeamsWorkspaceOptions['pair'];
+  private readonly listCache?: TeamListCache;
+  private teamPreview?: TeamListPreview;
+  private previewExpiry?: ReturnType<typeof setTimeout>;
   private initialTeamId: string;
   private readonly stops: (() => void)[] = [];
   private closed = false;
@@ -461,6 +468,20 @@ export class TeamsWorkspace {
     this.initialTeamId = options.initialTeamId ?? '';
     if (this.initialTeamId && options.initialConversationId) this.conversationByTeam.set(this.initialTeamId,options.initialConversationId);
     this.pair = options.pair;
+    if (!this.pair) {
+      this.listCache = options.listCache;
+      const saved = this.listCache?.read();
+      if (saved) {
+        this.initialTeamId ||= saved.selectedTeamId;
+        if (saved.teams.some(team => team.id === this.initialTeamId)) {
+          this.teamPreview = { teams: saved.teams, selectedTeamId: this.initialTeamId };
+          if (saved.expiresAt) this.previewExpiry = setTimeout(() => {
+            this.teamPreview = undefined;
+            this.publish();
+          }, Math.max(0, saved.expiresAt - Date.now()));
+        }
+      }
+    }
     if (this.pair) {
       const { team, members, conversationId } = this.pair;
       this.teams = [team]; this.selection = team.id; this.listed = true;
@@ -635,11 +656,14 @@ export class TeamsWorkspace {
       if (request !== this.epoch || this.closed) return;
       if (list.status === 'rejected') throw list.reason;
       this.teams = list.value.teams; this.listed = true;
+      clearTimeout(this.previewExpiry);
+      this.teamPreview = undefined;
       if (this.listError && this.loadError === this.listError) this.error = this.loadError = '';
       this.listError = '';
       const previousSelection = this.selection;
       const previousGeneration = this.messagingTeam?.generation;
       this.syncSelection();
+      this.listCache?.save(this.teams, this.selection);
       if (this.selection && (this.selection !== previousSelection
         || (retainSelectedDetail && previousGeneration !== this.messagingTeam?.generation))) await this.refreshSelectedDetail();
       else if (!retainSelectedDetail) this.applyDetail(teamId, detailRequest, current);
@@ -648,10 +672,12 @@ export class TeamsWorkspace {
       this.listed = true; this.error = this.loadError = this.listError = codeOf(error);
       // Only a verdict hides what is shown; a connectivity failure keeps the last list and the open conversations.
       if (isVerdict(error)) {
-        this.detailEpoch++;
-        this.stopRoster();
+        this.clearPreview();
+        this.setSelection('');
+        this.closeMessaging();
         this.directories.clear();
         this.detail = null; this.teams = []; this.link = '';
+        this.reconcileWatchers();
       }
     } finally {
       this.refreshing--;
@@ -681,6 +707,7 @@ export class TeamsWorkspace {
       const code = codeOf(current.reason);
       this.error = this.loadError = this.listError || code;
       if (isVerdict(current.reason)) {
+        this.clearPreview();
         this.detail = null;
         this.link = '';
         this.directories.delete(teamId);
@@ -692,6 +719,7 @@ export class TeamsWorkspace {
     }
     const detail = current.value;
     if (detail && (detail.team.id !== teamId || this.messagingTeam?.generation !== detail.team.generation)) {
+      this.clearPreview();
       this.detail = null;
       this.link = '';
       this.directories.delete(teamId);
@@ -711,9 +739,17 @@ export class TeamsWorkspace {
 
   selectTeam = (id: string): void => {
     if (this.closed || id === this.selection) return;
+    if (this.teamPreview?.teams.some(team => team.id === id)) {
+      this.initialTeamId = id;
+      this.teamPreview = { ...this.teamPreview, selectedTeamId: id };
+      this.listCache?.select(id);
+      this.publish();
+      return;
+    }
     const summary = this.teams.find(team => team.id === id);
     if (!summary) return;
     this.setSelection(id); this.error = '';
+    this.listCache?.select(id);
     this.openMessaging(summary);
     this.reconcileWatchers();
     void this.refreshSelectedDetail();
@@ -754,6 +790,7 @@ export class TeamsWorkspace {
         if (this.closed) return false;
         const self = current.members.find(member => member.uid === this.uid);
         if (current.team.id !== result.teamId || current.team.generation !== result.generation || self?.generation !== result.generation) throw new Error('STALE_MEMBERSHIP');
+        this.clearPreview();
         this.setSelection(result.teamId);
         this.teams = [...this.teams.filter(team => team.id !== result.teamId), current.team];
         this.syncSelection();
@@ -762,7 +799,15 @@ export class TeamsWorkspace {
         void this.refreshTeams(true);
         return true;
       }
-      if (command.action === 'delete' || command.action === 'leave') { this.setSelection(''); this.closeMessaging(); }
+      if (command.action === 'delete' || command.action === 'leave') {
+        this.clearPreview();
+        this.teams = this.teams.filter(team => team.id !== command.teamId);
+        this.setSelection(''); this.closeMessaging();
+        this.directories.delete(command.teamId);
+        this.conversationByTeam.delete(command.teamId);
+        this.reconcileWatchers();
+        this.publish();
+      }
       if (authorized !== this.authority) { await this.refresh(); return false; }
       if (result.code) this.link = inviteLink(result.code, this.api.inviteProjectId);
       if (result.teamId && command.action === 'create') this.setSelection(result.teamId);
@@ -802,7 +847,7 @@ export class TeamsWorkspace {
       return;
     }
     if (this.teams.some(team => team.id === teamId)) { this.selectTeam(teamId); return; }
-    if (!this.listed) this.initialTeamId = teamId;
+    if (!this.listed || this.teamPreview) this.initialTeamId = teamId;
   };
   /** Reconnect the selected team's listeners and retry pending commands. */
   reconnect = (): void => {
@@ -866,6 +911,7 @@ export class TeamsWorkspace {
     if (this.closed) return;
     this.closed = true; this.epoch++; this.authority++;
     this.pendingInvites.clear();
+    clearTimeout(this.previewExpiry);
     clearTimeout(this.timer);
     this.stopRoster();
     for (const upload of this.uploads.values()) upload.controller.abort();
@@ -879,10 +925,17 @@ export class TeamsWorkspace {
 
   // ── Internals ──
 
+  private clearPreview(): void {
+    clearTimeout(this.previewExpiry);
+    this.teamPreview = undefined;
+    this.listCache?.clear();
+  }
+
   private changed(event: { invalidated?: boolean }): void {
     if (this.closed) return;
     clearTimeout(this.detailTimer);
     if (event.invalidated) {
+      this.clearPreview();
       // Hide the selection's detail now, before refetching. Open conversations keep their own access checks.
       this.epoch++; this.detailEpoch++; this.authority++;
       this.detail = null; this.teams = []; this.link = ''; this.listed = false;
@@ -1082,7 +1135,7 @@ export class TeamsWorkspace {
     return {
       uid: this.uid, authority: this.authority, loading: !this.listed, busy: this.busy, messageBusy: this.messageBusy,
       error: this.error, loadError: this.loadError, actionError: this.actionError,
-      teams: this.teams, selectedTeamId: this.selection, team, detail: this.detail,
+      teams: this.teams, teamPreview: this.teamPreview, selectedTeamId: this.selection, team, detail: this.detail,
       detailLoading: !!this.selection && this.detail === null && this.refreshing > 0,
       directory: this.detail?.members ?? this.directories.get(this.selection) ?? EMPTY_MEMBERS,
       inviteLink: this.link, messaging: model, conversations, selectedConversationId: selected,

@@ -448,15 +448,15 @@ test('a leftover execution with no result is finished as failed once its deadlin
  assert.deepEqual(await f.privateStore.executions('owner'),[]);assert.deepEqual(await f.privateStore.deliveries('owner'),[]);
  const seen=inspections;f.mock.wake();await new Promise(r=>setTimeout(r,80));await f.connector.idle();assert.equal(inspections,seen);assert.equal(completions(f).length,1);
 });
-test('a fromCache snapshot reaches listeners but never revokes the host; an account reset does',async t=>{
+test('a cache-only index snapshot leaves the workspace and host intact; an account reset invalidates both',async t=>{
  let uid='owner',epoch=0,notify=()=>{},revokes=0,snapshotCallback:((s:{metadata:{fromCache:boolean}})=>void)|undefined;
  const service=new TeamsService({snapshot:()=>({user:{uid}}),sessionEpoch:()=>epoch,getIdToken:async()=>'',onChanged:cb=>{notify=cb;return()=>{};}},{});t.after(()=>service.close());
  (service as any).session={db:{},close:async()=>{}};(service as any).sdk={collection:()=>({}),onSnapshot:(_c:unknown,_o:unknown,next:typeof snapshotCallback)=>{snapshotCallback=next;return()=>{};}};
  (service as any).request=async()=>({teams:[]});
  service.attachHost({localBots:async()=>[],selectSharedFiles:async()=>[],publishLocalBot:async()=>({sharedBotId,revision:1}),revoke:()=>{revokes++;},stopBinding:()=>{},close:()=>{}});
  const events:any[]=[];service.onChanged(e=>events.push(e));await service.list('owner');assert.ok(snapshotCallback);
- snapshotCallback!({metadata:{fromCache:true}});assert.deepEqual(events,[{invalidated:true}]);assert.equal(revokes,0);
- uid='other';epoch++;notify();assert.equal(revokes,1);
+ snapshotCallback!({metadata:{fromCache:true}});assert.deepEqual(events,[]);assert.equal(revokes,0);
+ uid='other';epoch++;notify();assert.equal(revokes,1);assert.deepEqual(events,[{invalidated:true}]);
 });
 
 const seedDelivery=async(f:ReturnType<typeof fixture>,deadlineAt:number,deploymentId?:string,team=teamId)=>{

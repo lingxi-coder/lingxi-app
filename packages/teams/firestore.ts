@@ -15,20 +15,24 @@ import { listenWithRetry, retryableFirestoreError } from './firestore-listener.m
 /** Membership commands stamp this one document alongside their roster changes. */
 export function watchFirestoreTeamRoster(sdk: Pick<FirestoreReads, 'doc' | 'onSnapshot'>, db: Firestore, teamId: string,
   next: (snapshot: TeamRosterSnapshot) => void): () => void {
-  let verified = false;
+  let verifiedRevision: string | undefined;
   const ref = sdk.doc(db, 'teams', teamId, 'signals', 'membership');
   return listenWithRetry<import('firebase/firestore').DocumentSnapshot>(
     (onValue, onError) => sdk.onSnapshot(ref, { includeMetadataChanges: true }, onValue, onError), snapshot => {
     if (snapshot.metadata.hasPendingWrites) return;
+    const stamp = snapshot.get('updatedAt');
+    const revision = stamp ? `${stamp.seconds}:${stamp.nanoseconds}` : '';
     if (snapshot.metadata.fromCache) {
-      if (verified) next({ invalidated: true });
-      verified = false;
+      // Losing connectivity alone does not change an already confirmed stamp.
+      if (verifiedRevision !== undefined && verifiedRevision !== revision) {
+        verifiedRevision = undefined;
+        next({ invalidated: true });
+      }
       return;
     }
-    verified = true;
-    const stamp = snapshot.get('updatedAt');
-    next({ revision: stamp ? `${stamp.seconds}:${stamp.nanoseconds}` : '' });
-  }, () => { verified = false; next({ invalidated: true }); });
+    verifiedRevision = revision;
+    next({ revision });
+  }, () => { verifiedRevision = undefined; next({ invalidated: true }); });
 }
 
 function timestamp(value: unknown): string | null {

@@ -10,6 +10,7 @@ import { ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopb
 import { useTeamTasks } from './bot-runs.js';
 import type { TeamTaskView } from './execution.js';
 import { MemberHome } from './MemberHome';
+import { TeamLoading, teamHeading, teamLoadingState } from './TeamLoading';
 import { conversationShareLink } from './share.js';
 import { ShareLinkButton } from './ShareLinkButton';
 import { botAvailabilityText } from './BotMemberDetails';
@@ -146,21 +147,27 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
   const conversation = snapshot.conversation, model = snapshot.messaging, team = snapshot.team;
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   if (!conversation || !model || !team) {
-    const { title, body } = emptyState(snapshot, locale);
     const homeTeam = !snapshot.selectedConversationId && !snapshot.creation ? team : undefined;
+    const heading = !snapshot.selectedConversationId && !snapshot.creation ? teamHeading(snapshot) : undefined;
+    const memberHome = showMemberHome && !snapshot.loading ? homeTeam : undefined;
+    const loading = memberHome || snapshot.creation ? undefined : teamLoadingState(snapshot);
     const openSettings = homeTeam ? props.onOpenTeamSettings : undefined;
     const chrome = hasTopbar || openSettings ? <ChatTopbarHeader><header className="tw-conv-head">
       <div className="tw-conv-identity tw-team-home-heading">
-        {homeTeam ? <TeamMark id={homeTeam.id} name={homeTeam.name} avatar={snapshot.detail?.team.id === homeTeam.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
-        <div className="tw-conv-title"><h2>{team?.name ?? t('teams_title')}</h2></div>
+        {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
+        <div className="tw-conv-title"><h2>{heading?.name ?? team?.name ?? t('teams_title')}</h2></div>
         {openSettings ? <button type="button" className="tw-icon-btn" id={props.panelId ? props.panelId + '-opener' : undefined} data-team-settings-home="" data-team-settings-opener=""
           aria-label={t('tw_team_settings')} title={t('tw_team_settings')} aria-haspopup={props.onOpenConversationSettings ? 'dialog' : undefined}
           onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
       </div>
-      <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} />
+      {!loading ? <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} /> : null}
     </header></ChatTopbarHeader> : null;
-    if (snapshot.loading) return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty"><p className="tw-empty-line" role="status">{t('teams_loading')}</p></section></>;
-    if (homeTeam && showMemberHome) return <>{chrome}<MemberHome key={`${snapshot.uid}:${homeTeam.id}:${homeTeam.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} /></>;
+    if (memberHome) return <>{chrome}<MemberHome key={`${snapshot.uid}:${memberHome.id}:${memberHome.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} /></>;
+    if (loading) return <>{chrome}<TeamLoading label={t(loading)} /></>;
+    if (snapshot.teamPreview && snapshot.loadError) return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty">
+      <p role="status" className="tw-empty-line">{t('teams_load_failed')}</p>
+    </section></>;
+    const { title, body } = emptyState(snapshot, locale);
     return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty">
       <div className="tw-empty"><h2>{title}</h2><p>{body}</p><p className="tw-hint">{platformNotice(locale)}</p></div>
       {snapshot.creation ? <CreationBanner workspace={props.workspace} snapshot={snapshot} locale={locale} /> : null}

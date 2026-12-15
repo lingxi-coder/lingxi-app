@@ -3,7 +3,7 @@ import { TeamSidebar } from '../../../../../packages/teams/TeamSidebar';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
 import { tr } from '../i18n/locale';
 import { renderTeamAvatar } from './TeamAvatar';
-import { noteStyle, TeamsSignIn } from './TeamsSignIn';
+import { TeamsSignIn } from './TeamsSignIn';
 
 export interface TeamsSidebarProps {
   teams: UseTeams;
@@ -27,7 +27,7 @@ export interface TeamsSidebarProps {
 export function TeamsSidebar({ teams, locale, query, initialInvite, isCurrentInvite, onInviteHandled, onShowTeams, onOpenSettings, onOpenServices, onConversationSelected, onOpenDetails }: TeamsSidebarProps) {
   const { workspace, snapshot, signedIn } = teams;
   if (!signedIn) return <nav className="no-drag teams-sidebar desktop-sidebar-list" aria-label={tr('teams_title')} style={listStyle}><TeamsSignIn compact /></nav>;
-  if (!workspace || !snapshot) return <div className="no-drag teams-sidebar" style={listStyle}><p role="status" style={noteStyle}>{tr('desktop_teams_loading')}</p></div>;
+  if (!workspace || !snapshot) return <div className="no-drag teams-sidebar" style={hostStyle} aria-busy="true" />;
   return (
     // The capture sees the press before the control does, so the page is already the Teams page when the control opens a dialog or the panel.
     <div className="no-drag teams-sidebar" style={hostStyle} onClickCapture={onShowTeams}>

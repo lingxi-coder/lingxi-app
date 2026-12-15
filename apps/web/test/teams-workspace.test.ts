@@ -6,6 +6,7 @@ import {
 } from '../../../packages/teams/workspace';
 import type { MessageCommand, TeamConversation } from '../../../packages/teams/messages';
 import type { TeamRosterSnapshot } from '../../../packages/teams';
+import { teamListCache } from '../../../packages/teams/team-list-cache';
 import { FakeTeams, botCard, conversation, memoryStorage, members, message, settle, team, uid, until } from './support/fakeTeams';
 import './support/teamsTestLocales';
 
@@ -183,6 +184,96 @@ test('the first team opens with its detail, controller, conversations and Bot ca
   assert.equal(current.detail?.team.id, 'team-aaaa'); assert.deepEqual(current.teams.map(value => value.id), ['team-aaaa', 'team-bbbb']);
   assert.ok(current.messaging); assert.equal(current.selectedConversationId, ''); assert.equal(current.botsUnverified, false);
   assert.deepEqual(current.directory.map(value => value.uid), ['alice', 'bob', 'owner']);
+});
+
+function previewStorage() {
+  const records = new Map<string, string>();
+  return { records, getItem: (key: string) => records.get(key) ?? null,
+    setItem: (key: string, value: string) => { records.set(key, value); }, removeItem: (key: string) => { records.delete(key); } };
+}
+
+test('a warm switcher remembers the selected name, with no permission or conversation data until the list confirms it', async context => {
+  const storage = previewStorage();
+  const cache = teamListCache('local', uid, storage);
+  const first = workspaceFixture(undefined, { listCache: cache });
+  await until(() => !!first.snapshot().detail);
+  first.workspace.selectTeam('team-bbbb');
+  first.workspace.close();
+  const raw = [...storage.records.values()][0]!;
+  assert.doesNotMatch(raw, /role|duties|generation|members|messages|invite|conversations/);
+  let finish!: () => void;
+  const second = workspaceFixture(fake => {
+    fake.list = () => new Promise(resolve => { finish = () => resolve({ teams: fake.teams }); });
+  }, { listCache: cache });
+  context.after(() => second.workspace.close());
+  assert.equal(second.snapshot().teamPreview?.selectedTeamId, 'team-bbbb');
+  assert.deepEqual(second.snapshot().teams, []);
+  assert.equal(second.snapshot().team, undefined);
+  assert.equal(second.snapshot().messaging, undefined);
+  assert.deepEqual(second.fake.detailCalls, []);
+  second.workspace.selectTeam('team-aaaa');
+  assert.equal(second.snapshot().teamPreview?.selectedTeamId, 'team-aaaa');
+  assert.equal(second.fake.watches.length, 0);
+  finish();
+  await until(() => !!second.snapshot().detail);
+  assert.equal(second.snapshot().selectedTeamId, 'team-aaaa');
+  assert.equal(second.snapshot().teamPreview, undefined);
+  assert.deepEqual(second.fake.detailCalls, ['team-aaaa']);
+});
+
+test('expiry, corrupt storage, account changes and unavailable storage cannot restore private names', () => {
+  const storage = previewStorage();
+  const cache = teamListCache('one', uid, storage);
+  cache.save([team('team-aaaa')], 'team-aaaa');
+  const [key, raw] = [...storage.records][0]!;
+  assert.equal(teamListCache('two', uid, storage).read(), undefined);
+  assert.ok(cache.read()?.teams.length);
+  storage.setItem(key, JSON.stringify({ ...JSON.parse(raw), savedAt: Date.now() - 301_000 }));
+  assert.deepEqual(cache.read(), { selectedTeamId: 'team-aaaa', teams: [] });
+  storage.setItem(key, '{');
+  assert.equal(cache.read(), undefined);
+  storage.setItem(key, raw);
+  assert.equal(teamListCache('one', 'another', storage).read(), undefined);
+  assert.equal(cache.read(), undefined);
+  const unavailable = () => { throw new Error('storage denied'); };
+  const blocked = teamListCache('one', uid, { getItem: unavailable, setItem: unavailable, removeItem: unavailable });
+  blocked.save([team('team-aaaa')], 'team-aaaa');
+  assert.equal(blocked.read(), undefined);
+});
+
+test('a slow or failed list cannot keep an expired preview visible', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
+  const cache = teamListCache('demo', uid, previewStorage());
+  cache.save([team('team-aaaa')], 'team-aaaa');
+  context.mock.timers.tick(299_900);
+  const { workspace, snapshot } = workspaceFixture(fake => { fake.list = () => new Promise(() => {}); }, { listCache: cache });
+  context.after(() => workspace.close());
+  assert.equal(snapshot().teamPreview?.selectedTeamId, 'team-aaaa');
+  context.mock.timers.tick(101);
+  assert.equal(snapshot().teamPreview, undefined);
+  assert.equal(snapshot().loading, true);
+});
+
+test('a removed team cannot be revived by a stale selection or a failed leave refetch', async context => {
+  const cache = teamListCache('demo', uid, previewStorage());
+  cache.save([team('team-aaaa'), team('team-gone')], 'team-gone');
+  const { fake, workspace, snapshot } = workspaceFixture(undefined, { listCache: cache });
+  context.after(() => workspace.close());
+  assert.equal(snapshot().teamPreview?.selectedTeamId, 'team-gone');
+  await until(() => !!snapshot().detail);
+  assert.equal(snapshot().selectedTeamId, 'team-aaaa');
+  assert.equal(cache.read()?.teams.some(row => row.id === 'team-gone'), false);
+  assert.deepEqual(fake.detailCalls, ['team-aaaa']);
+  let fail!: () => void;
+  fake.list = () => new Promise((_resolve, reject) => { fail = () => reject(new Error('SERVICE_UNAVAILABLE')); });
+  const leaving = workspace.execute({ action: 'leave', teamId: 'team-aaaa', generation: 1 });
+  await until(() => !!fail);
+  assert.equal(cache.read(), undefined);
+  assert.equal(snapshot().teams.some(row => row.id === 'team-aaaa'), false);
+  assert.equal(snapshot().team, undefined);
+  fail(); await leaving;
+  assert.equal(snapshot().team, undefined);
+  assert.equal(cache.read(), undefined);
 });
 
 test('initialTeamId picks the team to open when it is listed', async context => {
@@ -545,6 +636,7 @@ test('a connectivity failure keeps what is shown; a verdict hides it', async con
   fake.list = async () => { throw new Error('SIGN_IN_REQUIRED'); };
   await workspace.refresh();
   assert.deepEqual(snapshot().teams, []); assert.equal(snapshot().detail, null); assert.equal(snapshot().error, 'SIGN_IN_REQUIRED');
+  assert.equal(snapshot().team, undefined); assert.equal(snapshot().messaging, undefined);
   assert.equal(snapshot().loading, false);
 });
 

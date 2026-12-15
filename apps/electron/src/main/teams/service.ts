@@ -19,6 +19,13 @@ import type { OpenBotVisualization } from './privateStore.js';
 
 const indexRetryMinMs = 1_000, indexRetryMaxMs = 30_000;
 
+// The index carries membership metadata, not the display name. Compare the first
+// server snapshot with the HTTP list, then react to actual document changes.
+function membershipIndex(teams: Pick<TeamSummary, 'id' | 'generation' | 'role' | 'duties'>[]) {
+  return new Map(teams.map(team => [team.id, JSON.stringify([team.generation, team.role,
+    team.role === 'admin' ? [...(team.duties ?? [])].sort() : []])]));
+}
+
 export interface Account {
   snapshot(): { user: { uid: string } | null };
   sessionEpoch?(): number;
@@ -89,6 +96,8 @@ export class TeamsService {
   private authenticationEpoch: number;
   private session?: TeamsFirestoreSession;
   private opening?: Promise<TeamsFirestoreSession>;
+  private listRequest?: Promise<{ teams: TeamSummary[] }>;
+  private listedMembership?: Map<string, string>;
   private indexWatch?: { stop?: () => void };
   private indexRetry?: ReturnType<typeof setTimeout>;
   private indexDelay = indexRetryMinMs;
@@ -117,7 +126,10 @@ export class TeamsService {
   private syncAccount(): void {
     const uid = this.account.snapshot().user?.uid, authenticationEpoch = this.account.sessionEpoch?.() ?? 0;
     if (uid === this.uid && authenticationEpoch === this.authenticationEpoch) return;
-    this.uid = uid; this.authenticationEpoch = authenticationEpoch; this.reset(); this.events.emit('change', { invalidated: true });
+    const hadAccount = !!this.uid;
+    this.uid = uid; this.authenticationEpoch = authenticationEpoch; this.reset();
+    // Initial restore has no old workspace to invalidate. The signed-in window opens its own list.
+    if (hadAccount) this.events.emit('change', { invalidated: true });
   }
   onChanged(callback: (event: { invalidated?: boolean }) => void): () => void {
     this.events.on('change', callback); return () => { this.events.off('change', callback); };
@@ -125,6 +137,8 @@ export class TeamsService {
   onMessagesChanged(callback: (signal?: MessageSignal) => void): () => void { this.events.on('messages', callback); return () => { this.events.off('messages', callback); }; }
   private reset(clearAuthentication = true): void {
     this.epoch++;
+    this.listRequest = undefined;
+    this.listedMembership = undefined;
     clearTimeout(this.indexRetry);
     this.indexRetry = undefined;
     this.indexDelay = indexRetryMinMs;
@@ -152,10 +166,14 @@ export class TeamsService {
     if (!accountCurrent()) return;
     const { collection, onSnapshot } = this.sdk!;
     const watch: { stop?: () => void } = {};
+    let serverRevision = 0;
+    let lastServerIndex: Map<string, string> | undefined;
     this.indexWatch = watch;
     const current = () => this.indexWatch === watch && accountCurrent();
     const failed = () => {
       if (!current()) return;
+      this.listRequest = undefined;
+      this.listedMembership = undefined;
       this.indexWatch = undefined;
       watch.stop?.();
       const delay = this.indexDelay;
@@ -171,11 +189,33 @@ export class TeamsService {
     };
     try {
       const stop = onSnapshot(collection(session.db, 'users', uid, 'teams'), { includeMetadataChanges: true }, snapshot => {
-        if (!current()) return;
-        const cached = snapshot.metadata.fromCache;
-        if (cached && this.indexDelay > indexRetryMinMs) return;
-        if (!cached) this.indexDelay = indexRetryMinMs;
-        this.events.emit('change', { invalidated: cached });
+        if (!current() || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+        const recovering = this.indexDelay > indexRetryMinMs;
+        this.indexDelay = indexRetryMinMs;
+        const index = membershipIndex(snapshot.docs.map(doc => {
+          const { generation, role, duties } = doc.data();
+          return { id: doc.id, generation, role, duties: Array.isArray(duties) ? duties : [] };
+        }));
+        // After a cache transition docChanges can be empty even if the last
+        // *server* membership differs from what the SDK put in its cache.
+        if (lastServerIndex && !snapshot.docChanges().length && lastServerIndex.size === index.size
+          && [...lastServerIndex].every(([id, value]) => index.get(id) === value)) return;
+        lastServerIndex = index;
+        const revision = ++serverRevision;
+        const notify = () => {
+          if (!current() || revision !== serverRevision) return;
+          const listed = this.listedMembership;
+          // An addition can refresh in place. Removed or changed grants must
+          // invalidate a previously authorized view before starting a refetch.
+          const invalidated = !!listed && [...listed].some(([id, value]) => index.get(id) !== value);
+          if (revision === 1 && !recovering && !invalidated && listed?.size === index.size) return;
+          this.listRequest = undefined;
+          this.events.emit('change', { invalidated });
+        };
+        // An initial snapshot is a baseline, not a second refresh. If a change
+        // raced the initial read, compare after it finishes so we don't miss it.
+        if (revision === 1 && !recovering && this.listRequest) void this.listRequest.then(notify, notify);
+        else notify();
       }, failed);
       if (this.indexWatch === watch) watch.stop = stop;
       else stop();
@@ -283,7 +323,38 @@ export class TeamsService {
     const command = request.command as { action?: unknown } | undefined;
     return this.checked<T>(expectedUid, command?.action === 'publishCapture' ? '/dataset-captures' : '/datasets', request);
   }
-  async list(expectedUid: string): Promise<{ teams: TeamSummary[] }> { await this.connect(expectedUid); return this.checked(expectedUid); }
+  async list(expectedUid: string): Promise<{ teams: TeamSummary[] }> {
+    this.syncAccount();
+    if (!this.uid) { await this.account.getIdToken(); this.syncAccount(); }
+    if (expectedUid !== this.uid) throw new Error('INVALID_SESSION');
+    if (this.listRequest) return this.listRequest;
+    // HTTP uses the account token directly. Don't serialize it behind the separate
+    // Firebase sign-in for the live index, or let a listener outage block a list.
+    this.startIndex(expectedUid);
+    const request = this.checked<{ teams: TeamSummary[] }>(expectedUid);
+    this.listRequest = request;
+    try {
+      const result = await request;
+      if (this.listRequest === request) this.listedMembership = membershipIndex(result.teams);
+      return result;
+    } finally {
+      if (this.listRequest === request) this.listRequest = undefined;
+    }
+  }
+  private startIndex(uid: string): void {
+    if (this.indexWatch || this.indexRetry) return;
+    const epoch = this.epoch;
+    void this.connect(uid).catch(() => {
+      if (epoch !== this.epoch || this.indexWatch || this.indexRetry) return;
+      const delay = this.indexDelay;
+      this.indexDelay = Math.min(delay * 2, indexRetryMaxMs);
+      this.indexRetry = setTimeout(() => {
+        this.indexRetry = undefined;
+        if (epoch === this.epoch) this.startIndex(uid);
+      }, delay);
+      this.indexRetry.unref?.();
+    });
+  }
   async detail(teamId: string, expectedUid: string): Promise<TeamDetail> {
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(teamId)) throw new Error('INVALID_INPUT');
     return this.checked<TeamDetail>(expectedUid, `/${teamId}`);
@@ -530,7 +601,12 @@ export class TeamsService {
     const session = await this.connectMessages(context.uid); this.assertHostContext(context);
     const result = await session.read(request); this.assertHostContext(context); return result;
   }
-  execute(command: TeamCommand, expectedUid: string): Promise<TeamResult> { return this.checked(expectedUid, teamCommandPath(command), command); }
+  async execute(command: TeamCommand, expectedUid: string): Promise<TeamResult> {
+    const result = await this.checked<TeamResult>(expectedUid, teamCommandPath(command), command);
+    // A read started before a successful mutation cannot satisfy its follow-up refresh.
+    this.listRequest = undefined;
+    return result;
+  }
   /** A caller's session or task command in a hosted Bot service's scope. Only what a caller may send there leaves this computer. */
   async serviceMessages<T>(command: unknown, expectedUid: string): Promise<T> {
     if (this.account.snapshot().user?.uid !== expectedUid) throw new Error('INVALID_SESSION');

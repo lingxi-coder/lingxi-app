@@ -102,6 +102,7 @@ export function ConversationLead({ conversation, label, snapshot, locale, size =
 // ─── Icons ──────────────────────────────────────────────────────────────────
 
 const paths = {
+  users: 'M12.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zM2.5 20a6.5 6.5 0 0 1 13 0M16 5.5a3.5 3.5 0 0 1 0 6.5M17 15a5.5 5.5 0 0 1 4.5 5',
   search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zm-1.9 4.6 4.9 4.9',
   chevronDown: 'M6 9l6 6 6-6',
   chevronLeft: 'M15 6l-6 6 6 6',

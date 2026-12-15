@@ -23,6 +23,7 @@ import { FriendsPanel } from './components/FriendsPanel';
 // The Teams workspace's stylesheet (sidebar, page, panel and dialogs), imported once, here, as the package asks. Its rules are scoped to its own classes.
 import '../../../../packages/teams/styles';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
+import { TeamLoadingFallback } from '../../../../packages/teams/TeamLoading';
 import { useTeams } from './bridge/useTeams';
 import { useTeamsDrawer } from './bridge/useTeamsDrawer';
 import { useFriends } from './bridge/useFriends';
@@ -1145,7 +1146,7 @@ export function App() {
             <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
-          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}>
+          {page === 'teams' && <Suspense fallback={<TeamLoadingFallback locale={locale} snapshot={teams.snapshot} />}>
             <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
               inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
               channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}

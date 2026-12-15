@@ -9,11 +9,11 @@ import { useTeamsText } from '../../../../../packages/teams/i18n';
 import type { TeamsDrawer } from '../bridge/useTeamsDrawer';
 import { DesktopTeamVoice } from './DesktopTeamVoice';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
+import { TeamLoadingFallback } from '../../../../../packages/teams/TeamLoading';
 import { TeamSettingsSurface, type TeamsPanel } from '../../../../../packages/teams/TeamSettingsSurface';
 import type { UseFriends } from '../../../../../packages/teams/useFriendsWorkspace';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
 import { Dialog } from '../../../../../packages/teams/ui';
-import { tr } from '../i18n/locale';
 import { renderTeamAvatar } from './TeamAvatar';
 import { renderTeamMarkdown } from './TeamMarkdown';
 import { TeamsSignIn } from './TeamsSignIn';
@@ -55,7 +55,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
     return api?.services && api.serviceMessages ? { services: api.services, serviceMessages: api.serviceMessages, localBots: api.localBots, publishLocalBot: api.publishLocalBot, hostStatus: api.hostStatus } : undefined;
   }, [workspace]);
   if (!signedIn) return <TeamsSignIn />;
-  if (!workspace || !snapshot) return <p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>;
+  if (!workspace || !snapshot) return <TeamLoadingFallback locale={locale} />;
   if (services && servicesApi) return (
     <div className="teams-page">
       <div className="teams-conversation" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>

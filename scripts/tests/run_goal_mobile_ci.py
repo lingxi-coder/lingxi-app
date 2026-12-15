@@ -20,6 +20,7 @@ from goal_mobile_oracle import GoalOracle
 ROOT = Path(__file__).resolve().parents[2]
 ANDROID = ROOT / "apps/android/native"
 IOS = ROOT / "apps/ios/native"
+ANDROID_GOAL_CLASS = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
 
@@ -56,21 +57,20 @@ def android(address, port, rootfs_evidence, variant, include_regressions, regres
 
 def android_goal(command, results, address, port):
     socket = f"tcp:{port}"
-    test_class = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
     subprocess.run(["adb", "reverse", socket, socket], check=True, timeout=30)
     try:
         started = time.time()
         execution = run_goal([
             *command,
             f"-Pandroid.testInstrumentationRunnerArguments.goalOracle={address}",
-            f"-Pandroid.testInstrumentationRunnerArguments.class={test_class}",
+            f"-Pandroid.testInstrumentationRunnerArguments.class={ANDROID_GOAL_CLASS}",
         ], cwd=ANDROID, timeout=30 * 60)
         cases = []
         for report in results.rglob("TEST-*.xml"):
             if report.stat().st_mtime < started:
                 continue
             for case in ET.parse(report).iter("testcase"):
-                if (case.get("classname") == test_class
+                if (case.get("classname") == ANDROID_GOAL_CLASS
                         and case.get("name") == "workspaceTrustAndGoalLifecycle"):
                     cases.append(case)
         failures = [detail for case in cases for detail in case if detail.tag in {"failure", "error", "skipped"}]
@@ -85,7 +85,9 @@ def android_goal(command, results, address, port):
 
 def android_regressions(command, results):
     started = time.time()
-    regression = subprocess.run(command, cwd=ANDROID, check=False)
+    regression = subprocess.run([
+        *command, f"-Pandroid.testInstrumentationRunnerArguments.notClass={ANDROID_GOAL_CLASS}",
+    ], cwd=ANDROID, check=False)
     if regression.returncode:
         for report in results.rglob("TEST-*.xml"):
             if report.stat().st_mtime < started:

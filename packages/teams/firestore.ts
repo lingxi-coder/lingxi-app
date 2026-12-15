@@ -447,7 +447,8 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
   stops.push(onSnapshot(doc(db, ...root, 'members', uid), { includeMetadataChanges: true }, snapshot => {
     if (closed) return;
     clearTimeout(offlineExpiry);
-    if (snapshot.data()?.generation === scope.generation) {
+    const member = snapshot.data();
+    if (member?.generation === scope.generation) {
       if(!snapshot.metadata.fromCache){verifiedAt=Date.now();membershipLease(uid,scope,verifiedAt);}
       if(snapshot.metadata.fromCache){
         const remaining=verifiedAt+AUTHORITY_LEASE_MS-Date.now();
@@ -456,7 +457,10 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
       }
       authorized=true;publish();
     } else if(authorized || !snapshot.metadata.fromCache){
-      membershipLease(uid,scope,0);emit({kind:'error',fromCache:snapshot.metadata.fromCache,error:'STALE_MEMBERSHIP'});close();
+      membershipLease(uid, scope, 0);
+      emit({ kind: 'error', fromCache: snapshot.metadata.fromCache, error: 'STALE_MEMBERSHIP',
+        ...(!authorized && !member ? { initialMemberMissing: true } : {}) });
+      close();
     }
   }, fail));
   type DirectoryPage = import('firebase/firestore').QuerySnapshot;

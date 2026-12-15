@@ -2,13 +2,13 @@ import { createDesktopHistoryReader } from '../main/teams/historyPage.js';
 import * as firestore from './teams-firestore-reads.js';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, initializeAuth, browserLocalPersistence, signInWithCustomToken, signOut } from 'firebase/auth';
-import { connectFirestoreEmulator, initializeFirestore, persistentLocalCache, persistentSingleTabManager, terminate } from 'firebase/firestore';
+import { connectFirestoreEmulator, initializeFirestore, memoryLocalCache, persistentLocalCache, persistentSingleTabManager, terminate } from 'firebase/firestore';
 import { prefetchFirestoreMessages, watchFirestoreMessages } from '../../../../packages/teams/firestore.js';
 import type { TeamsFirestoreOptions } from '../main/teams/firestore.js';
 import type { MessageScope } from '../../../../packages/teams/messages.js';
 import { createChatSourceReader, type ChatReadRequest } from '../../../../packages/teams/chat-source.js';
 
-type SessionOptions = Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string };
+type SessionOptions = Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string; memoryOnly?: boolean };
 
 window.addEventListener('message', function receive(event: MessageEvent): void {
   if (event.source !== window || event.data !== 'lingxi:teams:data-port' || event.ports.length !== 1) return;
@@ -24,7 +24,9 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
     if (session || !options.uid) throw new Error('INVALID_SESSION');
     const app = initializeApp(options.config, 'lingxi-teams-data');
     const auth = initializeAuth(app, { persistence: browserLocalPersistence });
-    const db = initializeFirestore(app, { localCache: persistentLocalCache({ cacheSizeBytes: 80 * 1024 * 1024, tabManager: persistentSingleTabManager({}) }) });
+    const localCache = options.memoryOnly ? memoryLocalCache()
+      : persistentLocalCache({ cacheSizeBytes: 80 * 1024 * 1024, tabManager: persistentSingleTabManager({}) });
+    const db = initializeFirestore(app, { localCache });
     if (options.emulator) {
       if (!options.config.projectId?.startsWith('demo-') || !['127.0.0.1', 'localhost'].includes(options.emulator.host)) throw new Error('INVALID_SESSION');
       connectAuthEmulator(auth, `http://${options.emulator.host}:${options.emulator.authPort}`, { disableWarnings: true });

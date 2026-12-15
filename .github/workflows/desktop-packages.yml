@@ -54,7 +54,8 @@ jobs:
             platform: linux
             arch: x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # Cold native builds and the full Electron suite share this job.
+    timeout-minutes: 150
     env:
       RUST_MIN_STACK: "16777216"
 

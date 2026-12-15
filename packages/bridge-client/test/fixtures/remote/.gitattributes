@@ -1,0 +1,2 @@
+# Generated JSON vectors must match the generator byte for byte on Windows.
+*.json text eol=lf

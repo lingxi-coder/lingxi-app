@@ -22,8 +22,8 @@
 :root {
   --conversation-width: 820px;
   --conversation-gutter: 32px;
-  --font-sans-default: -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "Segoe UI", Helvetica, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", Arial, sans-serif;
+  --font-sans-default: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI",
+    "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   --font-mono-default: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Monaco,
     Consolas, "Liberation Mono", "Courier New", monospace;
 }
@@ -149,12 +149,11 @@ body {
   background: transparent;
   color: var(--text3);
   cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease, scale 130ms ease;
+  transition: background-color 130ms ease, color 130ms ease, scale 160ms ease-out;
 }
 .desktop-rail-button:hover,
-.desktop-rail-button:focus-visible,
-.desktop-rail-button[data-active='true'] {
-  background: color-mix(in srgb, currentColor 8%, transparent);
+.desktop-rail-button:focus-visible {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
 }
 .desktop-rail-toggle {
@@ -163,7 +162,24 @@ body {
   flex: 0 0 32px;
   border-radius: 8px;
 }
-.desktop-rail-button:active { scale: .94; }
+.desktop-rail-button:is([data-active='true'], [aria-current='page']) {
+  color: var(--nav-accent);
+  background: color-mix(in srgb, var(--nav-accent) 10%, transparent);
+}
+.desktop-rail-button:enabled:active { scale: .96; opacity: .76; transition: none; }
+@media (pointer: coarse) {
+  .desktop-navigation { --desktop-rail-width: 52px; }
+  .desktop-nav-rail > .desktop-rail-button { width: 44px; height: 44px; }
+}
+@media (prefers-contrast: more) {
+  .desktop-rail-button:is([data-active='true'], [aria-current='page']) {
+    background: var(--nav-accent);
+    color: var(--nav-on-accent);
+  }
+}
+@media (forced-colors: active) {
+  .desktop-rail-button:is([data-active='true'], [aria-current='page']) { outline: 1px solid Highlight; }
+}
 .desktop-rail-settings { margin-top: auto; }
 .desktop-rail-button:disabled { opacity: .45; cursor: default; }
 .desktop-rail-changes,
@@ -179,18 +195,19 @@ body {
   height: 16px;
   padding: 0 3px;
   border-radius: 8px;
-  background: var(--desktop-accent);
-  color: #fff;
+  background: var(--nav-accent);
+  color: var(--nav-on-accent);
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-/* Messages waiting in Teams are not changes to review: the badge wears the colors the Teams unread badges do (set from the theme on the shell). */
+/* Unread messages share the same badge in the inbox and team views. */
+.desktop-rail-chats .desktop-rail-count,
+.desktop-rail-notifications .desktop-rail-count,
 .desktop-rail-count[data-kind='unread'] {
-  background: var(--teams-badge-bg, var(--desktop-accent));
-  color: var(--teams-badge-fg, #fff);
+  background: var(--nav-danger);
 }
 .sidebar-project-read-status {
   margin: 8px 12px 0;
@@ -255,9 +272,6 @@ body {
 .sidebar-section-heading button { display: flex; align-items: center; gap: 5px; padding: 4px 0; border: 0; background: transparent; font: inherit; cursor: pointer; }
 .sidebar-session-metadata { display: none; }
 .sidebar-session-row + .sidebar-session-row { margin-top: 4px; }
-.desktop-sidebar .sidebar-tree-row > button[aria-current='page'] {
-  background: color-mix(in srgb, currentColor 8%, var(--sidebar-material)) !important;
-}
 .sidebar-new-chat {
   background: color-mix(in srgb, var(--sidebar-material) 50%, var(--sidebar-button-surface)) !important;
   box-shadow: 0 1px 3px rgb(0 0 0 / 4%), inset 0 0 0 1px var(--nav-panel-border);
@@ -1035,7 +1049,7 @@ body {
   flex-shrink: 0;
   transition: background-color 150ms ease, color 150ms ease;
 }
-.composer-toolbar button:hover:not(:disabled) {
+.composer-toolbar button:hover:not(:disabled, :has(> .composer-action-icon)) {
   background-color: color-mix(in oklab, currentColor 6%, transparent);
 }
 .composer-toolbar button:focus-visible {
@@ -2059,7 +2073,7 @@ body {
   color: var(--tw-muted);
 }
 .tw-scope .tw-msg-agent .code-card-copy:focus-visible {
-  outline: 0;
+  outline: none;
   background: var(--tw-selected);
 }
 .tw-scope .tw-msg-agent .code-card-copy:is(:hover, :focus-visible) { color: var(--tw-fg); }
@@ -2312,9 +2326,15 @@ body {
 }
 .sidebar-primary-action:hover:not(:disabled),
 .sidebar-header-action:hover:not(:disabled),
-.sidebar-tree-row > button:first-child:hover:not(:disabled),
+.sidebar-tree-row > button:first-child:hover:not(:disabled, [aria-current='page']),
 .sidebar-project-menu button:hover:not(:disabled) {
   background: color-mix(in oklab, currentColor 7%, transparent) !important;
+}
+.desktop-sidebar .sidebar-tree-row > button[aria-current='page'] {
+  background: color-mix(in srgb, var(--nav-accent) 10%, var(--sidebar-material)) !important;
+}
+.desktop-sidebar .sidebar-tree-row > button:first-child:enabled:active {
+  background: color-mix(in srgb, var(--nav-accent) 18%, var(--sidebar-material)) !important;
 }
 .sidebar-row-action {
   opacity: 0;
@@ -2460,7 +2480,7 @@ textarea, input, select { font-family: inherit; }
 
 /* Stop and send share one fixed trailing action slot. */
 .composer-submit-actions {
-  --composer-action-duration: 220ms;
+  --composer-action-duration: 160ms;
   --composer-action-ease: cubic-bezier(.2, 0, 0, 1);
   position: relative;
   width: 40px;
@@ -2476,17 +2496,15 @@ textarea, input, select { font-family: inherit; }
   width: 40px;
   height: 40px;
   opacity: 0;
-  transform: translateX(0) scale(.25);
-  filter: blur(4px);
+  transform: scale(.88);
   visibility: hidden;
   pointer-events: none;
-  transition: opacity var(--composer-action-duration) var(--composer-action-ease), transform var(--composer-action-duration) var(--composer-action-ease), filter var(--composer-action-duration) var(--composer-action-ease), visibility 0s;
+  transition: opacity var(--composer-action-duration) var(--composer-action-ease), transform var(--composer-action-duration) var(--composer-action-ease), visibility 0s;
 }
 .composer-send-presence[data-visible='true'],
 .composer-stop-presence[data-visible='true'] {
   opacity: 1;
-  transform: translateX(0) scale(1);
-  filter: blur(0);
+  transform: scale(1);
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0s;
@@ -2511,7 +2529,7 @@ textarea, input, select { font-family: inherit; }
   box-shadow: inset 0 0 0 24px color-mix(in srgb, currentColor 8%, transparent);
 }
 .composer-icon-action:active:not(:disabled),
-.composer-submit-button:active:not(:disabled) { scale: .96; }
+.composer-submit-button:active:not(:disabled) { scale: .96; transition: none; }
 .composer-toolbar .composer-icon-action:focus-visible,
 .composer-toolbar .composer-submit-button:focus-visible {
   outline: none;

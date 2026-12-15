@@ -148,6 +148,7 @@ export default function InboxPage({ locale, focusKey, projects = false, embedded
           <SignedInInbox projects={projects} focusKey={focusKey} key={user.uid} user={user} locale={locale} title={title} />
         ) : user === null ? (
           <SignInCard
+            title={locale === 'zh' ? '登录' : 'Sign in'}
             auth={auth}
             locale={locale}
             note={locale === 'zh' ? '登录查看会话' : 'Sign in to view your conversations.'}

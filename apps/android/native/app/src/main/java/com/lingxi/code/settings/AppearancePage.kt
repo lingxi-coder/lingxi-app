@@ -1,8 +1,6 @@
 package com.lingxi.code.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.selection.selectable
@@ -26,20 +24,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
+import com.lingxi.code.components.LXIcon
+import com.lingxi.code.components.LXIconName
 import com.lingxi.code.theme.Accents
 import com.lingxi.code.theme.AppearancePrefs
 import com.lingxi.code.theme.AppearanceStore
 import com.lingxi.code.theme.Density
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.ThemeMode
+import com.lingxi.code.theme.onTone
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -53,7 +51,7 @@ import kotlinx.coroutines.launch
  *
  * @param isDark the currently-resolved appearance (so the theme radio reflects
  *   the live state even when the mode is "system").
- * @param accentId the persisted accent id (drives the grid's selection ring).
+ * @param accentId the persisted accent id (drives the grid's checkmark).
  */
 @Composable
 fun AppearancePage(
@@ -173,7 +171,7 @@ fun AppearancePage(
     }
 }
 
-/** The 6-swatch accent grid — selection draws an inner ring + an outer halo. */
+/** The 6-swatch accent grid — selection uses a contrasting checkmark. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccentGrid(
@@ -182,7 +180,11 @@ private fun AccentGrid(
     modifier: Modifier = Modifier,
 ) {
     val t = LingXiTheme.palette
-    FlowRow(modifier = modifier.fillMaxWidth(), maxItemsInEachRow = 3, horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val columns = if (LocalDensity.current.fontScale >= 1.5f) 2 else 3
+    FlowRow(
+        modifier = modifier.fillMaxWidth(), maxItemsInEachRow = columns,
+        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
         Accents.all.forEach { a ->
             val selected = selectedId == a.id
             Column(
@@ -190,29 +192,17 @@ private fun AccentGrid(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(34.dp)) {
-                    // Outer halo ring (scaled out) on selection.
-                    if (selected) {
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .scale(1.18f)
-                                .border(2.dp, Accents.color(a.id, t.isDark), CircleShape),
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Accents.color(a.id, t.isDark))
-                            .then(if (selected) Modifier.border(2.5.dp, t.windowBg, CircleShape) else Modifier),
-                    )
+                val swatch = Accents.color(a.id, t.isDark)
+                Box(
+                    modifier = Modifier.size(34.dp).background(swatch, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) LXIcon(LXIconName.Check, size = 18.dp, color = t.onTone(swatch), stroke = 2.5f)
                 }
                 Text(
                     a.localizedName(),
                     color = t.text3,
                     style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-
                 )
             }
         }
@@ -226,7 +216,7 @@ private fun AccentGrid(
  */
 @Composable
 private fun com.lingxi.code.theme.AccentOption.localizedName(): String = when (id) {
-    "oklch(70% 0.18 268)" -> stringResource(R.string.settings_accent_indigo)
+    Accents.DEFAULT_ID -> stringResource(R.string.settings_badge_default)
     "oklch(70% 0.18 320)" -> stringResource(R.string.settings_accent_rose)
     "oklch(72% 0.16 195)" -> stringResource(R.string.settings_accent_cyan)
     "oklch(72% 0.16 155)" -> stringResource(R.string.settings_accent_teal)

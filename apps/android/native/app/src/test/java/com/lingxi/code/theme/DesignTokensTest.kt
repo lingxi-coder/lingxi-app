@@ -2,11 +2,36 @@ package com.lingxi.code.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.sp
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Validate readability and paired Material roles, rather than prototype RGB literals. */
 class DesignTokensTest {
+    @Test fun messageSizeScalesLeadingAndLimitsPersistedValues() {
+        for (size in listOf(13f, 15f, 19f)) {
+            val style = messageTextStyle(size)
+            assertEquals(size.sp, style.fontSize)
+            assertEquals((size * 1.6f).sp, style.lineHeight)
+        }
+        assertEquals(13.sp, messageTextStyle(1f).fontSize)
+        assertEquals(19.sp, messageTextStyle(80f).fontSize)
+        assertEquals(15.sp, messageTextStyle(Float.NaN).fontSize)
+    }
+
+    @Test fun selectionFollowsTheAccentAndKeepsTitlesAndMetadataReadable() {
+        for (dark in listOf(false, true)) {
+            val palettes = Accents.all.map { resolvePalette(dark, it.id) }
+            assertEquals(Accents.all.size, palettes.map { it.selection }.distinct().size)
+            palettes.forEach { p ->
+                assertNotEquals(p.sidebarBg, p.selection)
+                for (ink in listOf(p.text, p.text4, p.accent)) {
+                    assertTrue(contrast(ink, p.selection) >= 4.5f)
+                }
+            }
+        }
+    }
+
     private fun contrast(a: Color, b: Color): Float {
         val x = a.luminance(); val y = b.luminance()
         return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)

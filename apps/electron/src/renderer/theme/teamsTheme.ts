@@ -37,17 +37,15 @@ export function teamsThemeVariables(t: Tokens): Record<string, string> {
     '--teams-border': controlBorder(t),
     '--teams-line': t.border,
     '--teams-hover': t.surfaceHover,
-    '--teams-selected': t.surfaceActive,
-    // The fill of a primary button: the accent, darkened as the Desktop's own primary buttons are, under white text.
-    '--teams-accent': mixColors(t.accent, '#000000', 0.88),
-    '--teams-accent-fg': '#ffffff',
-    // The accent as text and as a line: deeper on the light palette, lighter on the dark.
-    '--teams-accent-text': t.dark ? mixColors(t.accent2, '#ffffff', 0.75) : mixColors(t.accent, '#000000', 0.85),
-    '--teams-danger': t.dark ? mixColors(t.danger, '#ffffff', 0.85) : t.danger,
+    '--teams-selected': mixColors(t.accent2, t.sidebarPanelBg, 0.10),
+    '--teams-accent': t.accent2,
+    '--teams-accent-fg': t.windowBg,
+    '--teams-accent-text': t.accent2,
+    '--teams-danger': t.danger,
     '--teams-badge-bg': t.danger,
-    '--teams-badge-fg': t.dark ? '#1a0b0b' : '#ffffff',
-    '--teams-online': t.dark ? t.ok : mixColors(t.ok, '#000000', 0.9),
-    '--teams-focus': t.dark ? t.accent2 : t.accent,
+    '--teams-badge-fg': t.windowBg,
+    '--teams-online': t.ok,
+    '--teams-focus': t.accent2,
     '--teams-font': 'var(--font-sans-default)',
   };
 }

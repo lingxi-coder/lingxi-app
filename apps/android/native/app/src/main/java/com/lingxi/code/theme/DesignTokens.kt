@@ -1,6 +1,7 @@
 package com.lingxi.code.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 /** The radial/linear ambient gradient stops painted behind the chat view. */
 data class AmbientStops(val top: Color, val bottom: Color)
@@ -60,37 +61,51 @@ data class Palette(
     /** True when this palette is the dark appearance. */
     val isDark: Boolean,
 ) {
+    val selection: Color get() = lerp(sidebarBg, accent, 0.10f)
+
     /** Return a copy with the accent swapped (Appearance accent override). */
     fun withAccent(newAccent: Color): Palette = copy(accent = newAccent)
 }
 
-/** Android surfaces use the Material 3 tonal hierarchy in both appearances. */
+/** The Android tonal ladder uses the same neutrals as the other workspaces. */
 object DesignTokens {
-    val dark = fromScheme(androidx.compose.material3.darkColorScheme(), true)
-    val light = fromScheme(androidx.compose.material3.lightColorScheme(), false)
+    val dark = workspace(dark = true)
+    val light = workspace(dark = false)
 
-    private fun fromScheme(c: androidx.compose.material3.ColorScheme, dark: Boolean) = Palette(
-        appBg = c.background, windowBg = c.background,
-        sidebarBg = c.surfaceContainerLow, surface = c.surfaceContainerLow,
-        surfaceHover = c.surfaceContainer, surfaceActive = c.surfaceContainerHigh,
-        border = c.outlineVariant, borderStrong = c.outline,
-        text = c.onSurface, text2 = c.onSurfaceVariant,
-        text3 = c.onSurfaceVariant, text4 = c.onSurfaceVariant,
-        accent = c.primary, accent2 = c.secondary, accent3 = c.tertiary,
-        ok = if (dark) Color(0xFF8CDAA2) else Color(0xFF276A45),
-        composerBg = c.surfaceContainerHigh,
-        ambient = AmbientStops(Color.Transparent, Color.Transparent),
-        statusConnected = if (dark) Color(0xFF8CDAA2) else Color(0xFF276A45),
-        statusIdle = c.onSurfaceVariant,
-        statusTesting = if (dark) Color(0xFFFFB95C) else Color(0xFF815500),
-        statusError = c.error, danger = c.error,
-        diffSurface = c.surfaceContainerLowest,
-        diffAddBg = if (dark) Color(0x3326A641) else Color(0x2E2DA44E),
-        diffRemoveBg = if (dark) Color(0x33F85149) else Color(0x2ECF222E),
-        diffAddEmphBg = if (dark) Color(0x6626A641) else Color(0x5C2DA44E),
-        diffRemoveEmphBg = if (dark) Color(0x66F85149) else Color(0x5CCF222E),
-        diffGutter = c.onSurfaceVariant, diffRule = c.outlineVariant, isDark = dark,
-    )
+    private fun workspace(dark: Boolean): Palette {
+        fun tone(day: Long, night: Long) = Color(if (dark) night else day)
+        val secondary = tone(0xFF515154, 0xFFC2C2C7)
+        val muted = tone(0xFF636366, 0xFFB0B0B5)
+        val line = tone(0xFFE1E1E5, 0xFF404043)
+        val positive = tone(0xFF276A45, 0xFF8CDAA2)
+        val negative = tone(0xFFBA1A1A, 0xFFFF958E)
+        return Palette(
+            appBg = tone(0xFFF2F2F4, 0xFF272729),
+            windowBg = tone(0xFFFFFFFF, 0xFF1E1E20),
+            sidebarBg = tone(0xFFF8F8FA, 0xFF2B2B2D),
+            surface = tone(0xFFF8F8FA, 0xFF2C2C2E),
+            surfaceHover = tone(0xFFF2F2F4, 0xFF363638),
+            surfaceActive = tone(0xFFE5E5EA, 0xFF414144),
+            border = line, borderStrong = tone(0xFF86868B, 0xFF919196),
+            text = tone(0xFF1D1D1F, 0xFFF5F5F7),
+            text2 = secondary, text3 = muted, text4 = muted,
+            accent = Accents.color(Accents.DEFAULT_ID, dark),
+            accent2 = tone(0xFF5745A2, 0xFFC6B7FF),
+            accent3 = tone(0xFF00696E, 0xFF80D5D9),
+            ok = positive,
+            composerBg = tone(0xFFFFFFFF, 0xFF2C2C2E),
+            ambient = AmbientStops(Color.Transparent, Color.Transparent),
+            statusConnected = positive, statusIdle = muted,
+            statusTesting = tone(0xFF815500, 0xFFFFB95C),
+            statusError = negative, danger = negative,
+            diffSurface = tone(0xFFFFFFFF, 0xFF171719),
+            diffAddBg = tone(0x2E2DA44E, 0x3326A641),
+            diffRemoveBg = tone(0x2ECF222E, 0x33F85149),
+            diffAddEmphBg = tone(0x5C2DA44E, 0x6626A641),
+            diffRemoveEmphBg = tone(0x5CCF222E, 0x66F85149),
+            diffGutter = secondary, diffRule = line, isDark = dark,
+        )
+    }
 
     fun palette(isDark: Boolean): Palette = if (isDark) dark else light
 }
@@ -126,7 +141,7 @@ object Accents {
         AccentOption("oklch(70% 0.20 30)", "砖红", Color(red = 1.0000f, green = 0.3802f, blue = 0.3010f)),
     )
 
-    /** The default accent id (matches the dark/light palette accent: 靛紫). */
+    /** Preserve the persisted first swatch ID when the default workspace color changes. */
     const val DEFAULT_ID: String = "oklch(70% 0.18 268)"
 
     fun color(forId: String, dark: Boolean = true): Color {
@@ -134,6 +149,6 @@ object Accents {
         return (if (dark) darkTones else lightTones)[index]
     }
 
-    private val darkTones = listOf(0xFFD0BCFF, 0xFFFFB1C8, 0xFF80D5D9, 0xFF8CDAA2, 0xFFFFB95C, 0xFFFFB4AB).map { Color(it) }
-    private val lightTones = listOf(0xFF6750A4, 0xFF9A405D, 0xFF00696E, 0xFF276A45, 0xFF815500, 0xFFBA1A1A).map { Color(it) }
+    private val darkTones = listOf(0xFF86BCFF, 0xFFFFB1C8, 0xFF80D5D9, 0xFF8CDAA2, 0xFFFFB95C, 0xFFFFB4AB).map { Color(it) }
+    private val lightTones = listOf(0xFF005CBD, 0xFF9A405D, 0xFF00696E, 0xFF276A45, 0xFF815500, 0xFFBA1A1A).map { Color(it) }
 }

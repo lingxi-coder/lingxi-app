@@ -32,7 +32,7 @@ export default function ChatPage(props: ChatPageProps) {
   if (!user) return <main className="teams-web chat-signin">
     <a className="chat-side-brand" href="/?home"><img src="/brand/lockup-bilingual-ink.svg" alt="灵犀 LingXi" width={120} height={28} /></a>
     {viaLink ? <OpenInAppBanner target={target} prompt={viaLink.prompt} locale={locale} onClose={() => setViaLink(undefined)} /> : null}
-    <SignInCard auth={auth} locale={locale} note={zh ? '登录后继续对话' : 'Sign in to continue to your chats'} />
+    <SignInCard title={zh ? '登录' : 'Sign in'} auth={auth} locale={locale} note={zh ? '登录后继续对话' : 'Sign in to continue to your chats'} />
   </main>;
   return <Suspense fallback={loading}><SignedIn key={user.uid} user={user} {...props} /></Suspense>;
 }

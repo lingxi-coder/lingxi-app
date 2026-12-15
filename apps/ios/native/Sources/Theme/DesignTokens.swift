@@ -40,7 +40,7 @@ extension Color {
 }
 
 /// A resolved palette for one appearance (dark or light).
-/// Uses the native iOS grouped surface and semantic color hierarchy.
+/// Neutral workspace surfaces with native accessibility and presentation overrides.
 struct Palette {
     let appBg: Color
     let windowBg: Color
@@ -48,6 +48,7 @@ struct Palette {
     let surface: Color
     let surfaceHover: Color
     let surfaceActive: Color
+    var selection: Color { accent.opacity(0.10) }
     let border: Color
     let borderStrong: Color
     let text: Color
@@ -100,33 +101,47 @@ enum DesignTokens {
 
     static func palette(dark isDark: Bool) -> Palette { isDark ? dark : light }
 
-    /// Semantic UIKit colors follow appearance, accessibility contrast and
-    /// elevated presentation. All screens use this same surface hierarchy.
+    // Keep system colors on elevated sheets and in Increase Contrast. Resolve
+    // per trait collection, including views that outlive an appearance switch.
+    static func tone(_ day: UInt32, _ night: UInt32, native: UIColor? = nil) -> Color {
+        Color(uiColor: UIColor { traits in
+            if let native, traits.accessibilityContrast == .high || traits.userInterfaceLevel == .elevated {
+                return native.resolvedColor(with: traits)
+            }
+            let rgb = traits.userInterfaceStyle == .dark ? night : day
+            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
+
     private static func nativePalette(isDark: Bool) -> Palette {
-        Palette(
-            appBg: Color(uiColor: .systemGroupedBackground),
-            windowBg: Color(uiColor: .systemGroupedBackground),
-            sidebarBg: Color(uiColor: .systemGroupedBackground),
-            surface: Color(uiColor: .secondarySystemGroupedBackground),
-            surfaceHover: Color(uiColor: .tertiarySystemFill),
-            surfaceActive: Color(uiColor: .secondarySystemFill),
-            border: Color(uiColor: .separator),
-            borderStrong: Color(uiColor: .opaqueSeparator),
-            text: Color(uiColor: .label),
-            text2: Color(uiColor: .secondaryLabel),
-            text3: Color(uiColor: .secondaryLabel),
-            text4: Color(uiColor: .secondaryLabel),
-            accent: Color(uiColor: .systemBlue),
-            accent2: Color(uiColor: .systemPurple),
-            accent3: Color(uiColor: .systemTeal),
-            ok: Color(uiColor: .systemGreen),
-            composerBg: Color(uiColor: .secondarySystemGroupedBackground),
+        let muted = tone(0x636366, 0xB0B0B5, native: .secondaryLabel)
+        let positive = tone(0x276A45, 0x8CDAA2, native: .systemGreen)
+        let negative = tone(0xBA1A1A, 0xFF958E, native: .systemRed)
+        return Palette(
+            appBg: tone(0xF2F2F4, 0x272729, native: .systemGroupedBackground),
+            windowBg: tone(0xFFFFFF, 0x1E1E20, native: .systemBackground),
+            sidebarBg: tone(0xF8F8FA, 0x2B2B2D, native: .systemGroupedBackground),
+            surface: tone(0xF8F8FA, 0x2C2C2E, native: .secondarySystemGroupedBackground),
+            surfaceHover: tone(0xF2F2F4, 0x363638, native: .tertiarySystemFill),
+            surfaceActive: tone(0xE5E5EA, 0x414144, native: .secondarySystemFill),
+            border: tone(0xE1E1E5, 0x404043, native: .separator),
+            borderStrong: tone(0x86868B, 0x919196, native: .opaqueSeparator),
+            text: tone(0x1D1D1F, 0xF5F5F7, native: .label),
+            text2: tone(0x515154, 0xC2C2C7, native: .secondaryLabel),
+            text3: muted,
+            text4: muted,
+            accent: Accents.all[0].color,
+            accent2: tone(0x5745A2, 0xC6B7FF, native: .systemPurple),
+            accent3: tone(0x00696E, 0x80D5D9, native: .systemTeal),
+            ok: positive,
+            composerBg: tone(0xFFFFFF, 0x2C2C2E, native: .secondarySystemGroupedBackground),
             ambient: LinearGradientStops(top: .clear, bottom: .clear),
-            statusConnected: Color(uiColor: .systemGreen),
-            statusIdle: Color(uiColor: .tertiaryLabel),
-            statusTesting: Color(uiColor: .systemOrange),
-            statusError: Color(uiColor: .systemRed),
-            danger: Color(uiColor: .systemRed),
+            statusConnected: positive,
+            statusIdle: muted,
+            statusTesting: tone(0x815500, 0xFFB95C, native: .systemOrange),
+            statusError: negative,
+            danger: negative,
             isDark: isDark,
             diffAddBg: Color.green.opacity(isDark ? 0.13 : 0.11),
             diffRemoveBg: Color.red.opacity(isDark ? 0.12 : 0.09),
@@ -149,12 +164,12 @@ struct AccentOption: Identifiable, Equatable {
 
 enum Accents {
     static let all: [AccentOption] = [
-        .init(id: "oklch(70% 0.18 268)", name: String(localized: "settings_accent_indigo"), color: Color(uiColor: .systemIndigo)),
-        .init(id: "oklch(70% 0.18 320)", name: String(localized: "settings_accent_rose"), color: Color(uiColor: .systemPink)),
-        .init(id: "oklch(72% 0.16 195)", name: String(localized: "settings_accent_cyan"), color: Color(uiColor: .systemTeal)),
-        .init(id: "oklch(72% 0.16 155)", name: String(localized: "settings_accent_teal"), color: Color(uiColor: .systemGreen)),
-        .init(id: "oklch(74% 0.16 75)",  name: String(localized: "settings_accent_amber"), color: Color(uiColor: .systemOrange)),
-        .init(id: "oklch(70% 0.20 30)",  name: String(localized: "settings_accent_brick"), color: Color(uiColor: .systemRed)),
+        .init(id: "oklch(70% 0.18 268)", name: String(localized: "settings_badge_default"), color: DesignTokens.tone(0x005CBD, 0x86BCFF)),
+        .init(id: "oklch(70% 0.18 320)", name: String(localized: "settings_accent_rose"), color: DesignTokens.tone(0x9A405D, 0xFFB1C8)),
+        .init(id: "oklch(72% 0.16 195)", name: String(localized: "settings_accent_cyan"), color: DesignTokens.tone(0x00696E, 0x80D5D9)),
+        .init(id: "oklch(72% 0.16 155)", name: String(localized: "settings_accent_teal"), color: DesignTokens.tone(0x276A45, 0x8CDAA2)),
+        .init(id: "oklch(74% 0.16 75)",  name: String(localized: "settings_accent_amber"), color: DesignTokens.tone(0x815500, 0xFFB95C)),
+        .init(id: "oklch(70% 0.20 30)",  name: String(localized: "settings_accent_brick"), color: DesignTokens.tone(0xBA1A1A, 0xFFB4AB)),
     ]
     static func color(for id: String) -> Color {
         all.first(where: { $0.id == id })?.color ?? all[0].color

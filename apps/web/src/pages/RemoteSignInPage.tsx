@@ -48,39 +48,35 @@ export default function RemoteSignInPage({ locale }: { locale: Locale }) {
   };
 
   return (
-    <div className="workspace-web-surface rc-workspace">
-      <div className="rc-main rc-signin">
-        <section className="rc-panel">
-          <h2>{t(locale, 'title')}</h2>
-          <p>{t(locale, 'signedOutBody')}</p>
-          <p className="rc-note">{t(locale, 'signInDoneHint')}</p>
-          <button type="button" className="button secondary rc-google" disabled={busy || done} onClick={() => void attempt(() => signInWithPopup(auth, new GoogleAuthProvider()))}>
-            <img src={googleIcon} alt="" width={20} height={20} />
-            {t(locale, 'signInGoogle')}
-          </button>
-          <p className="rc-divider">{t(locale, 'signInOr')}</p>
-          <form
-            className="rc-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void attempt(() => signInWithEmailAndPassword(auth, email, password));
-            }}
-          >
-            <label>
-              {t(locale, 'email')}
-              <input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
-            </label>
-            <label>
-              {t(locale, 'password')}
-              <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
-            </label>
-            <button type="submit" className="button primary" disabled={busy || done}>{t(locale, 'signIn')}</button>
-          </form>
-          {problem ? <p className="rc-note rc-danger" role="alert">{t(locale, problem)}</p> : null}
-          {done ? <p className="rc-note" role="status">{t(locale, 'signInDone')}</p> : null}
-          <p><a className="rc-link" href="/">{t(locale, 'backToSite')}</a></p>
-        </section>
-      </div>
-    </div>
+    <section className="login-card workspace-auth">
+      <h2>{t(locale, 'title')}</h2>
+      <p>{t(locale, 'signedOutBody')}</p>
+      <p className="rc-note">{t(locale, 'signInDoneHint')}</p>
+      <button type="button" className="button secondary rc-google" disabled={busy || done} onClick={() => void attempt(() => signInWithPopup(auth, new GoogleAuthProvider()))}>
+        <img src={googleIcon} alt="" width={20} height={20} />
+        {t(locale, 'signInGoogle')}
+      </button>
+      <p className="rc-divider">{t(locale, 'signInOr')}</p>
+      <form
+        className="rc-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void attempt(() => signInWithEmailAndPassword(auth, email, password));
+        }}
+      >
+        <label>
+          {t(locale, 'email')}
+          <input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+        </label>
+        <label>
+          {t(locale, 'password')}
+          <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+        </label>
+        <button type="submit" className="button primary" disabled={busy || done}>{t(locale, 'signIn')}</button>
+      </form>
+      {problem ? <p className="rc-note rc-danger" role="alert">{t(locale, problem)}</p> : null}
+      {done ? <p className="rc-note" role="status">{t(locale, 'signInDone')}</p> : null}
+      <p><a className="rc-link" href="/">{t(locale, 'backToSite')}</a></p>
+    </section>
   );
 }

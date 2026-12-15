@@ -155,13 +155,13 @@ export function App() {
   const toggleTheme = () => setTheme(current => current === 'light' ? 'dark' : 'light');
   const chatPage = chat ? <ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={changeLanguage} onThemeToggle={toggleTheme} /> : null;
   if (section) {
-    const remoteActions = section === 'remote' ? <>
+    const workspaceActions = <>
       <button type="button" aria-label={locale === 'zh' ? 'Switch to English' : '切换为中文'} onClick={() => changeLanguage(locale === 'zh' ? 'en' : 'zh')}>{locale === 'zh' ? 'EN' : '中文'}</button>
       <button type="button" aria-label={locale === 'zh' ? '切换主题' : 'Toggle theme'} aria-pressed={theme === 'dark'} onClick={toggleTheme}>
         {theme === 'light' ? <IconMoon width={16} height={16} /> : <IconSun width={16} height={16} />}
       </button>
-    </> : undefined;
-    return workspace(<WorkspaceLayout locale={locale} section={section} friendsBadge={friendsBadge} headerActions={remoteActions}>
+    </>;
+    return workspace(<WorkspaceLayout locale={locale} section={section} friendsBadge={friendsBadge} headerActions={workspaceActions}>
       {user => <Suspense fallback={<p className="teams-web-note" role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</p>}>
         {section === 'remote' ? route === '/login/remote' ? <RemoteSignInPage locale={locale} /> : <RemotePage locale={locale} route={route} user={user} />
           : section === 'friends' ? <FriendsPage key={route} locale={locale} route={route as '/friends' | '/friends/add'} badge={friendsBadge} onBadge={setFriendsBadge} embedded />

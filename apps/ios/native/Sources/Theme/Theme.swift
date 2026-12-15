@@ -13,7 +13,16 @@ private struct ThemeKey: EnvironmentKey {
     static let defaultValue: Palette = DesignTokens.dark
 }
 
+private struct MessageSizeKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 15
+}
+
 extension EnvironmentValues {
+    var messageBodySize: CGFloat {
+        get { self[MessageSizeKey.self] }
+        set { self[MessageSizeKey.self] = newValue }
+    }
+
     var theme: Palette {
         get { self[ThemeKey.self] }
         set { self[ThemeKey.self] = newValue }
@@ -53,7 +62,7 @@ final class AppState {
         themeRaw = defaults.string(forKey: "theme") ?? "system"
         accentId = defaults.string(forKey: "accent") ?? "oklch(70% 0.18 268)"
         density = defaults.string(forKey: "density") ?? "comfortable"
-        fontSize = defaults.object(forKey: "fontSize") == nil ? 15 : defaults.double(forKey: "fontSize")
+        fontSize = defaults.object(forKey: "fontSize") == nil ? Double(MessageSizeKey.defaultValue) : defaults.double(forKey: "fontSize")
         assistantName = defaults.string(forKey: "assistantName") ?? String(localized: "app_name")
         userName = defaults.string(forKey: "userName") ?? ""
         flowDefault = defaults.object(forKey: "flowDefault") == nil ? true : defaults.bool(forKey: "flowDefault")
@@ -103,9 +112,12 @@ struct NativeAppearancePreferences: ViewModifier {
     let app: AppState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var scaledDefault = MessageSizeKey.defaultValue
 
     func body(content: Content) -> some View {
+        let base = min(19, max(13, CGFloat(app.fontSize)))
         content
+            .environment(\.messageBodySize, base * scaledDefault / MessageSizeKey.defaultValue)
             .onChange(of: scheme, initial: true) { _, value in
                 app.systemIsDark = value == .dark
             }

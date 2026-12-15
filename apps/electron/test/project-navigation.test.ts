@@ -247,7 +247,9 @@ test('sidebar renders global pins before projects and limits each project sessio
   const rail = markup.slice(markup.indexOf('aria-label="Main navigation"'), markup.indexOf('</nav>'));
   assert.match(rail, /class="desktop-rail-button desktop-rail-settings" aria-label="Settings"/);
   assert.ok(rail.indexOf('aria-label="Review changes"') < rail.indexOf('aria-label="Settings"'));
-  assert.doesNotMatch(rail, /aria-label="Projects"|aria-label="Activity"/);
+  assert.match(rail, /aria-label="Private chats"/);
+  assert.match(rail, /aria-label="Projects"/);
+  assert.doesNotMatch(rail, /aria-label="Activity"/);
   assert.doesNotMatch(markup, /desktop-sidebar-footer/);
   assert.match(markup, /MLPlatform/);
   assert.match(markup, /LingXi-Next/);
@@ -396,9 +398,17 @@ test('composer keeps its idle input compact and aligns the primary action contro
   const promptStart = markup.lastIndexOf('<div', promptIndex);
   const promptEnd = markup.indexOf('>', promptIndex);
   assert.ok(promptIndex >= 0 && promptStart >= 0 && promptEnd > promptIndex);
-  assert.match(markup.slice(promptStart, promptEnd + 1), /min-height:56px/);
+  const shared = readFileSync(new URL('../../../packages/chat-ui/composer-surface.css', import.meta.url), 'utf8');
+  const desktop = readFileSync(new URL('../src/renderer/global.css', import.meta.url), 'utf8');
+  assert.match(markup.slice(promptStart, promptEnd + 1), /\bcomposer-editor-control\b/);
+  assert.match(shared, /\.composer-surface \.composer-editor-control\s*\{[^}]*min-block-size:\s*56px/);
+  assert.match(shared, /\.composer-surface\s*\{[^}]*border-radius:\s*20px/);
+  assert.match(openingTag(markup, 'aria-label="Send prompt"'), /class="composer-submit-button"/);
+  assert.match(desktop, /\.composer-submit-button\s*\{[^}]*width:\s*40px[^}]*height:\s*40px[^}]*border-radius:\s*50%/);
+  assert.match(markup, /class="composer-action-icon" data-action="send"/);
+  assert.match(markup, /class="composer-action-icon" data-action="stop"/);
 
-  for (const marker of ['aria-label="Start ordinary recording"', `aria-label="${tr('composer_flow_mode')}"`, 'aria-label="Send prompt"']) {
+  for (const marker of ['aria-label="Start ordinary recording"', `aria-label="${tr('composer_flow_mode')}"`]) {
     const tag = openingTag(markup, marker);
     assert.match(tag, /width:40px/);
     assert.match(tag, /height:40px/);
@@ -626,7 +636,8 @@ test('setup stays out of the transcript while project and provider controls rema
   // The provider directory and account controls remain reachable through
   // Settings even though setup no longer occupies the conversation panel.
   const providers = readFileSync(join(process.cwd(), 'src/renderer/components/settings/pages/ProviderCredentials.tsx'), 'utf8');
-  assert.match(providers, /<h2>\{tr\('model_detail_provider'\)\}<\/h2>/);
+  assert.match(providers, /<h2>\{tr\('provider_accounts_all_providers'\)\}<\/h2>/);
+  assert.match(providers, /<h2>\{selectedProvider\.label\}<\/h2>/);
   assert.match(providers, /<ProviderAccounts\b/);
   assert.match(readFileSync(join(process.cwd(), 'src/renderer/components/settings/SettingsScreen.tsx'), 'utf8'), /'provider-credentials': ProviderCredentials/);
 });
@@ -655,9 +666,19 @@ test('sidebar uses indeterminate progress for main turns and background agents',
 
 test('space navigation remains available during a turn without changing the conversation mode', () => {
   const bridge = bridgeFixture() as any;
-  const markup = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) },
-    React.createElement(BetaSidebar, { bridge, onOpenSettings: () => undefined })));
-  assert.match(markup, /role="tab" aria-selected="true"[^>]*>Code<\/button>/);
-  assert.match(markup, /role="tab" aria-selected="false"[^>]*>Chat<\/button>/);
-  assert.doesNotMatch(markup, /Next: Chat/);
+  bridge.running = true;
+  for (const homeView of ['chats', 'projects'] as const) {
+    const markup = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) },
+      React.createElement(BetaSidebar, {
+        bridge, homePanel: React.createElement('div'), homeView,
+        onHomeViewChange: () => undefined, onOpenSettings: () => undefined,
+      })));
+    const messages = openingTag(markup, 'aria-label="Private chats"');
+    const projects = openingTag(markup, 'aria-label="Projects"');
+    assert.equal(messages.includes('aria-current="page"'), homeView === 'chats');
+    assert.equal(projects.includes('aria-current="page"'), homeView === 'projects');
+    assert.doesNotMatch(messages + projects, /disabled/);
+    assert.equal(bridge.bootstrap.conversationSpaces.activeMode, 'code');
+    assert.doesNotMatch(markup, /Next: Chat/);
+  }
 });

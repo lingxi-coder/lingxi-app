@@ -55,6 +55,8 @@ import com.lingxi.code.model.ProjectSession
 import com.lingxi.code.model.SessionRow
 import com.lingxi.code.model.SessionRef
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LXRadius
+import com.lingxi.code.theme.LocalMessageStyle
 
 /**
  * The 对话 / 项目 / 定时 section bodies and their row/card composables — the
@@ -113,15 +115,15 @@ private fun ChatRow(chat: Chat, active: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) t.surfaceActive else Color.Transparent)
+            .clip(LXRadius.field)
+            .background(if (active) t.selection else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(
                 text = chat.title,
                 color = if (active) t.text else t.text2,
-                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                style = LocalMessageStyle.current,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -218,15 +220,15 @@ private fun EngineSessionRow(row: SessionRow, active: Boolean, onClick: () -> Un
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) t.surfaceActive else Color.Transparent)
+            .clip(LXRadius.field)
+            .background(if (active) t.selection else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(
                 text = row.title,
                 color = if (active) t.text else t.text2,
-                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                style = LocalMessageStyle.current,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -317,8 +319,8 @@ private fun ProjectRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (hasActive && !isOpen) t.surfaceActive else Color.Transparent)
+                .clip(LXRadius.field)
+                .background(if (hasActive && !isOpen) t.selection else Color.Transparent)
                 .clickable(onClick = onToggle)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
@@ -458,8 +460,8 @@ private fun SessionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 4.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) t.surfaceActive else Color.Transparent)
+            .clip(LXRadius.field)
+            .background(if (active) t.selection else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
         Column(modifier = Modifier.padding(start = 13.5.dp, end = 12.dp).padding(vertical = 8.dp)) {
@@ -470,7 +472,7 @@ private fun SessionRow(
                 Text(
                     text = session.title,
                     color = if (active) t.text else t.text2,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    style = LocalMessageStyle.current,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

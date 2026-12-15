@@ -20,7 +20,7 @@ struct AppearancePage: View {
             }
 
             SettingsSection(label: String(localized: "settings_section_accent_color")) {
-                accentGrid(columns: typeSize.isAccessibilitySize ? 3 : 6)
+                accentGrid(columns: typeSize.isAccessibilitySize ? 2 : 3)
                 .padding(16)
             }
 
@@ -67,8 +67,7 @@ struct AppearancePage: View {
                                 if app.accentId == accent.id {
                                     Image(systemName: "checkmark")
                                         .font(.body.bold())
-                                        .foregroundStyle(.white)
-                                        .shadow(color: .black.opacity(0.5), radius: 1)
+                                        .foregroundStyle(t.windowBg)
                                 }
                             }
                         Text(accent.name).font(.caption).foregroundStyle(t.text2)

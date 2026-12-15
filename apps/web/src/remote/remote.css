@@ -4,7 +4,6 @@
 .rc-workspace { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
 .workspace-web[data-section='remote'] .workspace-web-toolbar { container: remote-topbar / inline-size; }
 .workspace-web-toolbar .rc-session-head { flex: 1; min-inline-size: 0; }
-.workspace-web[data-section='remote'] .workspace-web-brand:not(:has(.workspace-web-account)) > button:first-of-type { margin-inline-start: auto; }
 .rc-topbar-status { max-width: 32%; color: var(--warning); font-size: 12px; }
 .rc-new-chat { flex: none; }
 @media (pointer: coarse) {
@@ -45,7 +44,7 @@
 .rc-device-row { display: flex; align-items: center; gap: 2px; }
 .rc-device-button, .rc-device-forget {
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--ink);
   font: inherit;
@@ -76,12 +75,16 @@
 .rc-device-sessions .rc-row { min-block-size: 36px; padding: 6px 8px; gap: 6px; border: 0; background: transparent; }
 .rc-device-sidebar :is(.rc-device-button, .rc-device-forget, .rc-row-button):is(:hover, :focus-visible) {
   outline: none;
-  background: var(--bg-strong);
+  background: var(--teams-hover);
 }
 .rc-device-sidebar :is(.rc-device-button, .rc-row-button)[aria-current] { background: var(--accent-soft); }
-.rc-device-sidebar :is(.rc-device-button, .rc-row-button)[aria-current]:focus-visible { background: var(--bg-strong); color: var(--accent-strong); }
+.rc-device-sidebar :is(.rc-device-button, .rc-device-forget, .rc-row-button):is(:active, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-strong));
+  color: var(--accent-strong);
+}
 .rc-device-sidebar .rc-row-main :is(strong, .rc-row-sub) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rc-device-sidebar .rc-row-main strong { font-size: 13px; }
+.rc-device-sidebar .rc-row-main strong { font-size: .8125rem; font-weight: 500; }
+.rc-device-sidebar [aria-current] .rc-row-main strong { font-weight: 600; }
 .rc-device-sidebar .rc-row-sub { font-size: 11px; }
 .rc-device-sidebar .rc-row-sub:empty { display: none; }
 .rc-device-detail { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; overflow: clip; }
@@ -98,7 +101,6 @@
 @media (pointer: coarse) {
   .rc-device-sidebar :is(.rc-device-button, .rc-device-forget, .rc-row-button) { min-block-size: 44px; }
 }
-.rc-signin { justify-content: safe center; }
 .rc-panel { padding: 18px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow-wrap: anywhere; }
 .rc-panel h1, .rc-panel h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
 .rc-panel h3 { margin: 0 0 6px; font-size: 14px; }
@@ -171,12 +173,12 @@
 
 /* One session */
 .rc-chat-workspace {
-  --conversation-width: 52rem;
+  --conversation-width: 51.25rem;
   --chat-gutter: clamp(12px, 3vw, 32px);
   display: flex;
   flex: 1;
   min-block-size: 0;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--display);
 }
 .rc-session {
   --send-failure-border: var(--line-strong);
@@ -227,13 +229,14 @@
 .rc-user, .rc-assistant, .rc-bubble, .rc-plain, .rc-code, .rc-note { unicode-bidi: isolate; }
 .rc-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .rc-transcript > .rc-user:not(:first-child) { margin-block-start: 12px; }
-.rc-origin { color: var(--ink-3); font-size: 11px; }
-.rc-bubble { min-inline-size: 0; max-inline-size: min(88%, 40rem); padding: 9px 14px; border-radius: 16px; background: var(--surface-2); overflow-wrap: anywhere; }
+.rc-origin { color: var(--ink-3); font-size: .75rem; padding-inline: 4px; }
+.rc-bubble { min-inline-size: 0; max-inline-size: min(90%, 43.75rem); padding: 12px 18px; border-radius: 16px; background: var(--surface-2); overflow-wrap: anywhere; }
 .rc-outgoing { opacity: .8; }
 .rc-failed { outline: 1px solid var(--danger); }
-.rc-plain { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
-.rc-assistant { min-inline-size: 0; font-size: 0.9375rem; line-height: 1.65; overflow-wrap: anywhere; }
-.rc-assistant p { margin: 0 0 8px; }
+.rc-plain { margin: 0; white-space: pre-wrap; text-wrap: pretty; }
+.rc-assistant { min-inline-size: 0; overflow-wrap: anywhere; }
+.rc-plain, .rc-assistant { color: var(--ink); font-size: .875rem; line-height: 1.65; }
+.rc-assistant p { margin: 0 0 8px; color: inherit; line-height: inherit; }
 .rc-assistant > :last-child, .rc-assistant > .rc-md > :last-child { margin-block-end: 0; }
 .rc-assistant ul, .rc-assistant ol { margin: 0 0 8px; padding-left: 22px; }
 /* Nested lists, task items (the checkbox takes the bullet's place) and tables from the Markdown renderer. */
@@ -245,7 +248,7 @@
 .rc-md .rc-table th, .rc-md .rc-table td { padding: 4px 10px; border: 1px solid var(--line-strong); text-align: left; vertical-align: top; }
 .rc-md .rc-table th { background: var(--surface-2); color: var(--ink); font-weight: 600; }
 .rc-assistant blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--line-strong); color: var(--ink-2); }
-.rc-assistant h1, .rc-assistant h2, .rc-assistant h3, .rc-assistant h4 { margin: 12px 0 6px; font-size: 15px; }
+.rc-assistant :is(h1, h2, h3, h4) { margin: 12px 0 6px; font-size: 1.15em; font-weight: 600; line-height: 1.35; }
 .rc-assistant code, .rc-inline-code { padding: 1px 4px; border-radius: 4px; background: var(--surface-2); font: 12.5px var(--mono); }
 .rc-assistant a, .rc-panel a:not(.button) { color: var(--accent); }
 .rc-code { margin: 6px 0; padding: 8px 10px; max-width: 100%; overflow-x: auto; border-radius: 8px; background: var(--surface-2); font: 12px/1.5 var(--mono); white-space: pre; }
@@ -447,6 +450,10 @@
 .rc-composer {
   --composer-border: var(--line-strong);
   --composer-surface: var(--surface);
+  --composer-ink: var(--ink);
+  --composer-accent: var(--accent);
+  --composer-on-accent: var(--on-accent);
+  --composer-stop: var(--danger);
   --composer-attachment-text: var(--ink-2);
   --composer-attachment-fill: var(--bg);
   min-inline-size: 0;
@@ -456,7 +463,6 @@
 @supports (field-sizing: content) {
   .rc-composer .composer-editor-control { field-sizing: content; resize: none; }
 }
-.rc-composer .composer-editor-control:focus-visible { background: var(--surface-2); }
 .rc-composer .composer-editor-control::placeholder { color: var(--ink-3); }
 .rc-composer .rc-note { margin-inline: 12px; }
 .rc-composer .composer-toolbar { flex-wrap: wrap; align-items: center; }
@@ -476,7 +482,7 @@
   font: inherit;
   cursor: pointer;
 }
-.rc-chat-action:is(:hover, :focus-visible):not(:disabled) { outline: none; background: var(--accent-soft); color: var(--ink); }
+.rc-chat-action:is(:hover, :focus-visible):not(:disabled, :has(> .composer-action-icon)) { outline: none; background: var(--accent-soft); color: var(--ink); }
 .rc-chat-action:disabled { opacity: .52; cursor: default; }
 .rc-composer .rc-add-attachment { inline-size: 40px; block-size: 40px; }
 .rc-attachment-menu {
@@ -526,11 +532,15 @@
 .rc-file-attachments > li { display: flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; gap: 4px; padding-inline-start: 10px; border-radius: 10px; background: var(--surface-2); font-size: 12px; }
 .rc-file-attachments span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-file-attachments .rc-chat-action { inline-size: 28px; block-size: 28px; }
-@media (pointer: coarse) {
+@media (max-width: 760px), (pointer: coarse) {
   .rc-chat-workspace .rc-chat-action, .rc-composer .rc-chat-action { inline-size: 44px; block-size: 44px; }
   .rc-picker-trigger, .rc-menu-choice { min-block-size: 44px; }
-  .rc-model-search input { font-size: 16px; }
-  .rc-composer .composer-editor-control { font-size: 16px; }
+  .rc-model-search input, .rc-composer .composer-editor-control { font-size: max(1rem, 16px); }
+  .rc-plain, .rc-assistant { font-size: .9375rem; line-height: 1.6; }
+}
+@media (max-width: 760px) {
+  .rc-scroll { scrollbar-gutter: auto; }
+  .rc-chat-workspace { --chat-gutter: 14px; }
 }
 @media (hover: none) {
   .rc-composer .composer-image-remove {

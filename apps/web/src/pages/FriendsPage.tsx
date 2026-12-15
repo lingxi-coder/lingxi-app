@@ -72,7 +72,7 @@ export default function FriendsPage({ locale, route, badge, onBadge, embedded = 
       ? <Suspense fallback={<p role="status" className="teams-web-note">{t('teams_loading')}</p>}>
         <SignedIn target={target.current} key={user.uid} user={user} locale={locale} route={route} chat={chat.current} offer={offer.current} code={code} onCodeHandled={done} onBadge={onBadge} />
       </Suspense>
-      : <SignInCard auth={auth} locale={locale} note={t('friends_signin')} />}
+      : <SignInCard title={t('remote_sign_in')} auth={auth} locale={locale} note={t('friends_signin')} />}
   </>;
   if (embedded) return content;
   return <ChatTopbarTarget.Provider value={chatTopbar}><main className="teams-web"><header className="teams-web-nav"><a href="/">LingXi</a><a href="/inbox">{locale === 'zh' ? '私聊' : 'Private chats'}</a><h1>{t('friends_title')}{badge ? <b className="teams-web-badge" role="img" aria-label={t('tw_unread_fmt', badge)}>{badge}</b> : null}</h1><a href="/teams">{t('teams_title')}</a><a href="/remote">{t('tw_nav_remote')}</a><div ref={setChatTopbar} className="teams-web-chat-slot" /><span>{user?.displayName || user?.email}</span>{user ? <button disabled={busy} onClick={() => void signOutNow()}>{t('tw_sign_out')}</button> : null}</header>

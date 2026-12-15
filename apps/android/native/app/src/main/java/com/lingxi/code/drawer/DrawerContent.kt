@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,7 +44,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +72,8 @@ import com.lingxi.code.model.SessionRef
 import com.lingxi.code.model.SessionRow
 import com.lingxi.code.model.Workspace
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LXRadius
+import com.lingxi.code.theme.LocalMessageStyle
 import java.util.TimeZone
 
 /**
@@ -452,6 +458,7 @@ private fun FilterChips(selected: RecentsFilter, onSelect: (RecentsFilter) -> Un
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
+            .selectableGroup()
             .padding(horizontal = 18.dp)
             .padding(top = 10.dp, bottom = 6.dp),
     ) {
@@ -461,11 +468,6 @@ private fun FilterChips(selected: RecentsFilter, onSelect: (RecentsFilter) -> Un
                     RecentsFilter.All -> stringResource(R.string.drawer_filter_all)
                     RecentsFilter.Chat -> stringResource(R.string.session_mode_chat)
                     RecentsFilter.Code -> stringResource(R.string.session_mode_code)
-                },
-                tint = when (filter) {
-                    RecentsFilter.All -> LingXiTheme.palette.text
-                    RecentsFilter.Chat -> LingXiTheme.palette.modeColor(SessionMode.Chat)
-                    RecentsFilter.Code -> LingXiTheme.palette.modeColor(SessionMode.Code)
                 },
                 active = filter == selected,
                 onClick = { onSelect(filter) },
@@ -478,23 +480,20 @@ private fun FilterChips(selected: RecentsFilter, onSelect: (RecentsFilter) -> Un
 @Composable
 private fun FilterChip(
     label: String,
-    tint: Color,
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val t = LingXiTheme.palette
-    val shape = RoundedCornerShape(50)
     Text(
         text = label,
-        color = if (active) tint else t.text3,
+        color = if (active) t.accent else t.text2,
         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
         modifier = modifier
-            .clip(shape)
-            .background(if (active) tint.copy(alpha = 0.16f) else t.surface)
-            .border(0.5.dp, if (active) tint.copy(alpha = 0.4f) else t.border, shape)
-            .clickable(onClick = onClick)
+            .clip(LXRadius.full)
+            .background(if (active) t.selection else Color.Transparent)
+            .selectable(selected = active, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
     )
 }
@@ -587,9 +586,10 @@ private fun RecentRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (active) t.surfaceActive else Color.Transparent)
+                .clip(LXRadius.field)
+                .background(if (active) t.selection else Color.Transparent)
                 .testTag(UiTags.drawerSession(session.uuid))
+                .semantics { selected = active }
                 .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
                 .padding(horizontal = 10.dp, vertical = 9.dp),
         ) {
@@ -604,7 +604,7 @@ private fun RecentRow(
                 Text(
                     text = session.title,
                     color = if (active) t.text else t.text2,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                    style = LocalMessageStyle.current,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

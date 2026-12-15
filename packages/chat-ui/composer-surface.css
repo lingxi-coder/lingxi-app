@@ -6,8 +6,18 @@
   border: 1px solid var(--composer-border);
   border-radius: 20px;
   background: var(--composer-surface);
-  box-shadow: 0 4px 20px rgb(0 0 0 / 5%), 0 1px 3px rgb(0 0 0 / 3%);
-  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+  box-shadow: 0 3px 14px rgb(0 0 0 / 5%), 0 1px 3px rgb(0 0 0 / 3%);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+/* One continuous surface, including when the editor has keyboard focus. */
+.composer-surface:focus-within {
+  border-color: color-mix(in srgb, currentColor 34%, var(--composer-border));
+}
+
+@media (prefers-contrast: more) {
+  .composer-surface { border-color: currentColor; box-shadow: none; }
+  .composer-surface:focus-within { border-color: var(--composer-accent); }
 }
 
 .composer-surface > .composer-input-view {
@@ -28,6 +38,7 @@
   border: 0;
   outline: 0;
   background: transparent;
+  caret-color: var(--composer-accent);
   font: inherit;
   font-size: 0.875rem;
   font-weight: 400;
@@ -47,18 +58,31 @@
 }
 
 .composer-action-icon {
+  --action-fill: var(--composer-accent);
   display: block;
   flex: none;
   border-radius: 50%;
-  background: #000;
-  color: #fff;
+  background: var(--action-fill);
+  color: var(--composer-on-accent);
 }
 
-button:enabled:hover > .composer-action-icon { background: #262626; }
-button:enabled:focus-visible > .composer-action-icon { background: #484848; }
+.composer-action-icon[data-action='stop'] { --action-fill: var(--composer-stop); }
+button:enabled:hover > .composer-action-icon { background: color-mix(in srgb, var(--action-fill) 86%, currentColor); }
+button:enabled:focus-visible > .composer-action-icon { background: var(--composer-ink); }
+button:enabled:active > .composer-action-icon { opacity: .76; }
 button:disabled > .composer-action-icon { opacity: .5; }
 
+@media (prefers-reduced-motion: no-preference) {
+  .composer-toolbar button:has(> .composer-action-icon) { transition: scale 160ms ease-out; }
+  .composer-toolbar button:enabled:active:has(> .composer-action-icon) { scale: .96; transition: none; }
+}
+@media (pointer: coarse) {
+  .composer-action-icon { inline-size: 36px; block-size: 36px; }
+  .composer-surface .composer-editor-control { font-size: max(1rem, 16px); }
+}
+
 @media (forced-colors: active) {
+  .composer-surface:focus-within { border-color: Highlight; }
   .composer-action-icon {
     forced-color-adjust: none;
     background: ButtonText;

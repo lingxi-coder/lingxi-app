@@ -40,12 +40,14 @@ fun resolvePalette(dark: Boolean, accentId: String): Palette =
 fun LingXiTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     accentId: String = Accents.DEFAULT_ID,
+    messageFontSize: Float = 15f,
     content: @Composable () -> Unit,
 ) {
     val palette = resolvePalette(dark = darkTheme, accentId = accentId)
     val colorScheme = palette.toColorScheme()
 
     CompositionLocalProvider(LocalPalette provides palette,
+        LocalMessageStyle provides messageTextStyle(messageFontSize),
         androidx.compose.material3.LocalContentColor provides palette.text) {
         MaterialTheme(
             colorScheme = colorScheme,

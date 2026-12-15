@@ -897,19 +897,20 @@ struct ComposerInputSurface<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         VStack(alignment: .leading, spacing: 6) { content }
-            .padding(.horizontal, 10).padding(.top, 14).padding(.bottom, 6)
+            .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 6)
             .background {
                 if reduceTransparency || contrast == .increased {
                     shape.fill(theme.composerBg)
                 } else {
                     shape.fill(.regularMaterial)
+                    shape.fill(theme.composerBg.opacity(0.82))
                 }
             }
             .overlay {
-                shape.strokeBorder(theme.border.opacity(contrast == .increased ? 1 : focused ? 0.7 : 0.4),
-                                   lineWidth: contrast == .increased ? 1 : 0.5)
+                shape.strokeBorder(contrast == .increased ? theme.text : focused ? theme.borderStrong : theme.border,
+                                   lineWidth: 1)
                     .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(theme.isDark ? 0.12 : 0.04), radius: 12, y: 4)
@@ -931,6 +932,7 @@ struct ComposerActionButtonStyle: ButtonStyle {
 }
 
 struct ComposerTurnActionIcon: View {
+    @Environment(\.theme) private var theme
     let systemName: String
     let symbolSize: CGFloat
     let background: Color
@@ -938,13 +940,9 @@ struct ComposerTurnActionIcon: View {
     var body: some View {
         Image(systemName: systemName)
             .font(.system(size: symbolSize, weight: .bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(theme.windowBg)
             .frame(width: 36, height: 36)
             .background(background, in: Circle())
-            .overlay {
-                Circle().stroke(.white.opacity(0.14), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
     }
 }
 

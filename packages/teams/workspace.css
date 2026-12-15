@@ -275,10 +275,10 @@
 .tw-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
 .tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
 .tw-row { position: relative; --row-divider: var(--tw-line); --row-muted: var(--tw-muted); }
-.tw-scope .tw-me-main { width: 100%; min-height: 44px; padding: 6px 8px; justify-content: flex-start; gap: 10px; text-align: start; border-color: transparent; }
+.tw-scope .tw-me-main { width: 100%; min-height: 44px; padding: 6px 8px; justify-content: flex-start; gap: 10px; text-align: start; border-color: transparent; border-radius: 10px; }
 .tw-scope .tw-row-main {
   width: 100%; min-height: var(--row-height); padding: .45rem var(--row-inset);
-  justify-content: flex-start; gap: var(--row-gap); border: 0; border-radius: 6px; transition: none;
+  justify-content: flex-start; gap: var(--row-gap); border: 0; border-radius: 10px; transition: none;
 }
 .tw-row[data-selected='true'] .tw-row-main { background: var(--tw-selected); }
 .tw-scope .tw-row-main:focus-visible { background: color-mix(in srgb, var(--tw-accent) 14%, var(--tw-sidebar-bg)); }
@@ -576,7 +576,13 @@
 /* The files a Bot read for its reply: one quiet line over the reply, cut with an ellipsis; the full list is its tooltip. */
 .tw-msg-sources { margin: 0 0 2px; color: var(--tw-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tw-target { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 10px; border-radius: 14px; background: var(--tw-selected); font-size: 12px; font-weight: 600; min-height: 28px; }
-.tw-compose-box { --composer-border: var(--tw-border); --composer-surface: var(--tw-surface); }
+.tw-compose-box {
+  --composer-border: color-mix(in srgb, var(--tw-fg) 20%, var(--tw-surface));
+  --composer-surface: var(--tw-surface);
+  --composer-ink: var(--tw-fg);
+  --composer-accent: var(--tw-accent);
+  --composer-on-accent: var(--tw-accent-fg);
+}
 .tw-compose-box:focus-within { --composer-surface: color-mix(in srgb, var(--tw-surface) 94%, var(--tw-selected)); }
 .tw-compose-context { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 0; }
 .tw-scope .tw-message-editor:focus-visible { outline: 0; }

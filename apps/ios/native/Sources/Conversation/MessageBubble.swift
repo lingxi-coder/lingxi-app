@@ -105,8 +105,8 @@ private struct SessionThumbnailPlaceholder: View {
 struct MessageBubble: View, Equatable {
     @Environment(\.theme) private var t
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
-    @ScaledMetric(relativeTo: .body) private var collapsedHeight: CGFloat = 224
+    @Environment(\.messageBodySize) private var bodySize
+    private var collapsedHeight: CGFloat { bodySize * 1.6 * 8 }
     let message: Message
     var detail: ConversationMessageDetail? = nil
     var expandedToolBlocks: Set<String> = []
@@ -153,14 +153,14 @@ struct MessageBubble: View, Equatable {
                     Spacer(minLength: 0)
                     if !message.text.isEmpty {
                         userContent
-                        .font(.body)
+                        .font(.system(size: bodySize))
                         .lineSpacing(bodySize * 0.25)
                         .frame(maxHeight: userIsCollapsed ? collapsedHeight : nil, alignment: .top)
                         .clipped()
                         .foregroundColor(t.text)
                         .padding(.horizontal, 18).padding(.vertical, 12)
                         .background(t.surfaceHover)
-                        .clipShape(.rect(cornerRadius: 20))
+                        .clipShape(.rect(cornerRadius: 16))
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -814,7 +814,7 @@ private struct MDLineView: View, Equatable {
     let line: MDLine
     var compact: Bool = false
 
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
+    @Environment(\.messageBodySize) private var bodySize
     @ScaledMetric(relativeTo: .footnote) private var compactSize: CGFloat = 13
     private var textSize: CGFloat { compact ? compactSize : bodySize }
 

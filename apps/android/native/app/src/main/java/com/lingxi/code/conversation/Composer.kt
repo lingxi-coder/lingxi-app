@@ -10,6 +10,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,10 +53,11 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +96,7 @@ import com.lingxi.code.settings.ProviderAccountModelAvailability
 import com.lingxi.code.settings.accountModelPermissionLabel
 import com.lingxi.code.settings.findModelAvailability
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.voice.voiceHold
 import com.lingxi.code.theme.lingxiOutlinedColors
 
@@ -375,51 +378,13 @@ fun Composer(
 
                     when {
                         // Like iOS, a draft takes precedence so the toolbar keeps one turn action.
-                        isStreaming && !hasText -> Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(t.accent)
-                                    .clickable(onClick = onStop)
-                                    .testTag(UiTags.COMPOSER_STOP),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(androidx.compose.material3.MaterialTheme.colorScheme.onPrimary)
-                                        .clearAndSetSemantics { contentDescription = stopGeneratingDescription },
-                                )
-                            }
-                        }
-                        // A recovered WaitingForUser checkpoint has no local
-                        // executor, but still owns the durable session identity.
-                        // Keep the composer action visible so the user can submit
-                        // the correlated discard and wait for terminal confirmation.
-                        showDiscardRecovery -> Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(t.accent)
-                                .clickable(onClick = onDiscardRecovery)
-                                .testTag(UiTags.COMPOSER_DISCARD),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(androidx.compose.material3.MaterialTheme.colorScheme.onPrimary)
-                                    .clearAndSetSemantics {
-                                        contentDescription = discardRecoveryDescription
-                                    },
-                            )
-                        }
+                        isStreaming && !hasText -> ComposerStopButton(
+                            stopGeneratingDescription, UiTags.COMPOSER_STOP, onStop,
+                        )
+                        // A recovered checkpoint keeps a separate, correlated discard action.
+                        showDiscardRecovery -> ComposerStopButton(
+                            discardRecoveryDescription, UiTags.COMPOSER_DISCARD, onDiscardRecovery,
+                        )
                         // Idle with text: the accent Send button.
                         hasText -> ComposerSendButton(
                             label = sendDescription,
@@ -493,14 +458,31 @@ internal fun ComposerInputSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LingXiTheme.palette
-    val shape = RoundedCornerShape(16.dp)
+    val shape = LXRadius.composer
+    var focused by remember { mutableStateOf(false) }
     Column(
-        modifier = modifier.fillMaxWidth().clip(shape).background(palette.composerBg)
-            .border(0.5.dp, palette.borderStrong, shape).padding(horizontal = 12.dp)
-            .padding(top = 10.dp, bottom = 8.dp),
+        modifier = modifier.fillMaxWidth()
+            .onFocusChanged { focused = it.hasFocus }.focusGroup()
+            .shadow(2.dp, shape).background(palette.composerBg)
+            .border(1.dp, if (focused) palette.borderStrong else palette.border, shape)
+            .padding(horizontal = 10.dp).padding(top = 12.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content,
     )
+}
+
+// Keep a full touch target around the 36dp visual control.
+@Composable
+private fun ComposerStopButton(label: String, tag: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(tag).semantics { contentDescription = label }
+            .padding(6.dp).background(MaterialTheme.colorScheme.error, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.onError, RoundedCornerShape(3.dp)))
+    }
 }
 
 @Composable
@@ -514,11 +496,12 @@ internal fun ComposerSendButton(
     val accent = LingXiTheme.palette.accent
     Box(
         modifier.size(48.dp).clip(CircleShape)
-            .background(if (enabled) accent else accent.copy(alpha = 0.45f))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(6.dp)
+            .background(if (enabled) accent else accent.copy(alpha = 0.45f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        LXIcon(icon, size = 16.dp, color = MaterialTheme.colorScheme.onPrimary, contentDescription = label)
+        LXIcon(icon, size = 18.dp, stroke = 2.2f, color = MaterialTheme.colorScheme.onPrimary, contentDescription = label)
     }
 }
 

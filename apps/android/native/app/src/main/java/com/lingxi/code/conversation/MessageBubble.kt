@@ -45,12 +45,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -72,6 +73,8 @@ import com.lingxi.code.components.UiTags
 import com.lingxi.code.model.Message
 import com.lingxi.code.model.Role
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LXRadius
+import com.lingxi.code.theme.LocalMessageStyle
 
 /**
  * A single conversation turn — ported from the iOS `MessageBubble`.
@@ -99,6 +102,8 @@ fun MessageBubble(
     agents: List<SessionAgentUi> = emptyList(),
 ) {
     val t = LingXiTheme.palette
+    val lineHeight = LocalMessageStyle.current.lineHeight
+    val collapsedHeight = with(LocalDensity.current) { lineHeight.toDp() * 8 }
     if (message.role == Role.User) {
         // A subagent's dispatch prompt arrives as the first USER bubble of its
         // child transcript and runs to thousands of characters. Same policy and
@@ -128,12 +133,11 @@ fun MessageBubble(
             message.visualizationContext?.let { VisualizationContextChipView(chip = it) }
             Row(horizontalArrangement = Arrangement.End) {
                 Spacer(Modifier.weight(1f))
-                val shape = RoundedCornerShape(16.dp)
                 if (displayText.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .widthIn(max = 700.dp)
-                            .clip(shape)
+                            .clip(LXRadius.bubble)
                             .background(t.surfaceHover)
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                     ) {
@@ -141,7 +145,7 @@ fun MessageBubble(
                             markdown = displayText,
                             onOpenLink = onOpenLink,
                             modifier = if (isCollapsible && !expanded) {
-                                Modifier.heightIn(max = 190.4.dp).clipToBounds()
+                                Modifier.heightIn(max = collapsedHeight).clipToBounds()
                             } else Modifier,
                         )
                     }
@@ -202,7 +206,7 @@ fun MessageBubble(
                 // still streaming) has no blocks and renders its text as before.
                 Column(
                     modifier = if (isCollapsible && !expanded) {
-                        Modifier.heightIn(max = 190.4.dp).clipToBounds()
+                        Modifier.heightIn(max = collapsedHeight).clipToBounds()
                     } else {
                         Modifier
                     },
@@ -361,16 +365,13 @@ fun AIText(
 @Composable
 private fun MdBlockView(block: MdBlock, onOpenLink: (String) -> Unit, compact: Boolean) {
     val t = LingXiTheme.palette
+    val body = if (compact) TextStyle(fontSize = 13.sp, lineHeight = 21.sp) else LocalMessageStyle.current
     when (block) {
         is MdBlock.Paragraph -> {
             val text = inlineSpans(block.spans, t.surfaceHover, t.text2, t.accent)
             ClickableText(
                 text = text,
-                style = androidx.compose.ui.text.TextStyle(
-                    color = t.text,
-                    fontSize = if (compact) 13.sp else 14.sp,
-                    lineHeight = if (compact) 21.sp else 23.1.sp,
-                ),
+                style = body.copy(color = t.text),
                 onClick = { offset ->
                     text.getStringAnnotations("url", offset, offset)
                         .firstOrNull()
@@ -383,25 +384,25 @@ private fun MdBlockView(block: MdBlock, onOpenLink: (String) -> Unit, compact: B
         is MdBlock.Heading -> Text(
             inlineSpans(block.spans, t.surfaceHover, t.text2, t.accent),
             color = t.text, fontWeight = FontWeight.SemiBold,
-            fontSize = if (compact) 13.sp else when (block.level) { 1 -> 25.sp; 2 -> 21.sp; else -> 18.sp },
+            fontSize = if (compact) body.fontSize else (body.fontSize.value + (8 - block.level * 2).coerceAtLeast(0)).sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 3.dp),
         )
         is MdBlock.Quote -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(width = 3.dp, height = 24.dp).background(t.border))
             Text(inlineSpans(block.spans, t.surfaceHover, t.text2, t.accent),
-                color = t.text3, fontSize = 14.sp, lineHeight = 23.sp)
+                color = t.text3, style = body)
         }
         is MdBlock.CodeBlock -> CodeBlockView(block)
 
         is MdBlock.BulletList -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             block.items.forEach { item ->
-                ListRow(marker = "•", spans = item.spans, checked = item.checked, onOpenLink = onOpenLink)
+                ListRow(style = body, marker = "•", spans = item.spans, checked = item.checked, onOpenLink = onOpenLink)
             }
         }
 
         is MdBlock.NumberedList -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             block.items.forEach { item ->
-                ListRow(marker = item.marker, spans = item.spans, onOpenLink = onOpenLink)
+                ListRow(style = body, marker = item.marker, spans = item.spans, onOpenLink = onOpenLink)
             }
         }
     }
@@ -413,6 +414,7 @@ private fun MdBlockView(block: MdBlock, onOpenLink: (String) -> Unit, compact: B
  */
 @Composable
 private fun ListRow(
+    style: TextStyle,
     marker: String,
     spans: List<MdInline>,
     onOpenLink: (String) -> Unit,
@@ -429,8 +431,7 @@ private fun ListRow(
             Text(
                 text = marker,
                 color = t.text3,
-                fontSize = 14.sp,
-                lineHeight = 23.1.sp,
+                style = style,
                 modifier = Modifier.widthIn(min = 18.dp),
             )
         } else {
@@ -444,11 +445,7 @@ private fun ListRow(
         val text = inlineSpans(spans, t.surfaceHover, t.text2, t.accent)
         ClickableText(
             text = text,
-            style = androidx.compose.ui.text.TextStyle(
-                color = t.text,
-                fontSize = 14.sp,
-                lineHeight = 23.1.sp,
-            ),
+            style = style.copy(color = t.text),
             modifier = Modifier.weight(1f),
             onClick = { offset ->
                 text.getStringAnnotations("url", offset, offset)
@@ -530,7 +527,6 @@ private fun inlineSpans(
                         fontFamily = FontFamily.Monospace,
                         background = codeBg,
                         color = codeColor,
-                        fontSize = 14.sp,
                     ),
                 ) {
                     append(span.text)

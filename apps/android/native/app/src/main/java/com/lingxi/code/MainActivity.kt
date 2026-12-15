@@ -610,7 +610,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(inboxOpen) {
                 if (inboxOpen) tabState.reportChatsChrome(0, drawerOpen = false, fullScreenOverlay = false)
             }
-            LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId) {
+            LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId, messageFontSize = prefs.fontSize) {
                 Box(Modifier.fillMaxSize().background(LingXiTheme.palette.windowBg)) {
                     val noticeDialogOpen = noticeLoading || noticeUnavailable || inboxNotice != null
                     val terminalVisibility = remember { androidx.compose.animation.core.MutableTransitionState(terminalOpen) }

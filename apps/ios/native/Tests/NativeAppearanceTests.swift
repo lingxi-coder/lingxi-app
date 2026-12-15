@@ -5,6 +5,49 @@ import UIKit
 
 @MainActor
 final class NativeAppearanceTests: XCTestCase {
+    func testWorkspaceTextAndActionContrastInBothAppearances() {
+        for dark in [false, true] {
+            let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+            let theme = DesignTokens.palette(dark: dark)
+            func luminance(_ color: Color) -> CGFloat {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                let resolved = UIColor(color).resolvedColor(with: traits)
+                XCTAssertTrue(resolved.getRed(&r, green: &g, blue: &b, alpha: &a))
+                XCTAssertEqual(a, 1)
+                func linear(_ v: CGFloat) -> CGFloat {
+                    v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+                }
+                return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            }
+            let inks = [theme.text, theme.text2, theme.text4, theme.danger] + Accents.all.map(\.color)
+            for background in [theme.windowBg, theme.sidebarBg, theme.surfaceHover, theme.surfaceActive, theme.composerBg] {
+                for ink in inks {
+                    let a = luminance(ink), b = luminance(background)
+                    XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), 4.5)
+                }
+            }
+        }
+    }
+
+    func testMessageSizeTracksAppearanceAndDynamicType() {
+        struct Measure: View {
+            @Environment(\.messageBodySize) var size
+            var body: some View { Color.primary.frame(width: size, height: 1) }
+        }
+        let name = "NativeAppearanceTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let app = AppState(defaults: defaults)
+        func width(_ type: DynamicTypeSize) -> CGFloat {
+            let view = Measure().modifier(NativeAppearancePreferences(app: app)).dynamicTypeSize(type)
+            return ImageRenderer(content: view).uiImage?.size.width ?? 0
+        }
+        XCTAssertEqual(width(.large), 15)
+        app.fontSize = 19
+        XCTAssertEqual(width(.large), 19)
+        XCTAssertGreaterThan(width(.accessibility1), 19)
+    }
+
     func testSystemAppearanceTracksTheEffectiveScheme() {
         let name = "NativeAppearanceTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { tokens } from '../../electron/src/renderer/theme/tokens';
+import { teamsThemeVariables } from '../../electron/src/renderer/theme/teamsTheme';
 
 // The Teams workspace takes its colors from --teams-* variables. The Web page sets every one of them from the
 // site's own tokens (src/teams/teams-web.css), so the workspace follows the site's light/dark switch and not the
@@ -48,6 +50,24 @@ const palettes = {
   light: new Map([...lightTokens, ...mapping]),
   dark: new Map([...lightTokens, ...darkTokens, ...mapping, ...darkMapping]),
 };
+
+for (const [name, scope] of Object.entries(palettes)) test(name + ' workspace matches the desktop palette', () => {
+  const desktop = tokens(name === 'dark');
+  const expected = {
+    ...teamsThemeVariables(desktop),
+    '--rail': desktop.sidebarBg,
+    '--ink-2': desktop.text2,
+    '--surface-2': desktop.surfaceHover,
+    '--accent': desktop.accent2,
+    '--on-accent': desktop.windowBg,
+    '--warning': desktop.warn,
+  };
+  for (const [role, value] of Object.entries(expected)) {
+    // The font stack and translucent separators adapt to their host.
+    if (role === '--teams-font' || role === '--teams-line') continue;
+    assert.deepEqual(resolve('var(' + role + ')', scope), resolve(value, scope), role);
+  }
+});
 
 test('the Web page sets every public variable the workspace reads, so none falls back to the system palette', () => {
   const read = [...new Set([...workspaceCss.matchAll(/var\((--teams-[\w-]+),/gu)].map(match => match[1]!))];

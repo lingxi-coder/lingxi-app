@@ -404,7 +404,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         data-session-project-path={projectPath}
         style={{
           width: '100%', minHeight: 34, display: 'flex', alignItems: 'center', gap: pinnedSection ? 5 : 10,
-          padding: pinnedSection ? '5px 64px 5px 10px' : '5px 64px 5px 30px', borderRadius: 9, border: 0, textAlign: 'left',
+          padding: pinnedSection ? '5px 64px 5px 10px' : '5px 64px 5px 30px', borderRadius: 10, border: 0, textAlign: 'left',
           touchAction: 'none', userSelect: 'none',
           background: active ? t.surfaceActive : opening ? t.surface : 'transparent', color: highlighted ? t.text : t.text2,
           cursor: opening ? 'wait' : 'pointer',
@@ -992,7 +992,13 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
 
   return (
     <>
-    <div className="desktop-navigation" data-notifications={notificationsActive || undefined} data-collapsed={sidebarCollapsed || undefined} data-workspace={children ? 'true' : undefined} style={{ '--rail-material': t.sidebarBg, '--sidebar-material': t.sidebarPanelBg, '--desktop-surface': t.stageBg, '--desktop-sidebar-width': `${sidebarWidth}px`, '--sidebar-button-surface': t.surface, '--desktop-accent': t.accent, '--text': t.text, '--text3': t.text3, '--nav-panel-border': t.border } as CSSProperties}>
+    <div className="desktop-navigation" data-notifications={notificationsActive || undefined} data-collapsed={sidebarCollapsed || undefined} data-workspace={children ? 'true' : undefined} style={{
+      '--rail-material': t.sidebarBg, '--sidebar-material': t.sidebarPanelBg, '--desktop-surface': t.stageBg,
+      '--desktop-sidebar-width': `${sidebarWidth}px`,
+      '--sidebar-button-surface': t.surface, '--desktop-accent': t.accent,
+      '--nav-accent': t.accent2, '--nav-on-accent': t.windowBg, '--nav-danger': t.danger,
+      '--text': t.text, '--text3': t.text3OnActive, '--nav-panel-border': t.border,
+    } as CSSProperties}>
       <div ref={toolbarRef} className="drag-region desktop-window-toolbar" aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <div className="desktop-sidebar-brand">
           {!notificationsActive && <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>}
@@ -3833,6 +3839,10 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
         style={{
           '--composer-border': imageDragActive ? t.accent : t.borderStrong,
           '--composer-surface': imageDragActive ? t.accentBg : t.surface,
+          '--composer-ink': t.text,
+          '--composer-accent': t.accent2,
+          '--composer-on-accent': t.windowBg,
+          '--composer-stop': t.danger,
         } as CSSProperties}
       >
         {!bridge.sessionLoading && bridge.conversation.commandResult && !slashMenuOpen && !fileMenuOpen && !previewPath && !modelOpen && !permissionOpen && (

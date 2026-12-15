@@ -10,10 +10,20 @@ button, select { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .48; }
 img, svg { display: block; }
 h1, h2, h3, h4, p { margin-top: 0; }
-h1, h2, h3, h4 { letter-spacing: -.035em; }
+h1, h2, h3, h4 { letter-spacing: -.02em; }
 p { color: var(--ink-2); line-height: 1.7; }
 ::selection { background: var(--accent); color: var(--on-accent); }
-:focus-visible { outline: none; }
+/* Keyboard feedback stays inside controls, including the narrow navigation rail. */
+:where(button, a, input, select, summary, [tabindex]):focus-visible {
+  outline: none;
+  --focus-ink: color-mix(in srgb, var(--accent) 16%, transparent);
+  background-image: linear-gradient(var(--focus-ink), var(--focus-ink));
+}
+:where(a, summary):focus-visible { text-decoration: underline; text-underline-offset: .18em; }
+.button.primary:focus-visible, .primary-link:focus-visible { background: var(--ink); color: var(--bg); }
+@media (forced-colors: active) {
+  :where(button, a, input, select, summary, [tabindex]):focus-visible { outline: 2px solid Highlight; }
+}
 
 .app-shell { position: relative; overflow: clip; }
 .ambient-grid { position: absolute; inset: 0 0 auto; height: 880px; pointer-events: none; background-image: linear-gradient(color-mix(in srgb, var(--accent) 5%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--accent) 5%, transparent) 1px, transparent 1px); background-size: 64px 64px; mask-image: linear-gradient(to bottom, #000 20%, transparent 92%); }
@@ -40,7 +50,7 @@ p { color: var(--ink-2); line-height: 1.7; }
 .segmented-control button.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px rgba(18, 31, 26, .12); }
 .segmented-control.large button { min-height: 38px; padding: 0 18px; font-size: 12px; }
 .primary-link { min-height: 38px; padding: 0 14px; display: inline-flex; align-items: center; gap: 7px; border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; }
-.primary-link:hover { transform: translateY(-1px); }
+.primary-link:hover { background: var(--accent-strong); }
 
 .hero { min-height: 710px; padding: 112px 0 100px; display: grid; grid-template-columns: .88fr 1.12fr; align-items: center; gap: 80px; }
 .hero-copy { position: relative; z-index: 2; }
@@ -52,7 +62,13 @@ p { color: var(--ink-2); line-height: 1.7; }
 .hero-proof span { display: inline-flex; align-items: center; gap: 6px; }
 .hero-proof svg { color: var(--accent); }
 .button { min-height: 44px; padding: 0 17px; display: inline-flex; justify-content: center; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 9px; font-size: 13px; font-weight: 600; transition: transform .18s ease, background .18s ease, border-color .18s ease; }
-.button:hover { transform: translateY(-2px); }
+.button:active:not(:disabled), .primary-link:active, .control-chip:active {
+  opacity: .78;
+  transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .button:active:not(:disabled), .primary-link:active { transform: scale(.97); }
+}
 .button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .button.secondary { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .button.secondary:hover { border-color: var(--line-strong); }
@@ -264,7 +280,12 @@ table { width: 100%; border-collapse: collapse; font-size: 11px; }th { padding: 
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+  }
 }
 
 .console-usage .console-title { display: block; }

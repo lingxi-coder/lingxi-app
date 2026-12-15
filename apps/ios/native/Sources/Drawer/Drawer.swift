@@ -13,6 +13,7 @@ struct DrawerAccountSummary: Equatable, Sendable {
 /// Mode is a property of a session, not a place: rows from both modes live in
 /// the same list and opening one carries its mode (and workspace) along.
 struct Drawer: View {
+    @Environment(\.messageBodySize) private var messageBodySize
     @Environment(\.theme) private var t
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var projectStore: ProjectStore
@@ -417,11 +418,12 @@ struct Drawer: View {
                 } label: {
                     Text(chip.title)
                         .font(.footnote.weight(selected ? .semibold : .medium))
-                        .foregroundColor(selected ? t.text : t.text3)
+                        .foregroundColor(selected ? t.accent : t.text2)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(selected ? t.surfaceActive : .clear, in: Capsule())
-                        .overlay(Capsule().stroke(selected ? t.borderStrong : t.border, lineWidth: 0.6))
+                        .background(selected ? t.selection : .clear, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("drawer.filter.\(chip.rawValue)")
@@ -477,7 +479,7 @@ struct Drawer: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(row.title)
-                            .font(.footnote.weight(active ? .semibold : .medium))
+                            .font(.system(size: messageBodySize, weight: active ? .semibold : .medium))
                             .foregroundColor(active ? t.text : t.text2)
                             .lineLimit(1)
                         if row.pinnedAt != nil {
@@ -496,11 +498,11 @@ struct Drawer: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(9)
-            .background(active ? t.surfaceActive : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(active ? t.selection : .clear, in: .rect(cornerRadius: 10))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .contextMenu {
             Button(String(localized: row.pinnedAt == nil ? "drawer_session_pin" : "drawer_session_unpin")) {
                 onToggleSessionPinned(row.id)

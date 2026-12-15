@@ -3,8 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <script>
-      try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("lingxi.web.theme")) === "dark" ? "dark" : "light"; }
-      catch { document.documentElement.dataset.theme = "light"; }
+      // Match the first paint to the preference before React and the styles load.
+      {
+        let saved;
+        try { saved = JSON.parse(localStorage.getItem("lingxi.web.theme")); } catch {}
+        document.documentElement.dataset.theme = saved === "light" || saved === "dark"
+          ? saved : globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
       // A returning, signed-in person goes straight to Chat before any module loads (src/app/sessionHint.ts has the rule).
       try { if (location.pathname === "/" && !location.hash && !new URLSearchParams(location.search).has("home") && localStorage.getItem("lingxi.web.session") === "1") location.replace("/chat" + location.search); }
       catch {}

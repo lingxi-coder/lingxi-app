@@ -116,12 +116,12 @@ export const tokens = (dark: boolean): Tokens =>
         accent: '#0a84ff',
         accentBg: 'rgba(10,132,255,0.18)',
         accentBorder: 'rgba(10,132,255,0.38)',
-        accent2: '#64aaff',
+        accent2: '#86bcff',
         accent3: '#64d2ff',
-        link: '#64aaff',
-        ok: '#32d74b',
-        warn: '#ffd60a',
-        danger: '#ff6961',
+        link: '#86bcff',
+        ok: '#8cdaa2',
+        warn: '#ffb95c',
+        danger: '#ff958e',
         add: '#32d74b',
         del: '#ff6961',
         windowShadow: '0 24px 64px rgba(0,0,0,0.38), 0 0 0 1px rgba(255,255,255,0.08)',
@@ -146,77 +146,21 @@ export const tokens = (dark: boolean): Tokens =>
         text4: '#6e6e73',
         text3OnActive: '#636366',
         // A deeper system blue keeps small labels legible on light surfaces.
-        accent: '#0066d6',
-        accentBg: 'rgba(0,102,214,0.10)',
-        accentBorder: 'rgba(0,102,214,0.24)',
-        accent2: '#0066d6',
+        accent: '#005cbd',
+        accentBg: 'rgba(0,92,189,0.10)',
+        accentBorder: 'rgba(0,92,189,0.24)',
+        accent2: '#005cbd',
         accent3: '#007a9f',
-        link: '#0066d6',
-        ok: '#248a3d',
-        warn: '#996500',
-        danger: '#c9342c',
+        link: '#005cbd',
+        ok: '#276a45',
+        warn: '#815500',
+        danger: '#ba1a1a',
         add: '#248a3d',
         del: '#c9342c',
         windowShadow: '0 24px 64px rgba(0,0,0,0.14), 0 0 0 1px rgba(0,0,0,0.06)',
       };
 
-export type ThemeMode = 'dark' | 'light';
-
-/**
- * The persisted preference, which is one entry wider than `ThemeMode`:
- * `'system'` is not a third palette (there are only two — see `tokens`
- * above) but a request to resolve to whichever of the two matches the OS at
- * render time, and to keep following the OS while mounted.
- */
-export type ThemePreference = ThemeMode | 'system';
-
-/** Resolves a preference to an actual palette, given the OS's current pick. */
-export function resolveThemeMode(preference: ThemePreference | undefined, prefersDark: boolean): ThemeMode {
-  if (preference === 'dark' || preference === 'light') return preference;
-  return prefersDark ? 'dark' : 'light';
-}
-
-/**
- * The slice of `MediaQueryList` `watchThemePreference` needs — narrow enough
- * to fake in a unit test without a real DOM.
- */
-export interface SystemColorSchemeQuery {
-  readonly matches: boolean;
-  addEventListener(type: 'change', listener: () => void): void;
-  removeEventListener(type: 'change', listener: () => void): void;
-}
-
-/**
- * Resolves `preference` to a `ThemeMode` and reports it via `onChange`. For
- * `'system'` — and for an ABSENT preference, which means the same thing —
- * this also subscribes to the OS query's `change` event, so a user flipping
- * their OS appearance while the app is open is followed live; resolving once
- * at mount and never again would pass a cursory look but silently stop
- * tracking the OS. Returns a cleanup function that removes any listener it
- * attached (a no-op for an explicit `'dark'`/`'light'`).
- *
- * An absent preference is `'system'`, not "do nothing". `Appearance.tsx`
- * renders `settings.theme ?? 'system'` as the selected pill, and
- * `resolveThemeMode` already reads `undefined` as "ask the OS" — an early
- * return here was the one place in that chain that disagreed, and it
- * disagreed silently. On a fresh install with no persisted preference, the
- * app kept `App.tsx`'s `useState<ThemeMode>('dark')` seed no matter what the
- * OS said, while Settings → 外观 highlighted 跟随系统 and flipping the OS
- * theme changed nothing; clicking the already-selected 跟随系统 pill was the
- * only way out, and it fixed it permanently, which is the signature of a
- * default that was never resolved rather than of a preference.
- */
-export function watchThemePreference(
-  preference: ThemePreference | undefined,
-  query: SystemColorSchemeQuery,
-  onChange: (mode: ThemeMode) => void,
-): () => void {
-  if (preference === 'dark' || preference === 'light') {
-    onChange(preference);
-    return () => {};
-  }
-  const applySystemTheme = () => onChange(resolveThemeMode(preference, query.matches));
-  applySystemTheme();
-  query.addEventListener('change', applySystemTheme);
-  return () => query.removeEventListener('change', applySystemTheme);
-}
+export {
+  resolveThemeMode, watchThemePreference,
+  type ThemeMode, type ThemePreference, type SystemColorSchemeQuery,
+} from '../../../../../packages/chat-ui/themePreference';

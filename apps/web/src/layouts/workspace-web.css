@@ -2,12 +2,9 @@
   --workspace-rail-width: 44px;
   --workspace-list-width: 15.5rem;
   --workspace-shell-gap: 6px;
-  --teams-bg: var(--surface);
-  --teams-sidebar-bg: var(--surface-2);
-  --teams-font: system-ui, sans-serif;
   display: grid;
   grid-template: 'header header' auto 'rail workspace' minmax(0, 1fr) / var(--workspace-rail-width) minmax(0, 1fr);
-  background: var(--teams-sidebar-bg);
+  background: var(--rail);
   font-family: var(--teams-font);
 }
 
@@ -18,7 +15,7 @@
   display: grid;
   grid-template-columns: calc(var(--workspace-rail-width) + var(--workspace-shell-gap) + var(--workspace-list-width)) minmax(0, 1fr);
   block-size: 40px;
-  background: var(--teams-sidebar-bg);
+  background: var(--rail);
 }
 
 .workspace-web-brand,
@@ -50,7 +47,10 @@
 
 .workspace-web-brand > button {
   flex: none;
-  align-self: stretch;
+  display: grid;
+  place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 32px;
   padding-inline: 6px;
   border: 0;
   border-radius: 6px;
@@ -60,6 +60,7 @@
   font-size: .75rem;
   cursor: pointer;
 }
+.workspace-web-brand:not(:has(.workspace-web-account)) > button:first-of-type { margin-inline-start: auto; }
 
 .workspace-web-toolbar { padding-inline-end: 12px; }
 .workspace-web-toolbar > .tw-outer-chat { align-self: stretch; }
@@ -85,18 +86,26 @@
   border-radius: 10px;
   color: var(--teams-muted);
   text-decoration: none;
+  transition: background-color 130ms ease, color 130ms ease, scale 160ms ease-out;
 }
 
-.workspace-web-rail > a[aria-current='page'] { background: var(--teams-selected); color: var(--teams-accent-text); }
-.workspace-web-rail > a[aria-current='page'] > svg { stroke-width: 2.4; }
 .workspace-web :is(.workspace-web-rail > a, .workspace-web-brand > a, .workspace-web-brand > button, .teams-web-back):is(:hover, :focus-visible) {
-  background-color: var(--teams-hover);
+  background-color: color-mix(in srgb, var(--ink) 7%, transparent);
   color: var(--teams-fg);
 }
 .workspace-web :is(.workspace-web-rail > a, .workspace-web-brand > a, .workspace-web-brand > button, .teams-web-back):focus-visible {
-  background-color: var(--teams-selected);
+  background-image: none;
+  background-color: color-mix(in srgb, var(--accent) 18%, transparent);
   text-decoration: underline;
 }
+.workspace-web .workspace-web-rail > a[aria-current='page'] {
+  background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+.workspace-web .workspace-web-rail > a[aria-current='page']:focus-visible {
+  background-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.workspace-web-rail > a[aria-current='page'] > svg { stroke-width: 2.1; }
 .workspace-web-toolbar-action.tw-scope > button:focus-visible { filter: brightness(.85); }
 .workspace-web-toolbar-action.tw-scope > .tw-icon-btn:focus-visible { background: var(--teams-selected); }
 
@@ -106,7 +115,17 @@
   }
 }
 
-.workspace-web :is(.workspace-web-rail > a, .workspace-web-toolbar-action > button):active { filter: brightness(.85); }
+.workspace-web :is(.workspace-web-rail > a, .workspace-web-toolbar-action > button):active {
+  opacity: .76;
+  transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-web-rail > a:active { scale: .96; }
+}
+@media (prefers-contrast: more) {
+  .workspace-web .workspace-web-rail > a[aria-current='page'] { background: var(--accent); color: var(--on-accent); }
+  .workspace-web .workspace-web-rail > a[aria-current='page']:focus-visible { background: var(--ink); color: var(--bg); }
+}
 .workspace-web-badge {
   position: absolute;
   inset-block-start: 0;
@@ -122,12 +141,12 @@
   text-align: center;
 }
 
-.workspace-web > :is(.teams-web-body, .teams-web-note, .teams-login, .teams-web-services, .workspace-web-surface) { grid-area: workspace; }
+.workspace-web > :is(.teams-web-body, .teams-web-note, .workspace-auth, .teams-web-services, .workspace-web-surface) { grid-area: workspace; }
 .workspace-web > .teams-web-services { display: flex; min-inline-size: 0; min-block-size: 0; margin: var(--workspace-shell-gap); }
 .teams-web-services > .hosted-services { flex: 1; min-inline-size: 0; }
 .workspace-web > :is(.teams-web-body, .workspace-web-surface) {
   margin: var(--workspace-shell-gap);
-  border: 1px solid var(--teams-line);
+  box-shadow: 0 0 0 .5px var(--teams-line);
   border-radius: 16px;
   overflow: clip;
   background: var(--teams-bg);
@@ -137,6 +156,7 @@
 .workspace-web .tw-friend-me { margin: 2px 6px 4px; }
 .workspace-web .tw-scope .tw-me-main { min-block-size: 50px; }
 .workspace-web .tw-me-main .tw-person-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-web-inbox-list .lx-inbox-entry[data-current] { background: var(--teams-selected); }
 .workspace-web-inbox-list { padding: 10px 8px 4px; font-size: 13px; }
 .workspace-web-inbox-list > .lx-inbox { flex: 1; height: auto; }
 .workspace-web-inbox-list .lx-inbox-heading { padding-inline-start: 6px; }
@@ -156,6 +176,8 @@
   .teams-web.workspace-web { grid-template: 'header' auto 'workspace' minmax(0, 1fr) 'rail' auto / minmax(0, 1fr); }
   .workspace-web-header { grid-template-columns: minmax(0, 1fr); block-size: auto; }
   .workspace-web-brand, .workspace-web-toolbar { min-block-size: 44px; }
+  .workspace-web-brand { gap: 4px; }
+  .workspace-web-brand > button { min-inline-size: 44px; min-block-size: 44px; }
   .workspace-web-toolbar { padding-inline: 10px; }
   .workspace-web-toolbar-action.tw-scope > :is(.tw-primary, .tw-icon-btn) { min-block-size: 44px; min-inline-size: 44px; }
   .workspace-web .teams-web-chat-slot .teams-web-back { padding-inline: 4px; border-radius: 8px; }
@@ -183,3 +205,6 @@
 }
 
 .workspace-web-messages > .teams-web { height: 100%; min-height: 0; }
+@media (prefers-contrast: more), (forced-colors: active) {
+  .workspace-web > :is(.teams-web-body, .workspace-web-surface) { border: 1px solid var(--ink-2); }
+}

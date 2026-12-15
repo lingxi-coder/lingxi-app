@@ -13,6 +13,34 @@ export function SignInCard({ auth, locale, note, title }: { auth: Auth; locale: 
     try { await action(); } catch { setError(t('tw_signin_error')); }
     finally { setBusy(false); }
   };
-  return <section className="login-card teams-login"><h2>{register ? t('tw_signin_title_register') : title ?? t('tw_signin_title')}</h2><p>{note}</p><button type="button" className="button secondary" disabled={busy} onClick={() => void attempt(() => signInWithPopup(auth, new GoogleAuthProvider()))}>{t('account_google')}</button>
-    <form className="login-form" onSubmit={event => { event.preventDefault(); void attempt(() => register ? createUserWithEmailAndPassword(auth, email.trim(), password) : signInWithEmailAndPassword(auth, email.trim(), password)); }}><label>{t('account_email')}<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><label>{t('account_password')}<input type="password" autoComplete={register ? 'new-password' : 'current-password'} minLength={register ? 6 : undefined} value={password} onChange={event => setPassword(event.target.value)} required /></label><button className="button primary" disabled={busy}>{register ? t('tw_signin_register_action') : t('remote_sign_in')}</button></form><button type="button" disabled={busy} onClick={() => { setRegister(value => !value); setError(''); }}>{register ? t('account_existing') : t('tw_signin_new_account')}</button>{error ? <p role="alert">{error}</p> : null}</section>;
+  return (
+    <section className="login-card workspace-auth">
+      <h2>{register ? t('tw_signin_title_register') : title ?? t('tw_signin_title')}</h2>
+      <p>{note}</p>
+      <button type="button" className="button secondary workspace-google" disabled={busy}
+        onClick={() => void attempt(() => signInWithPopup(auth, new GoogleAuthProvider()))}>
+        {t('account_google')}
+      </button>
+      <form className="login-form" onSubmit={event => {
+        event.preventDefault();
+        void attempt(() => register
+          ? createUserWithEmailAndPassword(auth, email.trim(), password)
+          : signInWithEmailAndPassword(auth, email.trim(), password));
+      }}>
+        <label>{t('account_email')}
+          <input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} required />
+        </label>
+        <label>{t('account_password')}
+          <input type="password" autoComplete={register ? 'new-password' : 'current-password'}
+            minLength={register ? 6 : undefined} value={password} onChange={event => setPassword(event.target.value)} required />
+        </label>
+        <button className="button primary" disabled={busy}>{register ? t('tw_signin_register_action') : t('remote_sign_in')}</button>
+      </form>
+      <button type="button" className="workspace-auth-switch" disabled={busy}
+        onClick={() => { setRegister(value => !value); setError(''); }}>
+        {register ? t('account_existing') : t('tw_signin_new_account')}
+      </button>
+      {error ? <p role="alert">{error}</p> : null}
+    </section>
+  );
 }

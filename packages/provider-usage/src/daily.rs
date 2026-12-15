@@ -1,5 +1,4 @@
 //! Read-only, provider-reported daily usage shared by Desktop and the API console.
-use chrono::DateTime;
 use lingxi_llm_client::protocol::{ProtocolFamily, Region, Secret};
 use lingxi_llm_client::{
     builtin_providers, AccountFailure, AccountIdentity, AccountMetric, AccountQuery,
@@ -15,6 +14,7 @@ use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
+use time::OffsetDateTime;
 
 const DAY: u64 = 86_400;
 
@@ -68,11 +68,11 @@ fn days(
         if b.end_unix <= b.start_unix || (b.end_unix - 1) / DAY != date {
             return Err(AccountFailure::InvalidResponse);
         }
+        let timestamp = i64::try_from(b.start_unix).map_err(|_| AccountFailure::InvalidResponse)?;
+        let utc = OffsetDateTime::from_unix_timestamp(timestamp)
+            .map_err(|_| AccountFailure::InvalidResponse)?;
         let row = result.entry(date).or_insert_with(|| Day {
-            day: DateTime::from_timestamp(b.start_unix as i64, 0)
-                .unwrap_or_default()
-                .format("%Y-%m-%d")
-                .to_string(),
+            day: utc.date().to_string(),
             provider: provider.to_owned(),
             input: Some(0),
             output: Some(0),

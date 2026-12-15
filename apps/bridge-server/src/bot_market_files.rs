@@ -392,7 +392,7 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
     ensure!(
         progress
             .as_ref()
-            .map_or(true, |step| step.transaction == transaction
+            .is_none_or(|step| step.transaction == transaction
                 && step.entries.len() <= edits.len()),
         "INVALID_BOT_UPGRADE_JOURNAL"
     );

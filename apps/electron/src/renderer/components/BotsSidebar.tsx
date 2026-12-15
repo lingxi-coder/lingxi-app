@@ -12,7 +12,7 @@ import type { UseBots } from '../bridge/useBots';
 import { useT } from '../theme/ThemeContext';
 import { AgentAvatar } from './AgentAvatar';
 import { SessionRow } from './BetaDesktop';
-import { activityLabel } from './BotDetail';
+import { activityLabel } from './BotStateChip';
 import { useObservable } from './BotFields';
 import { DesktopIcon } from './DesktopIcon';
 import { Icon } from './Icon';

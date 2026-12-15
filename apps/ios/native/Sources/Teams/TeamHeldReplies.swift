@@ -26,23 +26,24 @@ struct TeamHeldReply: Decodable, Equatable, Identifiable, Sendable {
     let text: String
     var document: TeamHeldDocument? = nil
     var conversationTitle: String? = nil
-    /// The Bot that made it. The service's answer says whose list it is and not whose each reply is, so the screen that asked for a Bot's replies sets this.
-    var sharedBotId = ""
+    /// The Bot that made this reply in the batch.
+    let sharedBotId: String
     var id: String { taskId }
 
     init(taskId: String, conversationId: String, messageId: String, requester: TeamMemberRef, unasked: Bool, heldAt: Double, expiresAt: Double, text: String,
-         document: TeamHeldDocument? = nil, conversationTitle: String? = nil, sharedBotId: String = "") {
+         document: TeamHeldDocument? = nil, conversationTitle: String? = nil, sharedBotId: String) {
         self.taskId = taskId; self.conversationId = conversationId; self.messageId = messageId; self.requester = requester; self.unasked = unasked
         self.heldAt = heldAt; self.expiresAt = expiresAt; self.text = text; self.document = document; self.conversationTitle = conversationTitle; self.sharedBotId = sharedBotId
     }
-    private enum CodingKeys: String, CodingKey { case taskId, conversationId, messageId, requester, unasked, heldAt, expiresAt, text, document, conversationTitle }
+    private enum CodingKeys: String, CodingKey { case taskId, conversationId, messageId, requester, unasked, heldAt, expiresAt, text, document, conversationTitle, sharedBotId }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let taskId = try values.decode(String.self, forKey: .taskId), conversationId = try values.decode(String.self, forKey: .conversationId)
         let messageId = try values.decode(String.self, forKey: .messageId), requester = try values.decode(TeamMemberRef.self, forKey: .requester)
         let unasked = try values.decode(Bool.self, forKey: .unasked), heldAt = try values.decode(Double.self, forKey: .heldAt), expiresAt = try values.decode(Double.self, forKey: .expiresAt)
         let text = try values.decode(String.self, forKey: .text)
-        guard !taskId.isEmpty, !conversationId.isEmpty, !messageId.isEmpty, !requester.uid.isEmpty, requester.generation >= 0,
+        let sharedBotId = try values.decode(String.self, forKey: .sharedBotId)
+        guard !sharedBotId.isEmpty, !taskId.isEmpty, !conversationId.isEmpty, !messageId.isEmpty, !requester.uid.isEmpty, requester.generation >= 0,
               TeamTriageRules.moment(heldAt), TeamTriageRules.moment(expiresAt), !text.isEmpty else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "A reply this version cannot read."))
         }
@@ -56,7 +57,7 @@ struct TeamHeldReply: Decodable, Equatable, Identifiable, Sendable {
         }
         let title = (try? values.decodeIfPresent(String.self, forKey: .conversationTitle)).flatMap { $0.isEmpty ? nil : $0 }
         self.init(taskId: taskId, conversationId: conversationId, messageId: messageId, requester: requester, unasked: unasked, heldAt: heldAt, expiresAt: expiresAt, text: text,
-                  document: document, conversationTitle: title)
+                  document: document, conversationTitle: title, sharedBotId: sharedBotId)
     }
 }
 
@@ -133,8 +134,8 @@ enum TeamHeldRules {
         return .send(text == draft.trimmingCharacters(in: .whitespacesAndNewlines) ? nil : text)
     }
     /// The payloads of the three commands, as `TeamExecutionContract.validate` takes them.
-    static func listPayload(sharedBotId: String, conversationId: String? = nil) -> [String: Any] {
-        var payload: [String: Any] = ["sharedBotId": sharedBotId]
+    static func listPayload(sharedBotIds: [String], conversationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["sharedBotIds": sharedBotIds]
         if let conversationId { payload["conversationId"] = conversationId }
         return payload
     }
@@ -217,25 +218,19 @@ enum TeamHeldRules {
 
     static func code(_ error: Error) -> String { (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE" }
     private static func newestFirst(_ a: TeamHeldReply, _ b: TeamHeldReply) -> Bool { a.heldAt != b.heldAt ? a.heldAt > b.heldAt : a.taskId < b.taskId }
-    /// The replies of these Bots that wait for this person, newest first, each tagged with its Bot. `one` reads the replies of one Bot. A Bot the service says is not theirs after
-    /// all adds nothing; if that is every Bot the answer is `MAINTAINER_REQUIRED`, and any other failure is the failure of the read (of the first Bot that failed).
-    static func read(_ bots: [String], one: @escaping @Sendable (String) async throws -> [TeamHeldReply]) async throws -> [TeamHeldReply] {
-        let answers = await withTaskGroup(of: (Int, Result<[TeamHeldReply], Error>).self) { group in
-            for (index, id) in bots.enumerated() {
-                group.addTask {
-                    do { return (index, .success(try await one(id).map { var reply = $0; reply.sharedBotId = id; return reply })) } catch { return (index, .failure(error)) }
-                }
-            }
-            var all: [(Int, Result<[TeamHeldReply], Error>)] = []
-            for await answer in group { all.append(answer) }
-            return all.sorted { $0.0 < $1.0 }.map(\.1)
-        }
+    /// Each batch checks current maintainer access. An entirely denied batch contributes no replies.
+    static func read(_ bots: [String], batch: @Sendable ([String]) async throws -> [TeamHeldReply]) async throws -> [TeamHeldReply] {
+        var seen = Set<String>()
+        let ids = bots.filter { seen.insert($0).inserted }
         var read: [TeamHeldReply] = [], answered = false
-        for answer in answers {
-            switch answer {
-            case .success(let replies): read += replies; answered = true
-            case .failure(let error): if code(error) != "MAINTAINER_REQUIRED" { throw error }
-            }
+        for offset in stride(from: 0, to: ids.count, by: 8) {
+            let group = Array(ids[offset...].prefix(8))
+            do {
+                let replies = try await batch(group)
+                guard replies.allSatisfy({ group.contains($0.sharedBotId) }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+                read += replies
+                answered = true
+            } catch where code(error) == "MAINTAINER_REQUIRED" { continue }
         }
         guard answered else { throw TeamMessageFailure(code: "MAINTAINER_REQUIRED") }
         return read.sorted(by: newestFirst)

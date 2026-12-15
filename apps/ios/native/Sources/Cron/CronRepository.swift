@@ -1023,15 +1023,17 @@ final class CronRepository {
 
     private func reconcilePersistedRuns(scopes: [CronScope]) async throws {
         let unfinished = try await historyStore.records().filter { !$0.status.isTerminal }
+        let byScope = Dictionary(grouping: unfinished, by: \.scopeID)
         for scope in scopes {
-            let candidates = unfinished.filter { $0.scopeID == scope.scopeID && !ownsRun($0) }
+            let candidates = (byScope[scope.scopeID] ?? []).filter { !ownsRun($0) }
             guard !candidates.isEmpty else { continue }
             let store = try await storeProvider.store(for: scope, appSandboxRoot: appSandboxRoot)
             let tasks = try await store.list()
+            let byTask = Dictionary(tasks.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for run in candidates {
-                guard !ownsRun(run),
-                      let task = tasks.first(where: { $0.id == run.taskID }), task.automation != nil else { continue }
+                guard !ownsRun(run), let task = byTask[run.taskID], task.automation != nil else { continue }
                 try await historyStore.snapshotNotificationPolicy(runID: run.runID, policy: task.configuration.notificationPolicy)
+                guard !ownsRun(run) else { continue }
                 let nativeRun = task.configuration.runs.last {
                     run.manual ? $0.manualOccurrenceAt == run.scheduledAtMs : $0.scheduledAt == run.scheduledAtMs
                 }

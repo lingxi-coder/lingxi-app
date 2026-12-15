@@ -26,8 +26,7 @@ admission with the Functions emulator.
 2. Run `node apps/firebase/scripts/check-notification-cutover.mjs --project <project-id> --phase before-functions`.
    The command needs gcloud authentication with read access to Firestore Rules and indexes.
    `--phase local` checks the explicit cutoff without contacting the project.
-3. Deploy `inboxUnreadBackfill` first and verify its queue and access. Then deploy
-   `inboxApi`, `inboxWork`, all `onInbox*` functions, `onNotificationOfferRemoved`, `pruneNotifications`, `teamsApi`, and
+3. Deploy `inboxMaintenance`, `inboxApi`, `inboxWork`, all `onInbox*` functions, `onNotificationOfferRemoved`, `pruneNotifications`, `teamsApi`, and
    `prunePushRegistrations`. When `onInboxTeamConversation` is active, retire the
    old `onTeamMessage` trigger in that project. The server message writers
    commit the message and conversation change together, so the conversation
@@ -54,10 +53,7 @@ admission with the Functions emulator.
    production cutoff and publishing client builds.
 
 The `inboxWork` task queue uses concurrency 16 and 20 attempts with 2–120 second
-backoff. `inboxUnreadBackfill` caps Messages backfill at two concurrent requests
-and two dispatches per second with the same retry policy. Pages already queued
-before deployment are moved by `inboxWork` using their original task IDs. Bring
-up the backfill worker and grant its access before dispatching to it.
+backoff. Private chat unread counts are updated with each Inbox row in the same transaction.
 The runtime service account needs Enqueuer on each queue and actAs on itself.
 Each task worker's Cloud Run invoker is the same service account.
 Eventarc also needs that service account to have `roles/run.invoker` on each
@@ -97,8 +93,7 @@ coverage. Failed production runs keep diagnostic reports and still clean up thei
 fixtures. Check task queue attempts and Cloud Run WARNING/ERROR request logs;
 missing invocation IAM produces 403 warnings before handler execution.
 
-Compare `inbox.taskLag` by task type, queue and retry count during the smoke test
-and backfill. `inbox.notificationSweep` records the page count, scanned and
+Compare `inbox.taskLag` by task type, queue and retry count during the smoke test. `inbox.notificationSweep` records the page count, scanned and
 processed records, oldest scanned deadline, and whether the invocation queued
 a continuation. Each sweep processes up to 20 pages of 200 records per task and
 enqueues the next task as soon as it reaches its page or time budget. Watch

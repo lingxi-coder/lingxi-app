@@ -197,16 +197,16 @@ internal fun FriendsTab(
                     focusedOffer = focusedOffer,
                     onOpenChat = ::openChat, onAdd = { openPage("add") }, onMe = { openPage("me") }, onProfile = { openPage("profile") }, onBlocked = { openPage("blocked") },
                     onRetry = workspace::retry, onRetryProfile = workspace::loadProfile,
-                    onAccept = { workspace.accept(it, state.card(it)?.version ?: FriendsLogic.LEGACY_VERSION) },
-                    onDecline = { workspace.decline(it, state.card(it)?.version ?: FriendsLogic.LEGACY_VERSION) },
-                    onCancel = { workspace.cancel(it, state.card(it)?.version ?: FriendsLogic.LEGACY_VERSION) },
+                    onAccept = { uid -> state.card(uid)?.version?.let { workspace.accept(uid, it) } },
+                    onDecline = { uid -> state.card(uid)?.version?.let { workspace.decline(uid, it) } },
+                    onCancel = { uid -> state.card(uid)?.version?.let { workspace.cancel(uid, it) } },
                     onJoinOffer = { teamId ->
                         val offer = state.offers.firstOrNull { it.teamId == teamId }
-                        workspace.acceptOffer(teamId, offer?.version ?: FriendsLogic.LEGACY_VERSION, onJoined = refreshTeams)
+                        offer?.version?.let { workspace.acceptOffer(teamId, it, onJoined = refreshTeams) }
                     },
                     onDeclineOffer = { teamId ->
                         val offer = state.offers.firstOrNull { it.teamId == teamId }
-                        workspace.declineOffer(teamId, offer?.version ?: FriendsLogic.LEGACY_VERSION)
+                        offer?.version?.let { workspace.declineOffer(teamId, it) }
                     }, modifier = m,
                 )
             }

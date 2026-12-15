@@ -10,6 +10,7 @@ import { mirrorHttpRead } from './inbox-store.mjs';
 import { shard } from './inbox-model.mjs';
 import { channelCommand, channelFields, channelMessageFields, countPostReply, executeChannelCommand, interactWithPost } from './channel-settings.mjs';
 import { PAIR_CONVERSATION_ID, createTeamConversation } from './team-conversations.mjs';
+import { recallDatasetPage } from './dataset-page-storage.mjs';
 import { recallProtectedAnswer, SharedBotsStore } from './shared-bots.mjs';
 import { completeLastMessage, contentPreview, messagePreview } from './team-message-preview.mjs';
 import { recallAttachments } from './team-attachments.mjs';
@@ -193,7 +194,7 @@ export class TeamMessagesStore {
           messages: snapshots.map(message), hasMore: (page.docs.at(-1)?.data().seq ?? input.after) < c.lastChangeSeq };
       }
       if (!c.participants.includes(`user:${user.uid}`)) fail(403, 'CONVERSATION_REQUIRED');
-      if (c.kind === 'bot_dm' && input.operation === 'create') fail(400, 'SUBMIT_REQUIRED');
+      if (c.kind === 'bot_dm' && input.operation === 'create' && !visualization) fail(400, 'SUBMIT_REQUIRED');
       const activateShare = share ? await confirmShareDelivery(tx, teamRef, c, input, user.uid, share) : undefined;
       const msgRef = ref.collection('messages').doc(input.messageId), changeRef = ref.collection('changes').doc(input.changeId);
       const [existing, receipt] = await tx.getAll(msgRef, changeRef);
@@ -216,6 +217,7 @@ export class TeamMessagesStore {
       const channelGeneration = requireChannelGeneration(c, user.uid, input.channelGeneration, fail);
       if (input.operation === 'create' && existing.exists) fail(409, 'MESSAGE_ID_CONFLICT');
       if (input.operation !== 'create' && (!m || m.author.kind !== 'user' || m.author.uid !== user.uid)) fail(403, 'MESSAGE_AUTHOR_REQUIRED');
+      if (m?.decision) fail(409, 'MESSAGE_IMMUTABLE');
       if (m?.recalled) fail(409, 'MESSAGE_RECALLED');
       if (input.operation === 'edit' && (m.kind === 'visualization' || m.restrictedReply)) fail(409, 'MESSAGE_IMMUTABLE');
       const clock = this.clock();
@@ -234,6 +236,7 @@ export class TeamMessagesStore {
         if (reads.slice(replyRefs.length).some(member => !member.exists)) fail(409, 'MENTION_TARGET_REQUIRED');
         replied = replyRefs.length ? reads[0].data() : undefined;
       }
+      if (replied?.restrictedReply && replied.waitId && replied.author?.kind === 'shared_bot') fail(400, 'INVALID_INPUT');
       const channelContent = input.operation === 'create'
         ? await channelMessageFields(tx, ref, c, `user:${user.uid}`,
           { replied, replyTo: input.replyTo, expectedMode: input.channelMode, failWith: fail }) : {};
@@ -242,7 +245,7 @@ export class TeamMessagesStore {
       // A recalled message takes its round and its waiting tasks with it.
       const recall = input.operation === 'recall' ? await recalled(tx, teamRef, ref.id, input.messageId, m) : { write() {} };
       // A new message also goes to the Chat's Bots that answer unasked; each one's host decides whether it does.
-      const unasked = input.operation === 'create' ? await new SharedBotsStore(this.db, this.clock).optionalTasks(tx, teamRef, c,
+      const unasked = input.operation === 'create' && !(c.kind === 'bot_dm' && visualization) ? await new SharedBotsStore(this.db, this.clock).optionalTasks(tx, teamRef, c,
         input, { uid: user.uid, generation: input.generation }, [], clock, replied) : { write() {} };
       const changeSeq = c.lastChangeSeq + 1, seq = input.operation === 'create' ? c.lastSeq + 1 : m.seq;
       if (!Number.isSafeInteger(changeSeq) || !Number.isSafeInteger(seq)) fail(409, 'CURSOR_LIMIT');
@@ -268,7 +271,8 @@ export class TeamMessagesStore {
         unasked.write(seq);
       } else {
         if (input.operation === 'recall') countPostReply(tx, ref, m.postId, -1);
-        if (input.operation === 'recall' && m.visualization) recallVisualization(tx, teamRef, m.visualization.reference, clock);
+        if (input.operation === 'recall' && m.resourceRef?.kind === 'pageVersion') recallDatasetPage(tx, teamRef, m.resourceRef, clock);
+      if (input.operation === 'recall' && m.visualization) recallVisualization(tx, teamRef, m.visualization.reference, clock);
         const entities = input.operation === 'recall' ? []
           : input.mentionEntities ?? preserveMentionEntities(m.text, input.text, m.mentionEntities);
         // A plain-text client can edit the body without leaving stale offsets.

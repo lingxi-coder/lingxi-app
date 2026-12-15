@@ -51,7 +51,7 @@ internal object TeamBotEntry {
     /** These cards were already filtered for visibility by the server; listing them never grants invocation permission. */
     fun memberDirectory(bots: List<TeamBotCard>): List<TeamBotCard> = bots.filter { it.state in setOf("published", "paused") }
 
-    fun statusExpiry(bot: TeamBotCard): Long? = bot.statusExpiresAt ?: bot.onlineUntil.takeIf { bot.ready }
+    fun statusExpiry(bot: TeamBotCard): Long? = bot.statusExpiresAt
 
     /** Ready=false maintenance has an independent health deadline, even if Firestore emits no further signal. */
     fun nextStatusDeadline(bots: List<TeamBotCard>, now: Long): Long? =

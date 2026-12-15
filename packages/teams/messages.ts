@@ -20,8 +20,9 @@ export function authorIdentity(author: MessageAuthor): string {
 export interface ConversationReadState {
   lastReadSeq: number;
   unreadCount?: number;
-  /** A server-confirmed absence permits legacy read marks to replace a personal projection. */
+  /** The server confirmed that this conversation has no personal projection. */
   personalMissing?: boolean;
+  personalConfirmed?: boolean;
   manualUnread?: boolean;
   manualUnreadRevision?: number;
   pendingActionRevision?: number;
@@ -86,11 +87,14 @@ export type MessageMutation = MessageScope & { action: 'mutate'; conversationId:
 export function channelWriteScope(conversation: TeamConversation, uid: string): { channelGeneration?: number } {
   if (conversation.kind !== 'channel') return {};
   const principal = 'user:' + uid;
-  // Explicit members of pre-generation channels have epoch 1 on the server.
-  const generation = conversation.channelMemberGenerations?.[principal] ?? 1;
-  if (!conversation.participants.includes(principal) || !Number.isSafeInteger(generation) || generation < 1)
+  const generation = conversation.channelMemberGenerations?.[principal];
+  if (!conversation.participants.includes(principal) || generation === undefined || !Number.isSafeInteger(generation) || generation < 1)
     throw new Error('STALE_CHANNEL_MEMBERSHIP');
   return { channelGeneration: generation };
+}
+export function canEditMessage(message: TeamMessage, uid: string): boolean {
+  return message.author.kind === 'user' && message.author.uid === uid && !message.recalled
+    && !message.decision && message.kind !== 'visualization' && !(message.waitId && message.artifactId);
 }
 export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelCommand
   | MessageScope & { action: 'create'; conversationId: string; kind: TeamConversation['kind']; title: string; participantUids: string[];  }
@@ -158,6 +162,8 @@ export interface PendingCommands {
   creation?: PendingCommand<CreationCommand>;
   outbox: PendingCommand<OutboxCommand>[];
   accepted?: AcceptedSend[];
+  /** Cancellation is committed with discard, so a crash or lost response cannot strand the upload. */
+  cancellations?: { uploadId: string; commandId: string; retryAt?: number }[];
 }
 export type VisiblePendingMessage = PendingCommand<OutboxCommand> & { acknowledged?: true };
 export function pendingPayload<C extends MessageCommand>(value: PendingCommand<C>): C extends { payload: infer P } ? P : C {
@@ -183,7 +189,8 @@ const RECENT_ACCEPTANCE_MS = 60_000;
 export function pendingCommands(value: PendingCommands): PendingCommands {
   const { version, uid, teamId, generation, creation, outbox } = value;
   const accepted = value.accepted?.filter(receipt => receipt.acceptedAt > Date.now() - RECENT_ACCEPTANCE_MS).slice(-200);
-  return { version, uid, teamId, generation, creation, outbox, ...(accepted?.length ? { accepted } : {}) };
+  return { version, uid, teamId, generation, creation, outbox, ...(accepted?.length ? { accepted } : {}),
+    ...(value.cancellations?.length ? { cancellations: value.cancellations } : {}) };
 }
 export const projectionKey = (uid: string, scope: MessageScope) => JSON.stringify([uid, scope.teamId, scope.generation]);
 export const emptyProjection = (uid: string, scope: MessageScope): MessageProjection => ({ version: 2, uid, ...scope, conversations: [], threads: {}, outbox: [] });
@@ -191,7 +198,7 @@ const sameLastMessage = (a: TeamConversation['lastMessage'], b: TeamConversation
   && a.preview === b.preview && a.recalled === b.recalled && a.author.displayName === b.author.displayName && authorIdentity(a.author) === authorIdentity(b.author));
 export const sameReadState = (a: ConversationReadState, b: ConversationReadState) =>
   a.lastReadSeq === b.lastReadSeq && a.unreadCount === b.unreadCount && a.personalMissing === b.personalMissing && a.manualUnread === b.manualUnread &&
-  a.manualUnreadRevision === b.manualUnreadRevision && a.pendingActionRevision === b.pendingActionRevision &&
+  a.personalConfirmed === b.personalConfirmed && a.manualUnreadRevision === b.manualUnreadRevision && a.pendingActionRevision === b.pendingActionRevision &&
   a.failureRevision === b.failureRevision && a.unreadSourceRevision === b.unreadSourceRevision && a.unreadStateRevision === b.unreadStateRevision;
 
 function mergeReadState(old: ConversationReadState, next: ConversationReadState): ConversationReadState {
@@ -207,6 +214,7 @@ function mergeReadState(old: ConversationReadState, next: ConversationReadState)
     lastReadSeq: Math.max(old.lastReadSeq, next.lastReadSeq),
     unreadCount: personal.unreadCount,
     personalMissing: personal.personalMissing,
+    personalConfirmed: personal.personalConfirmed,
     manualUnread: personal.manualUnread,
     manualUnreadRevision: personal.manualUnreadRevision,
     pendingActionRevision: personal.pendingActionRevision,
@@ -244,7 +252,12 @@ export function mergeConversation(old: TeamConversation | undefined, value: Team
 export function mergeDirectory(state: MessageProjection, incoming: TeamConversation[], replace: boolean): MessageProjection {
   const old = new Map(state.conversations.map(value => [value.id, value]));
   const values = replace ? new Map<string, TeamConversation>() : new Map(old);
-  for (const value of incoming) values.set(value.id, mergeConversation(old.get(value.id), value));
+  for (const value of incoming) {
+    const previous = old.get(value.id);
+    const principal = 'user:' + state.uid;
+    const changed = previous?.channelMemberGenerations?.[principal] !== value.channelMemberGenerations?.[principal];
+    values.set(value.id, mergeConversation(changed ? undefined : previous, value));
+  }
   const conversations = [...values.values()].sort((a, b) => a.id.localeCompare(b.id, 'en'));
   if (conversations.length === state.conversations.length && conversations.every((value, index) => value === state.conversations[index])) return state;
   return { ...state, conversations };
@@ -278,7 +291,7 @@ export const ANSWER_REFUSED = ['WAIT_CLOSED', 'WAIT_RECIPIENT_REQUIRED', 'WAIT_R
 const isRevokedAccessError = (error: unknown) => error instanceof Error && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED'].includes(error.message);
 const isMissingConversation = (error: unknown) => error instanceof Error && error.message === 'CONVERSATION_REQUIRED';
 export const canRetryBotHostError = (code?: string) => code === 'HOST_UNAVAILABLE' || code === 'CHAT_SCHEDULE_HOST_UNSUPPORTED';
-const isPermanentMessageError = (error: unknown) => error instanceof Error && (canRetryBotHostError(error.message) || ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'STALE_CHANNEL_MEMBERSHIP', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'BOT_MAINTAINER_CHANGED', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message));
+const isPermanentMessageError = (error: unknown) => error instanceof Error && (canRetryBotHostError(error.message) || ['MESSAGE_ID_CONFLICT', 'MESSAGE_IMMUTABLE', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'STALE_CHANNEL_MEMBERSHIP', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'BOT_MAINTAINER_CHANGED', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message));
 const PREFETCH_HOVER_MS = 80;
 const PREFETCH_TIMEOUT_MS = 1500;
 const PREFETCH_MIN_INTERVAL_MS = 750;
@@ -364,7 +377,7 @@ export class TeamMessaging {
   }
   private emit() { if (!this.closed) for (const callback of this.callbacks) callback(); }
   private async commit(reduce: (old: MessageProjection) => MessageProjection): Promise<void> {
-    const value = await this.storage.update(this.key, old => pendingCommands(this.revoked ? emptyProjection(this.uid, this.scope) : reduce({ ...this.state, ...this.validPending(old) })));
+    const value = await this.storage.update(this.key, old => pendingCommands(this.revoked ? emptyProjection(this.uid, this.scope) : reduce({ conversations: this.state.conversations, threads: this.state.threads, ...this.validPending(old) })));
     this.applyPending(value);
     this.emit();
   }
@@ -378,7 +391,7 @@ export class TeamMessaging {
         if (receipt) this.showAccepted(intent, receipt);
       }
     }
-    this.state = { ...this.state, ...value, accepted: value.accepted };
+    this.state = { ...this.state, ...value, accepted: value.accepted, cancellations: value.cancellations };
     if (previousCreation && pendingPayload(previousCreation).conversationId === this.selected
       && (!value.creation || pendingPayload(value.creation).conversationId !== this.selected)) {
       // The command may settle in another window. Replace the watch to ignore directory results queued before settlement.
@@ -570,9 +583,10 @@ export class TeamMessaging {
     clearTimeout(this.retry); this.retry = undefined;
     if (this.closed || !this.deliveryEnabled) return;
     const pending = [this.state.creation, ...this.state.outbox].filter(value => value && !value.error);
-    if (!pending.length) { this.retryDelay = 1000; return; }
+    const nextCancellation = Math.min(...(this.state.cancellations ?? []).map(job => Math.max(1000, (job.retryAt ?? 0) - Date.now())));
+    if (!pending.length && !Number.isFinite(nextCancellation)) { this.retryDelay = 1000; return; }
     const lease = Math.min(...pending.map(value => Math.max(0, (value!.leaseUntil ?? 0) - Date.now())));
-    this.retry = setTimeout(() => { this.retry = undefined; void this.refresh(); }, Math.max(lease, this.retryDelay));
+    this.retry = setTimeout(() => { this.retry = undefined; void this.refresh(); }, Math.min(nextCancellation, Math.max(lease, this.retryDelay)));
     this.retryDelay = Math.min(30000, this.retryDelay * 2);
   }
   async start() {
@@ -759,6 +773,8 @@ export class TeamMessaging {
   /** `attachments`: checked uploads of this sender for the open conversation. A new message may be files alone. */
   async queue(operation: MessageMutation['operation'], text: string, messageId: string = crypto.randomUUID(), replyTo?: string, targets: string[] = [], attachments: string[] = [], mentionEntities?: MentionEntity[], formats?: MessageFormat[]) {
     if (this.closed || !this.selected || (operation !== 'recall' && ((!text.trim() && !attachments.length) || new TextEncoder().encode(text).length > 8192))) throw new Error('INVALID_INPUT');
+    const edited = operation === 'edit' && this.state.threads[this.selected]?.messages.find(row => row.id === messageId);
+    if (edited && !canEditMessage(edited, this.uid)) throw new Error('MESSAGE_IMMUTABLE');
     if (operation !== 'create' && (targets.length || attachments.length)) throw new Error('INVALID_BOT_TARGET');
     if (attachments.length > ATTACHMENT_MESSAGE_FILES || new Set(attachments).size !== attachments.length) throw new Error('ATTACHMENT_LIMIT');
     if (targets.length > 8 || new Set(targets).size !== targets.length) throw new Error('INVALID_BOT_TARGET');
@@ -828,7 +844,38 @@ export class TeamMessaging {
       || this.state.threads[this.selected]?.messages.some(row => row.author.kind === 'user' && row.author.uid === this.uid && row.changeId === changeId);
     return { status: accepted ? 'accepted' : 'queued' };
   }
-  async discard(changeId: string) { await this.commit(old => { if (old.outbox.some(item => pendingPayload(item).changeId === changeId && ((item.attempted && !item.error) || (item.leaseUntil ?? 0) > Date.now()))) throw new Error('MESSAGE_IN_FLIGHT'); return { ...old, outbox: old.outbox.filter(item => pendingPayload(item).changeId !== changeId) }; }); }
+  async discard(changeId: string) {
+    await this.commit(old => {
+      const intent = old.outbox.find(item => pendingPayload(item).changeId === changeId);
+      if (!intent) return old;
+      if ((intent.attempted && !intent.error) || (intent.leaseUntil ?? 0) > Date.now()) throw new Error('MESSAGE_IN_FLIGHT');
+      const outbox = old.outbox.filter(row => row !== intent);
+      const cancellations = [...(old.cancellations ?? [])];
+      const held = new Set(outbox.flatMap(row => row.command.action === 'submit' ? row.command.payload.attachments ?? [] : []));
+      if (intent.command.action === 'submit') for (const uploadId of intent.command.payload.attachments ?? []) {
+        if (!held.has(uploadId) && !cancellations.some(job => job.uploadId === uploadId))
+          cancellations.push({ uploadId, commandId: crypto.randomUUID() });
+      }
+      return { ...old, outbox, cancellations };
+    });
+    if (this.state.cancellations?.length) void this.refresh();
+  }
+  private async releaseDiscardedUploads() {
+    for (const job of this.state.cancellations ?? []) {
+      if (this.closed || !this.deliveryEnabled) return;
+      if ((job.retryAt ?? 0) > Date.now()) continue;
+      let retry = false;
+      try {
+        await this.api.messages(executionCommand(this.scope, 'cancelUpload', { uploadId: job.uploadId }, job.commandId), this.lifetime.signal);
+      } catch (error) {
+        if (this.closed || isRevokedAccessError(error)) throw error;
+        // A sealed file must remain attached, even if the sender missed its receipt.
+        retry = !(error instanceof Error && ['UPLOAD_SEALED', 'UPLOAD_REQUIRED', 'UPLOAD_EXPIRED', 'INVALID_INPUT'].includes(error.message));
+      }
+      await this.commit(old => ({ ...old, cancellations: old.cancellations?.flatMap(row =>
+        row.commandId !== job.commandId ? [row] : retry ? [{ ...row, retryAt: Date.now() + 5000 }] : []) }));
+    }
+  }
   /** Retry an explicit Bot host verdict with the original idempotent command. */
   async retryHostUnavailable(changeId: string) {
     if (this.closed) throw new Error('INVALID_SESSION');
@@ -1005,6 +1052,7 @@ export class TeamMessaging {
           await this.retireAccepted(accepted);
         }
       }
+      if (this.state.cancellations?.length) await this.releaseDiscardedUploads();
       if (deliveryError) throw deliveryError;
     } catch (error) {
       if (this.closed) return;

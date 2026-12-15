@@ -9,7 +9,6 @@ export type CardState = 'friends' | 'incoming' | 'outgoing';
 export type Pointer = NonNullable<TeamConversation['lastMessage']>;
 
 /** `users/{uid}/friends/{other}` as plain values: `since` in epoch milliseconds, `lastMessage` the whole Teams conversation pointer. */
-export const LEGACY_FRIEND_VERSION = 'legacy-v1';
 export interface FriendCard {
   version?: string;
   avatar?: string | null;

@@ -13,6 +13,16 @@ interface FixtureTransport {
  * replica and compare its persisted receipt, without giving the host a second human credential. */
 export async function datasetFixtureTransport(origin: string): Promise<FixtureTransport> {
   const path = process.env.DATASET_V2_TEST_IAM_FILE;
+  // The unified product Stage uses ordinary Firebase users. Private replica
+  // credentials never go through the public Hosting endpoint.
+  if (origin === 'https://lxi-data-https-stg-261119-e3d7.web.app') {
+    assert.equal(path, undefined);
+    return { fetch: (url, init) => {
+      const target = new URL(url instanceof Request ? url.url : String(url));
+      assert.equal(target.origin, origin);
+      return fetch(url, { ...init, redirect: 'error' });
+    }, replayedWrites: () => 0 };
+  }
   if (!path) {
     assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/u);
     return { fetch, replayedWrites: () => 0 };

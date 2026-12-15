@@ -95,19 +95,72 @@ final class HostedServiceTests: XCTestCase {
         return try JSONDecoder().decode(TeamTask.self, from: Data(#"{"taskId":"task_0001","conversationId":"\#(session)","sharedBotId":"sharedbot_01","requester":{"uid":"caller","generation":2},"state":"\#(state)","createdAt":1,"deadline":9e15,"replyId":null,"artifactId":null\#(waiting)}"#.utf8))
     }
 
+    private var scope: HostedServiceDraft.Scope {
+        .init(uid: uid, serviceId: serviceId, generation: 2, sharedBotId: sharedBotId, sessionId: "chat_0001")
+    }
+
+    private func send(_ text: String, tasks: [TeamTask]) throws -> [String: Any] {
+        var draft = HostedServiceDraft(scope: scope)
+        draft.edit(text, tasks: tasks)
+        return try draft.prepare(tasks: tasks).command()
+    }
+
+    func testPendingHostedSendSurvivesRestartAndDoesNotClearLaterEdits() throws {
+        let live = [try task("waiting", wait: "human_input")]
+        var draft = HostedServiceDraft(scope: scope)
+        draft.edit("Two", tasks: live)
+        XCTAssertThrowsError(try draft.prepare(tasks: []))
+        let first = try draft.prepare(tasks: live)
+        let restored = try JSONDecoder().decode(HostedServiceDraft.self, from: JSONEncoder().encode(draft))
+        var retry = restored
+        XCTAssertEqual(try retry.prepare(tasks: []), first)
+        XCTAssertEqual(try retry.prepare(tasks: []).command() as NSDictionary, try first.command() as NSDictionary)
+        XCTAssertEqual(try first.command()["action"] as? String, "answerWait")
+        retry.edit("New text", tasks: [])
+        retry.edit("Two", tasks: [])
+        retry.finish(first)
+        XCTAssertEqual(retry.text, "Two")
+        XCTAssertThrowsError(try retry.prepare(tasks: []))
+        draft.finish(first)
+        XCTAssertTrue(draft.text.isEmpty)
+        XCTAssertNil(draft.pending)
+        let other = HostedServiceDraft.Scope(uid: uid, serviceId: serviceId, generation: 2,
+                                             sharedBotId: sharedBotId, sessionId: "chat_0002")
+        XCTAssertNotEqual(other.key, scope.key)
+        var separate = HostedServiceDraft(scope: other)
+        separate.edit("Two", tasks: live)
+        let fresh = try separate.prepare(tasks: live)
+        XCTAssertEqual(try fresh.command()["action"] as? String, "submit")
+        separate.finish(first)
+        XCTAssertEqual(separate.pending, fresh)
+        XCTAssertNotEqual(first.messageId, fresh.messageId)
+    }
+
+    func testFirstHostedMessageReusesBothCreationAndSubmissionAfterLostReceipt() throws {
+        var first = HostedServiceDraft(scope: .init(uid: uid, serviceId: serviceId, generation: 2,
+                                                    sharedBotId: sharedBotId, sessionId: nil))
+        first.edit("Hello", tasks: [])
+        let attempt = try first.prepare(tasks: [])
+        var loaded = try JSONDecoder().decode(HostedServiceDraft.self, from: JSONEncoder().encode(first))
+        XCTAssertEqual(try loaded.prepare(tasks: []), attempt)
+        XCTAssertEqual(try loaded.prepare(tasks: []).command() as NSDictionary, try attempt.command() as NSDictionary)
+        let creation = try HostedServiceCommands.newSession(serviceId: serviceId, generation: 2, sharedBotId: sharedBotId,
+            sessionId: attempt.sessionId, title: "Hello", uid: uid, commandId: attempt.creationId)
+        XCTAssertEqual(creation["commandId"] as? String, attempt.creationId)
+    }
+
     func testCommandsNameTheServiceNeverATeamAndAreCheckedLikeTheirTeamCounterparts() throws {
-        let sent = try HostedServiceCommands.send(serviceId: serviceId, generation: 2, sharedBotId: sharedBotId, sessionId: "chat_0001", text: "Where to?", tasks: [], uid: uid,
-                                                  messageId: "message_0001", changeId: "change_0001", commandId: "command_0001")
+        let sent = try send("Where to?", tasks: [])
         XCTAssertEqual(Set(sent.keys), ["schemaVersion", "commandId", "serviceId", "generation", "action", "payload"])
         XCTAssertEqual(sent["serviceId"] as? String, serviceId); XCTAssertEqual(sent["action"] as? String, "submit"); XCTAssertEqual(sent["generation"] as? Int, 2)
         let payload = try XCTUnwrap(sent["payload"] as? [String: Any])
         XCTAssertEqual(payload["targets"] as? [String], [sharedBotId]); XCTAssertEqual(payload["text"] as? String, "Where to?"); XCTAssertNil(payload["waitId"])
         // The Bot's question to the viewer, in this session, is answered; anything else is a new request.
-        let answered = try HostedServiceCommands.send(serviceId: serviceId, generation: 2, sharedBotId: sharedBotId, sessionId: "chat_0001", text: "Two", tasks: [try task("waiting", wait: "human_input")], uid: uid)
+        let answered = try send("Two", tasks: [try task("waiting", wait: "human_input")])
         XCTAssertEqual(answered["action"] as? String, "answerWait")
         XCTAssertEqual((answered["payload"] as? [String: Any])?["waitId"] as? String, "wait_0001"); XCTAssertNil((answered["payload"] as? [String: Any])?["targets"])
         for other in [try task("waiting", wait: "tool_approval"), try task("waiting", wait: "human_input", session: "chat_0002"), try task("waiting", wait: "human_input", recipient: "someone"), try task("running")] {
-            XCTAssertEqual(try HostedServiceCommands.send(serviceId: serviceId, generation: 2, sharedBotId: sharedBotId, sessionId: "chat_0001", text: "Two", tasks: [other], uid: uid)["action"] as? String, "submit")
+            XCTAssertEqual(try send("Two", tasks: [other])["action"] as? String, "submit")
         }
         XCTAssertEqual(HostedServiceCommands.approval(in: [try task("running"), try task("waiting", wait: "tool_approval")], uid: uid, generation: 2)?.wait?.waitId, "wait_0001")
         XCTAssertNil(HostedServiceCommands.approval(in: [try task("waiting", wait: "human_input"), try task("waiting", wait: "tool_approval", recipient: "someone")], uid: uid, generation: 2))
@@ -124,7 +177,7 @@ final class HostedServiceTests: XCTestCase {
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 2, action: "editArtifact", payload: ["artifactId": "artifact_0001"]))
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: "team_0001", generation: 2, action: "cancelTask", payload: ["taskId": "task_0001"]))
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 0, action: "cancelTask", payload: ["taskId": "task_0001"]))
-        XCTAssertThrowsError(try HostedServiceCommands.send(serviceId: serviceId, generation: 2, sharedBotId: sharedBotId, sessionId: "chat_0001", text: "", tasks: [], uid: uid))
+        XCTAssertThrowsError(try send("", tasks: []))
         XCTAssertEqual(try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 4) as NSDictionary,
                        ["action": "sync", "serviceId": serviceId, "generation": 2, "conversationId": "chat_0001", "after": 4, "limit": 50])
         XCTAssertEqual(try HostedServiceCommands.sessions(serviceId: serviceId, generation: 2) as NSDictionary, ["action": "list", "serviceId": serviceId, "generation": 2])

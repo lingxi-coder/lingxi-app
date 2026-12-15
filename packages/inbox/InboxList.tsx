@@ -110,11 +110,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   }
   const start = Math.max(0, indexAt(scroll) - 3);
   const end = Math.min(rows.length, indexAt(scroll + viewport) + 5);
-  const drafts = useMemo(
-    () => new Map(rows.slice(start, end).map((row) => [row.key, controller.draftPreview(row)])),
-    [controller, rows, start, end, state.draftRevision],
-  );
-  const current = rows.find((row) => row.key === actionKey);
+  const current = useMemo(() => actionKey ? rows.find(row => row.key === actionKey) : undefined, [rows, actionKey]);
   useEffect(() => {
     const node = box.current;
     if (!node || typeof ResizeObserver === 'undefined') return;
@@ -314,7 +310,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
           ) : null}
           {rows.slice(start, end).map((row, i) => {
             const status = statusText(row, cn),
-              draft = drafts.get(row.key);
+              draft = controller.draftPreview(row);
             const message = row.previewRecalled ? t('teams_message_recalled') : row.preview;
             const title = row.title || labels[row.category];
             const source = row.sourceLabel?.trim();

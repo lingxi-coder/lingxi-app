@@ -824,7 +824,7 @@ test('Inbox draft previews use the structured account scope and notify subscribe
   const model = controller(() => ({ items: [item], next: null }));
   context.after(() => model.close());
   await model.start();
-  assert.equal(model.draftPreview(item), 'Legacy text');
+  assert.equal(model.draftPreview(item), '');
   saveTeamDraft(key, { text: 'Structured draft', entities: [], formats: [] });
   assert.equal(model.getSnapshot().draftRevision, 1);
   assert.equal(model.draftPreview(item), 'Structured draft');
@@ -835,6 +835,53 @@ test('Inbox draft previews use the structured account scope and notify subscribe
   saveTeamDraft(key, { text: '', entities: [], formats: [] });
   assert.equal(model.getSnapshot().draftRevision, 2);
   assert.equal(model.draftPreview(item), '');
+});
+
+test('draft reads are lazy and invalidate one loaded generation at a time or all on clear', async context => {
+  const values = new Map<string, string>();
+  const reads: string[] = [];
+  const storageEvents = new EventTarget();
+  const globals = {
+    localStorage: {
+      getItem(key: string) { reads.push(key); return values.get(key) ?? null; },
+      setItem(key: string, value: string) { values.set(key, value); },
+    },
+    addEventListener: storageEvents.addEventListener.bind(storageEvents),
+    removeEventListener: storageEvents.removeEventListener.bind(storageEvents),
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    context.after(() => { if (descriptor) Object.defineProperty(globalThis, name, descriptor); else Reflect.deleteProperty(globalThis, name); });
+  }
+  const items = Array.from({ length: 40 }, (_, i) => row(i));
+  const model = controller(() => ({ items, next: null }));
+  context.after(() => model.close());
+  await model.start();
+  const visible = () => model.getSnapshot().items.slice(0, 10).map(item => model.draftPreview(item));
+  const save = (index: number, generation: number) =>
+    saveTeamDraft(teamDraftKey('alice', 'source', generation, 'C' + index), { text: 'draft', entities: [], formats: [] });
+  reads.length = 0;
+  assert.deepEqual(visible(), Array(10).fill(''));
+  assert.equal(reads.length, 10);
+  reads.length = 0;
+  save(1, 2);
+  save(20, 2);
+  assert.equal(visible()[1], 'draft');
+  assert.deepEqual(reads, ['lingxi.teamStructuredDraft.v1.alice:source:2:C1']);
+  items[1] = row(1, { ref: { ...row(1).ref, generation: 3 }, sourceRevision: 3 });
+  await model.refresh();
+  assert.equal(visible()[1], '');
+  const revision = model.getSnapshot().draftRevision;
+  save(1, 2);
+  assert.equal(model.getSnapshot().draftRevision, revision);
+  save(1, 3);
+  assert.equal(visible()[1], 'draft');
+  values.clear();
+  reads.length = 0;
+  storageEvents.dispatchEvent(Object.assign(new Event('storage'), { key: null }));
+  assert.deepEqual(visible(), Array(10).fill(''));
+  assert.equal(reads.length, 10);
 });
 
 test('a remote update outside the cached page neither rewrites it nor scans the outbox', async () => {

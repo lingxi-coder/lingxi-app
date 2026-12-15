@@ -4,7 +4,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { createTeamsHandler, TeamsStore } from '../src/teams.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
@@ -530,4 +530,22 @@ test('channel discovery and pending approval grant attachment access only after 
   const [row] = (await settings(owner, 'applications')).applications;
   await settings(owner, 'decide', { uid: other.uid, applicationId: row.id, approve: true, actorChannelGeneration: 1 });
   assert.deepEqual(await download(file.uploadId, other), bytes);
+});
+
+test('an incomplete channel upload cannot resume, seal or attach in the first admission', options, async () => {
+  const conversationId = 'chat_file_admission', channel = { conversationId, channelGeneration: 1 };
+  await messages.execute(owner, { action: 'create', teamId, generation: 1, conversationId, kind: 'channel',
+    title: 'Files', participantUids: [owner.uid, member.uid] });
+  const file = facts(png(100), channel);
+  const { uploadId } = file;
+  await execute('createUpload', file);
+  const ref = db.doc(`teams/${teamId}/uploads/${uploadId}`);
+  await ref.update({ channelGeneration: FieldValue.delete() });
+  const code = 'STALE_CHANNEL_MEMBERSHIP';
+  await assert.rejects(execute('createUpload', file), { code });
+  await assert.rejects(execute('putUploadParts', { uploadId, index: 0, data: slices(png(100)) }), { code });
+  await assert.rejects(execute('finalizeUpload', { uploadId }), { code });
+  const complete = await upload(png(100), channel);
+  await db.doc(`teams/${teamId}/uploads/${complete.uploadId}`).update({ channelGeneration: FieldValue.delete() });
+  await assert.rejects(send([complete.uploadId], channel), { code });
 });

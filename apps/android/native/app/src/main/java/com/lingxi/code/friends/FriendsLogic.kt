@@ -274,7 +274,6 @@ internal data class ProfileForm(val name: String, val handle: String, val findBy
 /** The Friends rules of docs/FRIENDS-CLIENTS.md, one function per section of the shared vectors; no Compose, no Android, no Firebase. */
 internal object FriendsLogic {
     const val CHAT_CONVERSATION_ID = "friend_chat"
-    const val LEGACY_VERSION = "legacy-v1"
     /** Rows a Requests group shows before "Show all" (D4). */
     const val SECTION_ROWS = 20
     const val DISPLAY_NAME_MAX = 80

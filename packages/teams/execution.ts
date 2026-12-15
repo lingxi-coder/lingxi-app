@@ -147,14 +147,14 @@ export interface TeamDocument { title: string; body: string }
  * it where only the maintainer can read it, and drops it at `expiresAt` (ten minutes after `heldAt`) or when someone writes in the Chat again, whichever is first.
  */
 export interface HeldReply {
-  taskId: string; conversationId: string; messageId: string; requester: MemberRef;
+  sharedBotId: string; taskId: string; conversationId: string; messageId: string; requester: MemberRef;
   /** Nobody asked the Bot: it was given the message because auto-reply is on. Only such a reply is dropped by a newer message. */
   unasked: boolean;
   heldAt: number; expiresAt: number;
   text: string; document?: TeamDocument; conversationTitle?: string;
 }
-/** The held replies of one Bot, newest first. */
-export interface HeldReplies { replies: HeldReply[] }
+/** The held replies of the authorized Bots, newest first. */
+export interface HeldReplies { replies: HeldReply[]; deniedBotIds?: string[] }
 /**
  * What a decision on a held reply came to. Approving posts it (`completed`, with the `replyId` of the message and the `artifactId` of the document when it has one);
  * rejecting drops it (`declined`, `approval_rejected`). A reply that may not be posted any more (the message it answers was edited, its requester left) is dropped
@@ -250,7 +250,7 @@ export interface MemberExecutionPayloads {
   /** The auto-reply log of one Bot, read by its maintainer: newest verdict first, optionally of one Chat; `cursor` is the `nextCursor` of the page before, `limit` at most 50. Anyone else is refused (`MAINTAINER_REQUIRED`). */
   listTriage: { sharedBotId: string; conversationId?: string; cursor?: string; limit?: number };
   /** The replies of one Bot that wait for you, optionally of one Chat: the drafts themselves, which only the Bot's maintainer is shown (`MAINTAINER_REQUIRED` for anyone else). */
-  listHeldReplies: { sharedBotId: string; conversationId?: string };
+  listHeldReplies: { sharedBotIds: string[]; conversationId?: string };
   /** The maintainer lets a held reply go: as it is, or with `text` as they changed it to (trimmed, at most 8 KiB). The service posts it, so it works while the Bot's Desktop is off; a reply that is no longer held is refused (`REPLY_APPROVED`, `REPLY_REJECTED`, `REPLY_EXPIRED`, `REPLY_SUPERSEDED`). */
   approveReply: { taskId: string; text?: string };
   /** The maintainer drops a held reply: nothing is posted. Refused like an approval when the reply is no longer held. */
@@ -263,11 +263,11 @@ export interface MemberExecutionPayloads {
   readList: { sharedBotId: string };
   writeList: SharedListWrite & { sharedBotId: string; operationId: string };
   listHistory: { sharedBotId: string; beforeRevision?: number };
-  setConversationPolicy: { conversationId: string; expectedRevision: number; targets: string[] };
+  setConversationPolicy: { channelGeneration?: number; conversationId: string; expectedRevision: number; targets: string[] };
   /** The Bots of this Chat that judge for themselves whether to answer its messages: each must be in the Chat and published to do so. */
-  setConversationAutoReply: { conversationId: string; expectedRevision: number; targets: string[]; maxReplies?: number; humanMentions?: HumanMentionMode };
+  setConversationAutoReply: { channelGeneration?: number; conversationId: string; expectedRevision: number; targets: string[]; maxReplies?: number; humanMentions?: HumanMentionMode };
   /** What one Bot of this Chat may use here, within what it published; `null` lifts the narrowing. `expectedRevision` is the revision of that Bot's entry in `TeamConversation.botScopes` (0 when it has none). */
-  setConversationBotScope: { conversationId: string; sharedBotId: string; expectedRevision: number; scope: BotScopeNarrowing | null };
+  setConversationBotScope: { channelGeneration?: number; conversationId: string; sharedBotId: string; expectedRevision: number; scope: BotScopeNarrowing | null };
   /** The maintainer takes an offered Bot back, or the member it was offered to declines it. */
   endTransfer: { transferId: string };
 }

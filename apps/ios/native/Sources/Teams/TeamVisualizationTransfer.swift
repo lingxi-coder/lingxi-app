@@ -3,28 +3,45 @@ import Foundation
 
 @MainActor
 enum TeamVisualizationTransfer {
-    static let maximumBytes = 50 * 1024 * 1024
-    static let partBytes = 2 * 1024 * 1024
+    nonisolated static let maximumBytes = 50 * 1024 * 1024
+    nonisolated static let partBytes = 2 * 1024 * 1024
     static let editableChars = 128 * 1024
     private static let concurrentReads = 2
     typealias Request = @MainActor ([String: Any]) async throws -> [String: Any]
 
-    struct Prepared {
-        let manifest: [String: Any]
+    struct Prepared: Sendable {
+        let title: String
+        let htmlBytes: Int
+        let assets: [(name: String, mime: String, bytes: Int)]
+        let parts: [String]
         let payload: Data
+
+        var manifest: [String: Any] {
+            let values: [[String: Any]] = assets.map { ["name": $0.name, "mime": $0.mime, "bytes": $0.bytes] }
+            return ["title": title, "htmlBytes": htmlBytes, "assets": values, "parts": parts]
+        }
     }
 
     nonisolated private static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func prepare(_ bundle: [String: Any]) throws -> Prepared {
-        guard let title = bundle["title"] as? String, let html = bundle["html"] as? String,
-              !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    static func prepare(_ bundle: [String: Any]) async throws -> Prepared {
+        guard let title = bundle["title"] as? String, let html = bundle["html"] as? String else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        let assets = bundle["assets"] as? [String: [String: String]] ?? [:]
+        return try await build(title: title, html: html, assets: assets)
+    }
+
+    // Keep [String: Any] on the main actor. Only immutable Swift values cross to the worker.
+    nonisolated private static func build(title: String, html: String, assets: [String: [String: String]]) async throws -> Prepared {
+        try Task.checkCancellation()
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        guard html.unicodeScalars.contains(where: { !whitespace.contains($0) }) else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }
         let htmlBytes = html.utf8.count
-        let assets = bundle["assets"] as? [String: [String: String]] ?? [:]
         let assetValues = try assets.keys.sorted().map { name -> (String, String, String) in
             guard let value = assets[name], let mime = value["mime"], let data = value["data"] else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
@@ -35,30 +52,56 @@ enum TeamVisualizationTransfer {
         guard bytes <= maximumBytes else { throw TeamMessageFailure(code: "VISUALIZATION_TOO_LARGE") }
         var payload = Data()
         payload.reserveCapacity(bytes)
-        payload.append(contentsOf: html.utf8)
-        var manifestAssets: [[String: Any]] = []
+        func append(_ value: String) throws {
+            var text = value
+            try text.withUTF8 { bytes in
+                guard let base = bytes.baseAddress else { return }
+                for offset in stride(from: 0, to: bytes.count, by: partBytes) {
+                    try Task.checkCancellation()
+                    payload.append(base.advanced(by: offset), count: min(partBytes, bytes.count - offset))
+                }
+            }
+        }
+        try append(html)
+        var manifestAssets: [(String, String, Int)] = []
         for (name, mime, data) in assetValues {
-            manifestAssets.append(["name": name, "mime": mime, "bytes": data.utf8.count])
-            payload.append(contentsOf: data.utf8)
+            manifestAssets.append((name, mime, data.utf8.count))
+            try append(data)
         }
-        let parts = stride(from: 0, to: bytes, by: partBytes).map { start in
-            digest(payload[start..<min(start + partBytes, bytes)])
+        let parts = try stride(from: 0, to: bytes, by: partBytes).map { start in
+            try Task.checkCancellation()
+            return digest(payload[start..<min(start + partBytes, bytes)])
         }
-        return Prepared(manifest: ["title": title, "htmlBytes": htmlBytes, "assets": manifestAssets, "parts": parts], payload: payload)
+        try Task.checkCancellation()
+        return Prepared(title: title, htmlBytes: htmlBytes, assets: manifestAssets, parts: parts, payload: payload)
+    }
+
+    nonisolated private static func encode(_ payload: Data, index: Int) async throws -> String {
+        try Task.checkCancellation()
+        let start = index * partBytes
+        return payload[start..<min(start + partBytes, payload.count)].base64EncodedString()
+    }
+
+    nonisolated static func uploadBody(teamID: String, generation: Int, conversationID: String,
+                                       message: String, version: String, index: Int, data: String) async throws -> Data {
+        try Task.checkCancellation()
+        let body: [String: Any] = ["action": "putPart", "teamId": teamID, "generation": generation,
+                                   "conversationId": conversationID, "message": message, "version": version,
+                                   "index": index, "data": data]
+        return try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
     }
 
     static func upload(_ transfer: Prepared, plan: [String: Any], request: Request) async throws {
         guard let message = plan["message"] as? String, let version = plan["version"] as? String,
-              let missing = plan["missing"] as? [Int], let parts = transfer.manifest["parts"] as? [String],
-              missing.count <= parts.count, missing.allSatisfy(parts.indices.contains) else {
+              let missing = plan["missing"] as? [Int],
+              missing.count <= transfer.parts.count, missing.allSatisfy(transfer.parts.indices.contains) else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }
         for index in missing {
+            let encoded = try await encode(transfer.payload, index: index)
             try Task.checkCancellation()
-            let start = index * partBytes
-            let chunk = transfer.payload[start..<min(start + partBytes, transfer.payload.count)]
             _ = try await request(["action": "putPart", "message": message, "version": version, "index": index,
-                                   "data": chunk.base64EncodedString()])
+                                   "data": encoded])
         }
     }
 

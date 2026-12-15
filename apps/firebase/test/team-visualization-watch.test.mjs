@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { LingxiDataError } from '../src/data-error.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { createTeamsHandler, teamsHttpRequest } from '../src/teams.mjs';
 import { createDatasetChangeWaiter } from '../src/team-visualization-watch.mjs';
@@ -183,7 +184,7 @@ function gatewayFixture() {
   const team = 'teams/test_team', thread = team + '/conversations/test_channel';
   const message = 'viz_test', version = 'a'.repeat(64);
   const locator = { teamId: 'test_team', conversationId: 'test_channel', generation: 1, message, version };
-  const conversation = { kind: 'channel', memberUids: [viewer.uid], participants: ['user:' + viewer.uid] };
+  const conversation = { kind: 'channel', channelMemberGenerations: { ['user:' + viewer.uid]: 1 }, memberUids: [viewer.uid], participants: ['user:' + viewer.uid] };
   const documents = new Map([
     [team, { state: 'active' }],
     [thread, conversation],
@@ -308,4 +309,30 @@ test('waiting checks use only the watch route, and the watch route serves only t
   assert.equal(await status('/v1/teams/visualization-watch', { action: 'changes', cursors: [] }), 400);
   assert.equal(await status('/v1/teams/visualization-watch', { action: 'read' }), 400);
   assert.deepEqual(served, ['changes', 'changes', 'read']);
+});
+
+test('a transient snapshot failure gets one fresh authorization and one retry', async () => {
+  for (const scenario of ['recovered', 'unavailable', 'revoked', 'cancelled', 'forbidden', 'mismatch']) {
+    const { db, viewer, locator, conversation, counts } = gatewayFixture();
+    const client = new AbortController();
+    let calls = 0;
+    const api = createTeamVisualizations({ db, bucket: {}, core: async (_token, body, signal) => {
+      calls++;
+      assert.equal(body.command.request.action, 'read');
+      if (scenario === 'revoked') conversation.memberUids = [];
+      if (scenario === 'cancelled') client.abort();
+      if (scenario === 'forbidden') throw new LingxiDataError(403, 'DATA_ACCESS_REQUIRED');
+      if (scenario === 'mismatch') throw new LingxiDataError(503, 'DATA_CONTRACT_MISMATCH');
+      if (calls === 1 || scenario === 'unavailable') throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
+      assert.ok(signal instanceof AbortSignal);
+      return { cursors: ['fresh'] };
+    } });
+    const result = api.execute(viewer, 'fixture-token', { ...locator, action: 'data', alias: 'report',
+      request: { action: 'read', watch: true } }, client.signal);
+    if (scenario === 'recovered') assert.deepEqual(await result, { cursors: ['fresh'] });
+    else if (scenario === 'revoked' || scenario === 'forbidden') await assert.rejects(result, { code: 'DATA_ACCESS_REQUIRED' });
+    else await assert.rejects(result, { code: scenario === 'mismatch' ? 'DATA_CONTRACT_MISMATCH' : 'DATA_UNAVAILABLE' });
+    assert.equal(counts().transactions, ['recovered', 'unavailable', 'revoked'].includes(scenario) ? 2 : 1, scenario);
+    assert.equal(calls, ['recovered', 'unavailable'].includes(scenario) ? 2 : 1, scenario);
+  }
 });

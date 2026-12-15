@@ -20,6 +20,7 @@ import {
   APP_NAME,
   BUNDLE_ID,
   binaryArchitectures,
+  bridgeClientFingerprint,
   commandAvailable,
   copyElectronApp,
   copyProductionDependencies,
@@ -248,7 +249,10 @@ async function main() {
   assertBinaryArchitecture(modCompiler.executable, target, 'Mod Bun compiler');
   scanTreeForForbiddenContent(sidecar);
 
-  run('npm', ['run', 'build'], join(repoRoot, 'packages', 'bridge-client'));
+  const expected = process.env.LINGXI_BRIDGE_CLIENT_FINGERPRINT;
+  if (!expected || expected !== bridgeClientFingerprint()) {
+    run('npm', ['run', 'build'], join(repoRoot, 'packages', 'bridge-client'));
+  }
   run('npm', ['run', 'build'], packageRoot);
   resetDirectory(paths.stageRoot);
   unlinkIfPresent(paths.checksumPath);

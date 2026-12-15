@@ -248,6 +248,16 @@ internal fun requireTeamBotSelections(selected: Collection<String>, bots: List<T
     if (selected.size > 8 || staleTeamBotSelections(selected, bots, participants).isNotEmpty()) throw TeamMessageFailure("BOT_SELECTION_STALE")
 }
 
+/** Settings are bound to the membership that opened the editor. */
+internal fun TeamMessageConversation.botSettingsPayload(uid: String, expectedRevision: Long): JSONObject {
+    val payload = JSONObject().put("conversationId", id).put("expectedRevision", expectedRevision)
+    if (kind == "channel") {
+        val admission = channelGeneration("user:$uid").takeIf { it > 0 } ?: throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
+        payload.put("channelGeneration", admission)
+    }
+    return payload
+}
+
 /** Strict execution-2 member envelope. The transport never adapts retired commands. */
 internal object TeamExecutionContract {
     /** The largest shared document body the service stores, in UTF-8 bytes. */
@@ -395,7 +405,7 @@ internal object TeamExecutionContract {
                 if (p.has("limit") && (!integer(p.opt("limit"), 1) || (p.opt("limit") as Number).toLong() > TRIAGE_LIMIT)) fail()
             }
             // The maintainer's read of the replies of a Bot that wait for them, optionally of one Chat. Holding a reply is the Bot's host's command, which no member sends.
-            "listHeldReplies" -> { shape(setOf("sharedBotId"), setOf("conversationId")); requireId("sharedBotId"); if (p.has("conversationId")) requireId("conversationId") }
+            "listHeldReplies" -> { shape(setOf("sharedBotIds"), setOf("conversationId")); ids("sharedBotIds"); if (p.has("conversationId")) requireId("conversationId") }
             // The task, and the reply as the maintainer changed it to: trimmed, with something in it, and no longer than a Bot's own.
             "approveReply" -> {
                 shape(setOf("taskId"), setOf("text")); requireId("taskId")
@@ -403,17 +413,17 @@ internal object TeamExecutionContract {
             }
             "rejectReply" -> { shape(setOf("taskId")); requireId("taskId") }
             "pauseSharedBot" -> { shape(setOf("sharedBotId", "expectedRevision")); requireId("sharedBotId"); if (!integer(p.opt("expectedRevision"), 1)) fail() }
-            "setConversationPolicy" -> { shape(setOf("conversationId", "expectedRevision", "targets")); requireId("conversationId"); ids("targets", 0); if (!integer(p.opt("expectedRevision"), 0)) fail() }
+            "setConversationPolicy" -> { shape(setOf("conversationId", "expectedRevision", "targets"), setOf("channelGeneration")); requireId("conversationId"); ids("targets", 0); if (!integer(p.opt("expectedRevision"), 0)) fail() }
             // The two settings of the Chat's auto-reply are left out by a caller that does not change them; present, each is whole and known.
             "setConversationAutoReply" -> {
-                shape(setOf("conversationId", "expectedRevision", "targets"), setOf("maxReplies", "humanMentions")); requireId("conversationId"); ids("targets", 0)
+                shape(setOf("conversationId", "expectedRevision", "targets"), setOf("maxReplies", "humanMentions", "channelGeneration")); requireId("conversationId"); ids("targets", 0)
                 if (!integer(p.opt("expectedRevision"), 0)) fail()
                 if (p.has("maxReplies") && (!integer(p.opt("maxReplies"), 1) || (p.opt("maxReplies") as Number).toLong() > MAX_REPLIES_LIMIT)) fail()
                 if (p.has("humanMentions") && (p.opt("humanMentions") as? String) !in humanMentionModes) fail()
             }
             // The scope is the whole narrowing or null; a key that is left out is not a lifted narrowing.
             "setConversationBotScope" -> {
-                shape(setOf("conversationId", "sharedBotId", "expectedRevision", "scope")); requireId("conversationId"); requireId("sharedBotId")
+                shape(setOf("conversationId", "sharedBotId", "expectedRevision", "scope"), setOf("channelGeneration")); requireId("conversationId"); requireId("sharedBotId")
                 if (!integer(p.opt("expectedRevision"), 0) || !TeamBotScopeRules.validNarrowing(p.opt("scope"))) fail()
             }
             "submit" -> {

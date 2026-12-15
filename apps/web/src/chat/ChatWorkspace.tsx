@@ -1,10 +1,10 @@
-import { Suspense, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { Suspense, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { signOut, type User } from 'firebase/auth';
-import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/controller';
+import type { InboxController, InboxSnapshot } from '../../../../packages/inbox/controller';
 import { shareInboxWatch, watchInbox } from '../../../../packages/inbox/firestore';
 import { NotificationCenter } from '../../../../packages/inbox/NotificationCenter';
 import { NotificationsContext } from '../../../../packages/inbox/notification-context';
-import { orderItems, type InboxNotice, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import type { InboxNotice, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
 import '../../../../packages/teams/styles';
 import { useFriendsWorkspace } from '../../../../packages/teams/useFriendsWorkspace';
 import { useTeamsWorkspace } from '../../../../packages/teams/useTeamsWorkspace';
@@ -21,6 +21,7 @@ import { cameViaLink, sharedPrompt, withoutViaLink } from '../pages/openLinkTarg
 import type { Locale } from '../utils/locale';
 import { OpenInAppBanner } from './OpenInAppBanner';
 import type { AgentChatSummary } from './agent/history';
+import { createChatInboxes } from './inboxes';
 import { ChatSidebar } from './ChatSidebar';
 import { PaneNotice } from './panes/PaneNotice';
 import { lazyWorkspace, WorkspaceLoadFailure } from '../utils/lazyWorkspace';
@@ -69,7 +70,7 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   const t = useTeamsText(locale);
   const [startedApis, setApis] = useState<{
     uid: string; teams: ReturnType<typeof webTeamsApi>; friends: ReturnType<typeof webFriendsApi>;
-    messages: SharedMessages; assistant: InboxController;
+    messages: SharedMessages; navigation: InboxController;
   }>();
   const apis = startedApis?.uid === user.uid ? startedApis : undefined;
   const [agentChats, setAgentChats] = useState<AgentChatSummary[]>([]);
@@ -97,43 +98,22 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   useEffect(() => {
     const db = teamsDatabase(auth.app);
     const request = webInboxRequest(user);
-    let live = true, startingBackfill = false, badgeReady = false;
-    let retryBackfill: ReturnType<typeof setTimeout> | undefined;
-    const startBackfill = () => {
-      if (!live || startingBackfill || badgeReady) return;
-      startingBackfill = true;
-      void request({ action: 'bootstrapMessageUnread' }).catch(error => {
-        if (!live || badgeReady || !(error instanceof TypeError || error?.message === 'INBOX_REQUEST_FAILED')) return;
-        retryBackfill = setTimeout(() => {
-          startingBackfill = false;
-          startBackfill();
-        }, 5_000);
-      });
-    };
     const watch = shareInboxWatch((dirty, badge, error, messageBadge, connection) =>
-      watchInbox(inboxFirestore, db, user.uid, dirty, badge, error, count => {
-        messageBadge?.(count);
-        badgeReady = count !== undefined;
-        if (badgeReady) clearTimeout(retryBackfill);
-        else startBackfill();
-      }, connection));
-    const inbox = new InboxController({ uid: user.uid, scope: 'messages', request, watch });
-    const assistant = new InboxController({ uid: user.uid, scope: 'assistant', request, watch });
+      watchInbox(inboxFirestore, db, user.uid, dirty, badge, error, messageBadge, connection));
+    const { inbox, navigation } = createChatInboxes(user.uid, request, watch);
     const messages = { controller: inbox, watch, request };
-    const current = { uid: user.uid, teams: webTeamsApi(user, db), friends: webFriendsApi(user, db), messages, assistant };
+    const current = { uid: user.uid, teams: webTeamsApi(user, db), friends: webFriendsApi(user, db), messages, navigation };
     setApis(current);
     void inbox.start();
-    void assistant.start();
+    void navigation.start();
     return () => {
-      live = false;
-      clearTimeout(retryBackfill);
-      inbox.close(); assistant.close(); current.teams.close(); current.friends.close();
+      inbox.close(); navigation.close(); current.teams.close(); current.friends.close();
     };
   }, [user]);
   const messages = apis?.messages.controller;
   const inbox = useSyncExternalStore(messages?.subscribe ?? noInbox, messages?.getSnapshot ?? noSnapshot);
-  const assistant = useSyncExternalStore(apis?.assistant.subscribe ?? noInbox, apis?.assistant.getSnapshot ?? noSnapshot);
-  const sidebarRows = useMemo(() => [...(inbox?.items ?? []), ...(assistant?.items ?? [])].sort(orderItems), [inbox?.items, assistant?.items]);
+  const navigation = apis?.navigation;
+  const sidebar = useSyncExternalStore(navigation?.subscribe ?? noInbox, navigation?.getSnapshot ?? noSnapshot);
   const notifications = useContext(NotificationsContext);
   const openNotice = useCallback(async (notice: InboxNotice, replace = false) => {
     if (auth.currentUser?.uid !== user.uid) throw new Error('INVALID_SESSION');
@@ -149,7 +129,7 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
       messageId: notice.messageId, taskId: notice.taskId, kind: notice.kind, noticeId: notice.id };
     if (route.ref.kind === 'team') {
       setDrawer(false);
-      const destination: ChatTarget = route.category === 'friend' && route.peerUid
+      const destination: ChatTarget = route.category === 'friend' && route.peerUid && route.ref.conversationId === 'friend_chat'
         ? { kind: 'friend', uid: route.peerUid, preview }
         : { kind: 'team', teamId: route.ref.sourceId, conversationId: route.ref.conversationId, preview };
       openChat(destination, replace);
@@ -181,18 +161,17 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
     ? <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice}
       includeRoute focusId={target.id} showCachedPreview />
     : <p role="status">{t('teams_loading')}</p>;
-  else if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} notificationTarget={target.kind === "team" ? target.preview : undefined} locale={locale} covered={drawer} />;
+  else if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} conversationId={target.kind === 'team' ? target.conversationId : undefined}
+    notificationTarget={target.kind === 'team' ? target.preview : undefined} locale={locale} covered={drawer} onFollow={follow} />;
   else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} notificationTarget={target.preview} locale={locale} friends={apis?.friends} covered={drawer} onFollow={follow} />;
-  else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} notificationTarget={target.preview} locale={locale} covered={drawer} />;
+  else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} notificationTarget={target.preview} locale={locale} covered={drawer} onFollow={follow} />;
   else if (target.kind === 'bot') pane = <BotPane teams={teams} teamId={target.teamId} botId={target.botId} locale={locale} onFollow={open} />;
   else pane = renderAgent({ target, onAgentChats: setAgentChats, open });
 
   return <div className="chat-shell teams-web" data-drawer={drawer ? 'open' : undefined}>
-    <ChatSidebar locale={locale} theme={theme} target={target} rows={sidebarRows} rowsError={inbox?.error || assistant?.error || undefined} agentChats={agentChats}
+    <ChatSidebar locale={locale} theme={theme} target={target} rows={sidebar?.items ?? []} rowsError={sidebar?.error || undefined} agentChats={agentChats}
       messageBadge={inbox?.messageBadge ?? 0}
-      loadingRows={inbox?.busy || assistant?.busy} onMoreRows={inbox?.hasMore || assistant?.hasMore
-        ? () => { if (inbox?.hasMore) void messages?.more(); if (assistant?.hasMore) void apis?.assistant.more(); }
-        : undefined}
+      loadingRows={sidebar?.busy} onMoreRows={sidebar?.hasMore ? () => { void navigation?.more(); } : undefined}
       account={user.displayName || user.email || (zh ? '我的账号' : 'My account')}
       onNewChat={() => open({ kind: 'home' })} onOpenAgent={id => open({ kind: 'agent', id })}
       onOpenRow={destination => destination.kind === 'chat' ? open(destination.target) : window.location.assign(destination.href)}

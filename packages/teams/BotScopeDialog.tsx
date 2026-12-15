@@ -4,7 +4,7 @@ import { botScopeLimits, choiceOf, effectiveBotScope, emptyBotScope, narrowingOf
 import { messageErrorText } from './errors.js';
 import { executionCommand, type ExecutionScope, type SharedBotCard } from './execution.js';
 import { useTeamsText } from './i18n.js';
-import type { TeamConversation } from './messages.js';
+import { channelWriteScope, type TeamConversation } from './messages.js';
 import { Dialog } from './ui';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace.js';
 
@@ -35,7 +35,7 @@ export function BotScopeDialog({ workspace, snapshot, conversation, scope, local
     let code = '';
     const written = await workspace.run(async () => {
       try {
-        await workspace.api.messages(executionCommand(scope, 'setConversationBotScope', { conversationId: conversation.id, sharedBotId: bot.sharedBotId,
+        await workspace.api.messages(executionCommand(scope, 'setConversationBotScope', { ...channelWriteScope(conversation, snapshot.uid), conversationId: conversation.id, sharedBotId: bot.sharedBotId,
           expectedRevision: conversation.botScopes?.[bot.sharedBotId]?.revision ?? 0, scope: narrowing }));
       } catch (error) { code = error instanceof Error ? error.message : 'UNKNOWN'; throw error; }
     });

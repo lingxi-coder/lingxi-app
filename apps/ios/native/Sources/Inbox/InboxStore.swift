@@ -70,6 +70,7 @@ final class InboxStore {
     @ObservationIgnored private var epoch = 0
     @ObservationIgnored private var query = 0
     @ObservationIgnored private var files = InboxFiles(uid: nil)
+    @ObservationIgnored private let drafts = InboxDrafts()
     @ObservationIgnored private var state = InboxAccountState()
     @ObservationIgnored private var pendingByKey: [String: [InboxOperation]] = [:]
     private(set) var storageAvailable = false
@@ -105,7 +106,6 @@ final class InboxStore {
     @ObservationIgnored private var flush: Task<Void, Never>?
     @ObservationIgnored private var cacheWrite: Task<Void, Never>?
     @ObservationIgnored private var inFlight: String?
-    @ObservationIgnored private var bootstrappingBadge = false
     @ObservationIgnored private var teamUnreadTotals: [String: InboxTransport.TeamUnread.Totals]?
     @ObservationIgnored private var teamUnreadVerifiedAt: Int64?
     @ObservationIgnored private var teamUnreadRefresh: Task<Void, Never>?
@@ -143,6 +143,8 @@ final class InboxStore {
         let life = epoch
         closeListeners()
         let previous = uid
+        drafts.select(account)
+        drafts.failed = { [weak self] in self?.issue = .storage }
         uid = account
         if account != nil { acceptsUnresolvedNotificationOwner = false }
         state = InboxAccountState()
@@ -158,7 +160,7 @@ final class InboxStore {
         assistantSync = false; dmReceipts = false; dmReceiptsReady = false; markingAllRead = false; stagedRead = nil; issue = nil
         lastCloudRenewal = nil; loadedCloudPages = 0
         listVersions = nil; listSignals = nil; listListenerReady = false; changedKeys = []; listGap = false; listRetryAt = 0; rowVersions = [:]
-        bootstrappingBadge = false; unreadBadge = 0; offline = true; visible = []
+        unreadBadge = 0; offline = true; visible = []
         notificationOffer = nil
         notificationUnavailable = false
         if let pendingNotification, !pendingNotification.belongsToAccountTransition(from: previous, to: account) {
@@ -171,6 +173,8 @@ final class InboxStore {
         let work = Task.detached(priority: .userInitiated) {
             (Result { try storage.load() }, storage.cached(now: InboxPush.now))
         }
+        do { try await drafts.restore() }
+        catch { if life == epoch { issue = .storage } }
         let (loaded, storedCache) = await work.value
         guard life == epoch else { return }
         var cache = storedCache
@@ -286,7 +290,6 @@ final class InboxStore {
             }
         }
         badges = account.collection("inboxBadges").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
-            let ready = snapshot?.documents.contains { $0.documentID == "0" && $0.data()["privateChatUnreadReady"] as? Bool == true } ?? false
             let total = snapshot?.documents.reduce(0) { count, doc in
                 count + min(100, max(0, (doc.data()["privateChatUnreadCount"] as? NSNumber)?.intValue ?? 0))
             }
@@ -294,11 +297,7 @@ final class InboxStore {
                 guard let self, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
                 if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
                 guard error == nil, snapshot?.metadata.isFromCache == false, let total else { return }
-                self.unreadBadge = ready ? min(100, total) : 0
-                guard !ready, !self.bootstrappingBadge else { return }
-                self.bootstrappingBadge = true
-                do { let _: InboxTransport.Ack = try await InboxTransport(uid: uid).request(["action": "bootstrapMessageUnread"]) }
-                catch { if self.epoch == life { self.bootstrappingBadge = false } }
+                self.unreadBadge = min(100, total)
             }
         }
     }
@@ -395,7 +394,7 @@ final class InboxStore {
     func setForeground(_ value: Bool) {
         if foreground != value {
             foreground = value
-            if !value { leaveReadContext() }
+            if !value { leaveReadContext(); drafts.flush() }
         }
         updatePresence()
         if value {
@@ -411,6 +410,7 @@ final class InboxStore {
     func setCurrent(_ ref: InboxRef?, replacing expected: InboxRef? = nil) {
         if let expected, current != expected { return }
         guard current != ref else { return }
+        drafts.flush()
         leaveReadContext()
         if let ref, let preview = notificationPreview, preview.row.ref.key != ref.key, preview.row.ref.kind == .assistant {
             dismissNotificationPreview()
@@ -1457,14 +1457,20 @@ final class InboxStore {
     func draft(for key: String, uid expected: String?) -> Data? {
         _ = personalRevision
         guard expected == uid else { return nil }
-        return state.drafts[key]
+        return drafts.draft(for: key)
     }
 
     func saveDraft(_ data: Data?, for key: String, uid expected: String?) {
-        guard expected == uid, state.drafts[key] != data else { return }
-        var candidate = state
-        candidate.drafts[key] = data
-        if commit(candidate) { personalRevision &+= 1 }
+        guard expected == uid, drafts.save(data, for: key) else { return }
+        personalRevision &+= 1
+    }
+
+    /// A send may begin only after its immutable retry identifiers are on disk.
+    func persistDraft(_ data: Data?, for key: String, uid expected: String) async throws {
+        guard storageAvailable, expected == uid else { throw TeamMessageFailure(code: "STORAGE_FAILED") }
+        saveDraft(data, for: key, uid: expected)
+        let written = await drafts.flush()?.value
+        guard written != false, expected == uid else { throw TeamMessageFailure(code: "STORAGE_FAILED") }
     }
 
     private func flushSoon(delay: Duration = .seconds(1)) {

@@ -16,7 +16,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 const restartsFromRead = new Set(['DATA_BACKFILL_REQUIRED', 'INVALID_DATA_REQUEST']);
 
 export const visualizationWatchEnded = (error: unknown): error is Error =>
-  error instanceof Error && (visualizationAccessLost(error) || error.message === 'INVALID_DATA_REQUEST');
+  error instanceof Error && (visualizationAccessLost(error) || error.message === 'INVALID_DATA_REQUEST' || error.message === 'LIVE_DATASET');
 
 export function visualizationPageChanged<T>(previous: VisualizationSnapshot<T> | undefined, fresh: VisualizationSnapshot<T>): boolean {
   if (!previous || previous.access !== fresh.access || previous.schemaVersion !== fresh.schemaVersion) return true;

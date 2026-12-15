@@ -42,9 +42,27 @@ import com.lingxi.code.theme.lingxiOutlinedColors
 
 private val wireAlias = Regex("[A-Za-z0-9_-]{1,64}")
 
+/** Counts a large paste without allocating a second full UTF-8 buffer. */
+internal fun htmlByteLength(text: String): Long {
+    var bytes = 0L
+    var offset = 0
+    while (offset < text.length) {
+        val point = text.codePointAt(offset)
+        bytes += when {
+            point <= 0x7f || point in 0xd800..0xdfff -> 1 // UTF-8 encodes an unpaired surrogate as '?'.
+            point <= 0x7ff -> 2
+            point <= 0xffff -> 3
+            else -> 4
+        }
+        offset += Character.charCount(point)
+    }
+    return bytes
+}
+
 @Composable
 internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagingModel, person: (String) -> String,
-    initialAudience: JSONObject, source: JSONObject? = null, from: String = conversation, close: () -> Unit,
+    initialAudience: JSONObject, source: JSONObject? = null, sourceHtmlBytes: Long? = null,
+    from: String = conversation, close: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -52,6 +70,14 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
     var audience by remember { mutableStateOf(initialAudience) }
     var title by remember { mutableStateOf(source?.optString("title").orEmpty()) }
     var html by remember { mutableStateOf(source?.optString("html").orEmpty()) }
+    var htmlBytes by remember { mutableStateOf(sourceHtmlBytes) }
+    LaunchedEffect(html) {
+        if (html.length > TeamVisualizationTransfer.editableChars && htmlBytes == null) {
+            val pasted = html
+            val count = withContext(Dispatchers.Default) { htmlByteLength(pasted) }
+            if (html === pasted) htmlBytes = count
+        }
+    }
     var preview by remember { mutableStateOf<JSONObject?>(null) }
     var height by remember { mutableIntStateOf(44) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -77,9 +103,11 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             try {
-                html = withContext(Dispatchers.IO) {
+                val (markup, byteCount) = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val contents = ByteArrayOutputStream()
+                        val contents = object : ByteArrayOutputStream() {
+                            fun markup() = buf.decodeToString(0, count, throwOnInvalidSequence = true)
+                        }
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
                             val count = stream.read(buffer)
@@ -87,9 +115,11 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                             if (contents.size() + count > TeamVisualizationTransfer.maximumBytes) throw TeamMessageFailure("VISUALIZATION_TOO_LARGE")
                             contents.write(buffer, 0, count)
                         }
-                        contents.toString(Charsets.UTF_8.name())
+                        contents.markup() to contents.size().toLong()
                     } ?: throw TeamMessageFailure("INVALID_DATA")
                 }
+                html = markup
+                htmlBytes = byteCount
                 if (title.isBlank()) title = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.take(80).orEmpty()
                 preview = null
             } catch (cancel: CancellationException) { throw cancel }
@@ -189,10 +219,9 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                     Text(stringResource(R.string.teams_visualization_import))
                 }
                 if (html.length > TeamVisualizationTransfer.editableChars) {
-                    val bytes = remember(html) { html.toByteArray().size.toLong() }
-                    Text("HTML · " + android.text.format.Formatter.formatShortFileSize(context, bytes))
+                    Text(htmlBytes?.let { "HTML · " + android.text.format.Formatter.formatShortFileSize(context, it) } ?: "HTML")
                 } else {
-                    OutlinedTextField(html, { html = it; preview = null }, label = { Text("HTML") }, minLines = 4, colors = lingxiOutlinedColors())
+                    OutlinedTextField(html, { html = it; htmlBytes = null; preview = null }, label = { Text("HTML") }, minLines = 4, colors = lingxiOutlinedColors())
                 }
                 TextButton(enabled = valid, onClick = { preview = bundle() }) {
                     Text(stringResource(R.string.teams_visualization_preview))

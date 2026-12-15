@@ -178,7 +178,9 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
                       {t('teams_settings_edit_duties')}
                     </button>
                     <button type="button" disabled={busy} onClick={() => ask(
-                      { action: 'handOver', teamId: team.id, uid: member.uid, generation: member.generation },
+                      { action: 'handOver', teamId: team.id, uid: member.uid, generation: member.generation,
+                        expectedDutyRevision: detail.members.find(person => person.uid === uid)?.dutyRevision ?? 0,
+                        requestId: crypto.randomUUID() },
                       t('tw_team_owner_title_fmt', member.displayName, team.name), t('tw_team_owner_body'), t('teams_make_owner'), false)}>
                       {t('teams_make_owner')}
                     </button>

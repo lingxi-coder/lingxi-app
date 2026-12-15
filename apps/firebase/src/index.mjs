@@ -8,7 +8,7 @@ import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { HostedBotServices } from './hosted-bot-service.mjs';
-import { getFunctions } from 'firebase-admin/functions';
+import { createInboxEnqueue, createInboxHandler } from './inbox-http.mjs';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { info, warn } from 'firebase-functions/logger';
 import { InboxStore } from './inbox-store.mjs';
@@ -96,7 +96,6 @@ export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxIn
 const teamsDb = getFirestore(app);
 const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
 const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
-  useHandleGrams: process.env.FRIEND_HANDLE_GRAMS_READY === 'true',
   notificationsStartAt,
   notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
 
@@ -116,7 +115,7 @@ const verifyToken = token => getAuth(app).verifyIdToken(token, true);
 let teamDataset, teamsHandler;
 function loadTeamDataset() {
   return teamDataset ??= import('./team-dataset-runtime.mjs').then(({ createTeamDatasetRuntime }) =>
-    createTeamDatasetRuntime({ app, db: teamsDb, verifyToken, renderOrigin,
+    createTeamDatasetRuntime({ app, db: teamsDb, renderOrigin,
       renderSecret: renderKey && (() => renderKey.value()) }));
 }
 export const pruneTeamVisualizations = onSchedule({ ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
@@ -164,15 +163,7 @@ export const teamsWatchApi = onRequest({ region: 'us-central1', minInstances: 0,
 
 // The source change receipts are committed with the conversation transaction by
 // both SDK and HTTP writers. Eventarc and Cloud Tasks use the same ordered fold.
-const enqueue = async (payload, id, delay = 0) => {
-  const worker = inboxTaskQueue(payload.type);
-  const opts = { scheduleDelaySeconds: delay, dispatchDeadlineSeconds: 540, ...(id ? { id } : {}) };
-  try {
-    await getFunctions(app).taskQueue(`locations/us-central1/functions/${worker}`).enqueue(payload, opts);
-  } catch (e) {
-    if (e.code !== 'functions/task-already-exists') throw e;
-  }
-};
+const enqueue = createInboxEnqueue(app);
 const inbox = new InboxStore(teamsDb,Date.now,enqueue,cost=>info('inbox.fanout',cost),notificationsStartAt);
 const delivery = new InboxDelivery({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue,
   observeUnknown: data => warn('inbox.pushOutcomeUnknown', data) });
@@ -209,15 +200,7 @@ function recordInboxDispatch({ data, scheduledTime, retryCount, queueName }) {
 }
 export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 16, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
   recordInboxDispatch(req);
-  // Allow tasks scheduled by the previous revision to drain through the new queues.
-  if (inboxTaskQueue(req.data.type) !== 'inboxWork') return enqueue(req.data, req.id);
-  return jobs.run(req.data);
-});
-export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 2,
-  rateLimits: { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 }
-}, req => {
-  recordInboxDispatch(req);
-  if (req.data.type === 'messageUnreadBackfill') return jobs.run(req.data);
+  if (inboxTaskQueue(req.data.type) === 'inboxWork') return jobs.run(req.data);
 });
 export const inboxMaintenance = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 4,
   rateLimits: { maxConcurrentDispatches: 4, maxDispatchesPerSecond: 4 }
@@ -233,16 +216,8 @@ export const inboxMaintenance = onTaskDispatched({ ...inboxWorkerOpts, maxInstan
     await jobs.run(req.data);
   }
 });
-const inboxHandler = createTeamsHandler({
-  inbox: {
-    execute: async (uid, p) => {
-      if (p?.action === 'list' && !p.after) await jobs.bootstrap(uid);
-      return inbox.execute(uid, p);
-    }
-  },
-  verifyToken: token => getAuth(app).verifyIdToken(token, true),
-  origins: browserOrigins
-});
+const inboxHandler = createInboxHandler({ inbox, jobs,
+  verifyToken: token => getAuth(app).verifyIdToken(token, true), origins: browserOrigins });
 export const inboxApi = onRequest(
   {
     region: 'us-central1',

@@ -1,3 +1,4 @@
+import { channelWriteScope } from './messages.js';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { createCloudProvidersApi, type CloudProvidersApi, type DatasetTransport } from './cloud-providers.js';
 import { DestinationPicker, type Target } from './DatasetDestination.js';
@@ -206,7 +207,10 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
         a.release ??= (await request<{ reference: unknown }>(datasetRequest(dataset, 'publishCapture', { plan: a.plan, capture: a.signed }, a.operation))).reference;
       }
       if (!a.shared) {
-        await request({ action: 'share', dataset, operation: a.shareOperation, destination, generation, audienceDigest: a.audience.audienceDigest, mode: 'pinned',
+        await request({ action: 'share', dataset, operation: a.shareOperation, destination, generation,
+          ...(a.target.channel ? { ...channelWriteScope(a.target.channel.conversation, uid),
+            channelMode: a.target.channel.conversation.posting?.mode ?? 'chat' } : {}),
+          audienceDigest: a.audience.audienceDigest, mode: 'pinned',
           projection: a.partitions.length ? { partitions: a.partitions } : {}, reference: a.release, text: a.spec.title });
         a.shared = true;
       }

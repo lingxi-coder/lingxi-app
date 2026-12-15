@@ -93,9 +93,9 @@ struct InboxTransport {
         guard task.taskId == taskId, task.conversationId == ref.conversationId else { return nil }
         guard ref.kind == .team, task.state == "awaiting_approval" else { return (task, nil) }
         let held: TeamHeldAnswer = try await execute("listHeldReplies", [
-            "sharedBotId": task.sharedBotId, "conversationId": ref.conversationId
+            "sharedBotIds": [task.sharedBotId], "conversationId": ref.conversationId
         ])
-        return (task, held.replies.first(where: { $0.taskId == taskId })?.text)
+        return (task, held.replies.first(where: { $0.taskId == taskId && $0.sharedBotId == task.sharedBotId })?.text)
     }
 
     private static let session = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
@@ -209,6 +209,119 @@ struct InboxTransport {
             throw InboxTransportError.invalidData
         }
         return secret
+    }
+}
+
+/// Each conversation has its own protected file. Saving a draft never serializes inbox operations.
+actor InboxDraftFiles {
+    struct Entry: Codable, Sendable {
+        let key: String
+        let value: Data?
+    }
+    private let root: URL
+    init(root: URL = URL.applicationSupportDirectory.appending(path: "UnifiedInbox")) { self.root = root }
+
+    private func folder(_ uid: String) -> URL {
+        root.appending(path: InboxFiles.accountKey(uid)).appending(path: "drafts", directoryHint: .isDirectory)
+    }
+
+    func load(_ uid: String) throws -> [String: Data] {
+        let directory = folder(uid)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [:] }
+        var values: [String: Data] = [:]
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            where file.pathExtension == "draft" {
+            let entry = try JSONDecoder().decode(Entry.self, from: Data(contentsOf: file))
+            guard InboxFiles.accountKey(entry.key) == file.deletingPathExtension().lastPathComponent else { continue }
+            values[entry.key] = entry.value
+        }
+        return values
+    }
+
+    func write(_ changes: [Entry], uid: String) throws {
+        let directory = folder(uid)
+        for entry in changes {
+            let file = directory.appending(path: InboxFiles.accountKey(entry.key) + ".draft")
+            if entry.value != nil {
+                try InboxFiles.write(JSONEncoder().encode(entry), to: file)
+            } else if FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+}
+
+/// A single writer preserves delete-after-save ordering even across rapid sign-out and re-entry.
+@MainActor
+final class InboxDrafts {
+    private let files: InboxDraftFiles
+    private var uid: String?
+    private var epoch = 0
+    private var values: [String: Data] = [:]
+    private var pending = Set<String>()
+    private var debounce: Task<Void, Never>?
+    private var writer: Task<Bool, Never>?
+    private var editedUntilRestored: Set<String>?
+    var failed: (() -> Void)?
+
+    init(files: InboxDraftFiles = InboxDraftFiles()) { self.files = files }
+
+    func select(_ owner: String?) {
+        flush()
+        epoch &+= 1
+        uid = owner
+        values = [:]
+        pending = []
+        editedUntilRestored = owner == nil ? nil : []
+    }
+
+    func restore() async throws {
+        guard let uid else { return }
+        let current = epoch
+        _ = await writer?.value
+        guard current == epoch else { return }
+        let loaded = try await files.load(uid)
+        guard current == epoch else { return }
+        for (key, value) in loaded where editedUntilRestored?.contains(key) == false { values[key] = value }
+        editedUntilRestored = nil
+    }
+
+    func draft(for key: String) -> Data? { values[key] }
+
+    @discardableResult
+    func save(_ value: Data?, for key: String) -> Bool {
+        guard uid != nil, value != values[key] || (value == nil && editedUntilRestored?.contains(key) == false) else { return false }
+        editedUntilRestored?.insert(key)
+        values[key] = value
+        pending.insert(key)
+        debounce?.cancel()
+        debounce = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            self?.flush()
+        }
+        return true
+    }
+
+    @discardableResult
+    func flush() -> Task<Bool, Never>? {
+        debounce?.cancel()
+        debounce = nil
+        guard let uid, !pending.isEmpty else { return writer }
+        let current = epoch, previous = writer, files = self.files
+        let batch = pending.map { InboxDraftFiles.Entry(key: $0, value: values[$0]) }
+        pending = []
+        let work = Task { [weak self] in
+            _ = await previous?.value
+            do { try await files.write(batch, uid: uid); return true }
+            catch {
+                guard let self, current == self.epoch else { return false }
+                for entry in batch where self.values[entry.key] == entry.value { self.pending.insert(entry.key) }
+                self.failed?()
+                return false
+            }
+        }
+        writer = work
+        return work
     }
 }
 

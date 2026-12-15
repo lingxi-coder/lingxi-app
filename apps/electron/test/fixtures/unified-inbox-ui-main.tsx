@@ -180,12 +180,12 @@ function serve(uid: string | null, command: InboxCommand): unknown {
     const rows = uid === 'alice' ? noticeRows : [];
     const cloudSessions: Record<string, CloudNotificationSession> = {};
     for (const row of rows) {
-      const session = cloudSessions[row.key] ??= { unseen: [], pending: [], summaryUnread: false };
-      session.summaryUnread ||= row.seenAt === null;
+      const session = cloudSessions[row.key] ??= { pending: [], unread: false };
+      session.unread ||= row.seenAt === null;
       if (row.result === 'pending' && !session.pending.includes(row.kind)) session.pending.push(row.kind);
     }
-    return { count: Object.values(cloudSessions).filter(session => session.summaryUnread).length,
-      localCount: 0, localSessions: {}, cloudSessions, pagedSessionReceipts: true };
+    return { count: Object.values(cloudSessions).filter(session => session.unread).length,
+      localCount: 0, localSessions: {}, cloudSessions };
   }
   if (command.action === 'notice') {
     const item = uid === 'alice' ? noticeRows.find(row => row.id === command.id) : undefined;

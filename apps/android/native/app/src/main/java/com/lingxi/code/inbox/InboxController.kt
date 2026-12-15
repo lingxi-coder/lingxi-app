@@ -57,6 +57,27 @@ private data class InboxRowSignal(val revision: Long, val historyFloor: Long?, v
     data class Change(val key: String, val revision: Long)
 }
 
+/** A 400 INVALID_INPUT is returned before the server begins applying the read batch.
+ * Narrow only that rejected prefix. Timeouts and ambiguous outcomes keep the original operations. */
+internal class InboxWriteBatcher {
+    private var limit = 50
+
+    fun next(queue: List<InboxOperation>): List<InboxOperation> {
+        val first = queue.firstOrNull() ?: return emptyList()
+        if (first.action != "markRead") return listOf(first)
+        return queue.asSequence().takeWhile { it.action == "markRead" }
+            .distinctBy { it.ref.key }.take(limit).toList()
+    }
+
+    fun splitRejected(size: Int, failure: TeamMessageFailure): Boolean {
+        if (size <= 1 || failure.status != 400 || failure.code != "INVALID_INPUT") return false
+        limit = size / 2
+        return true
+    }
+
+    fun completed() { limit = 50 }
+}
+
 internal class InboxController private constructor(
     private val context: Context,
     private val auth: FirebaseAuth,
@@ -323,7 +344,6 @@ internal class InboxController private constructor(
                 receiveRowSignals(rowSignals)
             }
         }
-        var bootstrappingBadge = false
         registrations += root.collection("inboxBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error != null) {
@@ -331,16 +351,9 @@ internal class InboxController private constructor(
                 return@addSnapshotListener
             }
             if (snapshot?.metadata?.isFromCache == false) {
-                val ready = snapshot.documents.any { it.id == "0" && it.getBoolean("privateChatUnreadReady") == true }
-                badgeCount.value = if (ready) snapshot.documents.sumOf { (it.getLong("privateChatUnreadCount") ?: 0).coerceIn(0, 100) }.coerceAtMost(100).toInt() else 0
-                if (!ready && !bootstrappingBadge) {
-                    bootstrappingBadge = true
-                    scope.launch {
-                        try { request(uid, JSONObject().put("action", "bootstrapMessageUnread")) }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { bootstrappingBadge = false }
-                    }
-                }
+                badgeCount.value = snapshot.documents.sumOf {
+                    (it.getLong("privateChatUnreadCount") ?: 0).coerceIn(0, 100)
+                }.coerceAtMost(100).toInt()
                 accountVerifiedAt = System.currentTimeMillis()
                 renewSignalAuthority()
                 scheduleLeaseExpiry()
@@ -429,6 +442,7 @@ internal class InboxController private constructor(
                     cloudItems = cloudItems.map { it.copy(offline = true) }
                     mutable.update { it.copy(failed = true, cached = cloudItems.isNotEmpty(), loading = false) }
                     publishRows()
+                    scheduleCloudRenewal()
                 }
             } finally {
                 if (valid(uid) && epoch == authorityEpoch && requestedQuery == cloudQuery && listRequest == currentRequest)
@@ -514,11 +528,12 @@ internal class InboxController private constructor(
     private fun scheduleCloudRenewal() {
         cloudRenewalJob?.cancel()
         if (!_foreground.value || !networkOnline || owner == null || accountVerifiedAt <= 0) return
-        val due = maxOf(accountVerifiedAt + CLOUD_INBOX_AUTHORIZATION_MS - 30_000, lastCloudRenewalAttempt + 15_000)
+        val due = cloudInboxRenewalAt(accountVerifiedAt, cloudItems.asSequence().mapNotNull { verifiedAt[it.ref] }, lastCloudRenewalAttempt)
         cloudRenewalJob = scope.launch {
             delay((due - System.currentTimeMillis()).coerceAtLeast(0))
             lastCloudRenewalAttempt = System.currentTimeMillis()
-            if (loadJob?.isActive != true) load(reset = true, allowCache = false)
+            if (loadJob?.isActive != true) load(reset = true, allowCache = false, repair = loadedPages > 1)
+            else scheduleCloudRenewal()
         }
     }
 
@@ -800,11 +815,10 @@ internal class InboxController private constructor(
     private fun startDrain(uid: String) {
         if (drainJob?.isActive == true || !valid(uid)) return
         drainJob = scope.launch {
+            val batcher = InboxWriteBatcher()
             while (valid(uid)) {
-                val first = pending.value.firstOrNull() ?: break
-                val batch = if (first.action == "markRead") {
-                    pending.value.asSequence().takeWhile { it.action == "markRead" }.distinctBy { it.ref.key }.take(50).toList()
-                } else listOf(first)
+                val batch = batcher.next(pending.value)
+                if (batch.isEmpty()) break
                 try {
                     sendOperations(uid, batch)
                 } catch (cancelled: CancellationException) {
@@ -812,6 +826,7 @@ internal class InboxController private constructor(
                 } catch (failure: Exception) {
                     val serverFailure = failure as? TeamMessageFailure
                     if (serverFailure != null && (serverFailure.code in terminalErrors || serverFailure.status in setOf(401, 403))) {
+                        if (batcher.splitRejected(batch.size, serverFailure)) continue
                         if (batch.size > 1 && serverFailure.status !in setOf(401, 403)) {
                             delay(5_000)
                             continue
@@ -822,6 +837,7 @@ internal class InboxController private constructor(
                         continue
                     }
                 }
+                batcher.completed()
                 outboxLock.withLock {
                     val remaining = withContext(Dispatchers.IO) { store.pending(uid) }
                     if (valid(uid)) {
@@ -1601,9 +1617,9 @@ internal class InboxController private constructor(
             val task = execute("getTask", JSONObject().put("taskId", target.taskId))
             if (task.optString("taskId") != target.taskId || task.optString("conversationId") != ref.conversationId) return null
             if (ref.kind == "team" && task.optString("state") == "awaiting_approval") {
-                val held = execute("listHeldReplies", JSONObject().put("sharedBotId", task.getString("sharedBotId"))
+                val held = execute("listHeldReplies", JSONObject().put("sharedBotIds", JSONArray().put(task.getString("sharedBotId")))
                     .put("conversationId", ref.conversationId))
-                return com.lingxi.code.teams.TeamHeldAnswer.parse(held).firstOrNull { it.taskId == target.taskId }
+                return com.lingxi.code.teams.TeamHeldAnswer.parse(held).firstOrNull { it.taskId == target.taskId && it.sharedBotId == task.getString("sharedBotId") }
                     ?.let { listOf(it.text) }.orEmpty()
             }
             return emptyList()

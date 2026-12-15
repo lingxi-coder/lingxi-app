@@ -366,6 +366,22 @@ for (const marker of [{ startedAt: 123 }, { sessionId: targetSessionId }, { erro
   });
 }
 
+test('admitted interruptions respect the task notification policy and deduplicate by occurrence', async t => {
+  for (const notificationPolicy of ['none', 'failed'] as const) {
+    const h = harness(t);
+    for (const generation of [1, 2]) {
+      const saved = claimedTask('interrupted-policy', generation);
+      const admitted = claimedTask('interrupted-policy', generation, {
+        notificationPolicy, runs: saved.automation!.runs!.map(run => ({ ...run, startedAt: 123 })),
+      });
+      await assert.rejects(h.service.run(h.source, claimWireId('interrupted-policy', generation), admitted), /^Error: interrupted:/);
+    }
+    assert.equal(h.notifications.length, notificationPolicy === 'none' ? 0 : 1);
+    assert.equal(h.background.length, 0);
+    assert.equal(h.turns.length, 0);
+  }
+});
+
 test('cancellation recovery markers require an exact verified claim identity', () => {
   const wireId = claimWireId('cancelled-occurrence', 1);
   const marked = claimedTask('cancelled-occurrence', 1);

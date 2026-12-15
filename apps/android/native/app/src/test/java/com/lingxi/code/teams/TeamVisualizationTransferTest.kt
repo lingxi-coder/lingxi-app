@@ -2,6 +2,8 @@ package com.lingxi.code.teams
 
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -12,6 +14,27 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class TeamVisualizationTransferTest {
+    @Test fun liveDatasetTypeErrorsEndTheSubscription() {
+        assertTrue(terminalVisualizationFailure("LIVE_DATASET"))
+        assertTrue(terminalVisualizationFailure("LIVE_GRANT_CHANGED"))
+        assertTrue(!terminalVisualizationFailure("DATA_UNAVAILABLE"))
+        assertTrue(!terminalVisualizationFailure(null))
+    }
+
+    @Test fun templateIsLoadedOnceForConcurrentSurfaces() = runBlocking {
+        val template = VisualizationTemplate()
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        val shells = List(12) { async { template.load { loads.incrementAndGet(); "shell" } } }.awaitAll()
+        assertEquals(listOf("shell"), shells.distinct())
+        assertEquals(1, loads.get())
+    }
+
+    @Test fun editorByteSizeMatchesUtf8EncodingForLargeUnicodePastes() {
+        for (text in listOf("中文 \uD83E\uDD8B".repeat(40_000), "a\uD800b", "\u0000é€", "")) {
+            assertEquals(text.toByteArray().size.toLong(), htmlByteLength(text))
+        }
+    }
+
     private suspend fun fixture(): Pair<TeamVisualizationTransfer.Prepared, String> {
         val size = TeamVisualizationTransfer.partBytes
         val html = "a".repeat(size - 1) + "订" + "b".repeat(size)
@@ -37,6 +60,7 @@ class TeamVisualizationTransferTest {
         }
         assertEquals(listOf(1, 0, 2), completed)
         assertEquals(html, result.getJSONObject("bundle").getString("html"))
+        assertEquals(prepared.manifest.getInt("htmlBytes"), result.getInt("htmlBytes"))
         assertEquals("ready", result.getString("state"))
     }
 

@@ -62,7 +62,7 @@ const result = (started, more = {}, deploymentHost = host) => ({ ...deploymentHo
   finishedAt: now, inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' }, ...more });
 const hold = (started, more = {}, actor = owner, commandId) => execute('holdReply', result(started, more), actor, commandId);
 const complete = (started, more = {}) => execute('completeTask', result(started, more));
-const listed = (more = {}, actor = owner, sharedBotId = botId) => execute('listHeldReplies', { sharedBotId, ...more }, actor);
+const listed = (more = {}, actor = owner, sharedBotId = botId) => execute('listHeldReplies', { sharedBotIds: [sharedBotId], ...more }, actor);
 const approve = (taskId, more = {}, actor = owner, commandId) => execute('approveReply', { taskId, ...more }, actor, commandId);
 const reject = (taskId, actor = owner, commandId) => execute('rejectReply', { taskId }, actor, commandId);
 const expire = taskId => expireHeldReply(db, () => now, { teamId, taskId });
@@ -142,11 +142,19 @@ test('holdReply: a reply that would be posted is kept as a draft, and nothing of
 test('holdReply: the maintainer reads the draft, and only they', options, async () => {
   const { taskId } = await heldAsked();
   now += 5000;
-  assert.deepEqual(await listed(), { replies: [{ taskId, conversationId: trip, messageId: messageId(trip, 1), requester: { uid: member.uid, generation: 1 }, unasked: false,
+  assert.deepEqual(await listed(), { replies: [{ sharedBotId: botId, taskId, conversationId: trip, messageId: messageId(trip, 1), requester: { uid: member.uid, generation: 1 }, unasked: false,
     heldAt: now - 5000, expiresAt: now - 5000 + approvalMs, text: draft, conversationTitle: 'Trip' }] });
   for (const actor of [member, other]) await assert.rejects(listed({}, actor), { code: 'MAINTAINER_REQUIRED' }, actor.uid);
   await assert.rejects(listed({}, owner, otherBotId), { code: 'MAINTAINER_REQUIRED' }, 'a Bot of someone else is not theirs');
   await assert.rejects(listed({}, owner, 'sharedbot_missing'), { code: 'MAINTAINER_REQUIRED' });
+  const mixed = { sharedBotIds: [botId, otherBotId, 'sharedbot_missing'], conversationId: trip };
+  assert.deepEqual(await execute('listHeldReplies', mixed, owner), {
+    replies: (await listed()).replies, deniedBotIds: [otherBotId, 'sharedbot_missing'],
+  });
+  assert.deepEqual(await execute('listHeldReplies', mixed, member), {
+    replies: [], deniedBotIds: [botId, 'sharedbot_missing'],
+  });
+  await assert.rejects(execute('listHeldReplies', mixed, other), { code: 'MAINTAINER_REQUIRED' });
   await assert.rejects(approve(taskId, {}, member), { code: 'MAINTAINER_REQUIRED' });
   await assert.rejects(reject(taskId, other), { code: 'MAINTAINER_REQUIRED' });
   await assert.rejects(approve('task_does_not_exist', {}, owner), { code: 'TASK_REQUIRED' });
@@ -312,7 +320,7 @@ test('held reply reads exclude expired and other Bots’ drafts before the limit
   await batch.commit();
   const expected = [asked.taskId, unasked.taskId].sort();
   const team = db.doc('teams/' + teamId);
-  const documentReads = [], changeQueries = [];
+  const documentReads = [], querySizes = [];
   const metered = new SharedBotsStore({
     doc: path => db.doc(path),
     runTransaction: (work, options) => {
@@ -320,7 +328,7 @@ test('held reply reads exclude expired and other Bots’ drafts before the limit
       return db.runTransaction(tx => work({
         async get(ref) {
           const snapshot = await tx.get(ref);
-          if (snapshot.docs?.some(doc => doc.ref.parent.id === 'changes')) changeQueries.push(snapshot.size);
+          if (snapshot.docs) querySizes.push(snapshot.size);
           return snapshot;
         },
         getAll(...refs) {
@@ -332,13 +340,15 @@ test('held reply reads exclude expired and other Bots’ drafts before the limit
   }, () => now);
   for (const scope of [{}, { conversationId: trip }]) {
     documentReads.length = 0;
-    const result = await metered.execute(owner, command('listHeldReplies', { sharedBotId: botId, ...scope }));
+    querySizes.length = 0;
+    const result = await metered.execute(owner, command('listHeldReplies', { sharedBotIds: [botId], ...scope }));
     assert.deepEqual(result.replies.map(row => row.taskId).sort(), expected);
+    // The watermark query examines edits on messages. A later append is outside the earlier task's source range.
+    assert.deepEqual(querySizes, [2, 0], 'one scoped draft query and one empty edit query');
     for (const ref of [chatRef(trip), team.collection('members').doc(member.uid), team.collection('members').doc(other.uid)]) {
       assert.equal(documentReads.filter(path => path === ref.path).length, 1, ref.path);
     }
   }
-  assert.ok(changeQueries.length > 0, 'the earlier task still checks intervening changes');
   const channel = { kind: 'channel', participants: ['shared_bot:' + botId] };
   const reads = [];
   const drafts = await db.runTransaction(tx => supersedable({
@@ -403,7 +413,7 @@ test('supersede: a media-only channel message closes held replies and open round
   const channel = 'chat_held_channel';
   await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Channel',
     participantUids: [member.uid, other.uid], sharedBotIds: [botId, otherBotId] }, member);
-  await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 0, targets: [botId, otherBotId] }, member);
+  await execute('setConversationAutoReply', { conversationId: channel, channelGeneration: 1, expectedRevision: 0, targets: [botId, otherBotId] }, member);
   const held = await heldUnasked(1, channel);
   const { wav } = await import('./support/team-media-fixtures.mjs');
   const bytes = wav(16), sha256 = createHash('sha256').update(bytes).digest('hex');

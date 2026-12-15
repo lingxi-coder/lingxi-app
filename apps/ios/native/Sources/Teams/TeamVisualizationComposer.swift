@@ -32,6 +32,7 @@ struct TeamVisualizationComposer: View {
     @State private var bindings: [[String: Any]] = []
     @State private var intent: (Data, String)?
     @State private var busy = false
+    @State private var work: Task<Void, Never>?
     @State private var building = false
     @State private var error: String?
 
@@ -85,11 +86,13 @@ struct TeamVisualizationComposer: View {
                 }
                 if building { Text("teams_visualization_building") }
             }
+            .disabled(busy)
+            .onDisappear { work?.cancel() }
             .navigationTitle(destinations.isEmpty ? "teams_visualization_add" : "teams_visualization_forward")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("common_cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(building ? "teams_visualization_retry" : "teams_visualization_send") { Task { await publish() } }
+                    Button(building ? "teams_visualization_retry" : "teams_visualization_send") { work = Task { await publish() } }
                         .disabled(!valid || audience["audienceDigest"] == nil || selected != nil || busy)
                 }
             }
@@ -104,21 +107,37 @@ struct TeamVisualizationComposer: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { response in
                 do {
                     let url = try response.get()
-                    let accessible = url.startAccessingSecurityScopedResource()
-                    defer { if accessible { url.stopAccessingSecurityScopedResource() } }
-                    let file = try FileHandle(forReadingFrom: url)
-                    defer { try? file.close() }
-                    let maximum = TeamVisualizationTransfer.maximumBytes
-                    guard let bytes = try file.read(upToCount: maximum + 1), bytes.count <= maximum else {
-                        throw TeamMessageFailure(code: "VISUALIZATION_TOO_LARGE")
+                    guard !busy else { return }
+                    busy = true
+                    work = Task {
+                        defer { busy = false }
+                        do {
+                            let markup = try await Self.readMarkup(url)
+                            try Task.checkCancellation()
+                            html = markup
+                            if title.isEmpty { title = String(url.deletingPathExtension().lastPathComponent.prefix(80)) }
+                        } catch is CancellationError {
+                        } catch { self.error = (error as? TeamMessageFailure)?.code ?? "INVALID_DATA" }
                     }
-                    guard let markup = String(data: bytes, encoding: .utf8) else { throw TeamMessageFailure(code: "INVALID_DATA") }
-                    html = markup
-                    if title.isEmpty { title = String(url.deletingPathExtension().lastPathComponent.prefix(80)) }
                 } catch { self.error = (error as? TeamMessageFailure)?.code ?? "INVALID_DATA" }
             }
             .interactiveDismissDisabled(busy)
         }
+    }
+
+    nonisolated private static func readMarkup(_ url: URL) async throws -> String {
+        try Task.checkCancellation()
+        let accessible = url.startAccessingSecurityScopedResource()
+        defer { if accessible { url.stopAccessingSecurityScopedResource() } }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let maximum = TeamVisualizationTransfer.maximumBytes
+        guard let bytes = try file.read(upToCount: maximum + 1), bytes.count <= maximum else {
+            throw TeamMessageFailure(code: "VISUALIZATION_TOO_LARGE")
+        }
+        try Task.checkCancellation()
+        guard let html = String(data: bytes, encoding: .utf8) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return html
     }
 
     private var dataSection: some View {
@@ -253,14 +272,17 @@ struct TeamVisualizationComposer: View {
         busy = true; error = nil
         defer { busy = false }
         do {
-            let transfer = try TeamVisualizationTransfer.prepare(bundle)
+            let target = destination
+            let bindings = self.bindings
+            let transfer = try await TeamVisualizationTransfer.prepare(bundle)
+            try Task.checkCancellation()
             var body: [String: Any] = ["action": "publish", "package": transfer.manifest, "bindings": bindings, "audienceDigest": digest]
             let encoded = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
             if intent?.0 != encoded { intent = (encoded, UUID().uuidString) }
             body["operation"] = intent?.1
-            let target = destination
             let request: TeamVisualizationTransfer.Request = { packet in
-                try await model.visualization(conversationId: target, body: packet, from: conversation)
+                try Task.checkCancellation()
+                return try await model.visualization(conversationId: target, body: packet, from: conversation)
             }
             body["stage"] = "prepare"
             var result = try await request(body)
@@ -270,6 +292,7 @@ struct TeamVisualizationComposer: View {
                 result = try await request(body)
             }
             if result["status"] as? String == "building" { building = true } else { dismiss() }
+        } catch is CancellationError {
         } catch {
             self.error = (error as? TeamMessageFailure)?.code ?? "DATA_UNAVAILABLE"
             if self.error == "DATA_SHARE_CHANGED" {

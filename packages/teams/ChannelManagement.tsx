@@ -4,7 +4,7 @@ import { CHANNEL_DUTIES, channelCommand, channelInviteLink, DEFAULT_POSTING, typ
   type ChannelDuty, type ChannelGrant, type ChannelInvite, type DirectoryChannel, type ChannelManagement as Management, type ChannelPatch, type ChannelPosting, type ChannelProfile, type ChannelRequest } from './channel-settings';
 import { teamsText, useTeamsText } from './i18n';
 import { hasTeamDuty, type InviteLink, type InvitePage, type TeamMember, type TeamRole } from './index';
-import { LEGACY_FRIEND_VERSION, type FriendsApi } from './friends';
+import type { FriendsApi } from './friends';
 import { offerErrorText } from './errors';
 import type { FriendsWorkspace } from './friends-workspace';
 import { DutyFields, InvitationList, InviteFields } from './ManagementFields';
@@ -232,7 +232,8 @@ function ChannelMemberIdentity({ identity, admin, teamRole, locale, renderAvatar
 type DutyDraft = Pick<ChannelGrant, 'duties' | 'delegate'> & { channelGeneration: number; expectedDutyRevision: number };
 
 function membershipGeneration(generations: Record<string, number> | undefined, uid: string) {
-  return generations?.[`user:${uid}`] ?? 1;
+  const value = generations?.[`user:${uid}`];
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
 function activeGrant(grant: ChannelGrant | undefined) { return !!grant && (grant.delegate || grant.duties.length > 0); }
@@ -854,11 +855,11 @@ function ChannelInviteDialog({ workspace, snapshot, locale, invite, onClose, onJ
   };
   const acceptOffer = async () => {
     const dialog = lifetime.current;
-    if (!offer || !friendsWorkspace || !dialog || dialog.signal.aborted || joining.current || isCurrent?.() === false) return;
+    if (!offer?.version || !friendsWorkspace || !dialog || dialog.signal.aborted || joining.current || isCurrent?.() === false) return;
     joining.current = true;
     setBusy(true); setError(undefined);
     try {
-      const error = await friendsWorkspace.acceptOffer(teamId, offer.version ?? LEGACY_FRIEND_VERSION);
+      const error = await friendsWorkspace.acceptOffer(teamId, offer.version);
       if (dialog.signal.aborted || isCurrent?.() === false) return;
       if (error) setError(offerErrorText('acceptOffer', error, locale));
       else await workspace.refresh();

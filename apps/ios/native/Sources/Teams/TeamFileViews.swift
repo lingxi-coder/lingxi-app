@@ -415,7 +415,15 @@ struct TeamMessageFilesView: View {
     @State private var preview: URL?
     /// Why a file could not be opened, by attachment id.
     @State private var failures: [String: String] = [:]
-    @State private var takingBack: TeamMessageAttachment?
+    private struct Revocation {
+        let file: TeamMessageAttachment
+        let conversation: String
+        let generation: Int?
+    }
+    @State private var takingBack: Revocation?
+    private func confirmRevocation(_ file: TeamMessageAttachment) {
+        takingBack = Revocation(file: file, conversation: context.conversation.id, generation: context.channelAdmission)
+    }
 
     private var mine: Bool { context.isMine(message) && context.participant }
 
@@ -424,7 +432,7 @@ struct TeamMessageFilesView: View {
             ForEach(message.files) { file in
                 if file.revoked == true { takenBack(file) }
                 else if file.isMedia {
-                    TeamReceivedMedia(file: file, model: context.model, onRevoke: mine ? { takingBack = file } : nil)
+                    TeamReceivedMedia(file: file, model: context.model, onRevoke: mine ? { confirmRevocation(file) } : nil)
                 } else { row(file) }
             }
         }
@@ -435,10 +443,13 @@ struct TeamMessageFilesView: View {
         }
         .inboxReadCovered(preview != nil || takingBack != nil)
         .onChange(of: preview) { old, new in if new == nil, let old { TeamFileStore.remove(old) } }
-        .confirmationDialog(Text("teams_file_take_back_confirm \(takingBack?.name ?? "")"), isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } }),
-                            titleVisibility: .visible, presenting: takingBack) { file in
+        .confirmationDialog(Text("teams_file_take_back_confirm \(takingBack?.file.name ?? "")"), isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } }),
+                            titleVisibility: .visible, presenting: takingBack) { intent in
             Button("teams_file_take_back", role: .destructive) {
-                Task { await workspace.run { try await context.model.revokeAttachment(file.attachmentId) } }
+                Task { await workspace.run {
+                    try await context.model.revokeAttachment(intent.file.attachmentId, conversationId: intent.conversation,
+                                                             expectedChannelGeneration: intent.generation)
+                } }
             }
             Button("common_cancel", role: .cancel) {}
         } message: { _ in
@@ -493,10 +504,10 @@ struct TeamMessageFilesView: View {
             .accessibilityIdentifier("teams.message.file.\(file.attachmentId)")
             .contextMenu {
                 Button("common_open", systemImage: "eye") { open(file) }
-                if mine { Button("teams_file_take_back", systemImage: "arrow.uturn.backward", role: .destructive) { takingBack = file } }
+                if mine { Button("teams_file_take_back", systemImage: "arrow.uturn.backward", role: .destructive) { confirmRevocation(file) } }
             }
             .accessibilityActions {
-                if mine { Button("teams_file_take_back") { takingBack = file } }
+                if mine { Button("teams_file_take_back") { confirmRevocation(file) } }
             }
             if let code = failures[file.attachmentId] {
                 Text(LocalizedStringKey(TeamsErrors.key(code))).font(.caption2).foregroundStyle(.orange)

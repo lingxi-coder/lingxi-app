@@ -1,3 +1,4 @@
+import { pageFile, storedPage, reserveDatasetPage, recallDatasetPage } from './dataset-page-storage.mjs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DATA_PROTOCOL_VERSION, isResourceRef } from './dataset-resource.mjs';
@@ -56,8 +57,28 @@ function canonical(value) {
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
 }
 
-function storedPage(db, page, version) {
-  return db.doc(`datasetPages/${page}/versions/${version}`);
+function allowsAction({ reference, mode }, action, datasetMode) {
+  switch (action.mode) {
+    case 'readFixed':
+      if (reference.kind === 'record') return !action.record || action.record === reference.record;
+      if (reference.kind === 'snapshot') return !action.record;
+      return reference.kind === 'reportRelease' && !action.record && !action.fields;
+    case 'readLatest': return reference.kind === 'dataset' && datasetMode !== 'live' && mode !== 'pinned';
+    case 'putRecord': return reference.kind === 'dataset' && datasetMode !== 'live' && mode === 'edit';
+    case 'startTask': return true;
+    default: return false;
+  }
+}
+
+function projectRead(result, action, command) {
+  if (!action.fields || !['readFixed', 'readLatest'].includes(action.mode)) return result;
+  function project(row) {
+    if (!row?.value || typeof row.value !== 'object' || Array.isArray(row.value)) fail(503, 'DATA_UNAVAILABLE');
+    return { ...row, value: Object.fromEntries(Object.entries(row.value).filter(([key]) => action.fields.includes(key))) };
+  }
+  if (command.action !== 'openSnapshot') return project(result);
+  if (!Array.isArray(result?.records)) fail(503, 'DATA_UNAVAILABLE');
+  return { ...result, records: result.records.map(project) };
 }
 
 function coreRequest(row, command, operation) {
@@ -79,11 +100,11 @@ async function liveShare(tx, db, dataset, via, target, uid) {
   const current = m.data();
   const chat = c.data();
   const people = chat?.memberUids ?? [];
-  if (t.data()?.state !== 'active' || !people.includes(uid) || !current || share.audience[uid] !== current.generation) {
+  if (t.data()?.state !== 'active' || chat?.kind === 'bot_dm' || !people.includes(uid) || !current || share.audience[uid] !== current.generation) {
     fail(403, 'DATA_ACCESS_REQUIRED');
   }
   const source = (await tx.get(thread.collection('messages').doc(share.message))).data();
-  if (!source || source.recalled || (source.resourceGrant ?? source.datasetGrantId) !== via) fail(403, 'DATA_ACCESS_REQUIRED');
+  if (!source || source.recalled || source.resourceGrant !== via) fail(403, 'DATA_ACCESS_REQUIRED');
   return { share, people, thread, chat, generation: current.generation };
 }
 
@@ -92,11 +113,9 @@ function channelIntent(chat, uid) {
   return { channelMode: chat.posting?.mode ?? 'chat', channelGeneration: activeChannelGeneration(chat, uid) };
 }
 
-export function createDatasetPages({ db, bucket, datasets }) {
+export function createDatasetPages({ db, bucket, datasets, clock = Date.now }) {
   if (!bucket || !datasets) return undefined;
-  function file(row) {
-    return bucket.file(`dataset-pages/${row.ownerKey}/${row.page}/${row.version}.json`);
-  }
+  const file = row => pageFile(bucket, row);
   async function load(row) {
     const [bytes] = await file(row).download({ validation: 'crc32c' });
     if (bytes.length > maxBytes || hash(bytes) !== row.version) fail(503, 'DATA_UNAVAILABLE');
@@ -129,7 +148,7 @@ export function createDatasetPages({ db, bucket, datasets }) {
 
   async function publish(request, user, token) {
     const { bundle, dataset, via, page, destination, generation, operation } = request;
-    await datasets(db, user, token, coreRequest(request, { action: 'describe' }));
+    const description = await datasets(db, user, token, coreRequest(request, { action: 'describe' }));
     const encoded = JSON.stringify(canonical(bundle));
     const version = hash(encoded), ownerKey = hash(user.uid);
     const grant = hash(JSON.stringify([ownerKey, page, operation]), 'base64url');
@@ -141,18 +160,19 @@ export function createDatasetPages({ db, bucket, datasets }) {
           !people.every(uid => Object.hasOwn(share.audience, uid)) || hash(JSON.stringify(canonical(share.audience)), 'base64url') !== request.audienceDigest) {
         fail(409, 'DATA_SHARE_CHANGED');
       }
-      if (Object.values(bundle.actions).some(action => (action.mode === 'readLatest' && share.mode === 'pinned') ||
-          (action.mode === 'putRecord' && share.mode !== 'edit'))) fail(403, 'DATA_ACCESS_REQUIRED');
+      if (!Object.values(bundle.actions).every(action => allowsAction(share, action, description.mode))) fail(403, 'DATA_ACCESS_REQUIRED');
       const existing = (await tx.get(ref)).data();
       const owner = db.doc(`datasetPages/${page}`);
       const existingOwner = (await tx.get(owner)).data();
       if (existingOwner && existingOwner.uid !== user.uid) fail(409, 'DATA_CONFLICT');
       const bytes = Buffer.byteLength(encoded), channel = channelIntent(chat, user.uid);
       if (existing) {
-        if (existing.uid !== user.uid || existing.via !== via || existing.dataset !== dataset ||
-            existing.destination.team !== destination.team || existing.destination.conversation !== destination.conversation ||
-            existing.status === 'revoked') fail(409, 'DATA_CONFLICT');
-        if (existing.grant === grant) return existing;
+        if (!['pending', 'active'].includes(existing.status) || existing.uid !== user.uid || existing.via !== via || existing.dataset !== dataset ||
+            existing.destination.team !== destination.team || existing.destination.conversation !== destination.conversation) fail(409, 'DATA_CONFLICT');
+        if (existing.grant === grant) {
+          if (existing.status === 'pending') reserveDatasetPage(tx, db, existing, clock());
+          return existing;
+        }
         const stale = existing.channelMode !== channel.channelMode || existing.channelGeneration !== channel.channelGeneration;
         if (chat.kind !== 'channel' || existing.status !== 'pending' || !stale || existing.bytes !== bytes) fail(409, 'DATA_CONFLICT');
         // A fresh operation can replace an obsolete reservation, provided the original never committed.
@@ -164,6 +184,7 @@ export function createDatasetPages({ db, bucket, datasets }) {
       const next = { bytes, ownerKey, uid: user.uid, status: 'pending', page, version, title: bundle.title, audience: share.audience,
         dataset, via, destination, grant, message, dataReference: share.reference, actions: bundle.actions, ...channel };
       if (existing) {
+        reserveDatasetPage(tx, db, next, clock());
         tx.set(ref, next);
         return next;
       }
@@ -171,13 +192,21 @@ export function createDatasetPages({ db, bucket, datasets }) {
       const usage = (await tx.get(quota)).data()?.bytes ?? 0;
       if (!Number.isSafeInteger(usage) || usage < 0 || usage + bytes > teamPageBudget) fail(429, 'DATA_QUOTA');
       if (!existingOwner) tx.create(owner, { uid: user.uid });
+      reserveDatasetPage(tx, db, next, clock());
       tx.create(ref, next);
       tx.set(quota, { bytes: usage + bytes });
       return next;
     });
+    if (row.status === 'active') return { reference, messageId: message };
     try { await file(row).save(encoded, { resumable: false, preconditionOpts: { ifGenerationMatch: 0 },
       metadata: { contentType: 'application/json', cacheControl: 'no-store' } }); }
     catch (error) { if (Number(error.code) !== 412) throw error; await load(row); }
+    // A delayed upload may finish after its reservation was already retired.
+    const uploaded = (await ref.get()).data();
+    if (!['pending', 'active'].includes(uploaded?.status)) {
+      await file(row).delete({ ignoreNotFound: true });
+      fail(409, 'DATA_CONFLICT');
+    }
     await new TeamMessagesStore(db).execute(user, { action: 'mutate', operation: 'create',
       teamId: destination.team, conversationId: destination.conversation, generation, changeId: message, messageId: message,
       text: bundle.title, channelGeneration: row.channelGeneration, channelMode: row.channelMode },
@@ -204,10 +233,12 @@ export function createDatasetPages({ db, bucket, datasets }) {
       case 'putRecord': {
         if (!approved) fail(403, 'DATA_APPROVAL_REQUIRED');
         const value = z.record(id, z.unknown()).parse(params.value);
-        if (Object.keys(value).some(key => !action.fields.includes(key))) fail(403, 'DATA_ACCESS_REQUIRED');
+        if (!Object.keys(value).length || Object.keys(value).some(key => !action.fields.includes(key))) fail(403, 'DATA_ACCESS_REQUIRED');
         operation = hash(JSON.stringify([row.page, row.version, request.alias, id.parse(request.operation)]), 'base64url');
-        command = { action: 'put', record: action.record, value, partition: z.string().min(1).max(160).parse(params.partition),
-          schemaVersion: generation.parse(params.schemaVersion), expectedRevision: z.number().int().nonnegative().parse(params.expectedRevision) };
+        const expectedRevision = z.number().int().nonnegative().parse(params.expectedRevision);
+        command = { ...(expectedRevision ? { action: 'patch', changes: value } : { action: 'put', value }),
+          record: action.record, expectedRevision, partition: z.string().min(1).max(160).parse(params.partition),
+          schemaVersion: generation.parse(params.schemaVersion) };
         break;
       }
       case 'startTask': {
@@ -223,7 +254,8 @@ export function createDatasetPages({ db, bucket, datasets }) {
       }
     }
     if (!command) fail(400, 'INVALID_DATA_REQUEST');
-    return datasets(db, user, token, coreRequest(row, command, operation));
+    const result = await datasets(db, user, token, coreRequest(row, command, operation));
+    return projectRead(result, action, command);
   }
 
   async function execute(user, token, raw) {
@@ -244,7 +276,10 @@ export function createDatasetPages({ db, bucket, datasets }) {
       return db.runTransaction(async tx => {
         const row = (await tx.get(ref)).data();
         if (!row || row.uid !== user.uid) fail(403, 'DATA_ACCESS_REQUIRED');
-        tx.update(ref, { status: 'revoked' });
+        if (['active', 'pending'].includes(row.status)) {
+          tx.update(ref, { status: 'revoked' });
+          recallDatasetPage(tx, db.doc('teams/' + row.destination.team), row, clock());
+        }
         return { revoked: true };
       });
     }

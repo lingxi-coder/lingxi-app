@@ -1299,8 +1299,14 @@ scenario('team profile rebase preserves a concurrent rename after the local name
   }]);
 });
 
-scenario('team settings confirms ownership handover', async context => {
-  const { fake, workspace, snapshot } = await open(context);
+scenario('team settings confirms ownership handover against the initiating owner revision', async context => {
+  const { fake, workspace, snapshot } = await open(context, source => {
+    const detail = source.detail;
+    source.detail = async id => {
+      const result = await detail(id);
+      return { ...result, members: result.members.map(member => ({ ...member, dutyRevision: member.uid === uid ? 7 : 3 })) };
+    };
+  });
   await until(() => !!snapshot().detail, 'detail');
   const page = await mount(workspace, snapshot => createElement(TeamSettingsPage, { workspace, snapshot, locale: 'en', initialSection: 'members', onClose() {}, onOpenChat() {} })); context.after(() => page.unmount());
   const offers = page.find(node => node.type === 'button' && textOf(node) === 'Make owner');
@@ -1312,7 +1318,10 @@ scenario('team settings confirms ownership handover', async context => {
   await page.click(dialog.findAll((node: any) => node.type === 'button' && textOf(node) === 'Make owner')[0]);
   await until(() => fake.teamCommands.length === 1, 'the handover');
   const target = snapshot().detail!.members.find(member => member.uid === (fake.teamCommands[0] as { uid: string }).uid)!;
-  assert.deepEqual(fake.teamCommands[0], { action: 'handOver', teamId: 'team-aaaa', uid: target.uid, generation: target.generation });
+  const command = fake.teamCommands[0]!;
+  assert.ok(command.action === 'handOver' && command.requestId.length >= 8);
+  assert.deepEqual(command, { action: 'handOver', teamId: 'team-aaaa', uid: target.uid, generation: target.generation,
+    expectedDutyRevision: 7, requestId: command.requestId });
 });
 
 scenario('team settings assigns explicit duties, removes members and creates named invitation links', async context => {
@@ -1543,7 +1552,7 @@ scenario('channel settings change Bot behavior for the active channel and stay s
   await settings.check(enabled);
   await settings.click(settings.button('Save'));
   assert.deepEqual(fake.commands.find(command => command.action === 'setConversationAutoReply')?.payload, {
-    conversationId: 'chan-general', expectedRevision: 0, targets: ['assistant-fixture'],
+    conversationId: 'chan-general', channelGeneration: 1, expectedRevision: 0, targets: ['assistant-fixture'],
   });
   assert.equal(settings.find(node => node.type === 'dialog').length, 0);
 });
@@ -1719,4 +1728,41 @@ scenario('a fresh channel admission closes the former management draft', async c
     assert.equal(page.button('Save').props.disabled, true);
     assert.equal(fake.commands.some(command => command.action === 'channelSettings' && command.request.op === 'access'), false);
   } finally { await page.unmount(); }
+});
+
+scenario('a channel captures its first confirmed read revision and preserves later manual flags', async context => {
+  const visibility = loadTeamsModule<typeof import('../../../packages/inbox/visibility')>('../inbox/visibility');
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: class {} });
+  context.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'IntersectionObserver', descriptor);
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+  });
+  const started: number[] = [];
+  context.mock.method(visibility, 'durableReadFrontier', (_uid: string, _key: string, _generation: number, through: number, revision: number) => {
+    started.push(revision);
+    return new visibility.VisibleReadFrontier(through, revision, () => {});
+  });
+  context.mock.method(visibility, 'observeTranscript', (_node: unknown, frontier: { close(): void }) => () => frontier.close());
+  const { fake, workspace } = await open(context);
+  workspace.selectConversation('chan-general');
+  const page = await mount(workspace, conversationView(workspace));
+  context.after(() => page.unmount());
+  const watch = fake.open('team-aaaa', 'chan-general')[0]!;
+  const mark = (revision: number, cached = false) => page.during(() => fake.emit(watch, {
+    kind: 'read', conversationId: 'chan-general', lastReadSeq: 1, unreadCount: 2, manualUnread: true,
+    manualUnreadRevision: revision, unreadStateRevision: revision, unreadSourceRevision: 3, personalConfirmed: !cached, fromCache: cached,
+  }));
+  await mark(0, true);
+  assert.deepEqual(started, []);
+  await mark(10001);
+  await mark(10002);
+  assert.deepEqual(started, [10001]);
+  const rows = fake.conversations.get('team-aaaa')!;
+  await page.during(() => fake.emit(watch, { kind: 'directory', conversations: [
+    { ...rows[0]!, channelMemberGenerations: { 'user:alice': 2, 'user:bob': 1 } }, rows[1]!,
+  ] }));
+  assert.deepEqual(started, [10001]);
+  await mark(20003);
+  assert.deepEqual(started, [10001, 20003]);
 });

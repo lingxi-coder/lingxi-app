@@ -850,3 +850,25 @@ test('a registry directory that is a link or too open is made safe or refused', 
   symlinkSync(join(r.userData, 'elsewhere'), join(r.userData, 'data-providers', name));
   await assert.rejects(r.providers.execute(UID, { action: 'add', name: 'k', connection: { kind: 'mysql', host: 'db.example.com', database: 'd', user: 'u', password: 'p' } }), /DATA_HOST_UNAVAILABLE/u);
 });
+
+test('a list bounds keychain work across providers and keeps registry order', async t => {
+  const r = rig(t);
+  const expected: string[] = [];
+  for (let index = 0; index < 6; index++) {
+    const added = await r.providers.execute(UID, { action: 'add', name: 'Orders ' + index,
+      connection: { kind: 'postgres', host: 'db.example.com', database: 'shop', user: 'ana', password: PASSWORD } }) as { provider: string };
+    expected.push(added.provider);
+  }
+  expected.sort();
+  let active = 0, peak = 0;
+  r.keychain.exists = async service => {
+    peak = Math.max(++active, peak);
+    await new Promise(resolve => setTimeout(resolve, service.endsWith(expected[0]!) ? 15 : 2));
+    active--;
+    return !service.endsWith(expected[2]!);
+  };
+  const list = await r.providers.execute(UID, { action: 'list' }) as { providers: { provider: string; secretSet: boolean }[] };
+  assert.deepEqual(list.providers.map(p => p.provider), expected);
+  assert.deepEqual(list.providers.map(p => p.secretSet), [true, true, false, true, true, true]);
+  assert.equal(peak, 4);
+});

@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import type { HostedServicesProps } from '../../../packages/teams/HostedServices';
 import type { HostedServicesApi, PublishedService, ServiceCommand, ServiceMessage, ServiceView } from '../../../packages/teams/hosted-service';
 import { loadTeamsModule } from './support/loadTeamsModule';
-import { mount, scenario, textOf, withDom } from './support/workspacePage';
+import { mount, scenario, textOf, withDom, withDraftStorage } from './support/workspacePage';
 
 // Bot services (Bots offered outside Teams) as a person meets them: looking one up, agreeing, asking, reporting, leaving;
 // and, where Bots are hosted, offering one. The API is a fake that keeps what a real service keeps.
@@ -26,7 +26,10 @@ function fake(host = false) {
     async services<T>(command: ServiceCommand): Promise<T> {
       state.commands.push(command);
       if (command.action === 'listServices') return { published: state.published, entered: state.view.entered ? [state.view] : [] } as T;
-      if (command.action === 'createService') { const made = { ...command, action: undefined, state: 'active', online: false, publisher: uid, publisherName: 'Me', cost: 'publisher', visibility: 'requester_and_publisher', revision: 1, createdAt: 1, updatedAt: 1 } as unknown as PublishedService; state.published.push(made); return made as T; }
+      if (command.action === 'createService') {
+        const existing = state.published.find(item => item.serviceId === command.serviceId);
+        if (existing) return existing as T;
+        const made = { ...command, action: undefined, state: 'active', online: false, publisher: uid, publisherName: 'Me', cost: 'publisher', visibility: 'requester_and_publisher', revision: 1, createdAt: 1, updatedAt: 1 } as unknown as PublishedService; state.published.push(made); return made as T; }
       const mine = state.published.find(service => 'serviceId' in command && service.serviceId === command.serviceId);
       if (command.action === 'setServiceOnline') { mine!.online = command.online; return mine as T; }
       if (command.action === 'withdrawService') { mine!.state = 'withdrawn'; mine!.online = false; return mine as T; }
@@ -74,6 +77,7 @@ function fake(host = false) {
 const store = { subscribe: () => () => {}, getSnapshot: () => 0 }, fast = { answering: 10, idle: 10 };
 async function open(context: TestContext, f: ReturnType<typeof fake>, more: Record<string, unknown> = {}) {
   withDom(context);
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: withDraftStorage(context) });
   const page = await mount(store, () => createElement(HostedServices, { api: f.api, uid, locale: 'en', renderMarkdown: (text: string) => createElement('article', { 'data-md': true }, text),
     link: (id: string) => serviceLink('https://lingxios.net', id), refreshMs: fast, ...more }));
   context.after(() => page.unmount());
@@ -416,13 +420,16 @@ scenario('offering a Bot: created off, published into the service’s own scope,
   const create = () => page.button('Create the service');
   assert.equal(create().props.disabled, true, 'the publisher has to accept what offering means');
   await page.check(page.find(node => node.type === 'input' && node.props.type === 'checkbox')[0]);
-  // A publication that fails leaves no service behind.
+  // An interrupted publication stays offline. Retrying finishes the same service and Bot.
   f.state.publishFails = 'TEAM_MODEL_UNAVAILABLE';
   await page.submit(page.find(node => node.type === 'form')[1]);
   assert.match(page.text(), /This Bot’s model is not set up on this computer\./u);
-  assert.deepEqual(f.state.published.map(service => service.state), ['withdrawn']);
+  assert.deepEqual(f.state.published.map(service => service.online), [false]);
+  assert.equal(page.button('Turn on').props.disabled, true);
   f.state.publishFails = '';
-  await page.submit(page.find(node => node.type === 'form')[1]);
+  await page.click(page.button('Retry'));
+  assert.equal(f.state.published.length, 1);
+  assert.deepEqual(f.state.published_inputs[0], f.state.published_inputs[1]);
   const made = f.state.published.at(-1)!, input = f.state.published_inputs.at(-1);
   assert.ok(made.serviceId.startsWith('s_'));
   assert.deepEqual([made.online, made.audience, made.limits, made.retention], [false, { mode: 'public' }, { userConcurrent: 1, serviceConcurrent: 4 }, 'Sessions are stored by LingXi and are not deleted automatically.']);
@@ -443,4 +450,67 @@ scenario('offering a Bot: created off, published into the service’s own scope,
   await page.click(page.find(node => node.type === 'button' && textOf(node) === 'Withdraw' && node.props.disabled !== undefined && node.parent.props.className === 'tw-dialog-actions')[0]);
   assert.equal(made.state, 'withdrawn');
   assert.ok(!page.has('Turn off'), 'a withdrawn service is no longer listed');
+});
+
+scenario('a retry after a lost response and remount recovers the original service command', async context => {
+  const f = fake();
+  f.state.view = { ...f.state.view, entered: true, generation: 1 };
+  addSession(f, 'session-001', 'First');
+  const messages = f.api.serviceMessages;
+  const sends: Parameters<typeof messages>[0][] = [];
+  f.api.serviceMessages = async <T,>(command: Parameters<typeof messages>[0]) => {
+    if (command.action !== 'submit') return messages<T>(command);
+    sends.push(structuredClone(command));
+    if (sends.length === 2 && command.commandId === sends[0]?.commandId) return {} as T;
+    const receipt = await messages<T>(command);
+    if (sends.length === 1) throw new ApiError('SERVICE_UNAVAILABLE');
+    return receipt;
+  };
+  const props = { initialServiceId: serviceId, initialSessionId: 'session-001', refreshMs: { answering: 60000, idle: 60000 } };
+  const { page } = await open(context, f, props);
+  await page.type(page.oneByLabel('Message'), 'Plan a trip');
+  await page.submit(page.oneByClass('hosted-service-composer'));
+  assert.equal(f.state.tasks.length, 1);
+  await page.unmount();
+  const next = await mount(store, () => createElement(HostedServices, { ...props, api: f.api, uid, locale: 'en' }));
+  context.after(() => next.unmount());
+  assert.equal(next.oneByLabel('Message').props.value, 'Plan a trip');
+  await next.submit(next.oneByClass('hosted-service-composer'));
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[1], sends[0]);
+  assert.equal(f.state.tasks.length, 1);
+  assert.equal(next.oneByLabel('Message').props.value, '');
+  await next.type(next.oneByLabel('Message'), 'Plan a trip');
+  await next.submit(next.oneByClass('hosted-service-composer'));
+  assert.notEqual(sends[2]?.commandId, sends[0]?.commandId, 'a new send after acknowledgement is distinct');
+});
+
+scenario('a session switch isolates edits and an older acknowledgement cannot clear the next draft', async context => {
+  const f = fake();
+  f.state.view = { ...f.state.view, entered: true, generation: 1 };
+  addSession(f, 'session-001', 'First');
+  addSession(f, 'session-002', 'Second');
+  const messages = f.api.serviceMessages;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  context.after(release);
+  f.api.serviceMessages = async <T,>(command: Parameters<typeof messages>[0]) => {
+    if (command.action === 'submit') await pending;
+    return messages<T>(command);
+  };
+  const { page } = await open(context, f, { initialServiceId: serviceId, initialSessionId: 'session-001' });
+  const box = () => page.oneByLabel('Message');
+  await page.type(box(), 'Only for one');
+  await page.type(page.oneByLabel('Session'), 'session-002');
+  assert.equal(box().props.value, '');
+  await page.type(box(), 'Only for two');
+  await page.submit(page.oneByClass('hosted-service-composer'));
+  await page.type(box(), 'Next message');
+  await page.during(release);
+  assert.equal(box().props.value, 'Next message');
+  await page.type(page.oneByLabel('Session'), 'session-001');
+  assert.equal(box().props.value, 'Only for one');
+  await page.type(page.oneByLabel('Session'), 'session-002');
+  assert.equal(box().props.value, 'Next message');
+  assert.equal(f.state.messages.get('session-002')?.at(-1)?.text, 'Only for two');
 });

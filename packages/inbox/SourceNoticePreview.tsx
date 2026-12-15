@@ -3,7 +3,7 @@ import type { InboxNoticeTarget } from './contracts.js';
 import type { MessageAttachment } from '../teams/attachments.js';
 import { ChatScheduleReceipt } from '../teams/ChatScheduleReceipt.js';
 import { executionCommand, type TeamTaskView } from '../teams/execution.js';
-import { readHeldReplies } from '../teams/held-replies.js';
+import { readHeldRepliesOf } from '../teams/held-replies.js';
 import { serviceCommand, type HostedServicesApi } from '../teams/hosted-service.js';
 import { MessageFiles } from '../teams/MessageFiles.js';
 import { useTeamsText } from '../teams/i18n.js';
@@ -47,7 +47,7 @@ export async function readSourceNotice(api: SourceApi, scope: Scope, target: Inb
     if (task.taskId !== target.taskId || task.conversationId !== scope.conversationId)
       throw Error('TARGET_UNAVAILABLE');
     if (task.state === 'awaiting_approval' && target.kind === 'approval' && !messageId && 'messages' in api) {
-      const replies = await readHeldReplies(api, teamScope, { sharedBotId: task.sharedBotId, conversationId: scope.conversationId });
+      const replies = await readHeldRepliesOf(api, teamScope, [task.sharedBotId], scope.conversationId);
       return { task, text: replies.find(reply => reply.taskId === task?.taskId)?.text, markdown: true };
     }
     if (target.kind === 'failure') return { task };

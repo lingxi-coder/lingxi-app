@@ -122,7 +122,8 @@ try {
     hostContext:()=>context,assertHostContext:(c:typeof context)=>assert.deepEqual(c,context),
     hostMessages:async<T>(c:typeof context,cmd:Record<string,unknown>)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(String(cmd.teamId)));return await rpc(0,'/messages',cmd) as T;},
     hostReadChat:async(c:typeof context,q:Parameters<typeof reader.read>[0])=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(q.teamId));return reader.read(q);},
-    watchHostChatSchedules:async(c,bot,next,failed)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(bot.teamId));
+    reconcileHostSignals() {},
+ watchHostChatSchedules:async(c,bot,next,failed)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(bot.teamId));
       return watchSharedBotScheduleFeed(sdk,db!,c.uid,bot,next,failed,()=>true);},
     list:async()=>({teams:[{id:teamId,name:'Schedule acceptance',memberCount:2,generation:1,role:'owner' as const}]}),
     onChanged:()=>()=>{},onMessagesChanged:()=>()=>{},

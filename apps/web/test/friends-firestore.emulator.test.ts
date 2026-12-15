@@ -102,7 +102,7 @@ test('Friends Web SDK: owner-only listeners, a redeemed friend link and its chat
       assert.equal(offered.offerId, teamId);
     }
     const stale = Date.now() - 3_600_000;
-    await dbAdmin.doc(`users/${alice}/teamOffers/web-offer-old`).set({ teamId: 'web-offer-old', teamName: 'Old crew', fromUid: bob, fromName: 'Bob',
+    await dbAdmin.doc(`users/${alice}/teamOffers/web-offer-old`).set({ teamId: 'web-offer-old', teamName: 'Old crew', version: 'expired-offer-v1', fromUid: bob, fromName: 'Bob',
       role: 'member', expiresAt: Timestamp.fromMillis(stale) });
     await until(() => snapshot().offers.length === 3, 'the three offers');
     const offers = snapshot().offers;
@@ -118,7 +118,7 @@ test('Friends Web SDK: owner-only listeners, a redeemed friend link and its chat
     assert.equal((await dbAdmin.doc(`teams/web-offer-team/members/${alice}`).get()).data()?.role, 'member');
     assert.equal((await dbAdmin.doc(`users/${alice}/teams/web-offer-team`).get()).exists, true, 'the team index lists it for the Teams views');
     assert.equal(await workspace.declineOffer('web-offer-two'), '');
-    assert.equal(await workspace.declineOffer('web-offer-old'), '', 'dismissing an expired offer');
+    assert.equal(await workspace.declineOffer('web-offer-old', offers[2]!.version), '', 'dismissing an expired offer');
     await until(() => snapshot().offers.length === 0, 'the declined offers to go');
     assert.equal((await dbAdmin.doc(`teams/web-offer-two/members/${alice}`).get()).exists, false, 'declining joins nothing');
     assert.equal(snapshot().badge, unread);

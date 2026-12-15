@@ -100,14 +100,10 @@ export interface LocalNotificationSession {
   latestUnread?: InboxCursor & { generation?: number };
 }
 export interface CloudNotificationSession {
-  summaryUnread?: boolean;
-  unseen: InboxCursor[];
+  unread: boolean;
   pending: string[];
 }
 export interface NotificationCount {
-  /** The backend only supports per-notice counts and individual receipts. */
-  legacyCount?: boolean;
-  pagedSessionReceipts?: boolean;
   localSessions?: Record<string, LocalNotificationSession>;
   cloudSessions?: Record<string, CloudNotificationSession>;
   count: number;
@@ -129,9 +125,8 @@ export interface NotificationReceiptPageRequest {
   generation: number;
   through: InboxCursor;
   after?: string;
-  legacyAfter?: InboxCursor;
 }
-export interface NotificationReceiptPage { ids: string[]; next: string | null; legacyNext?: InboxCursor }
+export interface NotificationReceiptPage { ids: string[]; next: string | null }
 export interface NotificationSeenReceipt { id: string; seenAt: number }
 export interface NotificationMutationResult { seen: NotificationSeenReceipt[] }
 export type NotificationMutation =

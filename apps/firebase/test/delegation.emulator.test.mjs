@@ -483,3 +483,34 @@ test('the directory says which Bots take requests from other Bots, and whom they
   assert.deepEqual([all[botB].acceptDelegation, all[botB].acceptFrom], ['listed', [botA]]);
   assert.deepEqual([all[botC].acceptDelegation, all[botC].delegateTo, all[botC].capabilities.delegation], [undefined, undefined, false]);
 });
+
+for (const delta of [-1, 0, 1]) test(`offline parent handback respects the reply cutoff at ${delta} ms`, options, async () => {
+  now += delegationWaitMs;
+  await beat(botA);
+  const { taskId, id, paused, bTaskId } = await waiting();
+  now = paused.expiresAt + delta;
+  await beat(botB);
+  const response = await complete(await startTask(bTaskId, botB), botB, reply);
+  const record = await delegationData(id), parent = await taskData(taskId);
+  assert.equal(record.state, delta < 0 ? 'done' : 'detached');
+  assert.equal(Boolean(response.replyId), delta >= 0);
+  assert.equal(Boolean(record.result), delta < 0);
+  assert.equal(parent.state, 'queued');
+  assert.equal(parent.deadline, paused.holdsUntil);
+});
+for (const delta of [0, 1]) test(`an expired offline parent stays expired at ${delta} ms past its deadline`, options, async () => {
+  now += delegationWaitMs;
+  await beat(botA);
+  const { taskId, paused, bTaskId } = await waiting();
+  now = paused.holdsUntil - 1;
+  await beat(botB);
+  const granted = await startTask(bTaskId, botB);
+  now = paused.holdsUntil + delta;
+  const response = await complete(granted, botB, reply);
+  assert.ok(response.replyId);
+  assert.equal((await execute('getTask', { taskId }, asker)).state, 'expired');
+  assert.equal((await taskData(taskId)).resume, undefined);
+  const locks = await db.collection(`teams/${teamId}/chatExecutionLocks`).get();
+  assert.ok(locks.docs.every(doc => doc.get('until') <= now));
+  assert.equal((await lines(trip)).at(-1), botB + ': ' + reply);
+});

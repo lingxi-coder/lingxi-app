@@ -27,6 +27,7 @@ export const MAX_REPLIES_LIMIT = 5;
 export const HUMAN_MENTION_MODES = ['quiet', 'judge'] as const;
 /** The longest reply a maintainer may approve with their own text, as the service accepts it: trimmed, with something in it, in UTF-8 bytes. */
 export const HELD_REPLY_BYTES = 8192;
+export const HELD_REPLY_BOT_LIMIT = 8;
 const itemText: Check = v => typeof v === 'string' && v.trim().length > 0 && bytes(v) <= LIST_ITEM_BYTES && !v.includes('\0');
 const listChange: Check = v => record(v) && (v.op === 'add' ? shape({ op: oneOf('add'), text: itemText })(v)
   : v.op === 'update' ? shape({ op: oneOf('update'), itemId: id, text: optional(itemText), done: optional(d => typeof d === 'boolean') })(v) && (v.text !== undefined || v.done !== undefined)
@@ -92,7 +93,7 @@ const payloads: Record<string, Check> = {
   getTask: shape({ taskId: id }),
   listTasks: shape({ conversationId: optional(id), after: optional(id) }),
   listTriage: shape({ sharedBotId: id, conversationId: optional(id), cursor: optional(id), limit: optional(v => integer(v) && (v as number) >= 1 && (v as number) <= TRIAGE_LOG_LIMIT) }),
-  listHeldReplies: shape({ sharedBotId: id, conversationId: optional(id) }),
+  listHeldReplies: shape({ sharedBotIds: list(id, 1, HELD_REPLY_BOT_LIMIT), conversationId: optional(id) }),
   approveReply: shape({ taskId: id, text: optional(v => typeof v === 'string' && v.trim().length >= 1 && bytes(v.trim()) <= HELD_REPLY_BYTES) }),
   rejectReply: shape({ taskId: id }),
   readArtifact: shape({ artifactId: id, revision: optional(positive) }),
@@ -105,11 +106,11 @@ const payloads: Record<string, Check> = {
   writeList: shape({ sharedBotId: id, operationId: id, ...listWrite }),
   listHistory: shape({ sharedBotId: id, beforeRevision: optional(positive) }),
   resolveOperation: shape({ taskId: id, operationId: v => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v), resolution: oneOf('succeeded', 'failed') }),
-  setConversationPolicy: shape({ conversationId: id, expectedRevision: integer, targets: list(id, 0, 8) }),
+  setConversationPolicy: shape({ channelGeneration: optional(positive), conversationId: id, expectedRevision: integer, targets: list(id, 0, 8) }),
   // `maxReplies` and `humanMentions` are left out by a caller that does not change them.
-  setConversationAutoReply: shape({ conversationId: id, expectedRevision: integer, targets: list(id, 0, 8),
+  setConversationAutoReply: shape({ channelGeneration: optional(positive), conversationId: id, expectedRevision: integer, targets: list(id, 0, 8),
     maxReplies: optional(v => integer(v) && (v as number) >= 1 && (v as number) <= MAX_REPLIES_LIMIT), humanMentions: optional(oneOf(...HUMAN_MENTION_MODES)) }),
-  setConversationBotScope: shape({ conversationId: id, sharedBotId: id, expectedRevision: integer, scope: v => v === null || isBotScopeNarrowing(v) }),
+  setConversationBotScope: shape({ channelGeneration: optional(positive), conversationId: id, sharedBotId: id, expectedRevision: integer, scope: v => v === null || isBotScopeNarrowing(v) }),
   endTransfer: shape({ transferId: id }),
 };
 /** Only the current member execution envelope. Unknown fields and retired commands fail closed. */

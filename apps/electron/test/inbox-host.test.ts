@@ -139,10 +139,10 @@ test('desktop Team, Friends and Inbox requests use the active account service or
 test('Desktop Messages receives the exact count while its list is blocked and clears it at account changes', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-message-badge-'));
   let publishBadge: ((count: number | undefined) => void) | undefined;
-  let releaseList!: () => void, confirmBootstrap!: () => void;
-  let listCalls = 0, bootstrapCalls = 0;
+  let releaseList!: () => void;
+  let listCalls = 0;
+  const requests: string[] = [];
   const blockedList = new Promise<void>(resolve => { releaseList = resolve; });
-  const bootstrapRequested = new Promise<void>(resolve => { confirmBootstrap = resolve; });
   const { service, setUid } = fixture('owner', [row()], dir, {
     watch: (_sdk, _db, _uid, _dirty, badge, _error, messageBadge) => {
       badge(10);
@@ -151,13 +151,10 @@ test('Desktop Messages receives the exact count while its list is blocked and cl
     },
     fetcher: async (_url, init) => {
       const { action } = JSON.parse(String(init?.body));
+      requests.push(action);
       if (action === 'list') {
         listCalls++;
         await blockedList;
-      }
-      if (action === 'bootstrapMessageUnread') {
-        bootstrapCalls++;
-        confirmBootstrap();
       }
       return Response.json({ items: [], next: null });
     },
@@ -180,16 +177,13 @@ test('Desktop Messages receives the exact count while its list is blocked and cl
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.equal(service.messageBadge('owner'), undefined);
-  publishBadge(undefined);
-  publishBadge(undefined);
-  await bootstrapRequested;
   publishBadge(32);
   assert.equal(inbox.getSnapshot().messageBadge, 32);
   assert.equal(inbox.getSnapshot().busy, true);
   publishBadge(0);
   assert.equal(inbox.getSnapshot().messageBadge, 0);
   assert.equal(listCalls, 1);
-  assert.equal(bootstrapCalls, 1);
+  assert.deepEqual(requests, ['list']);
   releaseList();
   await started;
   publishBadge(7);
@@ -693,16 +687,13 @@ test('desktop notification count de-duplicates a local session also present in t
   history.close();
   const other = 'assistant:other:separate';
   const cloudSessions = {
-    [key]: { unseen: [{ key: 'b'.repeat(64), lastActivityAt: now - 1 }], pending: ['approval'] },
-    [other]: { unseen: [{ key: 'c'.repeat(64), lastActivityAt: now }], pending: [] },
+    [key]: { unread: true, pending: ['approval'] },
+    [other]: { unread: true, pending: [] },
   };
   const { service } = fixture(uid, [row('session')], dir, {
     fetcher: async (_, init) => {
-      const command = JSON.parse(String(init?.body));
-      if (command.includeSessions === 'summaryWithReceipts')
-        return Response.json({ error: { code: 'INVALID_INPUT' } }, { status: 400 });
-      assert.deepEqual(command, { action: 'notificationCount', includeSessions: true });
-      return Response.json({ count: 2, cloudSessions });
+      assert.deepEqual(JSON.parse(String(init?.body)), { action: 'notificationCount', includeSessions: 'summaryWithReceipts' });
+      return Response.json({ count: 2, sessionSummaries: cloudSessions });
     },
   });
   t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -730,56 +721,23 @@ test('a current Desktop badge requests only summaries and merges an overlapping 
     { action: 'notificationCount' });
   assert.deepEqual(calls, [{ action: 'notificationCount', includeSessions: 'summaryWithReceipts' }]);
   assert.equal(tally.count, 1);
-  assert.equal(tally.pagedSessionReceipts, true);
-  assert.deepEqual(tally.cloudSessions?.[key], { summaryUnread: true, unseen: [], pending: ['input'] });
+  assert.deepEqual(tally.cloudSessions?.[key], { unread: true, pending: ['input'] });
 });
 
-test('a saved receipt page survives backend rollback without acknowledging another session or generation', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-receipt-rollback-')), calls: object[] = [];
-  const through = { lastActivityAt: 20, key: 'b'.repeat(64) };
-  const cursor = { lastActivityAt: 10, key: 'e'.repeat(64) };
-  const { service } = fixture('owner', [], dir, { fetcher: async (_, init) => {
-    const body = JSON.parse(String(init?.body));
-    calls.push(body);
-    if (body.action === 'notificationReceiptPage') return Response.json({ error: 'INVALID_INPUT' }, { status: 400 });
-    assert.equal(body.action, 'notices');
-    if (body.after.key === cursor.key) return Response.json({ items: [], next: null });
-    assert.deepEqual(body.after, through);
-    const older = { key, generation: 1, seenAt: null, lastActivityAt: 19, id: 'c'.repeat(64) };
-    return Response.json({ items: [older, { ...older, key: 'team:another:room' }, { ...older, generation: 2 },
-      { ...older, seenAt: 5 }, { ...older, lastActivityAt: 21 }], next: cursor });
-  } });
-  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
-  const page = { action: 'notificationReceiptPage' as const, key, generation: 1, through };
-  assert.deepEqual(await service.request('owner', page), { ids: ['c'.repeat(64)], next: null, legacyNext: cursor });
-  assert.deepEqual(await service.request('owner', { ...page, legacyAfter: cursor }), { ids: [], next: null });
-  assert.equal(calls.length, 3);
-});
-
-test('notificationCount retries the legacy strict schema only for HTTP 400 INVALID_INPUT', async t => {
-  for (const [status, code] of [[400, 'INVALID_INPUT'], [400, 'OTHER_ERROR'], [403, 'INVALID_INPUT'],
-    [403, 'PERMISSION_DENIED']] as const) {
+test('a rejected summary or receipt request is reported once without scanning other sessions', async t => {
+  const page = { action: 'notificationReceiptPage' as const, key, generation: 1,
+    through: { lastActivityAt: 20, key: 'b'.repeat(64) }, after: 'd'.repeat(64) };
+  for (const [status, code] of [[400, 'INVALID_INPUT'], [400, 'OTHER_ERROR'], [403, 'PERMISSION_DENIED']] as const) {
     const dir = mkdtempSync(join(tmpdir(), 'inbox-count-schema-'));
     const requests: object[] = [];
     const { service } = fixture('owner', [], dir, { fetcher: async (_, init) => {
-      const body = JSON.parse(String(init?.body));
-      requests.push(body);
-      if ('includeSessions' in body) return Response.json({ error: { code } }, { status });
-      assert.deepEqual(body, { action: 'notificationCount' });
-      return Response.json({ count: 7 });
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ error: { code } }, { status });
     } });
     t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
-    const read = service.request<import('../../../packages/inbox/contracts.js').NotificationCount>(
-      'owner', { action: 'notificationCount' });
-    if (status === 400 && code === 'INVALID_INPUT') {
-      const tally = await read;
-      assert.equal(tally.count, 7);
-      assert.equal(tally.legacyCount, true);
-      assert.equal(requests.length, 3);
-    } else {
-      await assert.rejects(read, { message: code });
-      assert.equal(requests.length, 1);
-    }
+    await assert.rejects(service.request('owner', { action: 'notificationCount' }), { message: code });
+    await assert.rejects(service.request('owner', page), { message: code });
+    assert.deepEqual(requests, [{ action: 'notificationCount', includeSessions: 'summaryWithReceipts' }, page]);
   }
 });
 

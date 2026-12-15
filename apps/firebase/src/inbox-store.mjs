@@ -1,6 +1,7 @@
 import { messageMentionRecipients } from './team-mentions.mjs';
 import { membershipReadBaseline } from './inbox-membership-baseline.mjs';
-import { startReadBatch, readBatchStatus } from './inbox-batch.mjs';
+import { forEachRead, startReadBatch, readBatchStatus } from './inbox-batch.mjs';
+import { InboxCandidates } from './inbox-candidates.mjs';
 import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { pooled } from './async-work.mjs';
 import { FieldValue, Filter } from 'firebase-admin/firestore';
@@ -21,8 +22,6 @@ import {
   unread,
   badge,
   isPrivateChatRow,
-  messageUnreadJobID,
-  inboxRecoveryDelayMs,
   shard,
   deny,
   digest,
@@ -141,7 +140,6 @@ function isFriendConversation(acl) {
 }
 const visibleUnread = row => row && !row.archived ? row.unreadCount ?? 0 : 0;
 const messageUnread = row => isPrivateChatRow(row) ? visibleUnread(row) : 0;
-const unreadBackfill = account => account.collection('inboxJobs').doc(messageUnreadJobID);
 
 // Each shard retains the most recent write for up to sixteen distinct keys.
 const signalHistorySize = 16;
@@ -547,7 +545,21 @@ function exactAssistantActions(p) {
     : null;
 }
 
+// Keep every page and its authority checks on the same Firestore snapshot.
+// The caller must project the order fields used by the document cursor.
+async function* transactionPages(tx, query, size = 50) {
+  const page = query.limit(size);
+  let after;
+  for (;;) {
+    const { docs } = await tx.get(after ? page.startAfter(after) : page);
+    if (docs.length) yield docs;
+    if (docs.length < size) return;
+    after = docs.at(-1);
+  }
+}
+
 export class InboxStore {
+  #candidates = new InboxCandidates();
   constructor(db, clock = Date.now, enqueue = null, observe = null, notificationsStartAt = 0) {
     this.observe = observe;
     this.enqueue = enqueue;
@@ -559,14 +571,6 @@ export class InboxStore {
     const p = command.parse(raw),
       account = owner(this.db, uid),
       now = this.clock();
-    if (p.action === 'bootstrapMessageUnread') {
-      try {
-        await unreadBackfill(account).create({ state: 'queued', recoveryAt: now + inboxRecoveryDelayMs });
-      } catch (error) {
-        if (error.code !== 6 && error.code !== 'already-exists') throw error;
-      }
-      return { ok: true };
-    }
     if (p.action === 'notice')
       return this.db.runTransaction(
         async tx => {
@@ -589,7 +593,7 @@ export class InboxStore {
       );
     if (p.action === 'notificationCount')
       return this.db.runTransaction(tx => p.includeSessions
-        ? this.notificationSessions(tx, uid, account, p.includeSessions)
+        ? this.notificationSessions(tx, uid, account)
         : notificationCount(tx, account).then(count => ({ count })), { readOnly: true });
     if (p.action === 'inboxItems')
       return this.db.runTransaction(async tx => {
@@ -621,14 +625,13 @@ export class InboxStore {
         // when filtering seen, newer, expired or inaccessible notices empties a page.
         const query = notifications(account).where('key', '==', p.key).orderBy('__name__').limit(50);
         const { docs } = await tx.get(p.after ? query.startAfter(p.after) : query);
-        const candidates = docs.filter(doc => {
-          const row = doc.data();
+        const candidates = docs.map(doc => ({ id: doc.id, row: doc.data() })).filter(({ id, row }) => {
           return row.generation === p.generation && row.seenAt === null &&
             (row.lastActivityAt < p.through.lastActivityAt ||
-              (row.lastActivityAt === p.through.lastActivityAt && doc.id >= p.through.key));
+              (row.lastActivityAt === p.through.lastActivityAt && id >= p.through.key));
         });
         const reader = batchDocumentReads(tx);
-        const allowed = await Promise.all(candidates.map(doc => this.notificationAccess(reader, uid, doc)));
+        const allowed = await Promise.all(candidates.map(({ row }) => this.notificationAccess(reader, uid, row)));
         return { ids: candidates.filter((_, i) => allowed[i]).map(doc => doc.id),
           next: docs.length === 50 ? docs.at(-1).id : null };
       }, { readOnly: true });
@@ -637,7 +640,7 @@ export class InboxStore {
       return runNotificationTransaction(this.db, async tx => {
         const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
         const reader = batchDocumentReads(tx);
-        const accessible = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc)));
+        const accessible = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc.data())));
         const seen = docs.flatMap((doc, i) => {
           if (!accessible[i]) return [];
           const seenAt = markNotificationSeen(tx, account, doc, now);
@@ -653,16 +656,16 @@ export class InboxStore {
     if (p.action === 'assistantSource') return this.bind(uid, p);
     if (p.action === 'assistantPublish' || p.action === 'assistantRemove') return this.publish(uid, p);
     if (p.action === 'markAllRead') {
-      const results = [];
-      for (const entry of p.entries) {
+      const results = new Array(p.entries.length);
+      await forEachRead(p.entries, async (entry, index) => {
         try {
           await this.mutate(uid, { ...entry, action: 'markRead' });
-          results.push({ key: entry.key, ok: true });
+          results[index] = { key: entry.key, ok: true };
         } catch (e) {
           if (![403, 409].includes(e.status)) throw e;
-          results.push({ key: entry.key, ok: false, code: e.code });
+          results[index] = { key: entry.key, ok: false, code: e.code };
         }
-      }
+      });
       return { results };
     }
     if (p.action === 'accountPreferences') {
@@ -765,65 +768,73 @@ export class InboxStore {
       at: millis(failure ? task.finishedAt ?? task.createdAt : task.deliveredAt ?? task.finishedAt ?? task.createdAt)
     };
   }
-  async notificationSessions(tx, uid, account, mode) {
-    // Page in the same read-only transaction so changes to receipts or access cannot
-    // combine two different snapshots. A document matching both clauses appears once.
+  async notificationSessions(tx, uid, account) {
+    // The OR query returns an unseen pending notice once. Keep only the fields
+    // used for authorization, retention and summary contributions.
+    const fields = ['notificationVersion', 'key', 'kind', 'generation', 'lastActivityAt',
+        'retainUntil', 'seenAt', 'result', 'conversationConsentRevision', 'channelAdmissionRevision', 'through',
+        'taskId', 'messageId', 'waitId', 'heldReply', 'offerId', 'offerVersion'];
     const candidates = notifications(account).where('notificationVersion', '==', notificationVersion)
-      .where(Filter.or(Filter.where('seenAt', '==', null), Filter.where('result', '==', 'pending')));
-    const failures = account.collection('inbox').where('attentionKind', '==', 'failure');
-    async function* pages(query) {
-      const pageSize = 50;
-      const ordered = query.orderBy('__name__').limit(pageSize);
-      let after;
-      for (;;) {
-        const { docs } = await tx.get(after ? ordered.startAfter(after) : ordered);
-        if (docs.length) yield docs;
-        if (docs.length < pageSize) return;
-        after = docs.at(-1);
-      }
-    }
+      .where(Filter.or(Filter.where('seenAt', '==', null), Filter.where('result', '==', 'pending')))
+      .orderBy('__name__').select(...fields);
+    const failures = account.collection('inbox').where('attentionKind', '==', 'failure')
+      .where('ref.kind', '==', 'assistant').orderBy('__name__').select('key', 'ref');
     const reader = batchDocumentReads(tx);
     const sessions = new Map();
     const sessionFor = key => {
-      if (!sessions.has(key)) sessions.set(key, { unread: false, unseen: [], pending: new Set() });
+      if (!sessions.has(key)) sessions.set(key, { unread: false, pending: new Set() });
       return sessions.get(key);
     };
-    for await (const docs of pages(candidates)) {
-      const allowed = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc)));
-      docs.forEach((doc, i) => {
-        const notice = doc.data();
-        // The previous ordered queries excluded records without this field.
-        if (!allowed[i] || notice.lastActivityAt === undefined) return;
+    const contributes = notice => {
+      const session = sessions.get(notice.key);
+      return (notice.seenAt === null && !session?.unread) ||
+        (notice.result === 'pending' && !session?.pending.has(notice.kind));
+    };
+    const collect = async notices => {
+      const allowed = await Promise.all(notices.map(notice => this.notificationAccess(reader, uid, notice)));
+      notices.forEach((notice, i) => {
+        if (!allowed[i]) return;
         const session = sessionFor(notice.key);
-        if (notice.seenAt === null) {
-          session.unread = true;
-          if (mode === true) session.unseen.push({ key: doc.id, lastActivityAt: notice.lastActivityAt });
-        }
+        if (notice.seenAt === null) session.unread = true;
         if (notice.result === 'pending') session.pending.add(notice.kind);
       });
-    }
-    for await (const docs of pages(failures)) {
-      for (const item of await Promise.all(docs.map(doc => this.inboxItem(reader, uid, doc)))) {
-        if (item?.ref.kind === 'assistant') sessionFor(item.key).pending.add('failure');
-      }
-    }
-    const count = [...sessions.values()].filter(session => session.unread).length;
-    if (mode !== true) {
-      return { count, sessionSummaries: Object.fromEntries([...sessions].map(([key, session]) =>
-        [key, { unread: session.unread, pending: [...session.pending] }])) };
-    }
-    for (const session of sessions.values()) {
-      session.unseen.sort((a, b) => b.lastActivityAt - a.lastActivityAt || a.key.localeCompare(b.key));
-    }
-    return {
-      count,
-      cloudSessions: Object.fromEntries([...sessions].map(([key, session]) =>
-        [key, { unseen: session.unseen, pending: [...session.pending] }])),
     };
+    for await (const notices of this.#candidates.pages(tx, account, {
+      scope: 'notices', signals: 'notificationBadges', fields, pageSize: 50,
+      accepts: row => isNotification(row) && (row.seenAt === null || row.result === 'pending'),
+      read: () => transactionPages(tx, candidates)
+    })) {
+      // Probe one target per session first. If revoked, expired or missing, check
+      // the remaining alternatives in one batch. Only granted targets contribute.
+      const first = new Map(), rest = [];
+      for (const notice of notices) {
+        if (notice.lastActivityAt === undefined || !contributes(notice)) continue;
+        if (first.has(notice.key)) rest.push(notice);
+        else first.set(notice.key, notice);
+      }
+      await collect([...first.values()]);
+      await collect(rest.filter(contributes));
+    }
+    for await (const page of this.#candidates.pages(tx, account, {
+      scope: 'failures', signals: 'inboxSignals', fields: ['key', 'ref', 'attentionKind'], pageSize: 50,
+      accepts: row => row.ref?.kind === 'assistant' && row.attentionKind === 'failure',
+      read: () => transactionPages(tx, failures)
+    })) {
+      const rows = page.filter(row => !sessions.get(row.key)?.pending.has('failure'));
+      const allowed = await Promise.all(rows.map(row => access(reader, this.db, uid, row.ref)));
+      rows.forEach((row, i) => {
+        if (allowed[i]?.generation === row.ref.generation) sessionFor(row.key).pending.add('failure');
+      });
+    }
+    let count = 0;
+    const sessionSummaries = Object.fromEntries(Array.from(sessions, ([key, session]) => {
+      if (session.unread) count++;
+      return [key, { unread: session.unread, pending: [...session.pending] }];
+    }));
+    return { count, sessionSummaries };
   }
 
-  async notificationAccess(tx, uid, d, pruning = false) {
-    const v = d.data();
+  async notificationAccess(tx, uid, v, pruning = false) {
     if (!isNotification(v) || millis(v.retainUntil) <= this.clock()) return null;
     if (v.kind === 'invite') {
       if (v.result !== 'pending') return {};
@@ -846,9 +857,9 @@ export class InboxStore {
     return {};
   }
   async noticeItem(tx, uid, d, delivery = false, deviceId) {
-    const targets = await this.notificationAccess(tx, uid, d);
-    if (!targets) return null;
     const v = d.data();
+    const targets = await this.notificationAccess(tx, uid, v);
+    if (!targets) return null;
     return {
       id: d.id,
       key: v.key,
@@ -869,69 +880,42 @@ export class InboxStore {
       } : {})
     };
   }
-  async backfillMessageUnread(uid) {
-    const account = owner(this.db, uid), job = unreadBackfill(account);
-    const limit = 50, badges = account.collection('inboxBadges');
-    return this.db.runTransaction(async tx => {
-      const progress = (await tx.get(job)).data();
-      if (!progress || progress.state === 'done') return false;
-      // Live writes can add a contribution ahead of, or behind, this cursor.
-      // The marker, shard increment and cursor are committed together.
-      let query = account.collection('inbox').where('category', '==', 'friend').orderBy('__name__').limit(limit);
-      if (progress.after) query = query.startAfter(progress.after);
-      const { docs } = await tx.get(query);
-      const entries = docs.flatMap(doc => {
-        const row = doc.data(), count = messageUnread(row), ref = row.ref;
-        if (!count || row.privateChatUnreadContribution !== undefined || !ref || ref.kind === 'assistant') return [];
-        const root = source(this.db, uid, ref);
-        return [{ doc, count, ref, root, member: root.collection('members').doc(uid),
-          thread: root.collection('conversations').doc(ref.conversationId) }];
-      });
-      const targets = new Map();
-      for (const { root, member, thread } of entries)
-        for (const target of [root, member, thread]) targets.set(target.path, target);
-      const snapshots = targets.size ? await tx.getAll(...targets.values()) : [];
-      const byPath = new Map(snapshots.map(doc => [doc.ref.path, doc]));
-      const deltas = new Map();
-      for (const { doc, count, ref, root, member, thread } of entries) {
-        const acl = chatAccess(root, thread, uid, ref.kind, byPath.get(root.path), byPath.get(member.path), byPath.get(thread.path));
-        if (acl?.generation !== ref.generation || !isFriendConversation(acl)) continue;
-        const index = shard(doc.id);
-        deltas.set(index, (deltas.get(index) ?? 0) + count);
-        tx.update(doc.ref, { privateChatUnreadContribution: count });
-      }
-      const more = docs.length === limit;
-      for (const [index, delta] of deltas)
-        tx.set(badges.doc(index), {
-          privateChatUnreadCount: FieldValue.increment(delta),
-          ...(!more && index === '0' ? { privateChatUnreadReady: true } : {})
-        }, { merge: true });
-      if (!more && !deltas.has('0')) tx.set(badges.doc('0'), { privateChatUnreadReady: true }, { merge: true });
-      tx.set(job, more ? { state: 'queued', after: docs.at(-1).id, recoveryAt: this.clock() + inboxRecoveryDelayMs }
-        : { state: 'done' });
-      return more;
-    });
-  }
-
   async teamUnread(uid, account, teamIds) {
     if (teamIds?.length === 0) return { byTeam: {} };
     return this.db.runTransaction(async tx => {
       let query = account.collection('inbox').where('category', '==', 'team')
         .where('isUnread', '==', true).where('archived', '==', false);
-      if (teamIds) query = query.where('ref.sourceId', 'in', [...new Set(teamIds)]);
+      if (teamIds) query = query.where('ref.sourceId', 'in', [...new Set(teamIds)]).orderBy('__name__');
       else query = query.orderBy('pinRank').orderBy('lastActivityAt', 'desc').orderBy('__name__');
-      const rows = await tx.get(query.select('ref', 'unreadCount', 'manualUnread'));
-      const reader = batchDocumentReads(tx);
-      const byTeam = new Map();
-      await Promise.all(rows.docs.map(async doc => {
-        const { ref, unreadCount, manualUnread } = doc.data();
-        if ((await access(reader, this.db, uid, ref))?.generation !== ref.generation) return;
-        const total = byTeam.get(ref.sourceId) ?? { count: 0, manualCount: 0, badge: 0 };
-        total.count += unreadCount ?? 0;
-        total.manualCount += Number(manualUnread === true);
-        total.badge += Math.max(unreadCount ?? 0, Number(manualUnread === true));
-        byTeam.set(ref.sourceId, total);
-      }));
+      query = query.select('ref', 'unreadCount', 'manualUnread', ...(teamIds ? [] : ['pinRank', 'lastActivityAt']));
+      const byTeam = new Map(), memberships = new Map();
+      const teams = teamIds ? new Set(teamIds) : undefined;
+      for await (const docs of this.#candidates.pages(tx, account, {
+        scope: ['teams', teams ? [...teams].sort() : null], signals: 'inboxSignals', pageSize: 200,
+        fields: ['ref', 'unreadCount', 'manualUnread', 'category', 'isUnread', 'archived', 'pinRank', 'lastActivityAt'],
+        accepts: row => row.category === 'team' && row.isUnread === true && row.archived === false &&
+          (teams ? teams.has(row.ref?.sourceId) : row.pinRank !== undefined && row.lastActivityAt !== undefined),
+        read: () => transactionPages(tx, query, 200)
+      })) {
+        // Only team and member snapshots are shared across pages. Conversation
+        // membership is checked live, without retaining whole threads or messages.
+        const reader = batchDocumentReads({
+          getAll: (...refs) => tx.getAll(...refs, { fieldMask: ['state', 'generation', 'memberUids'] })
+        });
+        await Promise.all(docs.map(async ({ ref, unreadCount, manualUnread }) => {
+          if (ref.kind !== 'team') return;
+          const root = source(this.db, uid, ref), thread = root.collection('conversations').doc(ref.conversationId);
+          if (!memberships.has(ref.sourceId))
+            memberships.set(ref.sourceId, reader.getAll(root, root.collection('members').doc(uid)));
+          const [[team, member], chat] = await Promise.all([memberships.get(ref.sourceId), reader.get(thread)]);
+          if (chatAccess(root, thread, uid, ref.kind, team, member, chat)?.generation !== ref.generation) return;
+          const total = byTeam.get(ref.sourceId) ?? { count: 0, manualCount: 0, badge: 0 };
+          total.count += unreadCount ?? 0;
+          total.manualCount += Number(manualUnread === true);
+          total.badge += Math.max(unreadCount ?? 0, Number(manualUnread === true));
+          byTeam.set(ref.sourceId, total);
+        }));
+      }
       return { byTeam: Object.fromEntries(byTeam) };
     }, { readOnly: true });
   }
@@ -1059,14 +1043,6 @@ export class InboxStore {
         };
         else delete row.lastPreferenceOperation;
       } else if (p.action === 'markUnread') {
-        if (p.expectedManualUnreadRevision === undefined) {
-          // A previously recorded pre-release mutation can be acknowledged.
-          const old = account
-            .collection('inboxOperations')
-            .doc(digest(p.action, p.key, acl.generation, p.operationId));
-          if ((await tx.get(old)).exists) return { item: publicRow(row) };
-          deny(409, 'MANUAL_REVISION_REQUIRED');
-        }
         if (p.expectedManualUnreadRevision < row.manualUnreadRevision) return { item: publicRow(row) };
         if (p.expectedManualUnreadRevision !== row.manualUnreadRevision) deny(409, 'MANUAL_REVISION_CONFLICT');
         row = {
@@ -1455,7 +1431,7 @@ export class InboxStore {
             typeof event.taskId !== 'string' || !event.taskId || event.taskId.includes('/')) return null;
         const task = (await reader.get(root.collection('tasks').doc(event.taskId))).data();
         if (task && task.sharedBotId !== botId) return null;
-        return await this.notificationAccess(reader, account.id, doc, true) ? null : account;
+        return await this.notificationAccess(reader, account.id, event, true) ? null : account;
       }));
       docs.forEach((doc, index) => {
         if (removals[index]) retireNotification(tx, removals[index], doc);
@@ -1489,7 +1465,7 @@ export class InboxStore {
     return runNotificationTransaction(this.db, async tx => {
       const page = (await tx.get(after ? query.startAfter(after) : query)).docs;
       const reader = batchDocumentReads(tx);
-      const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc, true)));
+      const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc.data(), true)));
       page.forEach((doc, i) => {
         if (!allowed[i]) retireNotification(tx, account, doc);
       });
@@ -1670,13 +1646,12 @@ export class InboxStore {
       const withdrawals = recalled.size ? await tx.getAll(...[...recalled].map(id =>
         notifications(account).doc(notificationId(account, row.key, acl.generation, 0, id, admission?.floor)))) : [];
       metrics.notificationReads += withdrawals.length;
-      metrics.notificationWrites += withdrawals.filter(doc => isNotification(doc.data())).length;
       const [writeNotices, write] = await Promise.all([
         prepareNotifications(tx, account,
           admitted.map(e => conversationNotice(account, row, { ...e, timing }, admission)), now, this.notificationsStartAt, metrics),
         prepareInboxRow(tx, account, doc, before, row, now)
       ]);
-      withdrawals.forEach(doc => retireNotification(tx, account, doc));
+      for (const doc of withdrawals) if (retireNotification(tx, account, doc)) metrics.notificationWrites++;
       if ((row.unreadBaseline ?? 0) > (seen?.generation === acl.generation ? seen.lastReadSeq : 0))
         tx.set(read.ref, { generation: acl.generation, lastReadSeq: row.unreadBaseline });
       writeFriendCount(tx, card, row);

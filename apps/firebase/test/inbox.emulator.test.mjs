@@ -128,14 +128,9 @@ test('recovery restarts expired fold leases and missed bootstrap events without 
   const expired = [...tasks.values()][0];
   tasks.clear();
   const lease = jobs.foldLease(ref);
-  await lease.update({ ref: FieldValue.delete() });
   now += 11 * 60_000;
 
-  assert.deepEqual(await recoverInboxWork(jobs, { work: 'fold', cutoff: now }), { work: 'fold', scanned: 1, resumed: 0 });
-  const legacy = [...tasks.values()][0];
-  assert.equal(legacy.work, 'legacyFold');
-  tasks.clear();
-  assert.deepEqual(await recoverInboxWork(jobs, legacy), { work: 'legacyFold', scanned: 1, resumed: 1 });
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'fold', cutoff: now }), { work: 'fold', scanned: 1, resumed: 1 });
   const recovered = [...tasks.values()][0];
   assert.notEqual(recovered.ticket, expired.ticket);
   assert.deepEqual((await lease.get()).data().ref, ref);
@@ -185,17 +180,14 @@ test('source recovery discovers both old heads and new receipts without a trigge
   assert.deepEqual(await recoverInboxWork(jobs, { work: 'source', cutoff: now }), { work: 'source', scanned: 0, resumed: 0 });
 });
 
-test('Inbox recovery indexes legacy jobs once and skips 1,000 fresh jobs in steady state', options, async () => {
+test('Inbox recovery only scans jobs with a due recovery time and skips 1,000 fresh jobs in steady state', options, async () => {
   const queue = [];
   const jobs = new InboxJobs(store, null, async task => queue.push(task));
-  const legacy = db.doc('users/me/inboxJobs/bootstrap');
-  await legacy.create({ state: 'queued' });
-  now += 12 * 60_000;
+  const invalid = db.doc('users/me/inboxJobs/bootstrap');
+  await invalid.create({ state: 'queued' });
   assert.deepEqual(await recoverInboxWork(jobs, { work: 'bootstrap', cutoff: now }), { work: 'bootstrap', scanned: 0, resumed: 0 });
-  await recoverInboxWork(jobs, queue.shift());
-  assert.deepEqual(queue.splice(0), [{ type: 'bootstrap', uid: 'me', jobId: 'bootstrap' }]);
-  assert.ok((await legacy.get()).data().recoveryAt < now);
-  await legacy.update({ state: 'done' });
+  assert.deepEqual(queue, []);
+  assert.equal((await invalid.get()).data().recoveryAt, undefined);
   for (let start = 0; start < 1000; start += 400) {
     const writes = db.batch();
     for (let i = start; i < Math.min(start + 400, 1000); i++) {
@@ -298,13 +290,14 @@ test('fanout rechecks the live source head before applying prepared changes and 
 });
 
 function traceInboxReads() {
-  const batches = [], queries = [];
+  const batches = [], queries = [], masks = [];
   const database = {
     collection: path => db.collection(path),
     runTransaction: (work, options) => db.runTransaction(tx => {
       const getAll = tx.getAll.bind(tx), get = tx.get.bind(tx);
       tx.getAll = (...refs) => {
-        batches.push(refs.map(ref => ref.path));
+        masks.push(refs.at(-1)?.fieldMask);
+        batches.push(refs.filter(ref => !ref.fieldMask).map(ref => ref.path));
         return getAll(...refs);
       };
       tx.get = ref => {
@@ -314,7 +307,7 @@ function traceInboxReads() {
       return work(tx);
     }, options)
   };
-  return { store: new InboxStore(database, () => now), database, batches, queries };
+  return { store: new InboxStore(database, () => now), database, batches, queries, masks };
 }
 
 function watchMessageBadge(t, client) {
@@ -353,53 +346,18 @@ async function seedPrivateChat(count = 4) {
   return { team, thread, ref, key, get, read: through => ({ action: 'markRead', key, generation: 1, through, manualUnreadRevision: 0 }) };
 }
 
-test('Private chat backfill resumes across pages and counts a concurrent write exactly once', options, async t => {
-  const { key, read, get } = await seedPrivateChat();
-  const primary = db.doc('users/me/inbox/' + key);
-  const { privateChatUnreadContribution, ...legacyRow } = (await primary.get()).data();
-  assert.equal(privateChatUnreadContribution, 4);
-  const batch = db.batch();
-  batch.set(primary, legacyRow);
-  batch.update(db.doc('users/me/inboxBadges/' + shard(key)), { privateChatUnreadCount: 0 });
-  for (let i = 0; i < 53; i++) {
-    const sourceId = 'f_extra_' + String(i).padStart(4, '0'), root = 'teams/' + sourceId;
-    const conversationId = 'friend_chat', rowKey = 'team:' + sourceId + ':' + conversationId;
-    batch.set(db.doc(root), { kind: 'pair', state: 'active' });
-    batch.set(db.doc(root + '/members/me'), { generation: 1 });
-    batch.set(db.doc(root + '/conversations/' + conversationId), { kind: 'dm', memberUids: i === 52 ? ['peer'] : ['me', 'peer'], participants: ['user:me', 'user:peer'] });
-    batch.set(db.doc('users/me/inbox/' + rowKey), {
-      ...legacyRow, key: rowKey, ref: { ...legacyRow.ref, sourceId, conversationId },
-      category: 'friend', archived: i === 51, unreadCount: i === 49 ? 0 : 2, manualUnread: i === 49
-    });
-  }
-  batch.set(db.doc('users/me/inbox/assistant:host:session'), { ...legacyRow, category: 'assistant' });
-  await batch.commit();
-  const listener = watchMessageBadge(t, env.authenticatedContext('me').firestore());
-  await listener.waitFor(undefined);
-
-  const start = { action: 'bootstrapMessageUnread' };
-  await Promise.all([store.execute('me', start), store.execute('me', start)]);
-  const queue = [];
-  const jobs = new InboxJobs(store, null, async job => queue.push(job));
-  const task = { type: 'messageUnreadBackfill', uid: 'me' };
-  await Promise.all([jobs.run(task), store.execute('me', read(3))]);
-  assert.equal(queue.length, 1);
-  assert.equal(listener.events.some(count => count !== undefined), false);
-  const resumed = new InboxJobs(new InboxStore(db, () => now), null, async job => queue.push(job));
-  await Promise.all([jobs.run(queue.shift()), resumed.run(task)]);
-  await listener.waitFor(101);
-  await resumed.run(task);
+test('private chat contributions are written once with the live Inbox row', options, async () => {
+  const { key, get } = await seedPrivateChat();
   const badges = await db.collection('users/me/inboxBadges').get();
-  assert.ok(badges.size <= 16);
-  assert.equal(badges.docs.reduce((sum, d) => sum + (d.data().privateChatUnreadCount ?? 0), 0), 101);
+  assert.equal(badges.docs.reduce((sum, d) => sum + (d.data().privateChatUnreadCount ?? 0), 0), 4);
+  assert.equal((await db.doc('users/me/inbox/' + key).get()).data().privateChatUnreadContribution, 4);
   assert.equal((await get()).privateChatUnreadContribution, undefined);
+  assert.equal((await db.collection('users/me/inboxJobs').get()).size, 0);
 });
 
 test('Private chat badge follows cross-device reads and reconnect, independently of Notifications', options, async t => {
   const { team, thread, ref, key, read, get } = await seedPrivateChat();
-  await store.execute('me', { action: 'bootstrapMessageUnread' });
   const jobs = new InboxJobs(store, null, async () => {});
-  await jobs.run({ type: 'messageUnreadBackfill', uid: 'me' });
   const deviceA = env.authenticatedContext('me').firestore(), deviceB = env.authenticatedContext('me').firestore();
   const a = watchMessageBadge(t, deviceA), b = watchMessageBadge(t, deviceB);
   await Promise.all([a.waitFor(4), b.waitFor(4)]);
@@ -437,7 +395,7 @@ test('Private chat badge follows cross-device reads and reconnect, independently
 });
 
 test('new channels notify on mentions and direct replies once, and mute only suppresses delivery', options, async () => {
-  await db.doc(thread).update({ kind: 'channel' });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1, 'user:me': 1 } });
   await seed(5, false, i => i === 1 ? { author: { uid: 'me', kind: 'user' } } :
     i === 3 ? { mentionRecipientUids: ['me'] } :
     i === 4 ? { replyTo: 'message_0001' } :
@@ -459,7 +417,7 @@ test('new channels notify on mentions and direct replies once, and mute only sup
 });
 
 test('observations after a mode change clear only existing exact notices and batch the shard revision', options, async () => {
-  await db.doc(thread).update({ kind: 'channel' });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1, 'user:me': 1 } });
   await store.fold('me', ref);
   const mode = async value => store.execute('me', { action: 'preferences', key, generation: 1,
     expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: value } });
@@ -496,7 +454,7 @@ test('observations after a mode change clear only existing exact notices and bat
 });
 
 test('pre-observation survives a later all-messages opt-in and mute preserves the previous mode', options, async () => {
-  await db.doc(thread).update({ kind: 'channel' });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1, 'user:me': 1 } });
   await seed(2, false);
   const before = await store.execute('me', observed('message_0001'));
   assert.equal(before.seen.length, 1);
@@ -518,7 +476,7 @@ test('pre-observation survives a later all-messages opt-in and mute preserves th
 
 test('rapid channel rejoin fences history, direct lookup, and old exact observations before the remove job', options, async () => {
   await db.doc(team + '/members/peer').update({ role: 'owner' });
-  await db.doc(thread).update({ kind: 'channel', memberUids: ['peer'], participants: ['user:peer'] });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1 }, memberUids: ['peer'], participants: ['user:peer'] });
   const messages = new TeamMessagesStore(db, () => now);
   const channel = (uid, op, args = {}) => messages.execute({ uid }, {
     action: 'channelSettings', teamId: tid, generation: 1, request: { op, conversationId: cid, ...args }
@@ -676,7 +634,7 @@ test('opening a notice returns its authorized navigation target and revocation r
 test('an immediate fold drains an arriving commit and prioritizes a mention', options, async () => {
   const third = 'targeted';
   await db.doc(team + '/members/' + third).set({ generation: 1, joinedAt: new Date(0) });
-  await db.doc(thread).update({ kind: 'channel', memberUids: ['peer', 'me', third] });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1, 'user:me': 1, ['user:' + third]: 1 }, memberUids: ['peer', 'me', third] });
   await seed(1, false, () => ({ mentionRecipientUids: [third] }));
   const queue = [], recipients = [];
   const originalFold = store.fold.bind(store), originalFanout = store.fanout.bind(store);
@@ -748,7 +706,7 @@ test('an empty candidate page still advances past ineligible unseen messages to 
 });
 
 test('two devices merge exact notification receipts and a source read can arrive before projection', options, async () => {
-  await db.doc(thread).update({ kind: 'channel' });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1, 'user:me': 1 } });
   await store.fold('me', ref);
   await store.execute('me', { action: 'preferences', key, generation: 1,
     expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: 'all' } });
@@ -786,7 +744,7 @@ test('two devices merge exact notification receipts and a source read can arrive
 });
 
 test('Bot announcements and scheduled Dataset posts use the channel unread and all-notification paths', options, async () => {
-  await db.doc(thread).update({ kind: 'channel' });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1, 'user:me': 1 } });
   await store.fold('me', ref);
   await store.execute('me', { action: 'preferences', key, generation: 1,
     expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: 'all' } });
@@ -1054,7 +1012,7 @@ test('rejoined group starts reading after the prior team membership', options, a
 
 test('channel admission skips old history and fences reads frozen before a rapid rejoin', options, async () => {
   await db.doc(team + '/members/peer').update({ role: 'owner' });
-  await db.doc(thread).update({ kind: 'channel', memberUids: ['peer'], participants: ['user:peer'] });
+  await db.doc(thread).update({ kind: 'channel', channelMemberGenerations: { 'user:peer': 1 }, memberUids: ['peer'], participants: ['user:peer'] });
   await seed(100, false);
   const messages = new TeamMessagesStore(db, () => now);
   const channel = (uid, op, args = {}) => messages.execute({ uid }, {
@@ -1150,6 +1108,7 @@ test('scoped Teams totals batch one team and member across 128 conversations', o
     samples.push(performance.now() - start);
     assert.deepEqual(scoped.byTeam[tid], { count: 128, manualCount: 0, badge: 128 });
     assert.deepEqual(trace.batches.map(batch => batch.length), [130]);
+    assert.deepEqual(trace.masks.at(-1), ['state', 'generation', 'memberUids']);
   }
   t.diagnostic('128 Teams rows: 1 secondary getAll, 130 documents, local emulator p95 ms: ' +
     samples.sort((a, b) => a - b).at(-1).toFixed(1));
@@ -1164,6 +1123,30 @@ test('scoped Teams totals batch one team and member across 128 conversations', o
   const changed = (await signal.get()).data();
   assert.equal(changed.teamUnreadRevision, initial.teamUnreadRevision + 1);
   assert.equal(changed.teamSourceId, tid);
+});
+
+test('Teams totals page an identical sort boundary and check live membership and generation', options, async () => {
+  await seed(1);
+  const template = (await db.doc('users/me/inbox/' + key).get()).data();
+  const chat = (await db.doc(thread).get()).data(), batch = db.batch();
+  for (let i = 1; i < 206; i++) {
+    const conversationId = 'page_' + i;
+    const rowKey = 'team:' + tid + ':' + conversationId;
+    batch.set(db.doc(team + '/conversations/' + conversationId), i === 3 ? { ...chat, memberUids: ['peer'] } : chat);
+    batch.set(db.doc('users/me/inbox/' + rowKey), { ...template, key: rowKey, archived: i === 4,
+      ref: { ...template.ref, conversationId, generation: i === 1 ? 2 : 1 } });
+  }
+  await batch.commit();
+  for (const scope of [{}, { teamIds: [tid, tid] }]) {
+    const trace = traceInboxReads();
+    const result = await trace.store.execute('me', { action: 'teamUnread', ...scope });
+    assert.deepEqual(result.byTeam[tid], { count: 203, manualCount: 0, badge: 203 });
+    assert.deepEqual(trace.batches.map(batch => batch.length), [202, 5]);
+    assert.equal(trace.batches.flat().filter(path => path === team + '/members/me').length, 1);
+  }
+  await db.doc(team + '/members/me').update({ generation: 2 });
+  const result = await store.execute('me', { action: 'teamUnread' });
+  assert.deepEqual(result.byTeam[tid], { count: 1, manualCount: 0, badge: 1 });
 });
 
 test('status expires a read batch even if its worker never starts', options, async () => {
@@ -1388,6 +1371,53 @@ test('overlapping Assistant actions keep exact pending history and process only 
   assert.equal(await unseen(), 1);
 });
 
+test('warm notification summaries read one changed notice and rebuild across a revision gap', options, async () => {
+  await seed(55);
+  const trace = traceInboxReads();
+  const summary = () => trace.store.execute('me', { action: 'notificationCount', includeSessions: 'summaryWithReceipts' });
+  const account = db.doc('users/me');
+  const ids = (await account.collection('inboxNotices').get()).docs.map(doc => doc.id);
+  assert.equal(ids.length, 55);
+  const first = await summary();
+  assert.deepEqual(first, { count: 1, sessionSummaries: { [key]: { unread: true, pending: [] } } });
+  const queryCount = trace.queries.length;
+  trace.queries.length = 0;
+  assert.deepEqual(await summary(), first);
+  assert.equal(trace.queries.length, queryCount - 2); // 50 + 5 cold candidates
+  trace.batches.length = 0;
+  await store.execute('me', { action: 'notificationSeen', ids: [ids[0]] });
+  assert.deepEqual(await summary(), first);
+  assert.deepEqual(trace.batches.flat().filter(path => path.includes('/inboxNotices/')), ['users/me/inboxNotices/' + ids[0]]);
+  await store.execute('me', { action: 'notificationSeen', ids: [ids[1]] });
+  await store.execute('me', { action: 'notificationSeen', ids: [ids[2]] });
+  trace.queries.length = 0;
+  assert.deepEqual(await summary(), first);
+  assert.equal(trace.queries.length, queryCount);
+  await store.execute('me', { action: 'notificationSeen', ids: ids.slice(3, 50) });
+  await store.execute('me', { action: 'notificationSeen', ids: ids.slice(50) });
+  assert.deepEqual(await summary(), { count: 0, sessionSummaries: {} });
+});
+
+test('session summaries stop reading covered targets and recheck recalls, expiry and membership', options, async () => {
+  await seed(55);
+  const trace = traceInboxReads();
+  const summary = () => trace.store.execute('me', { action: 'notificationCount', includeSessions: 'summaryWithReceipts' });
+  const targets = () => trace.batches.flat().filter(path => path.includes('/messages/'));
+  const expected = { count: 1, sessionSummaries: { [key]: { unread: true, pending: [] } } };
+  assert.deepEqual(await summary(), expected);
+  assert.equal(targets().length, 1);
+  await db.doc(targets()[0]).update({ recalled: true });
+  trace.batches.length = 0;
+  assert.deepEqual(await summary(), expected);
+  assert.ok(targets().length > 1);
+  const empty = { count: 0, sessionSummaries: {} };
+  await db.doc(thread).update({ memberUids: ['peer'] });
+  assert.deepEqual(await summary(), empty);
+  await db.doc(thread).update({ memberUids: ['peer', 'me'] });
+  now += 31 * 86400000;
+  assert.deepEqual(await summary(), empty);
+});
+
 test('cloud notification sessions count a source once and keep seen actions pending', options, async () => {
   const source = { sourceId: 'cloud_sessions', sourceSecret: 'a'.repeat(40) };
   const sessionKey = 'assistant:cloud_sessions:session';
@@ -1397,18 +1427,22 @@ test('cloud notification sessions count a source once and keep seen actions pend
     pendingActionRevision: 1, pendingActionCount: 2, pendingActions: [a, b], pendingActionAt: now, lastActivityAt: now };
   await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
   await store.execute('me', publish);
-  const summary = () => store.execute('me', { action: 'notificationCount', includeSessions: true });
+  const summary = () => store.execute('me', { action: 'notificationCount', includeSessions: 'summaryWithReceipts' });
   const first = await summary();
   assert.equal(first.count, 1);
-  assert.equal(first.cloudSessions[sessionKey].unseen.length, 2);
-  assert.deepEqual(new Set(first.cloudSessions[sessionKey].pending), new Set(['input', 'approval']));
-  await store.execute('me', { action: 'notificationSeen', ids: first.cloudSessions[sessionKey].unseen.map(x => x.key) });
+  assert.equal(first.sessionSummaries[sessionKey].unread, true);
+  assert.deepEqual(new Set(first.sessionSummaries[sessionKey].pending), new Set(['input', 'approval']));
+  const page = await store.execute('me', { action: 'notificationReceiptPage', key: sessionKey, generation: 1,
+    through: { lastActivityAt: now, key: '0'.repeat(64) } });
+  assert.deepEqual(page.ids, [a, b].map(action => assistantActionNoticeId(sessionKey, action.id)).sort());
+  await store.execute('me', { action: 'notificationSeen', ids: page.ids });
   const seen = await summary();
   assert.equal(seen.count, 0);
-  assert.deepEqual(new Set(seen.cloudSessions[sessionKey].pending), new Set(['input', 'approval']));
+  assert.equal(seen.sessionSummaries[sessionKey].unread, false);
+  assert.deepEqual(new Set(seen.sessionSummaries[sessionKey].pending), new Set(['input', 'approval']));
   await store.execute('me', { ...publish, state: 'idle', sourceRevision: 2, pendingActionRevision: 2,
     pendingActionCount: 0, pendingActions: [] });
-  assert.deepEqual(await summary(), { count: 0, cloudSessions: {} });
+  assert.deepEqual(await summary(), { count: 0, sessionSummaries: {} });
 });
 
 test('session count pages isolate accounts, versions and consent, and keep same-time receipts exact', options, async () => {
@@ -1435,7 +1469,7 @@ test('session count pages isolate accounts, versions and consent, and keep same-
   batch.set(notices.doc('b'.repeat(64)), { ...seed, conversationConsentRevision: 99 });
   batch.set(notices.doc('c'.repeat(64)), { ...seed, key: sessionKey('two'), seenAt: now });
   await batch.commit();
-  const tally = uid => store.execute(uid, { action: 'notificationCount', includeSessions: true });
+  const summary = uid => store.execute(uid, { action: 'notificationCount', includeSessions: 'summaryWithReceipts' });
   const cutoff = { lastActivityAt: now, key: (7).toString(16).padStart(64, '0') };
   const request = { action: 'notificationReceiptPage', key: sessionKey('one'), generation: 1, through: cutoff };
   const page1 = await store.execute('me', request);
@@ -1447,15 +1481,13 @@ test('session count pages isolate accounts, versions and consent, and keep same-
   assert.deepEqual(await store.execute('peer', request), { ids: [], next: null });
   assert.deepEqual((await store.execute('me', { ...request, through: { ...cutoff, lastActivityAt: now - 1 } })).ids, []);
   assert.deepEqual((await store.execute('me', { ...request, generation: 2 })).ids, []);
-  const before = await tally('me');
-  assert.equal(before.count, 2);
-  assert.deepEqual(before.cloudSessions[sessionKey('one')].unseen.map(cursor => cursor.key), ids.sort());
-  assert.deepEqual(before.cloudSessions[sessionKey('two')].unseen.map(cursor => cursor.key), [second.id]);
-  assert.deepEqual(await tally('peer'), { count: 0, cloudSessions: {} });
+  assert.deepEqual(await summary('me'), { count: 2, sessionSummaries: {
+    [sessionKey('one')]: { unread: true, pending: ['input'] },
+    [sessionKey('two')]: { unread: true, pending: ['input'] },
+  } });
+  assert.deepEqual(await summary('peer'), { count: 0, sessionSummaries: {} });
   await Promise.all([first.id, second.id].map(id =>
     store.execute('me', { action: 'notificationSeen', ids: [id] })));
-  const after = await tally('me');
-  const summary = uid => store.execute(uid, { action: 'notificationCount', includeSessions: 'summary' });
   assert.deepEqual(await summary('me'), { count: 1, sessionSummaries: {
     [sessionKey('one')]: { unread: true, pending: ['input'] },
     [sessionKey('two')]: { unread: false, pending: ['input'] },
@@ -1465,24 +1497,23 @@ test('session count pages isolate accounts, versions and consent, and keep same-
   assert.deepEqual(await summary('me'), { count: 0, sessionSummaries: {} });
   assert.deepEqual((await store.execute('me', { ...request, after: page1.next })).ids, []);
   assert.deepEqual((await store.execute('me', { action: 'notificationSeen', ids: page1.ids })).seen, []);
-  assert.equal(after.count, 1);
-  assert.equal(after.cloudSessions[sessionKey('one')].unseen.length, 55);
-  assert.deepEqual(after.cloudSessions[sessionKey('two')], { unseen: [], pending: ['input'] });
 });
 
-async function measureSessionTally(account, mode) {
-  let queryDocs = 0, aclDocs = 0, largestPage = 0;
+async function measureSessionTally(account) {
+  let queryDocs = 0, aclDocs = 0, signalDocs = 0, largestPage = 0;
   const start = performance.now();
   const result = await db.runTransaction(tx => store.notificationSessions({
     async get(q) {
       const snap = await tx.get(q);
-      queryDocs += snap.size;
+      if (snap.docs[0]?.ref.parent.id === 'notificationBadges') signalDocs += snap.size;
+      else queryDocs += snap.size;
       largestPage = Math.max(largestPage, snap.size);
       return snap;
     },
     async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
-  }, 'me', account, mode), { readOnly: true });
-  return { result, queryDocs, largestPage, aclDocs, bytes: Buffer.byteLength(JSON.stringify(result)),
+  }, 'me', account), { readOnly: true });
+  assert.ok(signalDocs <= 16);
+  return { result, queryDocs, signalDocs, largestPage, aclDocs, bytes: Buffer.byteLength(JSON.stringify(result)),
     elapsedMs: Math.round(performance.now() - start) };
 }
 
@@ -1505,18 +1536,16 @@ test('measure exact session count capacity on retained unread pending notices', 
       while (size < end) batch.set(notices.doc((size++).toString(16).padStart(64, '0')), seed);
       await batch.commit();
     }
-    for (const mode of [true, 'summaryWithReceipts']) {
-      const { result, queryDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account, mode);
-      assert.equal(result.count, 1);
-      if (mode === 'summaryWithReceipts') assert.deepEqual(result.sessionSummaries, {
-        'assistant:capacity:room': { unread: true, pending: ['input'] },
-      });
-      else assert.equal(result.cloudSessions['assistant:capacity:room'].unseen.length, target);
-      assert.equal(queryDocs, target);
-      assert.ok(largestPage <= 50);
-      console.log(JSON.stringify({ retained: target, mode, queryDocs, largestPage, aclDocs, count: result.count,
-        bytes, elapsedMs }));
-    }
+    const { result, queryDocs, signalDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account);
+    assert.equal(result.count, 1);
+    assert.deepEqual(result.sessionSummaries, {
+      'assistant:capacity:room': { unread: true, pending: ['input'] },
+    });
+    assert.equal(queryDocs, target);
+    assert.equal(aclDocs, 2);
+    assert.ok(largestPage <= 50);
+    console.log(JSON.stringify({ retained: target, queryDocs, signalDocs, largestPage, aclDocs, count: result.count,
+      bytes, elapsedMs }));
   }
 });
 
@@ -1551,12 +1580,12 @@ test('measure summary capacity as authorized session count grows with a fixed to
     await batch.commit();
     const expected = Object.fromEntries(Array.from({ length: sessions }, (_, i) =>
       [keyFor(i), { unread: true, pending: ['input'] }]));
-    const { result, queryDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account, 'summaryWithReceipts');
+    const { result, queryDocs, signalDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account);
     assert.deepEqual(result, { count: sessions, sessionSummaries: expected });
     assert.equal(queryDocs, retained);
     assert.equal(aclDocs, sessions + 1); // Shared binding plus one conversation checkpoint per session.
     assert.ok(largestPage <= 50);
-    console.log(JSON.stringify({ axis: 'authorizedSessions', retained, sessions, queryDocs, largestPage,
+    console.log(JSON.stringify({ axis: 'authorizedSessions', retained, sessions, queryDocs, signalDocs, largestPage,
       aclDocs, count: result.count, bytes, elapsedMs }));
   }
 });

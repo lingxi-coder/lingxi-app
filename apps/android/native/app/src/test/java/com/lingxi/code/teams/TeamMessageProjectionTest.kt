@@ -23,7 +23,7 @@ class TeamMessageProjectionTest {
             assertEquals(intent.toString(), first.load("owner", "test-team", 1).outbox.single().toString())
         } finally { directory.deleteRecursively() }
     }
-    @Test fun unrelatedStoredHistoryIsPreservedWithoutDecodingItAsCommands() {
+    @Test fun unrelatedStoredHistoryIsErasedWithoutLosingCurrentCommands() {
         val directory = Files.createTempDirectory("lingxi-team-history-retirement-").toFile()
         try {
             val storage = TeamCommandStorage(directory)
@@ -31,9 +31,41 @@ class TeamMessageProjectionTest {
             val file = directory.listFiles()!!.single()
             file.writeText(JSONObject(file.readText()).put("threads", JSONObject().put("old", "plaintext")).put("conversations", "old").toString())
             assertEquals("stable001", storage.load("owner", "test-team", 1).outbox.single().getString("changeId"))
-            assertTrue(file.readText().contains("plaintext")); assertTrue(JSONObject(file.readText()).has("conversations"))
+            assertFalse(file.readText().contains("plaintext")); assertFalse(JSONObject(file.readText()).has("conversations"))
+            file.writeText(JSONObject(file.readText()).put("extra", "old body").toString())
+            storage.update("owner", "test-team", 1) { it.copy(outbox = it.outbox + JSONObject().put("changeId", "stable002")) }
+            assertFalse(file.readText().contains("old body"))
+            assertEquals(listOf("stable001", "stable002"), TeamCommandStorage(directory).load("owner", "test-team", 1).outbox.map { it.getString("changeId") })
         } finally { directory.deleteRecursively() }
     }
+    @Test fun onlyJournaledChannelFilesSurviveRestart() {
+        val directory = Files.createTempDirectory("team-files-").toFile()
+        try {
+            val storage = TeamCommandStorage(directory)
+            val scratch = java.io.File(directory, "retry")
+            val staged = TeamRetryFiles(scratch, 16)
+            val bytes = "pending".toByteArray()
+            val key = "owner:team:1:chat"
+            val source = staged.save(key, "file_001", bytes)
+            staged.save(key, "file_002", bytes)
+            val file = TeamDraftFile("file_001", "notes.txt", "text/plain", bytes.size, TeamDraftFile.State.Ready, source = source)
+            val cmd = JSONObject("""{"action":"submit","payload":{"attachments":["file_001"]},"error":"CHANNEL_MODE_CHANGED"}""")
+            assertFalse(java.io.File(directory, "draft-files").exists())
+            storage.update("owner", "team", 1, "chat", listOf(file)) { it.copy(outbox = listOf(cmd)) }
+            val folder = java.io.File(directory, "draft-files").listFiles()!!.single()
+            val orphan = java.io.File(folder, "file_003").apply { writeBytes(bytes) }
+            TeamRetryFiles(scratch).prepare()
+            val reopened = TeamCommandStorage(directory)
+            reopened.pruneDraftFiles()
+            assertTrue(scratch.listFiles()!!.isEmpty())
+            assertFalse(orphan.exists())
+            assertArrayEquals(bytes, reopened.loadDraftFile("owner", "team", 1, "file_001", bytes.size))
+            reopened.update("owner", "team", 1) { it.copy(outbox = emptyList()) }
+            reopened.pruneDraftFiles()
+            assertTrue(folder.listFiles()!!.isEmpty())
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun explicitModeRetryChangesCommandIdentityAndPreservesItsAttachment() {
         val original = JSONObject("""{"action":"submit","schemaVersion":1,"commandId":"old_command","attempted":true,"error":"CHANNEL_MODE_CHANGED","payload":{"channelMode":"chat","channelGeneration":7,"changeId":"old_command","messageId":"old_message","text":"Keep this draft","attachments":["upload_0001"]}}""")
         assertTrue(canRetryChannelMode(original, "posts", 7))

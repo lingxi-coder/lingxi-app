@@ -47,7 +47,8 @@ internal data class TeamReadFile(val attachmentId: String, val name: String) {
 }
 
 /** A file in an unsent message. [sent] is how many of its bytes the service has; [error] is the service's code, or a local one, when it failed. */
-internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null, val retryable: Boolean = false, val channelGeneration: Long? = null) {
+internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null, val retryable: Boolean = false, val channelGeneration: Long? = null,
+    val source: TeamRetryFiles.Source? = null) {
     enum class State { Uploading, Ready, Failed }
 }
 
@@ -56,6 +57,54 @@ internal class TeamChosenFile(val name: String, val type: String, val bytes: Byt
 
 /** A chosen file that did not go into the message, and why. */
 internal data class TeamFileRefusal(val name: String, val code: String, val byteLength: Long? = null)
+
+/**
+ * Failed transfers and verified channel uploads awaiting send share this budget. Sources are private to their original draft and upload,
+ * never exposed through the file provider and never recovered across process launches.
+ * All file operations run on the IO dispatcher.
+ */
+internal class TeamRetryFiles(private val directory: java.io.File, private val byteLimit: Long = 4L * TeamAttachments.MESSAGE_BYTES) {
+    private var prepared = false
+
+    class Source internal constructor(private val file: java.io.File, private val draft: String, private val id: String) {
+        fun read(key: String, uploadId: String, expected: Int): ByteArray {
+            if (key != draft || id != uploadId || expected !in 1..TeamAttachments.FILE_BYTES || file.length() != expected.toLong()) {
+                throw TeamMessageFailure("UPLOAD_EXPIRED")
+            }
+            return file.readBytes().also { if (it.size != expected) throw TeamMessageFailure("UPLOAD_EXPIRED") }
+        }
+        fun delete() { file.delete() }
+    }
+
+    @Synchronized fun prepare() {
+        if (prepared) return
+        // This folder contains only scratch copies from a previous process.
+        directory.listFiles()?.forEach { if (it.isFile && it.extension == "retry") it.delete() }
+        prepared = true
+    }
+
+    @Synchronized fun save(draft: String, id: String, bytes: ByteArray): Source {
+        prepare()
+        require(bytes.size in 1..TeamAttachments.FILE_BYTES)
+        check(directory.isDirectory || directory.mkdirs())
+        val used = checkNotNull(directory.listFiles()).sumOf { it.length() }
+        if (bytes.size > byteLimit - used) throw TeamMessageFailure("UPLOAD_QUOTA_EXCEEDED")
+        val file = java.io.File.createTempFile("upload-", ".retry", directory)
+        try {
+            file.writeBytes(bytes)
+            return Source(file, draft, id)
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+    }
+
+    companion object {
+        private var instance: TeamRetryFiles? = null
+        @Synchronized fun shared(cacheDirectory: java.io.File): TeamRetryFiles = instance
+            ?: TeamRetryFiles(java.io.File(cacheDirectory, "team-upload-retry")).also { instance = it }
+    }
+}
 
 /** The rules for files in a Team message. No Android types, so they are tested on the JVM; iOS has the same in `TeamAttachments.swift`. */
 internal object TeamAttachments {

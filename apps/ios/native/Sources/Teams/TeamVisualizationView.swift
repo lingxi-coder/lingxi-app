@@ -125,7 +125,7 @@ struct TeamVisualizationView: View {
 
     private static let authorizationFailures: Set<String> = [
         "DATA_ACCESS_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED",
-        "DATA_NOT_FOUND", "CONVERSATION_REQUIRED",
+        "DATA_NOT_FOUND", "CONVERSATION_REQUIRED", "LIVE_GRANT_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "MEMBERSHIP_REQUIRED",
     ]
 
     private func retire() {
@@ -201,7 +201,7 @@ struct TeamVisualizationView: View {
 
     private func watchEnded(_ error: Error) -> Bool {
         guard let code = (error as? TeamMessageFailure)?.code else { return false }
-        return Self.authorizationFailures.contains(code) || code == "INVALID_DATA_REQUEST"
+        return Self.authorizationFailures.contains(code) || ["INVALID_DATA_REQUEST", "LIVE_DATASET", "NOT_LIVE_DATASET"].contains(code)
     }
 
     private func startWatch(alias: String, subscription: WatchSubscription, mounted: UUID) async throws {
@@ -327,7 +327,7 @@ struct TeamVisualizationView: View {
                     let action = packet["action"] as? String
                     // A guest read or patch of a missing record is the guest's error, not lost access.
                     if (Self.authorizationFailures.contains(code) && (code != "DATA_NOT_FOUND" || action == "watch"))
-                        || (action == "watch" && code == "INVALID_DATA_REQUEST") {
+                        || (action == "watch" && watchEnded(error)) {
                         retire()
                         self.error = String(localized: "teams_data_unavailable")
                         return
@@ -458,6 +458,12 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
 
     static let name = "teamVisualization"
 
+    // Each installed bundle has one immutable shell. The page and message handler remain per viewer.
+    private static let template = Task.detached(priority: .userInitiated) { () -> String? in
+        guard let url = Bundle.main.url(forResource: "team-visualization", withExtension: "html") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -472,9 +478,14 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
         context.coordinator.load = load
         context.coordinator.receive = receive
         context.coordinator.connected = connected
-        if let url = Bundle.main.url(forResource: "team-visualization", withExtension: "html"),
-           let html = try? String(contentsOf: url, encoding: .utf8) {
-            view.loadHTMLString(html, baseURL: nil)
+        context.coordinator.templateLoad = Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+            let markup = await Self.template.value
+            guard !Task.isCancelled, let view, let coordinator, coordinator.webView === view else { return }
+            guard let markup else {
+                coordinator.receive?(["type": "error", "code": "VISUALIZATION_SCRIPT_FAILED"])
+                return
+            }
+            view.loadHTMLString(markup, baseURL: nil)
         }
         return view
     }
@@ -484,6 +495,8 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.templateLoad?.cancel()
+        coordinator.templateLoad = nil
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: name)
         coordinator.webView = nil
@@ -491,6 +504,7 @@ struct TeamVisualizationWebSurface: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var webView: WKWebView?
+        var templateLoad: Task<Void, Never>?
         var load: [String: Any] = [:]
         var receive: (([String: Any]) -> Void)?
         var connected: ((@escaping ([String: Any]) -> Void) -> Void)?

@@ -14,6 +14,9 @@ let sequence = 0;
 let chunks = '';
 let sessionId;
 let bundle;
+let approvalMs;
+const executionMs = 60_000;
+const ordinaryMs = 35_000;
 let initialState;
 let dimensions;
 const actions = [];
@@ -79,6 +82,15 @@ async function fulfill({ requestId, request, resourceType }) {
     ] });
 }
 
+function trackResponse(id, executionContextId, timeout) {
+  const timer = setTimeout(() => {
+    responses.delete(id);
+    const index = actions.findIndex(action => action.id === id);
+    if (index !== -1) actions.splice(index, 1);
+  }, timeout);
+  responses.set(id, { executionContextId, timer });
+}
+
 function acceptAction({ payload, executionContextId }) {
   if (payload.length > 32_768 || actions.length >= 16 || responses.size >= 16) return;
   let request;
@@ -88,19 +100,27 @@ function acceptAction({ payload, executionContextId }) {
   if (request.kind === 'state') {
     if (typeof request.state !== 'string' || Buffer.byteLength(request.state) > 16_384 ||
         !Number.isSafeInteger(request.expected) || request.expected < 0) return;
-    responses.set(request.id, executionContextId);
+    trackResponse(request.id, executionContextId, ordinaryMs);
     actions.push({ kind: 'state', id: request.id, state: request.state, expected: request.expected });
     return;
   }
   if (!Object.hasOwn(bundle.actions, request.alias)) return;
-  responses.set(request.id, executionContextId);
-  actions.push({ id: request.id, alias: request.alias, parameters: request.parameters, operation: request.operation });
+  const receipt = request.kind === 'receipt';
+  const approval = !receipt && ['putRecord', 'startTask'].includes(bundle.actions[request.alias].mode);
+  const now = Date.now();
+  if (approval && !Number.isSafeInteger(request.expiresAt)) return;
+  const expiresAt = approval ? Math.min(now + approvalMs, request.expiresAt) : undefined;
+  trackResponse(request.id, executionContextId, approval ? Math.max(1, expiresAt - now) : ordinaryMs);
+  actions.push({ id: request.id, alias: request.alias, parameters: request.parameters, operation: request.operation,
+    ...(approval ? { expiresAt } : {}), ...(receipt ? { kind: 'receipt' } : {}) });
 }
 
 const scriptLiteral = value => JSON.stringify(value).replaceAll('<', '\\u003c');
 
 async function mount(request) {
   if (bundle) throw new Error('Renderer already mounted');
+  if (!Number.isSafeInteger(request.approvalMs) || request.approvalMs <= 0) throw new Error('Invalid approval lifetime');
+  approvalMs = request.approvalMs;
   bundle = request.bundle;
   initialState = request.state;
   dimensions = request.dimensions;
@@ -121,10 +141,14 @@ async function mount(request) {
     Reflect.deleteProperty(globalThis, '__lingxiRequest');
     let state = ${scriptLiteral(initialState)};
     let version = ${scriptLiteral(request.stateVersion ?? 0)};
+    const approvals = new Set(${scriptLiteral(Object.keys(bundle.actions).filter(key => ['putRecord', 'startTask'].includes(bundle.actions[key].mode)))});
     function submit(intent) {
       return new Promise((resolve, reject) => {
         const id = crypto.randomUUID();
-        const timer = setTimeout(() => { requests.delete(id); reject(new Error('Dataset action timed out')); }, 35000);
+        const approval = !intent.kind && approvals.has(intent.alias);
+        if (approval) intent.expiresAt = Date.now() + ${approvalMs};
+        const timeout = approval ? ${approvalMs} : ${ordinaryMs};
+        const timer = setTimeout(() => { requests.delete(id); reject(new Error('Dataset action timed out')); }, timeout);
         requests.set(id, { resolve, reject, timer });
         try { send(JSON.stringify({ ...intent, id })); }
         catch (error) { clearTimeout(timer); requests.delete(id); reject(error); }
@@ -140,10 +164,23 @@ async function mount(request) {
         version = result.version;
         return version;
       },
+      receipt(alias, operation) {
+        return submit({ kind: 'receipt', alias, operation });
+      },
       invoke(alias, parameters, operation) {
         return submit({ alias, parameters, operation });
       }
     }) });
+    Object.defineProperty(globalThis, '__lingxiExecuting', { value(id) {
+      const request = requests.get(id);
+      if (!request) return false;
+      clearTimeout(request.timer);
+      request.timer = setTimeout(() => {
+        requests.delete(id);
+        request.reject(new Error('Dataset execution timed out'));
+      }, ${executionMs});
+      return true;
+    } });
     Object.defineProperty(globalThis, '__lingxiResult', { value(id, result, error) {
       const request = requests.get(id);
       if (!request) return;
@@ -264,12 +301,28 @@ try {
       if (request.action === 'mount') await mount(request);
       if (!bundle) throw new Error('Renderer not mounted');
       if (request.action === 'frame' && Array.isArray(request.deferredActions)) {
-        actions.unshift(...request.deferredActions);
+        actions.unshift(...request.deferredActions.filter(action => responses.has(action.id)));
       }
       const selectedText = request.action === 'input' ? await input(request.event) : undefined;
+      if (request.action === 'executing') {
+        const entry = responses.get(request.id);
+        if (!entry) { console.log(JSON.stringify({ executing: false })); continue; }
+        clearTimeout(entry.timer);
+        trackResponse(request.id, entry.executionContextId, executionMs);
+        const { result } = await send('Runtime.evaluate', { contextId: entry.executionContextId,
+          expression: `globalThis.__lingxiExecuting(${scriptLiteral(request.id)})`, returnByValue: true });
+        if (result?.value !== true) {
+          clearTimeout(responses.get(request.id)?.timer);
+          responses.delete(request.id);
+        }
+        console.log(JSON.stringify({ executing: result?.value === true }));
+        continue;
+      }
       if (request.action === 'result') {
-        const contextId = responses.get(request.id);
-        if (contextId !== undefined) {
+        const pendingResponse = responses.get(request.id);
+        if (pendingResponse) {
+          const { executionContextId: contextId, timer } = pendingResponse;
+          clearTimeout(timer);
           responses.delete(request.id);
           await send('Runtime.evaluate', { contextId, expression: `globalThis.__lingxiResult(${scriptLiteral(request.id)},${scriptLiteral(request.result ?? null)},${scriptLiteral(request.error ?? null)})` });
         }

@@ -74,7 +74,7 @@ export class AccountTeamOutbox {
     if (this.closed || entry.attached || !source.views.has(entry)) return;
     const state = entry.model.state;
     if (source.delivery === entry && !entry.model.isClosed &&
-        ((state.creation && !state.creation.error) || state.outbox.some(command => !command.error))) return;
+        ((state.creation && !state.creation.error) || state.outbox.some(command => !command.error) || state.cancellations?.length)) return;
     // Keep an accepted bubble briefly if the user returns before its Firestore echo.
     entry.idle = setTimeout(() => {
       if (entry.attached || !source.views.delete(entry)) return;

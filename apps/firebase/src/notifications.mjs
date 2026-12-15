@@ -98,9 +98,10 @@ export function markNotificationSeen(tx, account, doc, now, result) {
 
 export function retireNotification(tx, account, doc) {
   const event = doc.data();
-  if (!isNotification(event)) return;
+  if (!isNotification(event)) return false;
   tx.delete(doc.ref);
   notificationChanged(tx, account, event.key, doc.id, 'removed', event.seenAt === null ? -1 : 0);
+  return true;
 }
 
 export async function prepareObservedMessages(tx, account, events, now) {

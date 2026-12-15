@@ -1,3 +1,5 @@
+import { verifyStageWorkload } from '../src/stage-workload.mjs';
+import { stageRenderer } from '../src/stage-render-transport.mjs';
 import { createDatasetRender } from '../src/dataset-render.mjs';
 import { getStorage } from 'firebase-admin/storage';
 import { createDatasetPages } from '../src/dataset-pages.mjs';
@@ -19,32 +21,23 @@ import { createChat } from '../src/llm-chat.mjs';
 import { createLlmHandler } from '../src/llm-api.mjs';
 import { upstreamTransport } from '../src/llm-egress.mjs';
 import { parseKeyring, VaultStore } from '../src/llm-vault.mjs';
-import { datasetBodyLimit, createTeamsHandler, TeamsStore } from '../src/teams.mjs';
+import { datasetBodyLimit, teamProfileBodyLimit, createTeamsHandler, TeamsStore } from '../src/teams.mjs';
 
-const projectId = 'lingxi-dataset-v2-stg-261119';
-if (process.env.LINGXI_DATA_PROJECT !== projectId || !process.env.K_SERVICE ||
-    process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) {
-  throw new Error('Expected the dedicated Dataset staging workload');
-}
+import { createStageSessionVerifier, stageConfiguration } from '../src/collaboration-stage.mjs';
+import { createInboxEnqueue, createInboxHandler } from '../src/inbox-http.mjs';
+import { InboxJobs } from '../src/inbox-jobs.mjs';
+import { InboxStore } from '../src/inbox-store.mjs';
+import { notificationStartTime } from '../src/notification-cutover.mjs';
+import { attachmentWriteRequestBytes } from '../src/team-attachment-limits.mjs';
+
+const { projectId, origins, services, shared } = stageConfiguration(process.env);
 const app = initializeApp({ projectId });
 const db = getFirestore(app);
 const auth = getAuth(app);
 const lookup = new URL('https://identitytoolkit.googleapis.com/v1/accounts:lookup');
 lookup.searchParams.set('key', process.env.LINGXI_FIREBASE_WEB_KEY);
-async function verifySession(token) {
-  const claims = await auth.verifyIdToken(token);
-  const reply = await fetch(lookup, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken: token }), redirect: 'error', signal: AbortSignal.timeout(5000) });
-  if (!reply.ok) throw new Error('Invalid Firebase session');
-  const user = (await reply.json()).users?.[0];
-  const validSince = Number(user?.validSince);
-  if (user?.localId !== claims.uid || user.disabled || !Number.isSafeInteger(validSince) || validSince <= 0 ||
-      !Number.isSafeInteger(claims.auth_time) || claims.auth_time < validSince) throw new Error('Expired Firebase session');
-  return claims;
-}
-const services = [process.env.DATASET_ORIGIN_A, process.env.DATASET_ORIGIN_B];
-if (new Set(services).size !== 2) throw new Error('Expected two Dataset service origins');
-const gateways = services.map(origin => createDatasetGateway(origin, createPrivateDatasetFetch(origin), verifySession));
+const verifySession = createStageSessionVerifier(auth, lookup);
+const gateways = services.map(origin => createDatasetGateway(origin, createPrivateDatasetFetch(origin)));
 let nextReplica = 0;
 function next() {
   const gateway = gateways[nextReplica];
@@ -60,12 +53,18 @@ const visualizations = createTeamVisualizations({ db, bucket,
 });
 const renderKeyFile = process.env.LINGXI_DATASET_RENDER_KEY_FILE;
 const renderDataset = createDatasetRender({
-  origin: process.env.LINGXI_DATASET_RENDER_ORIGIN,
-  secret: renderKeyFile ? readFileSync(renderKeyFile, 'utf8').trim() : process.env.LINGXI_DATASET_RENDER_KEY,
+  ...(shared && process.env.LINGXI_DATASET_RENDER_ORIGIN
+    ? stageRenderer(process.env.LINGXI_DATASET_RENDER_ORIGIN, process.env.LINGXI_RENDER_CERT)
+    : { origin: process.env.LINGXI_DATASET_RENDER_ORIGIN,
+        secret: renderKeyFile ? readFileSync(renderKeyFile, 'utf8').trim() : process.env.LINGXI_DATASET_RENDER_KEY }),
   pages, db,
 });
-const origins = [`https://${projectId}.web.app`, `https://${projectId}.firebaseapp.com`];
-const handle = createTeamsHandler({ store: new TeamsStore(db), friends: new FriendsStore(db, Date.now, { auth }),
+const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
+const inbox = shared ? new InboxStore(db, Date.now, createInboxEnqueue(app), null, notificationsStartAt) : null;
+const inboxHandler = inbox && createInboxHandler({
+  inbox, jobs: new InboxJobs(inbox), verifyToken: verifySession, origins,
+});
+const handle = createTeamsHandler({ store: new TeamsStore(db), friends: new FriendsStore(db, Date.now, { auth, notificationsStartAt }),
   verifyToken: verifySession, datasets: (...args) => next().datasets(...args),
   datasetCommand: (...args) => next().command(...args), datasetRuns: (...args) => next().run(...args),
   datasetPages: pages?.execute, datasetRender: renderDataset, visualizations,
@@ -87,19 +86,35 @@ if (vaultFile) {
   });
   llm = createLlmHandler({ vault, chat: chat.chat, test: chat.test, datasetTurn, verifyToken: verifySession, origins });
 }
+const cleanupPath = '/internal/prune-team-visualizations';
+const cleanupCaller = shared && process.env.LINGXI_CLEANUP_AUDIENCE &&
+  verifyStageWorkload(process.env.LINGXI_CLEANUP_AUDIENCE, process.env.LINGXI_CLEANUP_CALLER);
 const paths = new Set(['/v1/friends', '/v1/friends/profile', '/v1/teams', '/v1/services', '/v2/dataset-runs']);
 createServer(async (incoming, outgoing) => {
   const abort = new AbortController();
   outgoing.once('close', () => { if (!outgoing.writableFinished) abort.abort(); });
   try {
     const url = new URL(incoming.url, 'https://dataset.internal');
+    if (cleanupCaller && url.pathname === cleanupPath) {
+      if (incoming.method !== 'POST' || !await cleanupCaller(incoming.headers.authorization)) {
+        outgoing.writeHead(403).end();
+        return;
+      }
+      if (!bucket) throw Error('Missing Stage bucket');
+      await visualizations.sweep();
+      console.info(JSON.stringify({ event: 'stage_visualization_cleanup_completed' }));
+      outgoing.writeHead(204).end();
+      return;
+    }
     const model = url.pathname.startsWith('/v1/llm/');
-    if (!paths.has(url.pathname) && !url.pathname.startsWith('/v1/teams/') &&
+    const inboxRequest = inboxHandler && url.pathname === '/v1/inbox';
+    if (!inboxRequest && !paths.has(url.pathname) && !url.pathname.startsWith('/v1/teams/') &&
         !(browser && url.pathname.startsWith('/v1/dataset-browser/')) && !(llm && model)) {
-      outgoing.writeHead(404).end(); return;
+      outgoing.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'NOT_FOUND' } })); return;
     }
     if (!['GET', 'POST', 'OPTIONS'].includes(incoming.method)) { outgoing.writeHead(405).end(); return; }
-    const limit = datasetBodyLimit(url.pathname) ?? 3 * 1024 * 1024;
+    const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname) ??
+      (inboxRequest ? 32768 + 3 : url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : 3 * 1024 * 1024);
     const chunks = [];
     let bytes = 0;
     for await (const chunk of incoming) {
@@ -109,7 +124,7 @@ createServer(async (incoming, outgoing) => {
     }
     const request = new Request(url, { method: incoming.method, headers: incoming.headers, signal: abort.signal,
       ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) });
-    const result = model ? await llm(request, abort.signal) : await browser?.(request) ?? await handle(request);
+    const result = inboxRequest ? await inboxHandler(request) : model ? await llm(request, abort.signal) : await browser?.(request) ?? await handle(request);
     outgoing.writeHead(result.status, Object.fromEntries(result.headers));
     if (result.body) await pipeline(Readable.fromWeb(result.body), outgoing, { signal: abort.signal });
     else outgoing.end();

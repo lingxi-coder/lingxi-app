@@ -11,6 +11,31 @@ final class InboxContractTests: XCTestCase {
                  manualUnread: true, manualUnreadRevision: 5)
     }
 
+    @MainActor
+    func testDraftWritesAreCoalescedOrderedAndIndependentOfTheInboxQueue() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = InboxDraftFiles(root: directory)
+        let drafts = InboxDrafts(files: files)
+        drafts.select("alice")
+        for index in 1...100 { drafts.save(Data("input-\(index)".utf8), for: "thread") }
+        let before = try await files.load("alice")
+        XCTAssertTrue(before.isEmpty)
+        drafts.flush()
+        drafts.save(nil, for: "thread")
+        drafts.save(Data("kept".utf8), for: "second")
+        drafts.select("bob")
+        XCTAssertNil(drafts.draft(for: "second"))
+        drafts.save(Data("other".utf8), for: "thread")
+        drafts.select("alice")
+        try await drafts.restore()
+        XCTAssertNil(drafts.draft(for: "thread"))
+        XCTAssertEqual(drafts.draft(for: "second"), Data("kept".utf8))
+        let bob = try await files.load("bob")
+        XCTAssertEqual(bob, ["thread": Data("other".utf8)])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: InboxFiles.accountKey("alice") + "/state.json").path))
+    }
+
     func testPrivateChatsRequireTheHumanFriendConversation() {
         var row = friendRow()
         XCTAssertTrue(row.isPrivateChat)

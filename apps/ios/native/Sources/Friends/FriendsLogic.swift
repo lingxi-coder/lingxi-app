@@ -58,7 +58,6 @@ enum FriendsLogic {
     static let codeLength = 32
     /// The one conversation of a pair team.
     static let chatConversationID = "friend_chat"
-    static let legacyVersion = "legacy-v1"
     /// The name the backend gives a profile that has none; the Friends root asks for a better one (D3).
     static let placeholderName = "Member"
 

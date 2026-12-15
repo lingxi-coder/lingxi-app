@@ -17,7 +17,7 @@ export function sectionOf(row: InboxItem): ChatSection {
 export function destinationOf(row: InboxItem): RowDestination | undefined {
   const { ref } = row;
   if (ref.kind === 'team') {
-    if (row.category === 'friend' && row.peerUid) return { kind: 'chat', target: { kind: 'friend', uid: row.peerUid } };
+    if (row.category === 'friend' && row.peerUid && ref.conversationId === 'friend_chat') return { kind: 'chat', target: { kind: 'friend', uid: row.peerUid } };
     return { kind: 'chat', target: { kind: 'team', teamId: ref.sourceId, conversationId: ref.conversationId } };
   }
   try {

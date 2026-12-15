@@ -7,10 +7,12 @@ import {
   command,
   delaySeconds,
   emptyRow,
-  messageEvent
+  messageEvent,
+  shard
 } from '../src/inbox-model.mjs';
+import { InboxStore } from '../src/inbox-store.mjs';
 import { eligible } from '../src/inbox-delivery.mjs';
-import { notificationChanged, runNotificationTransaction } from '../src/notifications.mjs';
+import { notificationChanged, notificationVersion, retireNotification, runNotificationTransaction } from '../src/notifications.mjs';
 import { createTeamsHandler } from '../src/teams.mjs';
 
 const ref = { kind: 'team', sourceId: 'team', conversationId: 'chat', generation: 1 };
@@ -60,6 +62,69 @@ test('an exact seen receipt cancels delivery independently of the conversation c
   assert.equal(eligible(event, row, 5000), false);
   assert.equal(eligible(event, { ...row, ref: { ...ref, generation: 2 } }, 1000), false);
 });
+const readBatch = Array.from({ length: 50 }, (_, i) => ({
+  key: 'team:source:chat_' + (i % 37), generation: 1, manualUnreadRevision: 0, through: i
+}));
+const batchStore = () => new InboxStore({ collection: () => ({ doc: () => ({}) }) });
+
+test('batch reads preserve signal shard order, six-worker limit and partial results by input position', async () => {
+  const store = batchStore(), active = new Set(), order = new Map();
+  const errors = new Map([[3, 403], [15, 409]]);
+  let peak = 0;
+  store.mutate = async (uid, p) => {
+    assert.equal(uid, 'me');
+    assert.equal(p.action, 'markRead');
+    const id = shard(p.key);
+    assert.ok(!active.has(id));
+    active.add(id);
+    peak = Math.max(peak, active.size);
+    if (!order.has(id)) order.set(id, []);
+    order.get(id).push(p.through);
+    await new Promise(resolve => setImmediate(resolve));
+    active.delete(id);
+    if (errors.has(p.through)) throw Object.assign(new Error(), { status: errors.get(p.through), code: 'expected_' + p.through });
+  };
+  const { results } = await store.execute('me', { action: 'markAllRead', entries: readBatch });
+  assert.equal(peak, 6);
+  for (const [id, indices] of order)
+    assert.deepEqual(indices, readBatch.filter(entry => shard(entry.key) === id).map(entry => entry.through));
+  assert.deepEqual(results, readBatch.map(({ key }, i) =>
+    errors.has(i) ? { key, ok: false, code: 'expected_' + i } : { key, ok: true }));
+});
+
+test('an unknown batch outcome stops new writes and drains other active shards before rejecting', async () => {
+  const store = batchStore(), error = Object.assign(new Error('unknown outcome'), { status: 503 });
+  let started = 0, finished = 0;
+  store.mutate = async (_, p) => {
+    started++;
+    if (p.through === 0) throw error;
+    await new Promise(resolve => setImmediate(resolve));
+    finished++;
+  };
+  await assert.rejects(store.execute('me', { action: 'markAllRead', entries: readBatch }), e => e === error);
+  assert.equal(started, 6);
+  assert.equal(finished, 5);
+});
+
+test('retiring notices decodes once and counts only scheduled deletes, including expired current notices', async () => {
+  const account = { collection: name => ({ doc: id => ({ path: 'users/me/' + name + '/' + id }) }) };
+  const deleted = [], changes = [];
+  const db = { runTransaction: work => work({
+    delete: ref => deleted.push(ref.id),
+    set: (_, value) => changes.push(...value.changes)
+  }) };
+  const current = { key: 'team:source:chat', notificationVersion, seenAt: null };
+  const rows = [current, { ...current, seenAt: 5, retainUntil: new Date(0) },
+    { ...current, notificationVersion: notificationVersion - 1 }, undefined];
+  let decodes = 0;
+  const results = await runNotificationTransaction(db, tx => rows.map((row, id) =>
+    retireNotification(tx, account, { ref: { id }, id, data: () => { decodes++; return row; } })));
+  assert.deepEqual(results, [true, true, false, false]);
+  assert.equal(decodes, rows.length);
+  assert.deepEqual(deleted, [0, 1]);
+  assert.deepEqual(changes, [{ id: 0, state: 'removed' }, { id: 1, state: 'removed' }]);
+});
+
 test('a retried multi-notice transaction reports only committed changes and metrics', async () => {
   const account = { collection: name => ({ doc: id => ({ path: 'users/me/' + name + '/' + id }) }) };
   const attempts = [], reports = [];
@@ -147,4 +212,11 @@ test('inboxApi authenticates revoked-token verifier, enforces origin, uid and pa
   assert.equal((await handler(req('bad', 'https://allowed'))).status, 401);
   assert.deepEqual(await (await handler(req('valid', 'https://allowed'))).json(), { uid: 'self', action: 'list' });
   assert.equal(invoked, 1);
+});
+
+test('notification counts accept plain counts or the session summary with scoped receipts', () => {
+  const request = { action: 'notificationCount' };
+  assert.ok(command.safeParse(request).success);
+  assert.ok(command.safeParse({ ...request, includeSessions: 'summaryWithReceipts' }).success);
+  for (const includeSessions of [true, 'summary']) assert.equal(command.safeParse({ ...request, includeSessions }).success, false);
 });

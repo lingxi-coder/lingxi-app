@@ -3,7 +3,7 @@ import test from 'node:test';
 import vectors from '../../../packages/teams/contracts/execution-vectors.json';
 import { APPROVAL_OUTCOMES, executionCommand, type HeldReply } from '../../../packages/teams/execution';
 import { isMemberExecutionCommand } from '../../../packages/teams/execution-validation';
-import { approveHeldReply, heldReplies, heldReply, heldReplyDecision, readHeldReplies, rejectHeldReply } from '../../../packages/teams/held-replies';
+import { approveHeldReply, heldReplies, heldReply, heldReplyDecision, readHeldRepliesOf, rejectHeldReply } from '../../../packages/teams/held-replies';
 import type { MessageCommand } from '../../../packages/teams/messages';
 import { loadTeamsModule } from './support/loadTeamsModule';
 
@@ -13,7 +13,7 @@ const { messageErrorText } = loadTeamsModule<typeof import('../../../packages/te
 
 const SCOPE = { teamId: 'team-test', generation: 3 }, BOT = 'sharedbot-0001', CHAT = 'chat-0001', TASK = 'task-0001';
 const reply = (more: Partial<HeldReply> = {}): HeldReply => ({
-  taskId: TASK, conversationId: CHAT, messageId: 'message-0001', requester: { uid: 'bob', generation: 2 }, unasked: true, heldAt: 1_700_000_000_000, expiresAt: 1_700_000_600_000,
+  sharedBotId: BOT, taskId: TASK, conversationId: CHAT, messageId: 'message-0001', requester: { uid: 'bob', generation: 2 }, unasked: true, heldAt: 1_700_000_000_000, expiresAt: 1_700_000_600_000,
   text: 'Dinner at 7 works for me.', conversationTitle: 'Planning', ...more,
 });
 /** What the service answers to the three commands, and what it was sent. */
@@ -41,13 +41,13 @@ test('a held reply is read as the service sent it; one this version cannot read 
 
 test('the replies of a Bot are asked for with the member command: the Bot, and one Chat when given', async () => {
   const { sent, api } = service(() => ({ replies: [reply()] }));
-  assert.deepEqual(await readHeldReplies(api, SCOPE, { sharedBotId: BOT }), [reply()]);
-  await readHeldReplies(api, SCOPE, { sharedBotId: BOT, conversationId: CHAT });
+  assert.deepEqual(await readHeldRepliesOf(api, SCOPE, [BOT]), [reply()]);
+  await readHeldRepliesOf(api, SCOPE, [BOT], CHAT);
   assert.deepEqual(sent.map(command => [command.action, (command as { payload: unknown }).payload, command.teamId, command.generation]), [
-    ['listHeldReplies', { sharedBotId: BOT }, 'team-test', 3], ['listHeldReplies', { sharedBotId: BOT, conversationId: CHAT }, 'team-test', 3]]);
-  await assert.rejects(readHeldReplies({ messages: async () => ({ nope: true }) as never }, SCOPE, { sharedBotId: BOT }), /INVALID_DATA/);
-  await assert.rejects(readHeldReplies({ messages: async () => { throw new Error('MAINTAINER_REQUIRED'); } }, SCOPE, { sharedBotId: BOT }), /MAINTAINER_REQUIRED/, 'the service\'s refusal reaches the person as it is');
-  assert.throws(() => executionCommand(SCOPE, 'listHeldReplies', { sharedBotId: 'x' }), /INVALID_INPUT/);
+    ['listHeldReplies', { sharedBotIds: [BOT] }, 'team-test', 3], ['listHeldReplies', { sharedBotIds: [BOT], conversationId: CHAT }, 'team-test', 3]]);
+  await assert.rejects(readHeldRepliesOf({ messages: async () => ({ nope: true }) as never }, SCOPE, [BOT]), /INVALID_DATA/);
+  await assert.rejects(readHeldRepliesOf({ messages: async () => { throw new Error('MAINTAINER_REQUIRED'); } }, SCOPE, [BOT]), /MAINTAINER_REQUIRED/, 'the service\'s refusal reaches the person as it is');
+  assert.throws(() => executionCommand(SCOPE, 'listHeldReplies', { sharedBotIds: ['x'] }), /INVALID_INPUT/);
 });
 
 test('an approval carries the task and, when the maintainer changed it, their text; a retry carries the command id of the first try', async () => {

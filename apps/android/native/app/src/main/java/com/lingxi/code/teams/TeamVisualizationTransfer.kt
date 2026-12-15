@@ -122,7 +122,7 @@ internal object TeamVisualizationTransfer {
                 start += count
             }
             objectOf("bundle" to objectOf("title" to manifest.getString("title"), "html" to html, "assets" to bundleAssets),
-                "state" to opened.get("state"))
+                "htmlBytes" to htmlBytes, "state" to opened.get("state"))
         }
     }
 }

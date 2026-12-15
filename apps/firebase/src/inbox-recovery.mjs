@@ -6,7 +6,6 @@ import { digest, inboxRecoveryDelayMs } from './inbox-model.mjs';
 const pageSize = 32;
 const sourcePageSize = 64;
 const sourceGraceMs = 60_000;
-const legacyUserJobs = { bootstrap: 'legacyBootstrap', readBatch: 'legacyReadBatch' };
 const deadlineFields = { replyBids: 'deadlineAt', replyStart: 'startBy', heldReply: 'expiresAt' };
 
 function enqueuePage(enqueue, work, cutoff, after = null) {
@@ -37,10 +36,6 @@ async function resumeUserJob(jobs, payload, path, cutoff) {
   await jobs.enqueue(payload, digest('recoverUserInboxJob', path, Math.floor(cutoff / inboxRecoveryDelayMs)));
 }
 
-function userRecoveryProgress(db, work) {
-  return db.doc(`inboxMaintenance/${legacyUserJobs[work]}RecoveryTimes`);
-}
-
 async function advanceCheckpoint(db, previous, next) {
   return db.runTransaction(async tx => {
     const current = await tx.get(previous.ref);
@@ -68,40 +63,6 @@ async function recoverUserJobs(jobs, { work, cutoff, after }) {
     const last = page.docs.at(-1);
     await enqueuePage(jobs.enqueue, work, cutoff, [last.get('recoveryAt'), last.ref.path]);
   }
-  if (!cursor && !(await userRecoveryProgress(db, work).get()).data()?.done)
-    await enqueuePage(jobs.enqueue, legacyUserJobs[work], cutoff);
-  return { work, scanned: page.size, resumed };
-}
-
-// Existing jobs have no indexed recovery time. Populate it in one pass over
-// open jobs, with a persisted cursor that survives a dropped continuation.
-async function recoverLegacyUserJobs(jobs, { work, cutoff }) {
-  const { db } = jobs.store, kind = work === 'legacyReadBatch' ? 'readBatch' : 'bootstrap';
-  const progress = await userRecoveryProgress(db, kind).get(), check = progress.data();
-  if (check?.done) return { work, scanned: 0, resumed: 0 };
-  let query = openUserJobs(db, kind).orderBy('__name__').select('recoveryAt').limit(pageSize);
-  if (check?.after) query = query.startAfter(db.doc(check.after));
-  const page = await query.get();
-  let resumed = 0;
-  await pooled(page.docs, async doc => {
-    if (typeof doc.get('recoveryAt') === 'number') return;
-    const payload = jobPayload(doc, kind);
-    if (!payload) return;
-    const due = await db.runTransaction(async tx => {
-      const latest = await tx.get(doc.ref), job = latest.data();
-      if (!(job?.state === 'queued' || (kind === 'readBatch' && job?.state === 'running'))) return null;
-      if (typeof job.recoveryAt === 'number') return job.recoveryAt;
-      const recoveryAt = latest.updateTime.toMillis() + inboxRecoveryDelayMs;
-      tx.update(doc.ref, { recoveryAt });
-      return recoveryAt;
-    });
-    if (due === null || due > cutoff) return;
-    await resumeUserJob(jobs, payload, doc.ref.path, cutoff);
-    resumed++;
-  });
-  const next = page.size === pageSize ? { after: page.docs.at(-1).ref.path } : { done: true };
-  if (await advanceCheckpoint(db, progress, next) && next.after)
-    await enqueuePage(jobs.enqueue, work, cutoff, next.after);
   return { work, scanned: page.size, resumed };
 }
 
@@ -194,49 +155,16 @@ async function recoverFolds(jobs, { work, cutoff, after }) {
   const query = db.collection('inboxFoldJobs').where('expiresAt', '<=', cutoff)
     .orderBy('expiresAt').orderBy('__name__').select('expiresAt', 'ref', 'ticket');
   const page = await (after ? query.startAfter(...after) : query).limit(pageSize).get();
-  let resumed = 0, legacy = false;
+  let resumed = 0;
   await pooled(page.docs, async doc => {
     const lease = doc.data();
-    if (!lease.ticket) return;
-    if (!lease.ref) { legacy = true; return; }
+    if (!lease.ticket || !lease.ref) return;
     if (jobs.foldLease(lease.ref).path === doc.ref.path && await jobs.wake(lease.ref, 0, lease.ticket)) resumed++;
   });
-  if (legacy && !(await db.doc('inboxMaintenance/legacyFoldRecovery').get()).exists)
-    await enqueuePage(jobs.enqueue, 'legacyFold', cutoff);
   if (page.size === pageSize) {
     const last = page.docs.at(-1);
     await enqueuePage(jobs.enqueue, work, cutoff, [last.get('expiresAt'), last.id]);
   }
-  return { work, scanned: page.size, resumed };
-}
-
-// Leases deployed before recovery used only a hash. Scan the source paths
-// once, on demand, to supply the missing references to still-pending leases.
-async function restoreLegacyFoldRefs(jobs, { work, cutoff, after }) {
-  const { db } = jobs.store, progress = db.doc('inboxMaintenance/legacyFoldRecovery');
-  if ((await progress.get()).exists) return { work, scanned: 0, resumed: 0 };
-  const query = db.collectionGroup('conversations').orderBy('__name__').select();
-  const page = await (after ? query.startAfter(db.doc(after)) : query).limit(pageSize).get();
-  const sources = page.docs.flatMap(doc => {
-    const ref = chatRef(doc.ref.path);
-    return ref ? [[jobs.foldLease(ref), ref]] : [];
-  });
-  const byPath = new Map(sources.map(([lease, ref]) => [lease.path, ref]));
-  const leases = sources.length ? await db.getAll(...sources.map(([lease]) => lease)) : [];
-  let resumed = 0;
-  await pooled(leases, async (doc) => {
-    const current = doc.data();
-    if (!current?.ticket || current.ref) return;
-    const ref = byPath.get(doc.ref.path);
-    if (current.expiresAt <= cutoff) {
-      if (await jobs.wake(ref, 0, current.ticket)) resumed++;
-    } else {
-      try { await doc.ref.update({ ref }, { lastUpdateTime: doc.updateTime }); }
-      catch (error) { if (error.code !== 5 && error.code !== 9) throw error; }
-    }
-  });
-  if (page.size === pageSize) await enqueuePage(jobs.enqueue, work, cutoff, page.docs.at(-1).ref.path);
-  else await progress.set({ completedAt: new Date(cutoff) });
   return { work, scanned: page.size, resumed };
 }
 
@@ -250,9 +178,6 @@ export function recoverInboxWork(jobs, payload) {
     case 'fold': return recoverFolds(jobs, payload);
     case 'bootstrap':
     case 'readBatch': return recoverUserJobs(jobs, payload);
-    case 'legacyBootstrap':
-    case 'legacyReadBatch': return recoverLegacyUserJobs(jobs, payload);
-    case 'legacyFold': return restoreLegacyFoldRefs(jobs, payload);
     default: throw new Error('Unknown Inbox recovery work');
   }
 }

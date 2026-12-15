@@ -1,3 +1,6 @@
+import { retireDatasetPages } from './dataset-page-storage.mjs';
+import { pooled } from './async-work.mjs';
+
 export const reservationMs = 15 * 60 * 1000;
 const cleanupQueue = 'teamVisualizationCleanup';
 const entryId = (message, version) => `${message}_${version}`;
@@ -26,6 +29,7 @@ export function recallVisualization(tx, team, reference, now) {
 }
 
 export function retireTeamVisualizations(tx, team, expiresAt) {
+  retireDatasetPages(tx, team, expiresAt);
   tx.set(team.firestore.collection(cleanupQueue).doc(`team_${team.id}`), { team: team.id, expiresAt });
 }
 
@@ -74,20 +78,25 @@ async function reclaimVisualization(db, bucket, team, item, now) {
       return false;
     }
     if (!Number.isSafeInteger(row.bytes) || row.bytes < 0) throw new Error('Invalid visualization reservation size');
-    tx.update(ref, { status: 'deleting', recalled: row.recalled === true || status === 'recalled' || status === 'active' });
-    return row.package.parts.length;
+    if (status !== 'deleting') tx.update(ref, { status: 'deleting', recalled: row.recalled === true || status === 'recalled' || status === 'active' });
+    return row.partsDeleted === true ? [] : row.package.parts.map((_, index) => index);
   });
   if (!reclaim) return;
-  for (let index = 0; index < reclaim; index++) {
-    await visualizationPart(bucket, message, version, index).delete({ ignoreNotFound: true });
+  if (reclaim.length) {
+    await pooled(reclaim, index => visualizationPart(bucket, message, version, index).delete({ ignoreNotFound: true }));
+    // A failed state page must not restart successful object deletion.
+    await db.runTransaction(async tx => {
+      const row = (await tx.get(ref)).data();
+      if (row?.status === 'deleting' && !row.partsDeleted) tx.update(ref, { partsDeleted: true });
+    });
   }
   await db.runTransaction(async tx => {
     const [publication, usage] = await tx.getAll(ref, quota);
     const row = publication.data();
     if (row?.status !== 'deleting') return;
-    const states = (await tx.get(ref.collection('viewerState').limit(80))).docs;
-    for (const state of states) tx.delete(state.ref);
-    if (states.length === 80) {
+    const states = (await tx.get(ref.collection('viewerState').select().limit(81))).docs;
+    for (const state of states.slice(0, 80)) tx.delete(state.ref);
+    if (states.length > 80) {
       tx.update(item.ref, { expiresAt: now });
       return;
     }

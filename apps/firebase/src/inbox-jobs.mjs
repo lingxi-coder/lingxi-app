@@ -4,7 +4,7 @@ import { pooled, waitForWork } from './async-work.mjs';
 import { runReadBatch } from './inbox-batch.mjs';
 import { projectTask } from './inbox-tasks.mjs';
 import { owner, source } from './inbox-store.mjs';
-import { digest, inboxRecoveryDelayMs, makeKey, messageUnreadJobID } from './inbox-model.mjs';
+import { digest, inboxRecoveryDelayMs, makeKey } from './inbox-model.mjs';
 import { expirePendingNotifications, notificationExpiry } from './notifications.mjs';
 
 export const inboxBootstrapID = 'bootstrap-v2';
@@ -26,13 +26,11 @@ const coveredByLease = (job, version, now) =>
   (job?.ticket && job.expiresAt > now && (job.worker || job.dispatched));
 
 export function inboxTaskQueue(type) {
-  if (type === 'messageUnreadBackfill') return 'inboxUnreadBackfill';
   return maintenance.has(type) ? 'inboxMaintenance' : 'inboxWork';
 }
 
 export function inboxBootstrapTask(uid, jobId) {
-  if (jobId === messageUnreadJobID) return { type: 'messageUnreadBackfill', uid };
-  if (jobId === 'bootstrap' || jobId === inboxBootstrapID) return { type: 'bootstrap', uid, jobId };
+  if (jobId === inboxBootstrapID) return { type: 'bootstrap', uid, jobId };
   return null;
 }
 
@@ -207,10 +205,6 @@ export class InboxJobs {
     }
   }
   async run(p) {
-    if (p.type === 'messageUnreadBackfill') {
-      if (await this.store.backfillMessageUnread(p.uid)) await this.enqueue(p);
-      return;
-    }
     if (p.type === 'readBatch') return runReadBatch(this.store, p.uid, p.id, this.enqueue);
     if (p.type === 'reconcile') return this.store.reconcileOwner(p.uid, p.kind, p.sourceId, p.after, p.eventId);
     if (p.type === 'scanMembers' || p.type === 'scanConversations') {
@@ -247,9 +241,9 @@ export class InboxJobs {
     if (p.type === 'notificationDeliver') return this.delivery.deliver(p);
     if (p.type === 'notificationRetention') return this.delivery.retain(p.uid);
     if (p.type === 'fold') return this.fold(p);
-    if (p.type === 'bootstrap') {
+    if (p.type === 'bootstrap' && p.jobId === inboxBootstrapID) {
       const db = this.store.db,
-        job = owner(db, p.uid).collection('inboxJobs').doc(p.jobId ?? 'bootstrap');
+        job = owner(db, p.uid).collection('inboxJobs').doc(inboxBootstrapID);
       const check = (await job.get()).data();
       if (!check || check.state === 'done') return;
       const tasks = check.phase === 'tasks';
@@ -284,8 +278,7 @@ export class InboxJobs {
         }
       });
       const more = page.size === 16;
-      const needsTasks = !tasks && !more && (p.jobId !== inboxBootstrapID ||
-        (await job.parent.doc('bootstrap').get()).data()?.state !== 'done');
+      const needsTasks = !tasks && !more;
       const next = more
         ? { state: 'queued', phase: tasks ? 'tasks' : 'conversations', after: page.docs.at(-1).ref.path }
         : needsTasks ? { state: 'queued', phase: 'tasks' } : { state: 'done' };

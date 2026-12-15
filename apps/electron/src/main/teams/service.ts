@@ -102,6 +102,7 @@ export class TeamsService {
   private readonly rosterLeases = new Map<string, { stop(): void }>();
   private stops = new Map<string, () => void>();
   private failed = new Map<string, number>();
+  private hostSignalKeys = new Set<string>();
   private readonly hostSignalRetries = new Map<string, number>();
   private readonly stopAccount: () => void;
   private host?: LocalTeamHost;
@@ -135,7 +136,7 @@ export class TeamsService {
     for (const stop of this.stops.values()) stop();
     this.releaseRosterWatches('');
     this.stops.clear();
-    this.failed.clear(); this.hostSignalRetries.clear(); this.messageLeases.clear();
+    this.failed.clear(); this.hostSignalKeys.clear(); this.hostSignalRetries.clear(); this.messageLeases.clear();
     const previousData = this.dataSession;
     this.dataSession = undefined; this.dataOpening = undefined;
     this.dataOperation = this.dataOperation.then(async () => { await previousData?.close(clearAuthentication); }).catch(() => undefined);
@@ -436,6 +437,17 @@ export class TeamsService {
       () => context.epoch === this.epoch, this.watchSnapshot);
   }
 
+  reconcileHostSignals(bindings: Iterable<{ teamId: string; generation: number }>): void {
+    const wanted = new Set(Array.from(bindings, b => "host:signals:" + b.teamId + ":" + b.generation));
+    this.hostSignalKeys = wanted;
+    for (const [key, stop] of this.stops) {
+      if (!key.startsWith('host:signals:') || wanted.has(key)) continue;
+      this.stops.delete(key);
+      stop();
+    }
+    for (const key of this.hostSignalRetries.keys()) if (!wanted.has(key)) this.hostSignalRetries.delete(key);
+  }
+
   async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T> {
     this.assertHostContext(context);
     if (command.schemaVersion !== 1 || ![
@@ -448,14 +460,27 @@ export class TeamsService {
     const { collection, onSnapshot } = this.sdk!;
     if (command.action === 'listHostTasks' && typeof command.teamId === 'string') {
       const key = `host:signals:${command.teamId}:${command.generation}`;
-      if (!this.stops.has(key) && (this.hostSignalRetries.get(key) ?? 0) <= Date.now()) {
-        this.stops.set(key, (this.watchSnapshot ?? onSnapshot)(collection(session.db, 'teams', command.teamId, 'signals'), { includeMetadataChanges: true }, snapshot => {
-          if (context.epoch === this.epoch && !snapshot.metadata.fromCache && snapshot.docChanges().length) this.events.emit('messages');
-        }, () => {
-          if (context.epoch !== this.epoch) return;
-          this.stops.get(key)?.(); this.stops.delete(key); this.hostSignalRetries.set(key, Date.now() + 30_000);
-          this.events.emit('change', { invalidated: true });
-        }));
+      if (this.hostSignalKeys.has(key) && !this.stops.has(key) && (this.hostSignalRetries.get(key) ?? 0) <= Date.now()) {
+        this.hostSignalRetries.delete(key);
+        let detach: (() => void) | undefined;
+        const stop = () => detach?.();
+        const current = () => context.epoch === this.epoch && this.stops.get(key) === stop;
+        this.stops.set(key, stop);
+        try {
+          detach = (this.watchSnapshot ?? onSnapshot)(collection(session.db, 'teams', command.teamId, 'signals'), { includeMetadataChanges: true }, snapshot => {
+            if (current() && !snapshot.metadata.fromCache && snapshot.docChanges().length) this.events.emit('messages');
+          }, () => {
+            if (!current()) return;
+            this.stops.delete(key);
+            this.hostSignalRetries.set(key, Date.now() + 30_000);
+            stop();
+            this.events.emit('change', { invalidated: true });
+          });
+          if (!current()) stop();
+        } catch (error) {
+          if (current()) this.stops.delete(key);
+          throw error;
+        }
       }
     }
     // The server grants a model permit (first start or continue) once and answers a replay with `execute: false`: an account reset while the request is in flight must

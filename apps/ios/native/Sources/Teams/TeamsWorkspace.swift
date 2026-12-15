@@ -24,15 +24,41 @@ enum TeamsApiOrigin {
 private struct TeamsList: Decodable, Sendable { let teams: [TeamSummary] }
 private struct TeamCommandResult: Decodable { let teamId: String?; let code: String? }
 
+/// A reply addressed to a waiting task must never be reinterpreted as a public conversation message.
+struct TeamAnswerBinding: Codable, Equatable, Sendable {
+    let uid: String
+    let teamId: String
+    let generation: Int
+    let conversationId: String
+    let channelGeneration: Int?
+    let taskId: String
+    let questionId: String
+    let waitId: String
+
+    func verify(_ task: TeamTask?, viewer: TeamMemberRef, team: String, conversation: String,
+                admission: Int?, pending: Set<String>) throws {
+        guard uid.utf8.elementsEqual(viewer.uid.utf8), teamId == team, generation == viewer.generation,
+              conversationId == conversation, channelGeneration == admission,
+              task?.taskId == taskId, task?.conversationId == conversation, task?.wait?.messageId == questionId,
+              TeamTaskActions.answerableWait(task, viewer: viewer, pendingWaitIds: pending) == waitId
+        else { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+    }
+}
+
 /// Unsent composer state of one account and conversation.
 struct TeamComposerDraft: Codable, Equatable, Sendable {
     var text = ""
     var replyToID: String?
+    var answer: TeamAnswerBinding?
     /// Bot keys chosen with `@`, in the order they were chosen.
     var targets: [String] = []
     var mentionEntities: [TeamMentionEntity]? = nil
     var formats: [TeamMessageFormat]? = nil
-    var isEmpty: Bool { text.isEmpty && replyToID == nil && targets.isEmpty }
+    var isEmpty: Bool { text.isEmpty && replyToID == nil && answer == nil && targets.isEmpty }
+    mutating func cancelReply() {
+        if answer != nil { self = TeamComposerDraft() }
+        else { replyToID = nil }
+    }
     static func key(uid: String, teamID: String, generation: Int, conversationID: String) -> String {
         "\(uid):\(teamID):\(generation):\(conversationID)"
     }
@@ -165,7 +191,7 @@ final class TeamsWorkspace {
     private var fileRefusals: [String: [TeamFileRefusal]] = [:]
     /// The uploads in progress, by upload id.
     @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var uploadSources: [String: Data] = [:]
+    @ObservationIgnored private var retryExpiry: [String: Task<Void, Never>] = [:]
     /// The team to open first when it is in the list (the persisted selection).
     @ObservationIgnored private var initialTeamID = ""
 
@@ -213,6 +239,7 @@ final class TeamsWorkspace {
         guard !IsolatedSimulatorTesting.enabled || (authOverride != nil && dbOverride != nil) else { return }
         guard !started else { return }
         started = true; lifecycle += 1; authEpoch += 1
+        Task { _ = try? await TeamCommandFiles.shared.prepareRetryDirectory() }
         FirebaseAccount.configure()
         let current = authEpoch
         authListener = auth.addStateDidChangeListener { [weak self] _, user in
@@ -621,22 +648,36 @@ final class TeamsWorkspace {
         }
         model.onRevoked = { [weak self, weak model] in
             guard let self, let model, self.messaging === model else { return }
+            self.cancelUnfinishedUploads()
             self.scheduleRefresh()
         }
         messaging = model; messagingTeam = team; actionError = ""
         model.onThreadDenied = { [weak self, weak model] id in
-            guard let self, let model, self.messaging === model, model.selected == id else { return }
-            TeamFileStore.purge()
+            guard let self, let model, self.messaging === model else { return }
+            let key = self.draftKey(id)
+            for file in self.draftFiles[key] ?? [] {
+                self.removeFile(file.uploadId, from: id)
+            }
+            if model.selected == id { TeamFileStore.purge() }
         }
         model.resumeViewing()
     }
 
-    private func closeMessaging() {
-        // An upload belongs to the team it was started in: closing the team ends it, and the file leaves its draft. Checked files stay.
+    private func cancelUnfinishedUploads() {
         for task in uploads.values { task.cancel() }
         uploads = [:]
-        uploadSources.removeAll()
-        draftFiles = draftFiles.compactMapValues { files in let kept = files.filter { $0.state == .ready }; return kept.isEmpty ? nil : kept }
+        let unsent = draftFiles.values.flatMap { $0.map(\.uploadId) }
+        for task in retryExpiry.values { task.cancel() }
+        retryExpiry = [:]
+        if let owner = messaging?.uid, !unsent.isEmpty {
+            Task { await TeamCommandFiles.shared.removeDraftSources(uid: owner, ids: unsent) }
+        }
+        draftFiles = [:]
+        fileRefusals = [:]
+    }
+
+    private func closeMessaging() {
+        cancelUnfinishedUploads()
         if let model = messaging, let team = messagingTeam {
             if !model.selected.isEmpty { conversationByTeam[team.id] = model.selected }
             model.onRevoked = nil
@@ -740,7 +781,6 @@ final class TeamsWorkspace {
             let file = TeamDraftFile(uploadId: UUID().uuidString, name: name, mime: mime, byteLength: item.data.count,
                                      voicePreview: mime == "audio/wav" ? item.data : nil, channelGeneration: admission)
             draftFiles[key, default: []].append(file)
-            uploadSources[file.uploadId] = item.data
             startUpload(file, data: item.data, in: key, conversationID: conversationID, model: model)
         }
         fileRefusals[key] = refused.isEmpty ? nil : refused
@@ -748,34 +788,78 @@ final class TeamsWorkspace {
 
     func retryFile(_ uploadId: String, in conversationID: String) {
         let key = draftKey(conversationID)
-        guard let model = messaging, let data = uploadSources[uploadId], uploads[uploadId] == nil,
+        guard let model = messaging, model.selected == conversationID, uploads[uploadId] == nil,
               let file = draftFiles[key]?.first(where: { $0.uploadId == uploadId && $0.retryable }) else { return }
+        do {
+            guard try model.writingChannelGeneration(conversationID) == file.channelGeneration else {
+                throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
+            }
+        } catch {
+            removeFile(uploadId, from: conversationID)
+            actionError = Self.code(error)
+            return
+        }
+        retryExpiry.removeValue(forKey: uploadId)?.cancel()
         updateFile(uploadId, in: key) { $0.state = .uploading; $0.error = nil; $0.retryable = false }
-        startUpload(file, data: data, in: key, conversationID: conversationID, model: model)
+        startUpload(file, data: nil, in: key, conversationID: conversationID, model: model)
     }
 
-    private func startUpload(_ file: TeamDraftFile, data: Data, in key: String, conversationID: String, model: TeamMessagingModel) {
-        let id = file.uploadId
+    private func expireUpload(_ id: String, key: String, owner: String) {
+        retryExpiry[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(24 * 60 * 60)) } catch { return }
+            guard let self, !Task.isCancelled, self.uid == owner else { return }
+            self.retryExpiry[id] = nil
+            self.updateFile(id, in: key) { $0.retryable = false; $0.error = "UPLOAD_EXPIRED" }
+            await TeamCommandFiles.shared.removeDraftSources(uid: owner, ids: [id])
+        }
+    }
+
+    private func startUpload(_ file: TeamDraftFile, data initial: Data?, in key: String, conversationID: String, model: TeamMessagingModel) {
+        let id = file.uploadId, owner = model.uid
         uploads[id] = Task { [weak self] in
             defer { self?.uploads[id] = nil }
+            let files = TeamCommandFiles.shared
             do {
-                try await TeamCommandFiles.shared.storeAttachmentSource(data, uid: model.uid, id: id)
+                let data: Data
+                if let initial {
+                    try await files.storeAttachmentSource(initial, uid: owner, id: id)
+                    data = initial
+                } else {
+                    do { data = try await files.resumeAttachment(uid: owner, id: id, byteLength: file.byteLength) }
+                    catch { throw TeamMessageFailure(code: "UPLOAD_EXPIRED") }
+                }
                 try Task.checkCancellation()
+                guard self?.messaging === model, self?.uid == owner, self?.draftKey(conversationID) == key,
+                      try model.writingChannelGeneration(conversationID) == file.channelGeneration else {
+                    throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
+                }
                 try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime,
                                        data: data, channelGeneration: file.channelGeneration) { sent in
                     self?.updateFile(id, in: key) { $0.sent = sent }
                 }
-                guard !Task.isCancelled else { return }
-                self?.uploadSources[id] = nil
-                self?.updateFile(id, in: key) { $0.state = .ready; $0.sent = $0.byteLength }
-            } catch {
-                guard !Task.isCancelled else { return }
-                let code = Self.code(error), retryable = !TeamAttachments.isFinal(code)
-                if !retryable { self?.uploadSources[id] = nil }
+                try Task.checkCancellation()
                 self?.updateFile(id, in: key) {
+                    $0.state = .ready; $0.sent = $0.byteLength
+                    if file.mime == "audio/wav" { $0.voicePreview = data }
+                }
+            } catch {
+                let code = Self.code(error, fallback: "UPLOAD_FAILED")
+                var retryable = false
+                if !Task.isCancelled && !TeamAttachments.isFinal(code) {
+                    retryable = await files.hasDraftSource(uid: owner, id: id)
+                }
+                guard !Task.isCancelled, let self, self.messaging === model, self.uid == owner,
+                      self.draftKey(conversationID) == key, model.mayDisplayConversation(conversationID) else {
+                    await files.removeDraftSources(uid: owner, ids: [id])
+                    return
+                }
+                if retryable { self.expireUpload(id, key: key, owner: owner) }
+                else { await files.removeDraftSources(uid: owner, ids: [id]) }
+                self.updateFile(id, in: key) {
                     $0.state = .failed
-                    $0.error = Self.code(error, fallback: "UPLOAD_FAILED")
+                    $0.error = code
                     $0.retryable = retryable
+                    $0.voicePreview = nil
                 }
             }
         }
@@ -792,14 +876,14 @@ final class TeamsWorkspace {
         guard let index = draftFiles[key]?.firstIndex(where: { $0.uploadId == uploadId }) else { return }
         draftFiles[key]?.remove(at: index)
         if draftFiles[key]?.isEmpty == true { draftFiles.removeValue(forKey: key) }
-        uploadSources.removeValue(forKey: uploadId)
+        retryExpiry.removeValue(forKey: uploadId)?.cancel()
         let running = uploads.removeValue(forKey: uploadId)
         running?.cancel()
         if let model = messaging {
             let owner = model.uid
             Task {
                 _ = await running?.value
-                await TeamCommandFiles.shared.removeAttachmentSources(uid: owner, ids: [uploadId])
+                await TeamCommandFiles.shared.removeDraftSources(uid: owner, ids: [uploadId])
                 await model.cancelUpload(uploadId)
             }
         }
@@ -819,26 +903,25 @@ final class TeamsWorkspace {
         let key = draftKey(id)
         let sources = intent.recoveryFiles ?? []
         guard sources.count == (intent.attachments ?? []).count else { throw TeamMessageFailure(code: "ATTACHMENT_REQUIRED") }
-        var recovered: [(TeamDraftFile, Data)] = []
+        var recovered: [TeamDraftFile] = []
         do {
             for source in sources {
                 let data = try await TeamCommandFiles.shared.attachmentSource(uid: uid, id: source.uploadId)
                 let file = TeamDraftFile(uploadId: UUID().uuidString, name: source.name, mime: source.mime,
                                          byteLength: data.count, voicePreview: source.mime == "audio/wav" ? data : nil,
                                          channelGeneration: admission)
-                recovered.append((file, data))
+                recovered.append(file)
                 try await TeamCommandFiles.shared.storeAttachmentSource(data, uid: uid, id: file.uploadId)
             }
             guard self.uid == uid, messaging === model, model.selected == id, key == draftKey(id),
                   try model.writingChannelGeneration(id) == admission, ifCurrent() else { throw CancellationError() }
         } catch {
-            await TeamCommandFiles.shared.removeAttachmentSources(uid: uid, ids: recovered.map { $0.0.uploadId })
+            await TeamCommandFiles.shared.removeDraftSources(uid: uid, ids: recovered.map(\.uploadId))
             throw error
         }
-        for (file, data) in recovered {
+        for file in recovered {
             draftFiles[key, default: []].append(file)
-            uploadSources[file.uploadId] = data
-            startUpload(file, data: data, in: key, conversationID: id, model: model)
+            startUpload(file, data: nil, in: key, conversationID: id, model: model)
         }
     }
 

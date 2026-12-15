@@ -62,7 +62,7 @@ async function reserveShareChannel(db, user, input) {
   });
 }
 
-export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentity) {
+export function createDatasetGateway(origin, fetchRequest = fetch) {
   if (!origin) return null;
   const url = new URL(origin);
   if (url.protocol !== 'https:' || url.pathname !== '/' || url.username || url.password || url.search || url.hash) {
@@ -82,7 +82,7 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     verifiedUntil = Date.now() + 60_000;
   }
   /** `body` may carry a cloud provider's credential (`registerProvider`, `updateProvider`): it goes to Core as it is, and neither it nor Core's reply is ever logged or put in an error. */
-  async function forward(path, authorization, body, signal, delegated = false, timeoutMs = commandTimeoutMs) {
+  async function forward(path, authorization, body, signal, timeoutMs = commandTimeoutMs) {
     checking ??= checkContract().finally(() => { checking = undefined; });
     await checking;
     const timeout = AbortSignal.timeout(timeoutMs);
@@ -93,22 +93,7 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     let response;
     try {
       budget.throwIfAborted();
-      if (delegated && verifyIdentity) {
-        response = await fetchRequest(new URL(path.replace('/v2/', '/v2/auth-v1/'), url), init);
-        if (response.status === 404 && response.headers.get('x-lingxi-auth-version') !== '1') {
-          await response.body?.cancel();
-          try {
-            const user = await verifyIdentity(authorization.slice('Bearer '.length));
-            if (typeof user?.uid !== 'string' || !/^[^/\u0000-\u001f\u007f]{1,128}$/u.test(user.uid) || user.uid.length > 128) {
-              throw new Error('Invalid Firebase user identity');
-            }
-          }
-          catch { throw new LingxiDataError(401, 'INVALID_SESSION'); }
-          budget.throwIfAborted();
-          response = undefined;
-        }
-      }
-      response ??= await fetchRequest(new URL(path, url), init);
+      response = await fetchRequest(new URL(path, url), init);
     } catch (error) {
       if (error instanceof LingxiDataError) throw error;
       budget.throwIfAborted();
@@ -123,9 +108,9 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     }
     return response.json();
   }
-  function command(token, body, signal, delegated = false) {
-    const path = body?.command?.action === 'publishCapture' ? '/v2/report-captures' : '/v2/datasets';
-    return forward(path, 'Bearer ' + token, body, signal, delegated, body?.command?.action === 'liveHost' ? liveHostTimeoutMs : commandTimeoutMs);
+  function command(token, body, signal) {
+    const path = body?.command?.action === 'publishCapture' ? '/v2/auth-v1/report-captures' : '/v2/auth-v1/datasets';
+    return forward(path, 'Bearer ' + token, body, signal, body?.command?.action === 'liveHost' ? liveHostTimeoutMs : commandTimeoutMs);
   }
   async function datasets(db, user, token, body, signal) {
     if (body?.action !== 'share') return command(token, body, signal);
@@ -172,10 +157,10 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     if (state !== 'delivered') throw new LingxiDataError(409, 'DATA_SHARE_CHANGED');
     return forward('/v2/dataset-runs', authorization, body);
   }
-  const browserPaths = { host: '/v2/dataset-browser-host', open: '/v2/dataset-browser-open', invoke: '/v2/dataset-browser-invoke' };
+  const browserPaths = { host: '/v2/auth-v1/dataset-browser-host', open: '/v2/dataset-browser-open', invoke: '/v2/dataset-browser-invoke' };
   function browser(action, authorization, body) {
     if (!Object.hasOwn(browserPaths, action)) throw new LingxiDataError(400, 'INVALID_DATA_REQUEST');
-    return forward(browserPaths[action], authorization, body, undefined, action === 'host');
+    return forward(browserPaths[action], authorization, body);
   }
-  return { command: (token, body, signal) => command(token, body, signal, true), datasets, run, browser };
+  return { command, datasets, run, browser };
 }

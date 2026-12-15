@@ -15,6 +15,7 @@ import { ShareLinkButton } from './ShareLinkButton';
 import { botAvailabilityText } from './BotMemberDetails';
 import { BotDatasetTaskSettings } from './BotDatasetTaskSettings.js';
 import { snippet } from './compose.js';
+import { readBotAnswer, saveBotAnswer, type BotAnswerDraft } from './drafts.js';
 import { Composer, composerLock } from './Composer';
 import { heldReplyErrorText, messageErrorText } from './errors.js';
 import { ApprovalCard } from './ApprovalCard';
@@ -25,7 +26,7 @@ import { PostActions } from './PostActions';
 import { retainPostPages, updatePost, type CachedPostPage, type PostPage } from './post-history.js';
 import type { MessageAttachment } from './attachments.js';
 import { executionCommand, visibleTaskMessageIds } from './execution.js';
-import { canRetryBotHostError, channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, supportsChatSchedules, type TeamConversation, type TeamMessage,
+import { canEditMessage, canRetryBotHostError, channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, supportsChatSchedules, type TeamConversation, type TeamMessage,
   type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
 import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
@@ -124,6 +125,13 @@ function emptyState(snapshot: TeamsSnapshot, locale: string): { title: string; b
   return { title: t('teams_choose_conversation'), body: t('tw_conv_pick_conversation') };
 }
 
+function canOpenSchedules(conversation: TeamConversation, uid: string): boolean {
+  const principal = 'user:' + uid;
+  const admission = conversation.channelMemberGenerations?.[principal];
+  return supportsChatSchedules(conversation) && conversation.participants.includes(principal)
+    && (conversation.kind !== 'channel' || (Number.isSafeInteger(admission) && (admission ?? 0) > 0));
+}
+
 /**
  * The middle column: header, message stream, composer. It shows the workspace's open conversation
  * and is rebuilt (drafts aside) whenever another one is opened.
@@ -161,7 +169,7 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
   if (notificationTarget && token !== dismissed &&
     (!notificationTarget.key || notificationTarget.key === `team:${team.id}:${conversation.id}`)) {
     const uid = snapshot.uid;
-    const canOpenSchedule = supportsChatSchedules(conversation) && conversation.participants.includes(`user:${uid}`);
+    const canOpenSchedule = canOpenSchedules(conversation, uid);
     return <SourceNoticePreview key={`${team.id}:${team.generation}:${conversation.id}:${token}`} api={props.workspace.api} kind="team" sourceId={team.id}
       generation={team.generation} conversationId={conversation.id} locale={locale} target={notificationTarget}
       renderMarkdown={props.renderMarkdown} onReturn={() => setDismissed(token)}
@@ -177,7 +185,8 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
           locale={locale} onClose={onClose} />;
       } : undefined} />;
   }
-  return <ConversationPane key={`${snapshot.uid}:${team.id}:${team.generation}:${conversation.id}:${props.sharedPostId ?? ''}`} {...props} conversation={conversation} model={model} team={team} />;
+  const admission = conversation.channelMemberGenerations?.['user:' + snapshot.uid];
+  return <ConversationPane key={JSON.stringify([snapshot.uid, team.id, team.generation, conversation.id, admission, props.sharedPostId])} {...props} conversation={conversation} model={model} team={team} />;
 }
 
 export function CreationBanner({ workspace, snapshot, locale }: { workspace: TeamsWorkspace; snapshot: TeamsSnapshot; locale: string }): ReactElement | null {
@@ -192,6 +201,9 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
 }
 
 type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
+
+const supportsVisualization = (kind: TeamConversation['kind']) =>
+  kind === 'channel' || kind === 'dm' || kind === 'bot_dm';
 
 function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, onOpenConversationSettings, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
   const notifications = useContext(NotificationsContext);
@@ -263,7 +275,17 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const [schedules, setSchedules] = useState<{ id?: string }>();
   /** The auto-reply log of this Chat, and the Bots the service said this person does not maintain after all. */
   const [triageOpen, setTriageOpen] = useState(false), [triageDenied, setTriageDenied] = useState<string[]>([]);
-  const [answerWait, setAnswerWait] = useState<string>();
+  const answerKey = JSON.stringify([uid, team.id, team.generation, conversation.id,
+    conversation.channelMemberGenerations?.['user:' + uid]]);
+  const [answerDraft, setAnswerDraft] = useState(() => readBotAnswer(answerKey));
+  const currentAnswer = useRef(answerDraft);
+  const [answerStorageFailed, setAnswerStorageFailed] = useState(false);
+  const saveAnswer = (draft?: BotAnswerDraft) => {
+    currentAnswer.current = draft;
+    setAnswerDraft(draft);
+    try { saveBotAnswer(answerKey, draft); setAnswerStorageFailed(false); }
+    catch { setAnswerStorageFailed(true); }
+  };
   const [focusToken, setFocusToken] = useState(0);
   const tail = messages.at(-1);
   const shown = useDocumentShown();
@@ -478,7 +500,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     const conversations = snapshot.conversations;
     const viewer = `user:${uid}`;
     let targets: TeamConversation[] | undefined;
-    return () => targets ??= conversations.filter(item => item.kind === 'channel' && item.participants.includes(viewer));
+    return () => targets ??= conversations.filter(item => supportsVisualization(item.kind) && item.participants.includes(viewer));
   }, [snapshot.conversations, uid]);
   const { tasksByReply, waitingById, withoutReply } = useMemo(() => {
     const tasksByReply = new Map<string, TeamTaskView[]>();
@@ -516,7 +538,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
 
   const lock = composerLock({ uid, conversation, bots: snapshot.bots, botsLoaded: snapshot.botsLoaded, botsUnverified: snapshot.botsUnverified }, locale);
   const participant = !conversation.participants.length || conversation.participants.includes(`user:${uid}`);
-  const scheduleAvailable = supportsChatSchedules(conversation) && conversation.participants.includes(`user:${uid}`);
+  const scheduleAvailable = canOpenSchedules(conversation, uid);
   const scheduleChannelGeneration = scheduleAvailable && schedules ? channelWriteScope(conversation, uid).channelGeneration : undefined;
   const conversationBot = conversation.kind === 'bot_dm' ?
     conversation.participants.find(id => id.startsWith('shared_bot:'))?.slice(11) : undefined;
@@ -552,9 +574,14 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const held = useHeldReplies(workspace.api, scope, heldBots.length ? { sharedBotIds: heldBots.map(bot => bot.sharedBotId), conversationId: conversation.id } : undefined,
     { online: !snapshot.offline, watch: runs.tasks.filter(task => task.state === 'awaiting_approval').map(task => task.taskId).join(','), onDecided: runs.refresh });
   const placedHeld = useMemo(() => placeHeld(held.view.rows, new Set(runs.tasks.map(task => task.taskId))), [held.view.rows, runs.tasks]);
-  // Answer mode ends by itself once the task is not waiting for this viewer on that question any more.
-  const answerTask = answerWait ? runs.tasks.find(task => task.state === 'waiting' && task.wait?.waitId === answerWait && task.wait.kind === 'human_input' && isViewer(task.wait.recipient)) : undefined;
-  useEffect(() => { if (answerWait && !answerTask) setAnswerWait(undefined); }, [answerWait, answerTask]);
+  // A missing task can mean a stale page, a cancelled wait, or lost connectivity. None
+  // of those events turns a private answer into a sendable channel draft.
+  const answerTask = answerDraft && !answerDraft.refused && !runs.error && !snapshot.offline
+    ? runs.tasks.find(task => task.state === 'waiting' && task.taskId === answerDraft.taskId
+      && task.conversationId === conversation.id && task.sharedBotId === answerDraft.botId
+      && task.wait?.waitId === answerDraft.waitId && task.wait.messageId === answerDraft.messageId
+      && task.wait.kind === 'human_input' && isViewer(task.wait.recipient) && task.wait.expiresAt > Date.now())
+    : undefined;
   // Only a question is answered in words; a proposed change is approved or declined on its own card.
   const answerable = (task: TeamTaskView | undefined) => !lock && !!task?.wait && task.wait.kind === 'human_input' && isViewer(task.wait.recipient);
   /** The service writes an approval request and its reply in English; a viewer in another language reads them in theirs, in the words the phones use. */
@@ -662,11 +689,16 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   useIsoLayoutEffect(() => {
     shownRevisions.current = { pending: conversation.pendingActionRevision, failure: conversation.failureRevision };
   }, [conversation.pendingActionRevision, conversation.failureRevision]);
-  // Capture the manual flag only on entry. A later flag set on another device survives old exposure callbacks.
+  // Channel read fences can arrive after the directory. Capture the first confirmed personal
+  // revision of this admission, without consuming later manual flags from another device.
+  const initialReadRevision = useRef<number>();
+  const readReady = !channel || (conversation.personalConfirmed !== false
+    && (conversation.manualUnreadRevision !== undefined || !!conversation.personalMissing));
   useEffect(()=>{
     const node=scroller.current;
-    if(!node || typeof IntersectionObserver==='undefined')return;
-    const frontier=durableReadFrontier(uid,'team:'+team.id+':'+conversation.id,team.generation,conversation.lastReadSeq,conversation.manualUnreadRevision??0,
+    if(!readReady || !node || typeof IntersectionObserver==='undefined')return;
+    initialReadRevision.current ??= conversation.manualUnreadRevision ?? 0;
+    const frontier=durableReadFrontier(uid,'team:'+team.id+':'+conversation.id,team.generation,conversation.lastReadSeq,initialReadRevision.current,
       (through,revision)=>{const shown=shownRevisions.current;void model.visibleRead(conversation.id,through,revision,shown.pending,shown.failure).then(()=>setReadError(false)).catch(()=>setReadError(true));},()=>setReadError(true));
     readFrontier.current=frontier;
     return observeTranscript(node,frontier, {
@@ -678,7 +710,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       } : {}),
       onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
     });
-  },[model,conversation.id,notifications]);
+  },[model,conversation.id,notifications,readReady]);
   useEffect(()=>readFrontier.current?.advance(conversation.lastReadSeq),[conversation.lastReadSeq]);
   useEffect(() => {
     const node = content.current, box = scroller.current;
@@ -721,9 +753,15 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     }
   };
 
-  const answer = (message: TeamMessage) => { setReply(message); setEditing(undefined); setAnswerWait(undefined); setFocusToken(token => token + 1); };
-  const edit = (message: TeamMessage) => { setEditing(message); setReply(undefined); setAnswerWait(undefined); setFocusToken(token => token + 1); };
-  function startAnswer(task: TeamTaskView): void { setAnswerWait(task.wait?.waitId); setReply(undefined); setEditing(undefined); setFocusToken(token => token + 1); }
+  const answer = (message: TeamMessage) => { setReply(message); setEditing(undefined); saveAnswer(); setFocusToken(token => token + 1); };
+  const edit = (message: TeamMessage) => { setEditing(message); setReply(undefined); saveAnswer(); setFocusToken(token => token + 1); };
+  function startAnswer(task: TeamTaskView): void {
+    if (!task.wait || task.wait.kind !== 'human_input' || !isViewer(task.wait.recipient)) return;
+    if (answerDraft?.waitId !== task.wait.waitId) saveAnswer({
+      waitId: task.wait.waitId, taskId: task.taskId, messageId: task.wait.messageId, botId: task.sharedBotId, text: '', formats: [],
+    });
+    setReply(undefined); setEditing(undefined); setFocusToken(token => token + 1);
+  }
   const confirmRecall = async () => {
     const target = recall;
     if (!target) return;
@@ -754,21 +792,28 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const settingsLabel = t(channel ? 'tw_channel_settings' : 'tw_conversation_settings');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
   const renderComposer = (onAddVisualization?: () => void, checkVisualization?: () => void) => {
-    if (sharedPostId && !reply && !editing && !answerTask) {
+    if (sharedPostId && !reply && !editing && !answerDraft) {
       return onAddVisualization ? <div className="tw-composer">
         <button type="button" className="tw-link" aria-haspopup="dialog" onClick={onAddVisualization}>{t('teams_visualization_add')}</button>
       </div> : null;
     }
-    return <Composer workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
+    return <Composer key={answerDraft ? 'answer:' + answerDraft.waitId : 'ordinary'} workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
       onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined} onAddVisualization={onAddVisualization} onOpenActions={checkVisualization}
       editing={editing} reply={reply ? { message: reply, author: authorOf(reply).name } : undefined} focusToken={focusToken}
-      answering={answerTask ? { waitId: answerTask.wait!.waitId, author: botIdentity(answerTask.sharedBotId).name, question: byId.get(answerTask.wait!.messageId) } : undefined}
-      onClearAnswering={() => setAnswerWait(undefined)} onAnswered={runs.refresh}
+      answering={answerDraft ? { ...answerDraft, author: botIdentity(answerDraft.botId).name, question: byId.get(answerDraft.messageId),
+        ready: !!answerTask && !pendingWaits.has(answerDraft.waitId), expiresAt: answerTask?.wait?.expiresAt,
+        checking: !answerDraft.refused && (!('key' in runs) || !!runs.error || snapshot.offline), storageFailed: answerStorageFailed,
+        update: (text, formats) => saveAnswer({ ...answerDraft, text, formats }),
+        refuse: () => {
+          const current = currentAnswer.current;
+          if (current?.waitId === answerDraft.waitId) saveAnswer({ ...current, refused: true });
+        } } : undefined}
+      onClearAnswering={() => { if (currentAnswer.current === answerDraft) saveAnswer(); }} onAnswered={runs.refresh}
       onClearEditing={() => setEditing(undefined)} onClearReply={() => setReply(undefined)} onEditLast={() => {
         if (!participant) return;
         for (let i = messages.length - 1; i >= 0; i--) {
           const message = messages[i];
-          if (isMine(message) && !message.recalled && !(message.waitId && message.artifactId)) { edit(message); break; }
+          if (canEditMessage(message, uid) && !outgoing.has(message.id)) { edit(message); break; }
         }
       }} />;
   };
@@ -870,7 +915,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             const waiting = question ? waitingById.get(message.waitId!) : undefined;
             const answering = answerable(waiting) ? waiting : undefined;
             const thread = postReplies.get(message.id), page = threadPages.get(message.id);
-            const canReply = !pending && !lock && !message.recalled && canChannelSend(conversation, uid, message);
+            const canReply = !pending && !lock && !message.recalled && (!question || !message.artifactId || !!answering) && canChannelSend(conversation, uid, message);
             const placed = unanswered.after.get(message.id), grouped = row.grouped && !afterTask && !question && !message.channelPost && !message.postId;
             if (!message.postId) afterTask = !!placed;
             const discussion = message.channelPost && !pending ? <PostActions api={workspace.api} scope={scope} conversationId={conversation.id} post={message} locale={tag}
@@ -894,7 +939,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             return <Fragment key={row.key}><MessageItem discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
               read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
-              onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' && !(message.waitId && message.artifactId) ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
+              onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && participant && canEditMessage(message, uid) ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
               {scheduleAvailable && message.chatScheduleId && !message.recalled && message.author.kind === 'shared_bot' ?
                 <div className="tw-embed"><ChatScheduleReceipt locale={locale} onOpen={() => setSchedules({ id: message.chatScheduleId })} /></div> : null}
               {message.readFiles?.length && !message.recalled ? <p className="tw-msg-sources" title={message.readFiles.map(file => file.name).join('\n')}>
@@ -948,9 +993,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       </button> : null}
     </div>
 
-    {channel ? <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
+    {supportsVisualization(conversation.kind) ? <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
       enabled={canAddVisualization}
-      checkImmediately={!!sharedPostId || (!editing && !answerTask && !canChannelSend(conversation, uid, reply))}
+      checkImmediately={!!sharedPostId || (!editing && !answerDraft && !canChannelSend(conversation, uid, reply))}
       participantName={visualizationParticipantName}>
       {renderComposer}
     </VisualizationComposer> : renderComposer()}

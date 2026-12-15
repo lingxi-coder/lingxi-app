@@ -129,3 +129,17 @@ test('Message opens the viewer\'s Bot DM on the pair team: a new one as createCo
   assert.equal(await workspace.openBotDm({ ...card, permitted: false }), false); assert.equal(snapshot().actionError, 'BOT_USE_REQUIRED');
   await assert.rejects(workspace.startBotDm({ ...card, state: 'paused' }), /BOT_USE_REQUIRED/);
 });
+
+test('a pair can reconnect after reauthentication without opening the Team list', async context => {
+  const { fake, workspace, snapshot } = pair();
+  context.after(() => workspace.close());
+  await until(() => snapshot().messages.length === 2);
+  const first = snapshot().messaging!;
+  fake.emit(fake.open(id, FRIEND_CHAT)[0]!, { kind: 'error', error: 'SIGN_IN_REQUIRED' });
+  assert.equal(first.isClosed, true);
+  workspace.reconnect();
+  await until(() => snapshot().messages.length === 2);
+  assert.notEqual(snapshot().messaging, first);
+  assert.equal(snapshot().conversation?.id, FRIEND_CHAT);
+  assert.equal(fake.listCalls, 0);
+});

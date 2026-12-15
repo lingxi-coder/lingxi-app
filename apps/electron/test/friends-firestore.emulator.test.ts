@@ -74,7 +74,7 @@ test('friends main: cards, blocks and team offers reach the renderer from the re
       await teamsStore.execute(sender, { action: 'create', teamId, name });
       await friends.execute(sender, { action: 'offerTeam', teamId, friendUid: alice, requestId: `main-${teamId}` });
     }
-    await admin.doc(`users/${alice}/teamOffers/main-offer-old`).set({ teamId: 'main-offer-old', teamName: 'Old crew', fromUid: bob, fromName: 'Bob', role: 'member', expiresAt: Timestamp.fromMillis(stale) });
+    await admin.doc(`users/${alice}/teamOffers/main-offer-old`).set({ teamId: 'main-offer-old', teamName: 'Old crew', version: 'expired-offer-v1', fromUid: bob, fromName: 'Bob', role: 'member', expiresAt: Timestamp.fromMillis(stale) });
     await until(() => latest('1:offers:')?.length === 3, 'the offers');
     const offers = latest('1:offers:')!, launch = offers.find(offer => offer.teamId === 'main-offer-team')!;
     assert.deepEqual([launch.teamName, launch.fromUid, launch.fromName, launch.role], ['Launch crew', bob, 'Robert', 'member'], 'the sender\'s name as it is now');
@@ -85,7 +85,7 @@ test('friends main: cards, blocks and team offers reach the renderer from the re
     assert.equal((await admin.doc(`teams/main-offer-team/members/${alice}`).get()).data()?.role, 'member');
     await until(() => latest('1:offers:')?.length === 2, 'the accepted offer to go');
     assert.deepEqual(await service.execute(alice, { action: 'declineOffer', offerId: 'main-offer-two' }), { ok: true });
-    assert.deepEqual(await service.execute(alice, { action: 'declineOffer', offerId: 'main-offer-old' }), { ok: true });
+    assert.deepEqual(await service.execute(alice, { action: 'declineOffer', offerId: 'main-offer-old', expectedVersion: 'expired-offer-v1' }), { ok: true });
     await until(() => latest('1:offers:')?.length === 0, 'the declined offers to go');
     await assert.rejects(service.execute(alice, { action: 'acceptOffer', offerId: 'main-offer-two', requestId: 'main-accept-02' }), /OFFER_UNAVAILABLE/u, 'the backend\'s refusal arrives as its code');
     assert.equal((await admin.doc(`teams/main-offer-two/members/${alice}`).get()).exists, false);

@@ -48,9 +48,10 @@ internal object TeamConfirmations {
      * Handing the team over: the member becomes its owner and the sender stays an admin. The title names the member, the body says what stays,
      * and the button is the verb. It asks once and, like the other role changes, is not drawn as destructive.
      */
-    fun makeOwner(team: TeamSummary, member: TeamMember, name: String) = TeamConfirmation(
+    fun makeOwner(team: TeamSummary, member: TeamMember, name: String, ownerRevision: Long) = TeamConfirmation(
         R.string.teams_confirm_make_owner_title_fmt, name, R.string.teams_confirm_make_owner, R.string.teams_make_owner, false,
-        mapOf("action" to "handOver", "teamId" to team.id, "uid" to member.uid, "generation" to member.generation),
+        mapOf("action" to "handOver", "teamId" to team.id, "uid" to member.uid, "generation" to member.generation,
+            "expectedDutyRevision" to ownerRevision, "requestId" to java.util.UUID.randomUUID().toString()),
     )
 
     fun revokeInvite(team: TeamSummary, invite: TeamInvite) = TeamConfirmation(

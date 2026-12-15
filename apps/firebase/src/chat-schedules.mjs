@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FieldPath } from 'firebase-admin/firestore';
+import { pooled } from './async-work.mjs';
 import { channelGrant, requireChannelGeneration } from './team-duties.mjs';
 import { mayPost, liveChannelPostRoot } from './channel-settings.mjs';
 import { publishedInputPermits, sameMember, sharedBotPermits } from './team-execution-contract.mjs';
@@ -62,12 +63,17 @@ function rights(schedule, viewer) {
 // identities and content, then check the viewer against today's policies.
 const inputSource = grant => digest([grant.resourceId, grant.kind, grant.revision, grant.digest]);
 
-function unavailableReason(schedule, bot) {
+function inputsCurrent(schedule, bot) {
+  if (!bot) return false;
+  const sources = new Set(bot.grants.map(inputSource));
+  return schedule.instructionAccess.sources.every(source => sources.has(source));
+}
+
+function unavailableReason(schedule, bot, current = inputsCurrent(schedule, bot)) {
   if (!bot) return 'BOT_USE_REQUIRED';
   if (!sameMember(schedule.maintainer, bot.identity.maintainer) || schedule.maintainerSince !== (bot.lastHandoverRevision ?? 0))
     return 'SCHEDULE_MAINTAINER_CHANGED';
-  const sources = new Set(bot.grants.map(inputSource));
-  if (schedule.instructionAccess.sources.some(source => !sources.has(source))) return 'SCHEDULE_INPUTS_CHANGED';
+  if (!current) return 'SCHEDULE_INPUTS_CHANGED';
 }
 
 function mayReadInstruction(schedule, bot, { identity, channelGeneration }) {
@@ -80,9 +86,11 @@ function mayReadInstruction(schedule, bot, { identity, channelGeneration }) {
 
 function row(schedule, viewer, bot, task, resultText) {
   const { id, conversationId, sharedBotId, title, prompt, cron, timeZone, status, revision, nextRunAt, lastRun } = schedule;
-  const reason = unavailableReason(schedule, bot);
+  // A handover can mask a simultaneous input revocation in the displayed pause reason.
+  const current = inputsCurrent(schedule, bot);
+  const reason = unavailableReason(schedule, bot, current);
   const pauseReason = status === 'cancelled' ? undefined : reason;
-  const mayRead = reason !== 'SCHEDULE_INPUTS_CHANGED' && mayReadInstruction(schedule, bot, viewer);
+  const mayRead = current && mayReadInstruction(schedule, bot, viewer);
   const { canManage, canDisable } = rights(schedule, viewer);
   return { id, conversationId, sharedBotId, creatorUid: schedule.creator.uid,
     title: mayRead ? title : '', prompt: mayRead ? prompt ?? '' : '', cron, timeZone,
@@ -233,6 +241,7 @@ async function list(tx, team, schedules, viewer, host, { after, summary, schedul
 export async function applyChatSchedule(tx, team, { identity, conversationId, channelGeneration, input, host, commandId, now, verified }) {
   if (team.parent.id !== 'teams') fail(403, 'SERVICE_SCOPE_UNSUPPORTED');
   const conversation = team.collection('conversations').doc(conversationId);
+  const reader = verified?.reader ?? tx;
   const [root, member, chat] = verified?.member
     ? [verified.root, verified.member, verified.chat ?? await tx.get(conversation)]
     : await tx.getAll(team, team.collection('members').doc(identity.uid), conversation);
@@ -258,7 +267,7 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
   let schedule, preview, bot;
   if (action === 'create') {
     if (!host) fail(403, 'SCHEDULE_HUMAN_REQUEST_REQUIRED');
-    const source = (await tx.get(conversation.collection('messages').doc(host.messageId))).data();
+    const source = (await reader.get(conversation.collection('messages').doc(host.messageId))).data();
     if (!source || source.recalled || source.author?.kind !== 'user' || source.author.uid !== identity.uid) fail(403, 'SCHEDULE_HUMAN_REQUEST_REQUIRED');
     // The original human instruction is the identity. A recovered model turn can
     // choose different wording or a different tool step for that same instruction.
@@ -267,13 +276,13 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
     const ref = schedules.doc(id);
     schedule = (await tx.get(ref)).data();
     if (schedule) {
-      bot = await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
+      bot = await checkTarget(reader, team, conversation, c, schedule, member, host.bot);
       [preview] = await previews(tx, team, conversation, [schedule]);
     } else {
       schedule = applyFields({ id, sharedBotId: host.sharedBotId, creator: identity, conversationId,
         sourceMessageId: host.messageId, sourceChangeId: source.changeId,
         ...(source.postId ? { postId: source.postId } : {}), ...(channelGeneration ? { channelGeneration } : {}) }, input);
-      bot = await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
+      bot = await checkTarget(reader, team, conversation, c, schedule, member, host.bot);
       schedule.maintainer = bot.identity.maintainer;
       schedule.maintainerSince = bot.lastHandoverRevision ?? 0;
       schedule.instructionAccess = { readers: host.readers, sources: bot.grants.map(inputSource),
@@ -298,9 +307,9 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
         || (action === 'resume' && schedule.status !== 'paused')) fail(409, 'SCHEDULE_STATE_CONFLICT');
       if (!disable && action !== 'update' && action !== 'resume') fail(400, 'INVALID_INPUT');
       if (!disable) {
-        const source = await tx.get(conversation.collection('messages').doc(schedule.sourceMessageId));
+        const source = await reader.get(conversation.collection('messages').doc(schedule.sourceMessageId));
         if (!sourceCurrent(source, schedule)) fail(403, 'SCHEDULE_SOURCE_CHANGED');
-        bot = await checkTarget(tx, team, conversation, c, schedule, member, bot);
+        bot = await checkTarget(reader, team, conversation, c, schedule, member, bot);
       }
       if (action === 'update' && !mutableFields.some(key => input[key] !== undefined)) fail(400, 'INVALID_INPUT');
       const next = applyFields(schedule, input);
@@ -393,14 +402,21 @@ function retryDelay(attempts) {
 export async function wakeChatSchedulesOnTaskChange(db, teamId, taskId, before, after, now) {
   if (!before?.conversationId || !activeTaskStates.includes(before.state) || activeTaskStates.includes(after?.state)) return;
   const team = db.collection('teams').doc(teamId);
-  const waiting = await team.collection('conversations').doc(before.conversationId).collection('chatSchedules')
-    .where('waitTaskId', '==', taskId).get();
-  await Promise.all(waiting.docs.map(doc => db.runTransaction(async tx => {
-    const schedule = (await tx.get(doc.ref)).data();
-    if (schedule?.status !== 'active' || schedule.waitTaskId !== taskId || !(schedule.dispatchAt > now)) return;
-    schedule.dispatchAt = now;
-    saveClock(tx, team, doc.ref, schedule);
-  })));
+  const waiting = team.collection('conversations').doc(before.conversationId).collection('chatSchedules')
+    .where('waitTaskId', '==', taskId).orderBy(FieldPath.documentId()).select().limit(pageSize);
+  // Clock updates can remove rows from the query. Resume by ID only after the whole page settles.
+  let afterId;
+  for (;;) {
+    const { docs } = await (afterId ? waiting.startAfter(afterId) : waiting).get();
+    await pooled(docs, doc => db.runTransaction(async tx => {
+      const schedule = (await tx.get(doc.ref)).data();
+      if (schedule?.status !== 'active' || schedule.waitTaskId !== taskId || !(schedule.dispatchAt > now)) return;
+      schedule.dispatchAt = now;
+      saveClock(tx, team, doc.ref, schedule);
+    }));
+    if (docs.length < pageSize) return;
+    afterId = docs.at(-1).id;
+  }
 }
 
 /** Admission is driven by one authenticated host and one clock from its feed. */

@@ -28,7 +28,7 @@ export interface HeldReplies {
 export function useHeldReplies(api: Pick<TeamsApi, 'messages' | 'onMessagesChanged'>, scope: ExecutionScope, request: { sharedBotIds: readonly string[]; conversationId?: string } | undefined,
   options: { online?: boolean; watch?: string; onDecided?(): void } = {}): HeldReplies {
   const online = options.online ?? true, watch = options.watch ?? '';
-  const key = request?.sharedBotIds.length ? `${scope.teamId}:${scope.generation}:${request.conversationId ?? ''}:${request.sharedBotIds.join(',')}` : '';
+  const key = request?.sharedBotIds.length ? `${scope.teamId}:${scope.generation}:${request.conversationId ?? ''}:${[...new Set(request.sharedBotIds)].sort().join(',')}` : '';
   // The list says whose it is, so that for the render in which the Chat or the Bots changed it is still the old one and is not taken for the new one.
   const [state, setState] = useState<{ key: string; view: HeldView }>({ key: '', view: IDLE });
   const board = useRef<HeldRepliesBoard>();
@@ -41,13 +41,18 @@ export function useHeldReplies(api: Pick<TeamsApi, 'messages' | 'onMessagesChang
   useEffect(() => {
     if (!key || !request) return undefined;
     const bots = request.sharedBotIds, conversationId = request.conversationId;
+    seen.current = { watch, online: onlineNow.current };
     const next = new HeldRepliesBoard(() => readHeldRepliesOf(api, scope, bots, conversationId),
       { approve: (taskId, options) => approveHeldReply(api, scope, taskId, options), reject: (taskId, options) => rejectHeldReply(api, scope, taskId, options) },
       view => setState({ key, view }));
     board.current = next;
     next.start();
     if (onlineNow.current) void next.load();
-    const stop = api.onMessagesChanged(signal => { if (onlineNow.current && (!signal || signal.bots || (conversationId !== undefined && signal.conversationId === conversationId))) void next.load(); });
+    const stop = api.onMessagesChanged(signal => {
+      if (!onlineNow.current) return;
+      if (conversationId && signal?.conversationId && signal.conversationId !== conversationId) return;
+      if (!signal || signal.bots || (conversationId && signal.conversationId === conversationId)) void next.load();
+    });
     return () => { stop(); next.close(); if (board.current === next) board.current = undefined; };
   // `key` is what `scope` and `request` say.
   // eslint-disable-next-line react-hooks/exhaustive-deps

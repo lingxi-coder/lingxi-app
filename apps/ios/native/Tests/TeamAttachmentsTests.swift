@@ -334,6 +334,8 @@ final class TeamAttachmentsTests: XCTestCase {
         refused(read, ["attachmentId": "upload_0001"])
         refused("readAttachmentPart", ["attachmentId": "upload_0001", "index": 0])
         XCTAssertNoThrow(try TeamExecutionContract.validate(command("revokeAttachment", ["attachmentId": "upload_0001", "changeId": "change_0001"])))
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command("revokeAttachment", ["attachmentId": "upload_0001", "changeId": "change_0001", "channelGeneration": 2])))
+        refused("revokeAttachment", ["attachmentId": "upload_0001", "changeId": "change_0001", "channelGeneration": 0])
         refused("revokeAttachment", ["attachmentId": "upload_0001"])
     }
 }

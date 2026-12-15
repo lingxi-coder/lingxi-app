@@ -94,6 +94,9 @@ export class InboxController {
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private stop?: () => void;
   private stopDrafts?: () => void;
+  private readonly draftKeys = new WeakMap<InboxItem, string>();
+  // Only loaded, account- and generation-scoped keys live here. An empty string is a cached miss.
+  private draftPreviews = new Map<string, string | undefined>();
   private verifiedUntil = 0;
   private browserOffline = false;
   private watchOffline = false;
@@ -124,6 +127,15 @@ export class InboxController {
   };
   private set(patch: Partial<InboxSnapshot>) {
     if (this.closed) return;
+    if (patch.items && patch.items !== this.state.items) {
+      const previews = new Map<string, string | undefined>();
+      for (const row of patch.items) {
+        if (row.ref.kind !== 'team') continue;
+        const key = this.draftKey(row);
+        previews.set(key, this.draftPreviews.get(key));
+      }
+      this.draftPreviews = previews;
+    }
     this.state = { ...this.state, ...patch };
     for (const fn of this.listeners) fn();
   }
@@ -326,9 +338,14 @@ export class InboxController {
     this.outboxOnly = false;
     this.started = true;
     this.stopDrafts = onTeamDraft(key => {
-      if (!key || this.state.items.some(row => row.ref.kind === 'team'
-          && key === teamDraftKey(this.options.uid, row.ref.sourceId, row.ref.generation, row.ref.conversationId)))
-        this.set({ draftRevision: (this.state.draftRevision ?? 0) + 1 });
+      if (key) {
+        if (!this.draftPreviews.has(key)) return;
+        this.draftPreviews.set(key, undefined);
+      } else {
+        // A storage.clear() event carries no key.
+        for (const loaded of this.draftPreviews.keys()) this.draftPreviews.set(loaded, undefined);
+      }
+      this.set({ draftRevision: (this.state.draftRevision ?? 0) + 1 });
     });
     this.browserOffline = globalThis.navigator?.onLine === false;
     globalThis.addEventListener?.('online', this.onOnline);
@@ -415,11 +432,25 @@ export class InboxController {
     const selected = category ?? this.scope;
     return selected ? { category: selected } : {};
   }
+  private draftKey(item: InboxItem): string {
+    let key = this.draftKeys.get(item);
+    if (!key) {
+      const { sourceId, generation, conversationId } = item.ref;
+      key = teamDraftKey(this.options.uid, sourceId, generation, conversationId);
+      this.draftKeys.set(item, key);
+    }
+    return key;
+  }
   draftPreview(item: InboxItem): string {
     if (item.ref.kind !== 'team') return '';
-    const { sourceId, generation, conversationId } = item.ref;
+    const key = this.draftKey(item);
+    const cached = this.draftPreviews.get(key);
+    if (cached !== undefined) return cached;
+    if (!this.draftPreviews.has(key)) return '';
     try {
-      return readTeamDraft(teamDraftKey(this.options.uid, sourceId, generation, conversationId)).text.slice(0, 160);
+      const preview = readTeamDraft(key).text.slice(0, 160);
+      this.draftPreviews.set(key, preview);
+      return preview;
     } catch {
       return '';
     }
@@ -794,6 +825,7 @@ export class InboxController {
     clearTimeout(this.refreshTimer);
     this.stop?.();
     this.stopDrafts?.();
+    this.draftPreviews.clear();
     globalThis.removeEventListener?.('online', this.onOnline);
     globalThis.removeEventListener?.('offline', this.onOffline);
     globalThis.removeEventListener?.('online', this.replayOutbox);

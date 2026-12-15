@@ -183,6 +183,8 @@ internal data class LiveRecords(val rows: List<LiveRow> = emptyList(), val after
     val hasMore: Boolean get() = after != null
 
     /** Adds one `queryLive` reply. Only the columns the reply carries are shown, the table's columns first. */
+    fun afterFailure(failure: LiveFailure): LiveRecords = if (failure == LiveFailure.Access) LiveRecords() else this
+
     fun append(reply: JSONObject, table: LiveTable): LiveRecords {
         val objects = reply.optJSONArray("rows") ?: invalid()
         if (reply.opt("truncated") !is Boolean) invalid()
@@ -224,7 +226,7 @@ internal enum class LiveFailure(val message: Int) {
 
     companion object {
         private val queryCodes = setOf(
-            "invalid_query", "limit_exceeded", "projection_exceeds_grant", "unsupported_by_provider", "partition_empty",
+            "invalid_query", "limit_exceeded", "unsupported_by_provider",
             "scan_budget_exceeded", "provider_unavailable",
         )
 
@@ -232,13 +234,17 @@ internal enum class LiveFailure(val message: Int) {
             code == "PROVIDER_BUSY" -> Busy
             code == "PROVIDER_DISABLED" -> Disabled
             code == "PROVIDER_CREDENTIAL" -> Credential
-            code == "DATA_ACCESS_REQUIRED" || code == "LIVE_GRANT_CHANGED" -> Access
+            code in setOf("DATA_ACCESS_REQUIRED", "LIVE_GRANT_CHANGED", "projection_exceeds_grant", "partition_empty",
+                "DATA_NOT_FOUND", "STALE_MEMBERSHIP", "STALE_CHANNEL_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED") -> Access
             code == "PROVIDER_ADDRESS" -> Unreadable
             code == "PROVIDER_IN_USE" -> InUse
             code in queryCodes -> Unreadable
             else -> Unavailable
         }
 
-        fun of(error: Throwable): LiveFailure = of((error as? TeamMessageFailure)?.code)
+        fun of(error: Throwable): LiveFailure {
+            val failure = error as? TeamMessageFailure
+            return if (failure?.status == 401 || failure?.status == 403) Access else of(failure?.code)
+        }
     }
 }

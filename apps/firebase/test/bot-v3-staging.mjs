@@ -168,9 +168,9 @@ try {
     const held = await execute('holdReply', result(started, alpha, 'Booked for eight.'), owner);
     assert.equal(held.state, 'awaiting_approval');
     assert.equal((await posted()).length, before);
-    const drafts = await execute('listHeldReplies', { sharedBotId: alpha.id }, owner);
+    const drafts = await execute('listHeldReplies', { sharedBotIds: [alpha.id] }, owner);
     assert.deepEqual(drafts.replies.map(item => [item.taskId, item.text]), [[taskOf(first.messageId, alpha), 'Booked for eight.']]);
-    await rejects(execute('listHeldReplies', { sharedBotId: alpha.id }, member), 'MAINTAINER_REQUIRED');
+    await rejects(execute('listHeldReplies', { sharedBotIds: [alpha.id] }, member), 'MAINTAINER_REQUIRED');
     await rejects(execute('approveReply', { taskId: taskOf(first.messageId, alpha) }, member), 'MAINTAINER_REQUIRED');
     const approved = await execute('approveReply', { taskId: taskOf(first.messageId, alpha) }, owner);
     assert.equal(approved.state, 'completed');

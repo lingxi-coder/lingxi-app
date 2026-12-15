@@ -13,6 +13,7 @@ import {
   FIXED_MTIME_SECONDS,
   artifactPaths,
   assertArm64Architecture,
+  bridgeClientFingerprint,
   copyProductionDependencies,
   createAsarArchive,
   normalizeTimestamp,
@@ -43,6 +44,24 @@ import {
   writeAudioHelperInfoPlist,
 } from '../scripts/audio-helper.mjs';
 import { assertSandboxedPreloadBundle, assertLingxiProtocolInfoPlist } from '../scripts/verify-package.mjs';
+
+test('the tested bridge SDK can be reused only with matching source, settings, and emitted files', context => {
+  const root = mkdtempSync(join(tmpdir(), 'bridge-fingerprint-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ['src', 'dist']) mkdirSync(join(root, name));
+  const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'src/index.ts', 'dist/index.js', 'dist/index.d.ts'];
+  for (const file of files) writeFileSync(join(root, file), 'original');
+  const built = bridgeClientFingerprint(root);
+  assert.match(built, /^[a-f0-9]{64}$/);
+  for (const file of files) {
+    writeFileSync(join(root, file), 'modified');
+    assert.notEqual(bridgeClientFingerprint(root), built, file);
+    writeFileSync(join(root, file), 'original');
+  }
+  assert.equal(bridgeClientFingerprint(root), built);
+  rmSync(join(root, 'dist'), { recursive: true });
+  assert.equal(bridgeClientFingerprint(root), '');
+});
 
 /**
  * A minimal but structurally real Info.plist — the same shape Electron's own

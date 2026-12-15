@@ -17,6 +17,7 @@ final class HostedServicesModel {
     private(set) var open: HostedServiceView?
     private(set) var sessions: [HostedServiceSession] = []
     private(set) var session: String?
+    private var sessionsLoaded = false
     private(set) var messages: [TeamMessage] = []
     var artifact: TeamArtifact?
     private(set) var tasks: [TeamTask] = []
@@ -36,7 +37,7 @@ final class HostedServicesModel {
     private let base: URL
     private let http = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
 
-    init(base: URL = URL(string: "https://lingxios.net")!, auth: Auth = Auth.auth()) {
+    init(base: URL = TeamsApiOrigin.url, auth: Auth = Auth.auth()) {
         self.base = base; self.auth = auth
     }
 
@@ -50,11 +51,46 @@ final class HostedServicesModel {
     }
     /// A request of the open session is under way: the session is read quickly.
     var live: Bool { tasks.contains { !$0.terminal } }
-    /// The Bot's question to the viewer that the next message answers.
-    var answering: Bool {
-        guard let open, let session, let generation = open.generation else { return false }
-        return tasks.contains { $0.conversationId == session && TeamTaskActions.answerableWait($0, viewer: TeamMemberRef(uid: uid, generation: generation), pendingWaitIds: []) != nil }
+    var draftScope: HostedServiceDraft.Scope? {
+        guard sessionsLoaded, let open, let generation = open.generation, !uid.isEmpty,
+              InboxStore.shared.uid == uid, InboxStore.shared.storageAvailable else { return nil }
+        return .init(uid: uid, serviceId: open.serviceId, generation: generation,
+                     sharedBotId: open.sharedBotId, sessionId: session)
     }
+
+    var canType: Bool { draftScope != nil && (session == nil || verifiedSessionAt != nil) }
+
+    func draft(_ scope: HostedServiceDraft.Scope) -> HostedServiceDraft? {
+        guard scope.uid == uid, InboxStore.shared.uid == uid else { return nil }
+        guard let bytes = InboxStore.shared.draft(for: scope.key, uid: uid) else {
+            return HostedServiceDraft(scope: scope)
+        }
+        guard let saved = try? JSONDecoder().decode(HostedServiceDraft.self, from: bytes),
+              saved.scope == scope else { return nil }
+        return saved
+    }
+
+    func edit(_ value: String, in scope: HostedServiceDraft.Scope) {
+        guard canType, draftScope == scope, var draft = draft(scope) else { return }
+        draft.edit(value, tasks: tasks)
+        do { InboxStore.shared.saveDraft(try encoded(draft), for: scope.key, uid: scope.uid) }
+        catch { self.error = "STORAGE_FAILED" }
+    }
+
+    private func encoded(_ draft: HostedServiceDraft) throws -> Data? {
+        draft.text.isEmpty && draft.pending == nil ? nil : try JSONEncoder().encode(draft)
+    }
+
+    private func persist(_ draft: HostedServiceDraft) async throws {
+        try await InboxStore.shared.persistDraft(encoded(draft), for: draft.scope.key, uid: draft.scope.uid)
+    }
+
+    func discard(_ attempt: HostedServiceDraft.Pending) async {
+        guard !busy, attempt.scope == draftScope, var current = draft(attempt.scope), current.pending == attempt else { return }
+        current.finish(attempt)
+        do { try await persist(current) } catch { fail(error) }
+    }
+
     var approval: TeamTask? { open?.generation.flatMap { HostedServiceCommands.approval(in: tasks, uid: uid, generation: $0) } }
 
     /// The screen is on: the account is followed, the list is read, and the link the person followed is looked up.
@@ -116,7 +152,7 @@ final class HostedServicesModel {
         watch()
     }
     func closeService() {
-        pause(); open = nil; sessions = []; session = nil; messages = []; tasks = []; log = HostedServiceLog()
+        pause(); open = nil; sessions = []; sessionsLoaded = false; session = nil; messages = []; tasks = []; log = HostedServiceLog()
         artifact = nil
         verifiedSessionAt = nil
         hasOlder = false; loadingOlder = false
@@ -156,9 +192,14 @@ final class HostedServicesModel {
     private func loadSessions(selectLast: Bool) async throws {
         guard let open, let generation = open.generation else { return }
         let found: HostedServiceSessions = try await call("/v1/teams/messages", try HostedServiceCommands.sessions(serviceId: open.serviceId, generation: generation))
-        guard self.open?.serviceId == open.serviceId else { return }
+        guard self.open?.serviceId == open.serviceId, self.open?.generation == generation else { return }
         sessions = found.conversations
-        if selectLast, session == nil, let last = found.conversations.last { select(last.id) }
+        sessionsLoaded = true
+        if selectLast, session == nil, let last = found.conversations.last {
+            // Keep the provisional first session reachable after a lost creation or send receipt.
+            if let scope = draftScope, let current = draft(scope), current.pending != nil || !current.text.isEmpty { return }
+            select(last.id)
+        }
     }
     func select(_ id: String) {
         guard id != session else { return }
@@ -180,16 +221,30 @@ final class HostedServicesModel {
         try await loadSessions(selectLast: false); select(id)
         return id
     }
-    /// Sends what was typed: the answer to the Bot's question, else a new request. Returns whether it was taken; the
-    /// text stays in the box when it was not.
-    func send(_ text: String) async -> Bool {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, let open, let generation = open.generation else { return false }
-        return await attempt {
-            var id = self.session ?? ""
-            if id.isEmpty { id = try await self.makeSession(title: HostedService.sessionTitle(body)) }
-            let _: HostedServiceAck = try await self.call("/v1/teams/messages", try HostedServiceCommands.send(serviceId: open.serviceId, generation: generation, sharedBotId: open.sharedBotId,
-                                                                                                          sessionId: id, text: body, tasks: self.tasks, uid: self.uid))
+    /// Persist the request before any network call. A missing receipt keeps the exact same request available.
+    func send(_ submitted: HostedServiceDraft) async {
+        let scope = submitted.scope
+        guard !busy, draftScope == scope, var current = draft(scope), current == submitted else { return }
+        await attempt {
+            let pending = try current.prepare(tasks: self.tasks)
+            try await self.persist(current)
+            guard self.draftScope == scope else { return }
+            if scope.sessionId == nil {
+                let creation = try HostedServiceCommands.newSession(serviceId: scope.serviceId, generation: scope.generation,
+                    sharedBotId: scope.sharedBotId, sessionId: pending.sessionId, title: HostedService.sessionTitle(pending.text),
+                    uid: scope.uid, commandId: pending.creationId)
+                let _: HostedServiceAck = try await self.call("/v1/teams/messages", creation)
+                guard self.draftScope == scope else { return }
+            }
+            let _: HostedServiceAck = try await self.call("/v1/teams/messages", pending.command())
+            guard var latest = self.draft(scope), latest.pending == pending else { return }
+            latest.finish(pending)
+            try await self.persist(latest)
+            guard self.draftScope == scope else { return }
+            if scope.sessionId == nil {
+                if self.draft(scope)?.text.isEmpty == true { self.select(pending.sessionId) }
+                try await self.loadSessions(selectLast: false)
+            }
             await self.readNow()
         }
     }

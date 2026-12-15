@@ -118,28 +118,6 @@ test('local sessions show the latest notice and retain a pending action after re
   assert.equal(firstSummary(), 'Team · Replied to you');
 });
 
-test('the Desktop rail can display a count-only server and upgrade to an exact session tally', async context => {
-  let legacy = true;
-  const request: InboxRequest = async <T>(command: InboxCommand) => {
-    if (command.action !== 'notificationCount') throw new Error('unexpected request');
-    const localSessions = { [key]: { unread: true, pending: [] } };
-    return (legacy ? { count: 7, localCount: 1, legacyCount: true, localSessions }
-      : { count: 1, localCount: 1, localSessions, cloudSessions: {
-        [key]: { pending: [], unseen: [{ key: row(1).id, lastActivityAt: 1 }] },
-      } }) as T;
-  };
-  const controller = new NotificationsController('desktop-legacy', request, undefined, undefined,
-    async () => ({ items: [], localIds: [], next: null }));
-  context.after(() => controller.close());
-  await controller.start();
-  await until(() => controller.getCount() === 7);
-  assert.equal(controller.getSnapshot().sessions, undefined);
-  legacy = false;
-  controller.changed();
-  await until(() => controller.getCount() === 1);
-  assert.equal(controller.getSnapshot().sessions?.[key]?.unread, true);
-});
-
 test('the Desktop badge unions local and cloud unread keys and opens a merged row through its timestamp', async context => {
   const key = 'assistant:host:shared', other = 'assistant:other:separate';
   const local = row(2, 'reply', key), displayed = row(4, 'reply', key);
@@ -171,9 +149,13 @@ test('the Desktop badge unions local and cloud unread keys and opens a merged ro
         result = { count: 2, localCount: Number(local.seenAt === null), localSessions: {
           [key]: { unread: local.seenAt === null, latestUnread: local.seenAt === null ? position(local) : undefined, pending: [] },
         }, cloudSessions: {
-          [key]: { unseen: [newer, displayed, older].filter(item => item.seenAt === null).map(position), pending: ['approval'] },
-          [other]: { unseen: [position(otherNotice)], pending: [] },
+          [key]: { unread: [newer, displayed, older].some(item => item.seenAt === null), pending: ['approval'] },
+          [other]: { unread: true, pending: [] },
         } };
+        break;
+      case 'notificationReceiptPage':
+        assert.deepEqual(command, { action: 'notificationReceiptPage', key, generation: 1, through: position(displayed) });
+        result = { ids: [older.id], next: null };
         break;
       case 'notificationSeen':
         receipts.push(...command.ids);

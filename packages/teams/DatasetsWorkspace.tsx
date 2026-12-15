@@ -8,7 +8,7 @@ import { ProviderDialog, ProviderPage, TableBrowser, providerLine } from './Data
 import { createCloudProvidersApi } from './cloud-providers.js';
 import { LiveRecords, LiveStructure, PublishReportTab } from './LiveDataset.js';
 import { datasetErrorText } from './dataset-errors.js';
-import type { CatalogTable, CloudProviderRow, ProviderRow } from './data-providers.js';
+import type { CloudProviderRow, ProviderRow } from './data-providers.js';
 import { dataText } from './data-text.js';
 import {
   discoveredDataset, parseSelection, providerNodes, selectionKey, type LiveProvider, type ProviderNode, type Selection,
@@ -137,7 +137,7 @@ export function DatasetsWorkspace({ api, uid, teams, locale, page, schemaDraft }
   return datasets ? <WorkspaceBody key={uid} api={api} request={datasets} uid={uid} teams={teams} locale={locale} page={page} schemaDraft={schemaDraft} /> : null;
 }
 
-type Tables = { status: Status; items: { namespace: string; table: CatalogTable }[] };
+type Tables = { status: Status; items: DatasetItem[] };
 
 function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: {
   api: TeamsApi; request: NonNullable<TeamsApi['datasets']>; uid: string; teams: TeamSummary[]; locale: string; page?: DatasetsPage; schemaDraft?: string;
@@ -238,13 +238,21 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
 
   const loadTables = useCallback(async (provider: string, plane: ProviderNode['plane']): Promise<void> => {
     const mark = life.current;
-    setTables(previous => ({ ...previous, [provider]: { status: 'loading', items: [] } }));
+    const loading: Tables = { status: 'loading', items: [] };
+    setTables(previous => ({ ...previous, [provider]: loading }));
+    const finish = (result: Tables) => {
+      if (life.current === mark) setTables(previous => previous[provider] === loading ? { ...previous, [provider]: result } : previous);
+    };
     try {
       const catalog = await (plane === 'cloud' ? cloud.discover(provider) : providers!.discover(provider));
       if (life.current !== mark) return;
-      const items = catalog.namespaces.flatMap(namespace => namespace.tables.map(table => ({ namespace: namespace.name, table })));
-      setTables(previous => ({ ...previous, [provider]: { status: 'ready', items } }));
-    } catch { if (life.current === mark) setTables(previous => ({ ...previous, [provider]: { status: 'error', items: [] } })); }
+      const qualify = new Set(catalog.namespaces.filter(space => space.tables.length).map(space => space.name)).size > 1;
+      const items = catalog.namespaces.flatMap(({ name: namespace, tables }) => tables.map(({ name: table }) => ({
+        key: selectionKey({ kind: 'table', provider, namespace, table }),
+        title: qualify && namespace ? `${namespace}.${table}` : table,
+      })));
+      finish({ status: 'ready', items });
+    } catch { finish({ status: 'error', items: [] }); }
   }, [providers, cloud]);
 
   const seen = useMemo(() => new Map(Object.values(liveOf).map(provider => [provider.id, provider])), [liveOf]);
@@ -252,24 +260,26 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
   const nodeOf = (id: string): ProviderNode | undefined => nodes.find(node => node.id === id);
   const current: Selection | undefined = parseSelection(selected);
 
-  const stored = ids.filter(id => !liveOf[id]);
-  const groups: DatasetGroup[] = [
-    { id: 'cloud', label: t('tw_dsw_provider_cloud'), status, hasMore: cursor !== null,
-      items: stored.map(dataset => ({ key: selectionKey({ kind: 'dataset', dataset }), title: titles[dataset] ?? dataset })) },
-    ...nodes.map((node): DatasetGroup => {
-      const open = expanded.has(node.id) && node.browsable;
-      const loaded = tables[node.id] ?? { status: 'loading' as Status, items: [] };
-      const spaces = new Set(loaded.items.map(entry => entry.namespace));
-      return {
-        id: `provider:${node.id}`, label: node.name, status: 'ready', hasMore: false,
-        items: ids.filter(id => liveOf[id]?.id === node.id).map(dataset => ({ key: selectionKey({ kind: 'dataset', dataset }), title: titles[dataset] ?? dataset })),
-        provider: { node, key: selectionKey({ kind: 'provider', provider: node.id }), expanded: open,
-          tables: { status: loaded.status, items: loaded.items.map(({ namespace, table }) => ({
-            key: selectionKey({ kind: 'table', provider: node.id, namespace, table: table.name }),
-            title: spaces.size > 1 && namespace ? `${namespace}.${table.name}` : table.name })) } },
-      };
-    }),
-  ];
+  const byProvider = useMemo(() => {
+    const buckets = new Map<string | undefined, DatasetItem[]>();
+    for (const dataset of ids) {
+      const provider = liveOf[dataset]?.id;
+      let items = buckets.get(provider);
+      if (!items) buckets.set(provider, items = []);
+      items.push({ key: selectionKey({ kind: 'dataset', dataset }), title: titles[dataset] ?? dataset });
+    }
+    return buckets;
+  }, [ids, liveOf, titles]);
+  const cloudLabel = t('tw_dsw_provider_cloud');
+  const groups = useMemo<DatasetGroup[]>(() => [
+    { id: 'cloud', label: cloudLabel, status, hasMore: cursor !== null, items: byProvider.get(undefined) ?? [] },
+    ...nodes.map((node): DatasetGroup => ({
+      id: `provider:${node.id}`, label: node.name, status: 'ready', hasMore: false,
+      items: byProvider.get(node.id) ?? [],
+      provider: { node, key: selectionKey({ kind: 'provider', provider: node.id }), expanded: expanded.has(node.id) && node.browsable,
+        tables: tables[node.id] ?? { status: 'loading', items: [] } },
+    })),
+  ], [byProvider, cloudLabel, status, cursor, nodes, expanded, tables]);
   const onAddProvider = cloudRows !== undefined && (!providers || rows !== undefined) && !locked
     ? () => setAdding(true)
     : undefined;
@@ -837,7 +847,7 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
   const [resume, setResume] = useState(() => readAttempt(uid, dataset));
   const cancelling = useRef(false);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const before = described.schema;
   const next = useMemo((): ObjectShape | undefined => fieldProblem(fields) ? undefined : schemaOf(title, fields), [title, fields]);
@@ -892,9 +902,10 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
   }
 
   /** Begin (or pick up again) a migration, then advance it page by page until it ends. */
-  async function advance(attempt: MigrationAttempt): Promise<void> {
-    cancelling.current = false;
+  async function advance(attempt: MigrationAttempt, cancel = false): Promise<void> {
+    cancelling.current = cancel;
     storeAttempt(uid, dataset, attempt);
+    setResume(attempt);
     const begun = await call<{ migration: string; state: MigrationState['state'] }>(dataset, 'beginMigration', {
       expectedVersion: attempt.expectedVersion, schema: attempt.schema, mapping: attempt.mapping, planDigest: attempt.planDigest }, attempt.operation);
     let current: MigrationState = { state: begun.state };
@@ -902,7 +913,8 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
       current = await call<MigrationState>(dataset, cancelling.current ? 'cancelMigration' : 'advanceMigration', { migration: begun.migration });
       if (live.current) setState(current);
     }
-    storeAttempt(uid, dataset, undefined);
+    if (!['published', 'failed', 'cancelled'].includes(current.state)) return;
+    if (readAttempt(uid, dataset)?.operation === attempt.operation) storeAttempt(uid, dataset, undefined);
     if (live.current) { setResume(undefined); setState(current); if (current.state === 'published') onChanged(); }
   }
 
@@ -919,14 +931,14 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
     {resume && <div className="personal-dataset-notice" role="status">
       <p>{t('tw_dsw_migration_resume')}</p>
       <button type="button" disabled={busy} onClick={() => void run(() => advance(resume))}>{t('tw_dsw_migration_continue')}</button>
-      <button type="button" disabled={busy} onClick={() => { storeAttempt(uid, dataset, undefined); setResume(undefined); }}>{t('tw_dsw_migration_forget')}</button>
+      <button type="button" disabled={busy} onClick={() => void run(() => advance(resume, true))}>{t('common_cancel')}</button>
     </div>}
     <form className="tw-form" onSubmit={event => { event.preventDefault(); }} noValidate>
-      <label>{t('tw_dsw_name')}<input value={title} maxLength={80} disabled={busy} onChange={event => edited(setTitle)(event.currentTarget.value)} /></label>
-      <FieldEditor fields={fields} disabled={busy} t={t} onChange={edited(setFields)} />
+      <label>{t('tw_dsw_name')}<input value={title} maxLength={80} disabled={busy || !!resume} onChange={event => edited(setTitle)(event.currentTarget.value)} /></label>
+      <FieldEditor fields={fields} disabled={busy || !!resume} t={t} onChange={edited(setFields)} />
       {fieldProblem(fields) && <p className="tw-hint">{fieldProblemText(fieldProblem(fields), t)}</p>}
       {change === 'migration' && dropped.length > 0 && <p className="tw-hint">{t('tw_dsw_structure_drop_fmt', dropped.map(id => labelOf(id, before.properties[id])).join(', '))}</p>}
-      {change === 'migration' && needed.length > 0 && <fieldset disabled={busy}>
+      {change === 'migration' && needed.length > 0 && <fieldset disabled={busy || !!resume}>
         <legend>{t('tw_dsw_structure_defaults')}</legend>
         {needed.map(id => {
           const field = resolved.find(item => item.id === id);
@@ -945,9 +957,9 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
       {error && <p role="alert" className="tw-error">{datasetErrorText(error, locale)}</p>}
       <div className="tw-dialog-actions">
         {busy && result === 'building' && <button type="button" onClick={() => { cancelling.current = true; }}>{t('common_cancel')}</button>}
-        {change === 'compatible' && <button type="button" className="tw-primary" disabled={busy} onClick={() => void apply()}>{t('tw_dsw_structure_apply')}</button>}
-        {change === 'migration' && !preview && <button type="button" className="tw-primary" disabled={busy} onClick={() => void check()}>{t('tw_dsw_structure_check')}</button>}
-        {change === 'migration' && preview && <button type="button" className="tw-primary" disabled={busy || preview.invalid.length > 0} onClick={() => void migrate()}>{t('tw_dsw_structure_migrate')}</button>}
+        {change === 'compatible' && <button type="button" className="tw-primary" disabled={busy || !!resume} onClick={() => void apply()}>{t('tw_dsw_structure_apply')}</button>}
+        {change === 'migration' && !preview && <button type="button" className="tw-primary" disabled={busy || !!resume} onClick={() => void check()}>{t('tw_dsw_structure_check')}</button>}
+        {change === 'migration' && preview && <button type="button" className="tw-primary" disabled={busy || !!resume || preview.invalid.length > 0} onClick={() => void migrate()}>{t('tw_dsw_structure_migrate')}</button>}
       </div>
     </form>
   </div>;
@@ -965,10 +977,10 @@ function ShareTab({ api, uid, teams, locale, dataset, described }: {
   return <div className="tw-dsw-share">
     <p className="tw-hint">{t('tw_dsw_share_hint')}</p>
     {!teams.length && <p>{t('tw_dsw_no_teams')}</p>}
-    {teams.length > 0 && <DestinationPicker api={api} uid={uid} teams={teams} locale={locale} onChange={next => { setTarget(next); setDone(false); }} />}
+    {teams.length > 0 && <DestinationPicker allowBot api={api} uid={uid} teams={teams} locale={locale} onChange={next => { setTarget(next); setDone(false); }} />}
     {!described.canShare && <p className="tw-hint">{t('tw_dsw_share_denied')}</p>}
-    {described.canShare && target && !done && <DatasetShareForm key={`${target.destination.team}/${target.destination.conversation}`} api={api} resource={resource}
-      destination={target.destination} generation={target.generation} locale={locale}
+    {described.canShare && target && !done && <DatasetShareForm key={target.key} api={api} resource={resource}
+      destination={target.destination} generation={target.generation} channel={target.channel} sharedBot={target.sharedBot} locale={locale}
       participantName={id => id === uid ? t('teams_you') : target.names.get(id) ?? id} onPublished={() => setDone(true)} />}
     {done && <p role="status">{t('tw_dsw_share_done')}</p>}
   </div>;

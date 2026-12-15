@@ -10,10 +10,11 @@ export const dutyList = duties => z.array(z.enum(duties)).max(duties.length)
 export const hasTeamDuty = (member, duty) => member?.role === 'owner'
   || (member?.role === 'admin' && member.duties?.includes(duty) === true);
 
-export function activeChannelGeneration(channel, uid) {
+export function activeChannelGeneration(channel, uid, participants) {
   const principal = `user:${uid}`;
-  if (!channel.participants?.includes(principal)) return 0;
-  return channel.channelMemberGenerations?.[principal] ?? 1;
+  if (!(participants ? participants.has(principal) : channel.participants?.includes(principal))) return 0;
+  const generation = channel.channelMemberGenerations?.[principal];
+  return Number.isSafeInteger(generation) && generation > 0 ? generation : 0;
 }
 
 export function requireChannelGeneration(channel, uid, expected, fail) {

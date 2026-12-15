@@ -82,7 +82,11 @@ struct TeamDatasetSheet: View {
                             if let name = live.name { Text("teams_dataset_provider \(name)") }
                             switch live.access {
                             case let .cloud(table):
-                                TeamLiveRecordsView(table: table) { query in
+                                TeamLiveRecordsView(table: table, onRevoked: {
+                                    self.page = nil
+                                    self.cursor = .start
+                                    self.failed = true
+                                }) { query in
                                     try await send(dataset: liveDataset, command: ["action": "queryLive", "query": query])
                                 }
                             case .desktop:

@@ -11,11 +11,11 @@ const NAME = (id: string) => id[0]!.toUpperCase() + id.slice(1);
 /** A card as `users/{uid}/friends/{other}` holds it, with a pair team when the two are friends. */
 export function card(id: string, more: Partial<FriendCard> = {}): FriendCard {
   const state = more.state ?? 'friends';
-  return { uid: id, state, displayName: NAME(id), since: Date.UTC(2026, 10, 1), ...(state === 'friends' ? { teamId: pairTeamId(id), generation: 1 } : {}), ...more };
+  return { uid: id, state, ...(state !== 'friends' ? { version: 'request-' + id } : {}), displayName: NAME(id), since: Date.UTC(2026, 10, 1), ...(state === 'friends' ? { teamId: pairTeamId(id), generation: 1 } : {}), ...more };
 }
 export const block = (id: string, at: number, more: Partial<BlockEntry> = {}): BlockEntry => ({ uid: id, at, displayName: NAME(id), ...more });
 /** An offer of team `teamId` from `from`, as `users/{uid}/teamOffers/{teamId}` holds it. */
-export const offer = (teamId: string, expiresAt: number, more: Partial<TeamOffer> = {}): TeamOffer => ({ teamId, teamName: `Team ${teamId}`, fromUid: 'bob', fromName: 'Bob', role: 'member', expiresAt, ...more });
+export const offer = (teamId: string, expiresAt: number, more: Partial<TeamOffer> = {}): TeamOffer => ({ teamId, teamName: `Team ${teamId}`, version: 'offer-' + teamId, fromUid: 'bob', fromName: 'Bob', role: 'member', expiresAt, ...more });
 export const profile = (more: Partial<FriendProfile> = {}): FriendProfile => ({
   uid, displayName: 'Alice', handle: 'alice_w', findByHandle: true, findByEmail: false,
   friendCode: { code: 'a'.repeat(32), link: `https://lingxios.net/open/friend/add?code=${'a'.repeat(32)}` }, ...more,

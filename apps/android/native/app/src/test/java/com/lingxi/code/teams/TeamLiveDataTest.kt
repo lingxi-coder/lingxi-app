@@ -128,14 +128,20 @@ class TeamLiveDataTest {
         val cases = listOf(
             "PROVIDER_BUSY" to LiveFailure.Busy, "PROVIDER_DISABLED" to LiveFailure.Disabled, "PROVIDER_CREDENTIAL" to LiveFailure.Credential,
             "DATA_ACCESS_REQUIRED" to LiveFailure.Access, "LIVE_GRANT_CHANGED" to LiveFailure.Access, "PROVIDER_IN_USE" to LiveFailure.InUse,
-            "invalid_query" to LiveFailure.Unreadable, "limit_exceeded" to LiveFailure.Unreadable, "projection_exceeds_grant" to LiveFailure.Unreadable,
-            "unsupported_by_provider" to LiveFailure.Unreadable, "partition_empty" to LiveFailure.Unreadable,
+            "invalid_query" to LiveFailure.Unreadable, "limit_exceeded" to LiveFailure.Unreadable, "projection_exceeds_grant" to LiveFailure.Access,
+            "unsupported_by_provider" to LiveFailure.Unreadable, "partition_empty" to LiveFailure.Access,
             "scan_budget_exceeded" to LiveFailure.Unreadable, "provider_unavailable" to LiveFailure.Unreadable,
             "PROVIDER_ADDRESS" to LiveFailure.Unreadable, "DATA_UNAVAILABLE" to LiveFailure.Unavailable,
         )
         for ((code, failure) in cases) assertEquals(code, failure, LiveFailure.of(code))
         assertEquals(LiveFailure.Unavailable, LiveFailure.of(null as String?))
         assertEquals(LiveFailure.Busy, LiveFailure.of(TeamMessageFailure("PROVIDER_BUSY")))
+        val records = LiveRecords(listOf(LiveRow(0, listOf(LiveRow.Cell("id", "private")))), org.json.JSONArray().put(1))
+        for (error in listOf(TeamMessageFailure("DATA_ACCESS_REQUIRED"), TeamMessageFailure("LIVE_GRANT_CHANGED"),
+                TeamMessageFailure("projection_exceeds_grant"), TeamMessageFailure("FORBIDDEN", 403))) {
+            assertEquals(LiveRecords(), records.afterFailure(LiveFailure.of(error)))
+        }
+        assertEquals(records, records.afterFailure(LiveFailure.of(java.io.IOException())))
         assertEquals(LiveFailure.entries.size, LiveFailure.entries.map { it.message }.toSet().size)
     }
 }

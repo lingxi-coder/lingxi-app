@@ -737,7 +737,7 @@ test('drafts are kept per team and conversation until they are emptied', async c
   workspace.setDraft('chan-a', ''); assert.equal(workspace.draft('chan-a'), '');
 });
 
-test('draft storage restores legacy mentions and writes text and ranges together', async context => {
+test('draft storage reads only the structured record and writes text and ranges together', async context => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const values = new Map<string, string>();
   const writes: string[] = [];
@@ -749,8 +749,7 @@ test('draft storage restores legacy mentions and writes text and ranges together
   context.after(() => { if (previous) Object.defineProperty(globalThis, 'localStorage', previous); else Reflect.deleteProperty(globalThis, 'localStorage'); });
   const key = `${uid}:team-aaaa:1:draft-migration`, id = 'draft-migration';
   const mentions = [{ userId: 'bob', offset: 0, length: 10 }];
-  values.set('lingxi.teamDraft.' + key, '@Mary Jane');
-  values.set('lingxi.teamDraftMentions.' + key, JSON.stringify({ text: '@Mary Jane', entities: mentions }));
+  values.set('lingxi.teamStructuredDraft.v1.' + key, JSON.stringify({ text: '@Mary Jane', entities: mentions }));
   const { workspace, snapshot } = workspaceFixture(); context.after(() => workspace.close());
   await until(() => !!snapshot().messaging, 'load');
   assert.deepEqual(workspace.draftMentions(id), mentions);
@@ -843,4 +842,29 @@ test('botsLoaded: true once the Bot list has been fetched, kept when a later fet
   fake.messages = () => new Promise(() => {});
   workspace.selectTeam('team-bbbb');
   assert.equal(snapshot().botsLoaded, false, 'another team\'s Bots are not known yet'); assert.equal(snapshot().bots.length, 0);
+});
+
+test('session loss locks delivery and reauthentication resumes the exact team journal', async context => {
+  const fake = new FakeTeams();
+  const storage = memoryStorage();
+  fake.teams = [team('team-aaaa')];
+  fake.conversations.set('team-aaaa', [conversation('chan-a'), conversation('chan-b')]);
+  const workspace = new TeamsWorkspace(fake.api, uid, { storage: () => storage, environment: new EventTarget() });
+  context.after(() => workspace.close());
+  await until(() => workspace.getSnapshot().conversations.length === 2);
+  const original = workspace.getSnapshot().messaging!;
+  original.setDeliveryEnabled(false);
+  workspace.selectConversation('chan-a');
+  await original.queue('create', 'Draft A');
+  workspace.selectConversation('chan-b');
+  await original.queue('create', 'Draft B');
+  const before = original.state.outbox.map(row => row.command);
+  fake.emit(fake.open('team-aaaa', 'chan-b')[0]!, { kind: 'error', error: 'INVALID_SESSION' });
+  assert.equal(original.isClosed, true);
+  assert.equal(original.state.outbox.length, 0);
+  assert.deepEqual([...storage.records.values()][0]!.outbox.map(row => row.command), before);
+  workspace.reconnect();
+  await until(() => fake.commands.filter(row => row.action === 'mutate').length === 2);
+  assert.deepEqual(fake.commands.filter(row => row.action === 'mutate'), before);
+  assert.notEqual(workspace.getSnapshot().messaging, original);
 });

@@ -17,7 +17,7 @@ import { batchDocumentReads } from './firestore-document-reads.mjs';
 
 /** How long a reply waits for its maintainer after it is held. */
 export const approvalMs = 10 * 60 * 1000;
-/** The most held replies one read of the list carries. A reply lives ten minutes, so this is a bound, not a page. */
+/** The most held replies one Bot contributes to a read. A reply lives ten minutes, so this is a bound, not a page. */
 const listLimit = 100;
 
 const deny = (status, code) => { throw new SharedBotError(status, code); };
@@ -89,25 +89,51 @@ export async function visibleHeldReply(store, tx, team, task, bot, draft, uid, n
   return gate?.allowed && gate.c.memberUids.includes(uid) ? gate.c : null;
 }
 
-/** The replies of one of their Bots that wait for the maintainer, newest first, optionally in one Chat: the draft itself, which no one else is shown. */
-export async function listHeldReplies(store, { tx, team, identity, command: { payload: p }, now }) {
-  const bot = (await tx.get(team.collection('sharedBots').doc(p.sharedBotId))).data();
-  if (!bot || !ownerOf(bot, identity)) deny(403, 'MAINTAINER_REQUIRED');
-  let query = team.collection('heldReplies').where('sharedBotId', '==', p.sharedBotId);
-  if (p.conversationId) query = query.where('conversationId', '==', p.conversationId);
-  // All drafts have the same lifetime, so the last to expire were held most recently.
-  const page = await tx.get(query.where('expiresAt', '>', now).orderBy('expiresAt', 'desc').limit(listLimit));
+// The common case, including no waiting replies, uses one query across the authorized Bots.
+// If that page fills, finish each Bot's own allowance beyond the same stable cursor.
+async function heldDrafts(tx, team, botIds, conversationId, now) {
+  let source = team.collection('heldReplies');
+  if (conversationId) source = source.where('conversationId', '==', conversationId);
+  const query = ids => source.where('sharedBotId', 'in', ids).where('expiresAt', '>', now).orderBy('expiresAt', 'desc');
+  const page = await tx.get(query(botIds).limit(listLimit));
   const drafts = page.docs.map(doc => doc.data());
-  const tasks = drafts.length ? await tx.getAll(...drafts.map(draft => team.collection('tasks').doc(draft.taskId))) : [];
-  const reader = batchDocumentReads(tx);
-  const chats = await Promise.all(drafts.map((draft, i) => visibleHeldReply(store, reader, team, tasks[i].data(), bot, draft, identity.uid, now)));
+  if (botIds.length === 1 || drafts.length < listLimit) return drafts;
+  const remaining = new Map(botIds.map(id => [id, listLimit]));
+  for (const draft of drafts) remaining.set(draft.sharedBotId, remaining.get(draft.sharedBotId) - 1);
+  const tails = await Promise.all(botIds.map(async id => {
+    const limit = remaining.get(id);
+    if (!limit) return [];
+    const tail = await tx.get(query([id]).startAfter(page.docs.at(-1)).limit(limit));
+    return tail.docs.map(doc => doc.data());
+  }));
+  return drafts.concat(...tails);
+}
+
+export async function listHeldReplies(store, { tx, team, identity, command: { payload: p }, now }) {
+  const snapshots = await tx.getAll(...p.sharedBotIds.map(id => team.collection('sharedBots').doc(id)));
+  const bots = new Map(), deniedBotIds = [];
+  for (const snapshot of snapshots) {
+    const bot = snapshot.data();
+    if (ownerOf(bot, identity)) bots.set(snapshot.id, bot);
+    else deniedBotIds.push(snapshot.id);
+  }
+  if (!bots.size) deny(403, 'MAINTAINER_REQUIRED');
+  const drafts = await heldDrafts(tx, team, [...bots.keys()], p.conversationId, now);
+  const reader = batchDocumentReads(tx, snapshots);
+  const tasks = await reader.getAll(...drafts.map(draft => team.collection('tasks').doc(draft.taskId)));
+  const chats = await Promise.all(drafts.map((draft, i) => {
+    const task = tasks[i].data();
+    if (task?.sharedBotId !== draft.sharedBotId) return null;
+    return visibleHeldReply(store, reader, team, task, bots.get(draft.sharedBotId), draft, identity.uid, now);
+  }));
   const replies = drafts.flatMap((draft, i) => {
     const chat = chats[i];
-    return chat ? [{ taskId: draft.taskId, conversationId: draft.conversationId, messageId: draft.messageId, requester: draft.requester,
+    return chat ? [{ sharedBotId: draft.sharedBotId, taskId: draft.taskId, conversationId: draft.conversationId, messageId: draft.messageId, requester: draft.requester,
       unasked: draft.unasked, heldAt: draft.heldAt, expiresAt: draft.expiresAt, text: draft.result.text, ...(draft.result.document ? { document: draft.result.document } : {}),
       ...(chat.title ? { conversationTitle: chat.title } : {}) }] : [];
   });
-  return { replies: replies.sort((a, b) => b.heldAt - a.heldAt || a.taskId.localeCompare(b.taskId)) };
+  replies.sort((a, b) => b.heldAt - a.heldAt || a.taskId.localeCompare(b.taskId));
+  return { replies, ...(deniedBotIds.length ? { deniedBotIds } : {}) };
 }
 
 /**
@@ -122,12 +148,12 @@ export async function approveReply(store, { tx, team, identity, command: { paylo
   const gate = await heldOutputGate(store, tx, team, task, bot, result);
   if (!gate?.c.memberUids.includes(identity.uid)) {
     // The run that waits for this reply (Bot v3 B8) is told the Bot did not finish; it is not left to wait for a reply that will never come.
-    const waiting = await handBackOf(tx, team, task);
+    const waiting = await handBackOf(tx, team, task, now);
     endHeld(tx, team, task, now, 'revoked');
     if (waiting) handBack(tx, team, waiting, now, 'failed', '');
     return { taskId: task.taskId, state: 'declined', declineReason: 'revoked', replyId: null, artifactId: null };
   }
-  const fate = await store.fate(tx, team, task, gate, result);
+  const fate = await store.fate(tx, team, task, gate, result, now);
   const response = await store.post(tx, team, task, bot, identity, now, gate, fate, result,
     { resultDigest: task.resultDigest, approval: { decision: 'approved', by: identity, at: now, ...(edited ? { edited: true } : {}) } });
   tx.delete(team.collection('heldReplies').doc(task.taskId));
@@ -138,7 +164,7 @@ export async function approveReply(store, { tx, team, identity, command: { paylo
 /** The maintainer does not let the reply go. Nothing is posted and nobody but them has read it. */
 export async function rejectReply(_store, { tx, team, identity, command: { payload: p }, now }) {
   const { task } = await load(tx, team, identity, p.taskId, now);
-  const waiting = await handBackOf(tx, team, task);
+  const waiting = await handBackOf(tx, team, task, now);
   endHeld(tx, team, task, now, 'approval_rejected', identity);
   // What the maintainer does not release is not handed to the run that waits for it either: that run is told it may not be shared.
   if (waiting) handBack(tx, team, waiting, now, 'withheld', '');
@@ -159,7 +185,7 @@ export async function expireHeldReply(db, clock, { teamId, taskId }) {
       tx.delete(draftDoc.ref);
       return { ended: false };
     }
-    const waiting = await handBackOf(tx, team, task);
+    const waiting = await handBackOf(tx, team, task, now);
     endHeld(tx, team, task, now, 'approval_timeout');
     if (waiting) handBack(tx, team, waiting, now, 'withheld', '');
     return { ended: true };

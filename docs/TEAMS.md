@@ -140,8 +140,7 @@ Admin-only idempotency record. Members cannot enumerate invitations through rule
 
 Only the owner can delete a team or assign/remove administrators. An administrator
 may issue member invitations and remove ordinary members; a member can leave.
-The single owner cannot leave or be removed/demoted. Ownership transfer is outside
-T1. Limits are 200 members/team and 20 teams/user, keeping deletion/index updates
+The single owner cannot leave or be removed/demoted. The current owner can transfer ownership with a unique request ID and their expected duty revision. The previous owner becomes an administrator. Limits are 200 members/team and 20 teams/user, keeping deletion/index updates
 within one transaction. Creation, joining, role changes, removal and deletion
 maintain the `users/{uid}/teams/{teamId}` index atomically.
 
@@ -345,11 +344,6 @@ one-line excerpt), so a list never loads message history:
   `recalled: true`. Clients accept no other shape. A pointer that is not whole is a
   data error: the conversation listeners end with `INVALID_DATA`, and nothing is
   shown half-parsed.
-  `apps/firebase/scripts/teams-migrate-last-message.mjs` rebuilds the pointers
-  written before previews existed from their messages (dry run by default; it
-  refuses to run unless `FIRESTORE_EMULATOR_HOST` is set or a project is named with
-  `--i-understand-this-writes-production`). Run it against a database before the
-  clients that read it are released.
 - Only the API writes the pointer, in the same transaction as the message. Its
   recalls also withdraw files or shares, update reply counts and cancel queued Bot
   work.

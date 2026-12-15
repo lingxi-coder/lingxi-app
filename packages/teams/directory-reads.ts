@@ -4,7 +4,7 @@ type Directory = Extract<MessageSnapshot, { kind: 'directory' }>;
 type ReadResult = ConversationReadState & { id: string; shard: string };
 type Load = (scope: MessageScope, conversationIds: string[]) => Promise<{ states: ReadResult[] }>;
 interface Observer { directory?: Directory; next: (snapshot: MessageSnapshot) => void }
-interface Entry { shard?: string; value?: ConversationReadState; denied?: boolean; dirty: boolean; revision: number }
+interface Entry { admission?: number; shard?: string; value?: ConversationReadState; denied?: boolean; dirty: boolean; revision: number }
 
 function currentPersonal(previous: ConversationReadState | undefined, incoming: ConversationReadState) {
   return (incoming.unreadSourceRevision ?? -1) >= (previous?.unreadSourceRevision ?? -1)
@@ -17,6 +17,7 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
   const shardRevisions = new Map<string, number>();
   const observers = new Set<Observer>();
   let online = new Set<string>();
+  let signalRevision = 0, reportedError = false;
   let timer: ReturnType<typeof setTimeout> | undefined, loading = false, disabled = false, revoked = false, retry = 75;
 
   function publish(observer: Observer) {
@@ -37,6 +38,8 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
       .map(id => ({ id, entry: entries.get(id)!, revision: entries.get(id)!.revision }));
     if (!request.length) return;
     loading = true;
+    const startedAt = signalRevision;
+    let waitForSignal = false;
     try {
       const { states } = await load(scope, request.map(item => item.id));
       const result = new Map(states.map(row => [row.id, row]));
@@ -63,26 +66,37 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
         entry.denied = !row;
       }
       retry = 75;
-      if (changed) for (const observer of observers) publish(observer);
+      if (changed || reportedError) for (const observer of observers) publish(observer);
+      reportedError = false;
     } catch (error) {
       const detail = error instanceof Error ? error as Error & { code?: string; status?: number } : undefined;
       const code = detail?.code ?? detail?.message;
-      if (detail?.status === 401 || detail?.status === 403 ||
+      if (code === 'SERVICE_SCOPE_UNSUPPORTED') {
+        // Hosted services have no readStates action, even when the gate returns HTTP 403.
+        disabled = true;
+      } else if (detail?.status === 401 || detail?.status === 403 ||
         ['INVALID_SESSION','SIGN_IN_REQUIRED','MEMBERSHIP_REQUIRED','STALE_MEMBERSHIP','SOURCE_ACCESS_REQUIRED'].includes(code ?? '')) {
         disabled = revoked = true;
         entries.clear();
+        // Lock the view immediately. Only an explicit membership verdict may discard this team's journal.
+        const reason = code === 'MEMBERSHIP_REQUIRED' || code === 'STALE_MEMBERSHIP' || code === 'SIGN_IN_REQUIRED'
+          ? code : 'INVALID_SESSION';
         for (const observer of observers) {
           observer.directory = undefined;
-          observer.next({ uid, ...scope, kind:'error', fromCache:false, error:code === 'STALE_MEMBERSHIP' ? code : 'MEMBERSHIP_REQUIRED' });
+          observer.next({ uid, ...scope, kind:'error', fromCache:false, error: reason });
         }
       } else if ([400, 404].includes(detail?.status ?? 0) ||
-        ['INVALID_INPUT','INVALID_COMMAND','NOT_FOUND','SERVICE_SCOPE_UNSUPPORTED'].includes(code ?? '')) {
-        // During a rollout an older handler can still serve the selected conversation's Firestore receipts.
-        disabled = true;
+        ['INVALID_INPUT','INVALID_COMMAND','NOT_FOUND'].includes(code ?? '')) {
+        // Keep the last verified counts. Retry only on fresh input, including a signal received in flight.
+        waitForSignal = true;
+        retry = 75;
+        reportedError = true;
+        for (const observer of observers)
+          observer.next({ uid, ...scope, kind: 'error', fromCache: false, error: code || 'INVALID_INPUT' });
       } else retry = Math.min(Math.max(1000, retry * 2), 30_000);
     } finally {
       loading = false;
-      schedule();
+      if (!waitForSignal || startedAt !== signalRevision) schedule();
     }
   }
   function reconcile(retainWhileConnecting = false) {
@@ -91,7 +105,9 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
     for (const { directory } of observers) for (const row of directory?.conversations ?? []) {
       visible.add(row.id);
       if (!directory?.fromCache) online.add(row.id);
-      if (!entries.has(row.id)) entries.set(row.id, { dirty: true, revision: 0 });
+      const admission = row.channelMemberGenerations?.['user:' + uid];
+      if (!entries.has(row.id) || entries.get(row.id)?.admission !== admission)
+        entries.set(row.id, { dirty: true, revision: 0, admission });
     }
     if (!retainWhileConnecting || [...observers].some(observer => observer.directory))
       for (const id of entries.keys()) if (!visible.has(id)) entries.delete(id);
@@ -106,6 +122,7 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
       changed.add(shard);
     }
     if (!changed.size) return;
+    signalRevision++;
     for (const entry of entries.values()) if (!entry.shard || changed.has(entry.shard)) {
       entry.dirty = true;
       entry.revision++;
@@ -116,6 +133,7 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
     if (revoked) return;
     if (event.kind === 'readInvalidation') { invalidate(event); return; }
     if (event.kind === 'directory') {
+      if (!event.fromCache) signalRevision++;
       observer.directory = event;
       reconcile();
       publish(observer);

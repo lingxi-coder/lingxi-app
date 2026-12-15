@@ -198,8 +198,6 @@ export interface BotStoreOptions {
   now?: () => number;
   newId?: () => string;
   marketFileBinary?: () => string;
-  /** A record could not be moved to the current version. */
-  warn?: (message: string) => void;
 }
 
 /** The places the isolation of Bots is about, with every spelling they have. */
@@ -482,38 +480,6 @@ export function parseRecord(text: string, expectedId: string): BotRecord {
   };
 }
 
-/**
- * The one place a version 1 record is read. It becomes a version 2 record: its folders get ids and the
- * time the Bot was made as the time they were added, and the sandbox, scope and replies start as
- * they start in a new Bot. A text that is not a version 1 record is none of this function's business.
- */
-export function upgradeRecord(text: string, expectedId: string): BotRecord | undefined {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return undefined; }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || (parsed as Record<string, unknown>)['v'] !== 1) return undefined;
-  const input = parsed as Record<string, unknown>;
-  exactKeys(input, COMMON_REQUIRED, COMMON_OPTIONAL, 'bot.json');
-  const common = parseCommon(input, expectedId);
-  const folders = input['workspaces'];
-  if (!Array.isArray(folders) || folders.length > MAX_BOT_WORKSPACES) throw new Error('invalid workspaces');
-  const workspaces = folders.map((entry: unknown): BotWorkspace => {
-    const folder = plainObject(entry, 'workspace');
-    exactKeys(folder, ['path', 'mode'], [], 'workspace');
-    const path = checkedPath(folder['path']);
-    return { id: workspaceIdOf(path), path, mode: checkedMode(folder['mode']), addedAt: common.created_at };
-  });
-  if (new Set(workspaces.map((workspace) => workspace.path)).size !== workspaces.length) throw new Error('invalid workspaces');
-  return {
-    v: BOT_RECORD_VERSION,
-    ...common,
-    workspaces,
-    sandbox: defaultSandbox(),
-    scope: defaultScope(),
-    autoReply: defaultAutoReply(),
-    audiences: parseAudiences(input['audiences']),
-  };
-}
-
 function parseMarketOrigin(value: unknown): BotMarketOrigin {
   const origin = plainObject(value, 'market origin');
   exactKeys(origin, ['market','accountId','listingId','releaseId','digest','installIntent','copyIntent'], [], 'market origin');
@@ -574,30 +540,10 @@ export class BotStore {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? (() => randomBytes(16).toString('base64url'));
     this.marketFileBinary = options.marketFileBinary ?? (() => resolveServerBin());
-    this.upgradeRecords(options.warn);
   }
 
   get root(): string { return this.locations.root; }
   nativeFileHelper(): string { return this.marketFileBinary(); }
-
-  /**
-   * Bring every record on disk to the current version, once, when the store opens: a version 1 record is
-   * rewritten whole as version 2, atomically, and nothing reads version 1 after that. A record that is
-   * current, damaged or of another version is left as it is; reading it says what is wrong.
-   */
-  private upgradeRecords(warn: ((message: string) => void) | undefined): void {
-    for (const botId of readdirSync(this.root).sort()) {
-      if (!isBotId(botId)) continue;
-      const path = this.recordPath(botId);
-      try {
-        if (!existsSync(path) || statSync(path).size > MAX_RECORD_BYTES) continue;
-        const upgraded = upgradeRecord(readFileSync(path, 'utf8'), botId);
-        if (upgraded !== undefined) writeFileAtomic(path, serialize(upgraded));
-      } catch (error) {
-        warn?.(`Bot ${botId}: bot.json could not be moved to version ${BOT_RECORD_VERSION}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  }
 
   botDir(botId: string): string { return join(this.root, this.checkedId(botId)); }
   recordPath(botId: string): string { return join(this.botDir(botId), 'bot.json'); }

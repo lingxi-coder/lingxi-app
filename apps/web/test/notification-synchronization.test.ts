@@ -617,9 +617,9 @@ test('an empty online receipt cannot mark an unavailable notice as seen', async 
 
 test('an offline session open resumes exact scoped receipts after restart, including past an empty page', async t => {
   const storage = accounts(), notices = rows(60), selected = notices[1]!;
-  const cloudSessions = { [key]: { summaryUnread: true, unseen: [], pending: [] } };
+  const cloudSessions = { [key]: { unread: true, pending: [] } };
   await storage.seed({ rows: [{ item: selected, verifiedAt: Date.now() }], paged: false, cloudCount: 1,
-    localCount: 0, cloudSessions, localSessions: {}, pagedSessionReceipts: true, countAt: Date.now() });
+    localCount: 0, cloudSessions, localSessions: {}, countAt: Date.now() });
   const local = async () => ({ items: [], next: null, localIds: [] });
   const offline = new NotificationsController('owner', async () => { throw new Error('INBOX_OFFLINE'); },
     undefined, storage, local);
@@ -651,7 +651,7 @@ test('an offline session open resumes exact scoped receipts after restart, inclu
         for (const id of command.ids) seen.add(id);
         return { seen: command.ids.map(id => ({ id, seenAt: 100 })) } as T;
       case 'notificationItems': return { items: [] } as T;
-      case 'notificationCount': return { count: 1, localCount: 0, localSessions: {}, cloudSessions, pagedSessionReceipts: true } as T;
+      case 'notificationCount': return { count: 1, localCount: 0, localSessions: {}, cloudSessions } as T;
       default: assert.fail(command.action);
     }
   };

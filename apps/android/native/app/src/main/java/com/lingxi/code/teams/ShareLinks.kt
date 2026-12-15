@@ -9,6 +9,13 @@ import com.lingxi.code.navigation.DeepLink
  * conversation in the LingXi app where it is installed and on the web otherwise.
  */
 internal object TeamShareLinks {
+    /** The browser and the signed-in Teams API must belong to the same deployment. */
+    fun datasetPage(origin: String?, reference: DatasetResourceRef.PageVersion): String? {
+        val base = origin?.takeIf { it.isNotBlank() } ?: return null
+        // Both identifiers have already passed the resource contract's URL-safe alphabet checks.
+        return "$base/chat?datasetPage=${reference.page}&datasetVersion=${reference.version}"
+    }
+
     /**
      * The link of one conversation. A Bot's direct chat is shared as the Bot, since each person has their own chat with it;
      * a friend chat is its pair team's conversation, which both friends can open. Null for a Bot chat without its Bot, or an

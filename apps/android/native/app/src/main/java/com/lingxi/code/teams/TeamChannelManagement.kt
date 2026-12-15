@@ -160,8 +160,7 @@ internal fun rememberInviteExpired(value: String): Boolean {
 }
 
 private fun JSONObject.channelGeneration(uid: String): Long =
-    optJSONObject("channelMemberGenerations")?.optLong("user:$uid", -1L)?.takeIf { it >= 0L }
-        ?: if (rowsAreMember(uid)) 1L else 0L
+    TeamsPointerParser.safeInteger(optJSONObject("channelMemberGenerations")?.opt("user:$uid"))?.takeIf { it > 0 } ?: 0L
 
 private fun JSONObject.rowsAreMember(uid: String) = uid in optJSONArray("members")?.strings().orEmpty()
 

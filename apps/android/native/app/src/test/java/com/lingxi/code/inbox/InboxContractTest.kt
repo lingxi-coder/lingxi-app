@@ -1,5 +1,6 @@
 package com.lingxi.code.inbox
 
+import com.lingxi.code.teams.TeamMessageFailure
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -14,6 +15,31 @@ import java.util.UUID
 class InboxContractTest {
     private val team = InboxRef("team", "pair_42", "chat", 4)
     private val assistant = InboxRef("assistant", "host", "session", 0)
+
+    @Test fun splitOnlyKnownValidationFailuresAndKeepTheOriginalWriteOrder() {
+        val first = InboxOperation.read(team, 8, 2)
+        val invalid = InboxOperation.read(team.copy(conversationId = "bad"), 3, 5)
+        invalid.body.remove("through")
+        val row = InboxItem(team, "team", "Team")
+        val preferences = InboxOperation.preferences(row, JSONObject().put("archived", true))
+        val queue = mutableListOf(first, invalid, preferences)
+        val batcher = InboxWriteBatcher()
+        val batch = batcher.next(queue)
+        assertEquals(listOf(first, invalid), batch)
+        assertFalse(batcher.splitRejected(2, TeamMessageFailure("SERVICE_UNAVAILABLE", 503)))
+        assertFalse(batcher.splitRejected(2, TeamMessageFailure("INVALID_INPUT")))
+        assertEquals(batch, batcher.next(queue))
+        val failure = TeamMessageFailure("INVALID_INPUT", 400)
+        assertTrue(batcher.splitRejected(batch.size, failure))
+        assertTrue(batcher.next(queue).single() === first)
+        queue.removeAt(0)
+        batcher.completed()
+        assertTrue(batcher.next(queue).single() === invalid)
+        assertFalse(batcher.splitRejected(1, failure))
+        queue.removeAt(0)
+        batcher.completed()
+        assertTrue(batcher.next(queue).single() === preferences)
+    }
 
     @Test fun privateChatsOnlyMatchAnAcceptedFriendsHumanConversation() {
         val pair = InboxItem(InboxRef("team", "f_pair", "friend_chat", 1), "friend", "Friend")
@@ -255,13 +281,25 @@ class InboxContractTest {
         assertFalse(isCloudInboxLeaseFresh(0, verifiedAt))
     }
 
+    @Test fun renewalFollowsTheOldestDisplayedPageAndBacksOffIfItCannotRefresh() {
+        val first = 1_000_000L
+        val later = first + 60_000
+        val latest = later + 60_000
+        val due = first + CLOUD_INBOX_AUTHORIZATION_MS - 30_000
+        assertEquals(due, cloudInboxRenewalAt(latest, sequenceOf(later, first, latest), 0))
+        assertEquals(due + 15_000, cloudInboxRenewalAt(latest, sequenceOf(first, later), due))
+        assertEquals(due + 120_000, cloudInboxRenewalAt(latest, emptySequence(), 0))
+        assertEquals(due + 120_000, cloudInboxRenewalAt(latest, sequenceOf(latest, latest, latest), 0))
+    }
+
     @Test fun consentRestoresWithAnOptOutRevisionThatSupersedesAnUnconfirmedEnable() {
         val enabling = AssistantConsent().change(true)
-        val restored = AssistantConsent.load(enabling.json().toString(), null)
+        assertFalse(AssistantConsent.load(null).enabled)
+        val restored = AssistantConsent.load(enabling.json().toString())
         val disabling = restored.change(false)
         assertFalse(disabling.enabled)
         assertTrue(disabling.revision > enabling.revision)
-        assertEquals(disabling, AssistantConsent.load(disabling.json().toString(), "true").change(false))
+        assertEquals(disabling, AssistantConsent.load(disabling.json().toString()).change(false))
     }
 
     @Test fun prefixAndSearchCursorShareTheWireNormalization() {

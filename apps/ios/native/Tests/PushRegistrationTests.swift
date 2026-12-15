@@ -3,6 +3,13 @@ import XCTest
 
 final class PushRegistrationTests: XCTestCase {
     @MainActor
+    func testStageDoesNotRegisterWithProductionPush() {
+        XCTAssertFalse(PushRegistration.supportsPush(projectID: "lxi-data-https-stg-261119-e3d7"))
+        XCTAssertFalse(PushRegistration.supportsPush(projectID: nil))
+        XCTAssertTrue(PushRegistration.supportsPush(projectID: "lingxi-5e4b2"))
+    }
+
+    @MainActor
     func testReceivedAPNsTokenDoesNotRestartRegistrationWhileSystemFlagLags() {
         XCTAssertTrue(PushRegistration.needsAPNsRegistration(hasToken: false, systemRegistered: false))
         XCTAssertFalse(PushRegistration.needsAPNsRegistration(hasToken: true, systemRegistered: false))

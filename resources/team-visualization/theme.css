@@ -20,6 +20,8 @@
 :root[data-theme=dark] { color-scheme: dark; }
 :root[data-theme=light] { color-scheme: light; }
 body { color: var(--foreground); margin: 0; overflow-wrap: anywhere; }
+/* Keep child margins inside the measured card. */
+#surface { display: flow-root; }
 svg, canvas, img { max-width: 100%; }
 button, input, select, textarea { font: inherit; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: .65rem; padding: .85rem; }

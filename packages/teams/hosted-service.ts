@@ -234,6 +234,43 @@ export function serviceCommand<A extends typeof SERVICE_TASK_ACTIONS[number]>(sc
     { teamId: string; schemaVersion: 1; commandId: string; generation: number; action: A; payload: MemberExecutionPayloads[A] };
   return { ...command, serviceId: teamId };
 }
+type ServiceSend = ReturnType<typeof serviceCommand<'submit'>> | ReturnType<typeof serviceCommand<'answerWait'>>;
+/** Persist the exact request before transport. A caller retrying an unknown outcome must
+ * recover the receipt for the original message, even if the Bot has moved to another wait. */
+export function serviceSendJournal(uid: string, scope: ServiceScope, conversationId: string) {
+  const key = 'lingxi.serviceSend.v1.' + JSON.stringify([uid, scope.serviceId, scope.generation, conversationId]);
+  const pending = (): ServiceSend | undefined => {
+    const source = globalThis.localStorage.getItem(key);
+    if (!source) return;
+    const command: ServiceSend = JSON.parse(source);
+    if (isServiceMessageCommand(command) && (command.action === 'submit' || command.action === 'answerWait')
+      && command.serviceId === scope.serviceId && command.generation === scope.generation
+      && command.payload.conversationId === conversationId) return command;
+    throw new Error('INVALID_DATA');
+  };
+  return {
+    restore() {
+      try {
+        const command = pending();
+        if (command) return { text: command.payload.text, waitId: command.action === 'answerWait' ? command.payload.waitId : undefined };
+      } catch { /* Retain unreadable state. Sending will report the storage error before transport. */ }
+    },
+    prepare(text: string, botId: string, waitId?: string): ServiceSend {
+      const previous = pending();
+      if (previous?.payload.text === text) return previous;
+      const ids = { conversationId, messageId: crypto.randomUUID(), changeId: crypto.randomUUID(), text };
+      const command = waitId ? serviceCommand(scope, 'answerWait', { ...ids, waitId })
+        : serviceCommand(scope, 'submit', { ...ids, targets: [botId] });
+      if (!isServiceMessageCommand(command)) throw new Error('INVALID_INPUT');
+      globalThis.localStorage.setItem(key, JSON.stringify(command));
+      return command;
+    },
+    confirm(commandId: string) {
+      if (pending()?.commandId === commandId) globalThis.localStorage.removeItem(key);
+    },
+  };
+}
+
 /** The service a link or a pasted id names: `…/services/<id>` or the id itself. */
 export function serviceIdFrom(input: string): string | null {
   const value = input.trim();

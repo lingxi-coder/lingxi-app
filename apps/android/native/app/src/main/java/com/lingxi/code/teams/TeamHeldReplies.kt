@@ -6,11 +6,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -36,11 +34,11 @@ internal data class TeamHeldDocument(val title: String, val body: String) {
 /**
  * A reply of one Bot that waits for its maintainer, exactly as the Bot made it. [unasked]: nobody asked the Bot, it was given the message because auto-reply is on; only such a
  * reply is dropped by a newer message. [heldAt] and [expiresAt] are the service's clock, in epoch milliseconds: when it was held, and when it is dropped if nobody decides.
- * [sharedBotId] is the Bot that made it: the service's answer says whose list it is and not whose each reply is, so the read that asked for a Bot's replies sets it.
+ * [sharedBotId] identifies the Bot that made this reply in the batch.
  */
 internal data class TeamHeldReply(
     val taskId: String, val conversationId: String, val messageId: String, val requester: TeamMemberRef, val unasked: Boolean, val heldAt: Long, val expiresAt: Long, val text: String,
-    val document: TeamHeldDocument? = null, val conversationTitle: String? = null, val sharedBotId: String = "",
+    val document: TeamHeldDocument? = null, val conversationTitle: String? = null, val sharedBotId: String,
 ) {
     companion object {
         /** A reply is never half read: what this version needs of it is there and known, or it is not one (null). */
@@ -59,7 +57,7 @@ internal data class TeamHeldReply(
             val reply = text("text") ?: return null
             // A document that cannot be read is no reply to approve: the maintainer would be letting go of something they did not see.
             val document = if (v.has("document")) TeamHeldDocument.parse(v.optJSONObject("document")) ?: return null else null
-            return TeamHeldReply(taskId, conversationId, messageId, TeamMemberRef(uid, generation), unasked, heldAt, expiresAt, reply, document, text("conversationTitle"))
+            return TeamHeldReply(taskId, conversationId, messageId, TeamMemberRef(uid, generation), unasked, heldAt, expiresAt, reply, document, text("conversationTitle"), text("sharedBotId") ?: return null)
         }
     }
 }
@@ -126,8 +124,8 @@ internal object TeamHeldRules {
         return TeamHeldEdit.Send(if (text == draft.trim()) null else text)
     }
     /** The payloads of the three commands, as [TeamExecutionContract.validate] takes them. */
-    fun listPayload(sharedBotId: String, conversationId: String? = null): JSONObject =
-        JSONObject().put("sharedBotId", sharedBotId).apply { if (conversationId != null) put("conversationId", conversationId) }
+    fun listPayload(sharedBotIds: List<String>, conversationId: String? = null): JSONObject =
+        JSONObject().put("sharedBotIds", JSONArray(sharedBotIds)).apply { if (conversationId != null) put("conversationId", conversationId) }
     fun approvePayload(taskId: String, text: String? = null): JSONObject = JSONObject().put("taskId", taskId).apply { if (text != null) put("text", text) }
     fun rejectPayload(taskId: String): JSONObject = JSONObject().put("taskId", taskId)
 
@@ -198,26 +196,19 @@ internal object TeamHeldRules {
 
     fun code(failure: Throwable): String = (failure as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
     internal val newestFirst: Comparator<TeamHeldReply> = compareByDescending<TeamHeldReply> { it.heldAt }.thenBy { it.taskId }
-    /**
-     * The replies of these Bots that wait for this person, newest first, each tagged with its Bot. [one] reads the replies of one Bot. A Bot the service says is not theirs after all
-     * adds nothing; if that is every Bot the answer is `MAINTAINER_REQUIRED`, and any other failure is the failure of the read (of the first Bot that failed). Being cancelled is not
-     * a failure and is passed on.
-     */
-    suspend fun read(bots: List<String>, one: suspend (String) -> List<TeamHeldReply>): List<TeamHeldReply> {
-        val answers = coroutineScope {
-            bots.map { id ->
-                async {
-                    try { Result.success(one(id).map { it.copy(sharedBotId = id) }) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { Result.failure(failure) }
-                }
-            }.awaitAll()
-        }
-        val read = mutableListOf<TeamHeldReply>(); var answered = false
-        for (answer in answers) {
-            val replies = answer.getOrNull()
-            if (replies != null) { read += replies; answered = true }
-            else answer.exceptionOrNull()?.let { if (code(it) != "MAINTAINER_REQUIRED") throw it }
+    /** A batch with no remaining maintainer access contributes no replies. Other failures propagate. */
+    suspend fun read(bots: List<String>, batch: suspend (List<String>) -> List<TeamHeldReply>): List<TeamHeldReply> {
+        val read = mutableListOf<TeamHeldReply>()
+        var answered = false
+        for (ids in bots.distinct().chunked(8)) {
+            try {
+                val replies = batch(ids)
+                if (replies.any { it.sharedBotId !in ids }) throw TeamMessageFailure("INVALID_DATA")
+                read += replies
+                answered = true
+            } catch (failure: TeamMessageFailure) {
+                if (failure.code != "MAINTAINER_REQUIRED") throw failure
+            }
         }
         if (!answered) throw TeamMessageFailure("MAINTAINER_REQUIRED")
         return read.sortedWith(newestFirst)

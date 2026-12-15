@@ -2,6 +2,7 @@
 """Exercise the Xcode rootfs build phase with isolated staged files."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -20,13 +21,22 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
     stage = source / 'build/linux-runtime/openminis'
     resources = stage / 'resources'
     resources.mkdir(parents=True)
+    (source / 'scripts').mkdir()
+    shutil.copy2(native / 'scripts/stage-rootfs.py', source / 'scripts')
+    receipt = root / 'derived/alpine-rootfs-inventory.json'
     archive = b'isolated rootfs fixture\n'
     (resources / 'alpine-rootfs.zip').write_bytes(archive)
     (resources / 'runtime-manifest.json').write_text('{"legacy":true}\n')
-    (resources / 'RootfsPatch.bundle').mkdir()
+    patch = resources / 'RootfsPatch.bundle'
+    patch.mkdir()
+    (patch / 'change').write_bytes(b'one')
+    (patch / 'remove').write_bytes(b'old')
+    (resources / 'default_mount').mkdir()
+    (resources / 'default_mount/file').write_bytes(b'old')
+    (resources / 'libvdso.so.elf').write_bytes(b'elf')
     destination = root / 'products/LingxiCode.app'
     environment = dict(os.environ, SRCROOT=str(source), PLATFORM_NAME='iphoneos',
-                       TARGET_BUILD_DIR=str(destination.parent),
+                       TARGET_BUILD_DIR=str(destination.parent), SCRIPT_OUTPUT_FILE_0=str(receipt),
                        UNLOCALIZED_RESOURCES_FOLDER_PATH=destination.name)
 
     missing = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
@@ -42,8 +52,42 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
     assert (destination / 'linux-runtime-manifest.json').read_bytes() == current
     assert (destination / 'alpine-rootfs.zip').read_bytes() == archive
 
+    def sync():
+        subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
+                       env=environment, check=True, capture_output=True, text=True)
+
+    output_archive = destination / 'alpine-rootfs.zip'
+    staged = destination / 'RootfsPatch.bundle'
+    unchanged = [output_archive, staged / 'change', receipt]
+    def revision(path):
+        return (path.stat().st_ino, path.stat().st_ctime_ns)
+    first = [revision(path) for path in unchanged]
+    sync()
+    assert [revision(path) for path in unchanged] == first
+    timestamp = (patch / 'change').stat().st_mtime_ns
+    (patch / 'change').write_bytes(b'two')
+    os.utime(patch / 'change', ns=(timestamp, timestamp))
+    (patch / 'remove').unlink()
+    shutil.rmtree(resources / 'default_mount')
+    (resources / 'libvdso.so.elf').unlink()
+    (destination / 'unrelated').write_text('keep')
+    sync()
+    assert (staged / 'change').read_bytes() == b'two'
+    assert not (staged / 'remove').exists()
+    assert not (destination / 'default_mount').exists()
+    assert not (destination / 'libvdso.so.elf').exists()
+    assert revision(output_archive) == first[0]
+    assert (destination / 'unrelated').read_text() == 'keep'
+    output_archive.unlink()
+    sync()
+    assert output_archive.read_bytes() == archive
+    shutil.rmtree(patch)
+    missing_patch = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
+                                   env=environment, capture_output=True, text=True)
+    assert missing_patch.returncode and 'RootfsPatch.bundle is missing' in missing_patch.stderr
+
     simulator = dict(environment, PLATFORM_NAME='iphonesimulator', SRCROOT=str(root / 'no-stage'))
     subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
                    env=simulator, check=True, capture_output=True, text=True)
 
-print('Rootfs staging: current manifest required; legacy-only and simulator cases passed.')
+print('Rootfs staging passed for required inputs, incremental synchronization, recovery and simulator builds.')

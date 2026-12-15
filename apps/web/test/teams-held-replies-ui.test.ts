@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { TeamsWorkspace } from '../../../packages/teams/workspace';
 import type { HeldReply, HeldReplyDecision, SharedBotCard } from '../../../packages/teams/execution';
 import {
-  HELD_REPLY_ENDED, HELD_TICK_MS, HeldRepliesBoard, REPLY_NOT_POSTED, groupHeldByChat, heldEdit, heldReplyBots, placeHeld, readHeldRepliesOf, type HeldBotReply, type HeldRow, type HeldView,
+  HELD_REPLY_ENDED, HELD_TICK_MS, HeldRepliesBoard, REPLY_NOT_POSTED, groupHeldByChat, heldEdit, heldReplyBots, placeHeld, readHeldRepliesOf, type HeldRow, type HeldView,
 } from '../../../packages/teams/held-replies';
 import type { MessageCommand, TeamConversation } from '../../../packages/teams/messages';
 import { FakeTeams, botCard, conversation, memoryStorage, team, until } from './support/fakeTeams';
@@ -23,10 +23,9 @@ const MINUTE = 60_000;
 
 /** A reply that waits: made a minute ago, nine minutes left (less the twenty seconds the clock of a slow test may take, so "9 min" stays 9). */
 const held = (more: Partial<HeldReply> = {}): HeldReply => ({
-  taskId: TASK, conversationId: CHAT, messageId: 'message-2', requester: { uid: 'bob', generation: 1 }, unasked: false, heldAt: Date.now() - MINUTE,
+  sharedBotId: BOT, taskId: TASK, conversationId: CHAT, messageId: 'message-2', requester: { uid: 'bob', generation: 1 }, unasked: false, heldAt: Date.now() - MINUTE,
   expiresAt: Date.now() + 9 * MINUTE - 20_000, text: 'Dinner at 7 works for me.', conversationTitle: 'Planning', ...more,
 });
-const heldBot = (more: Partial<HeldReply> = {}): HeldBotReply => ({ ...held(more), sharedBotId: BOT });
 const waitingTask = (more: Record<string, unknown> = {}) => ({
   taskId: TASK, conversationId: CHAT, sharedBotId: BOT, requester: { uid: 'bob', generation: 1 }, state: 'awaiting_approval', createdAt: 1, deadline: Date.now() + 9 * MINUTE, epoch: 1, activeSpentMs: 0, ...more,
 });
@@ -60,7 +59,7 @@ test('the Bots of a Chat whose replies a person decides on are the ones they mai
 });
 
 test('a reply sits with its task when the Chat lists the task; a reply nobody asked for has no task there and is a row of its own, oldest first; an asked one waits for its task', () => {
-  const row = (taskId: string, more: Partial<HeldReply> = {}): HeldRow => ({ reply: { ...heldBot({ taskId, ...more }) }, busy: undefined, error: undefined, ended: undefined });
+  const row = (taskId: string, more: Partial<HeldReply> = {}): HeldRow => ({ reply: { ...held({ taskId, ...more }) }, busy: undefined, error: undefined, ended: undefined });
   const rows = [row('t-new', { unasked: true, heldAt: 3000 }), row('t-asked-listed', { heldAt: 2500 }), row('t-asked-unlisted', { heldAt: 2200 }), row('t-old', { unasked: true, heldAt: 2000 }), row('t-unasked-listed', { unasked: true, heldAt: 1000 })];
   const placed = placeHeld(rows, new Set(['t-asked-listed', 't-unasked-listed']));
   assert.deepEqual([...placed.byTask.keys()].sort(), ['t-asked-listed', 't-unasked-listed']);
@@ -70,7 +69,7 @@ test('a reply sits with its task when the Chat lists the task; a reply nobody as
 
 test('held replies group by first appearance and retain the newest title and order within each chat', () => {
   const row = (taskId: string, conversationId: string, conversationTitle?: string): HeldRow =>
-    ({ reply: heldBot({ taskId, conversationId, conversationTitle }), busy: undefined, error: undefined, ended: undefined });
+    ({ reply: held({ taskId, conversationId, conversationTitle }), busy: undefined, error: undefined, ended: undefined });
   const newest = row('new', 'one'), second = row('other', 'two', 'Planning'), oldest = row('old', 'one', 'Previous title');
   assert.deepEqual(groupHeldByChat([newest, second, oldest], 'Untitled'), [
     { id: 'one', title: 'Untitled', rows: [newest, oldest] },
@@ -78,33 +77,46 @@ test('held replies group by first appearance and retain the newest title and ord
   ]);
 });
 
-test('the replies of several Bots are read for each of them, tagged with the Bot they came from, newest first; a Bot that is not theirs adds nothing, and any other failure is the failure', async () => {
-  const answers: Record<string, () => unknown> = {
-    'bot-a-0001': () => ({ replies: [held({ taskId: 'a-old', heldAt: 1000 }), held({ taskId: 'a-new', heldAt: 3000 })] }),
-    'bot-b-0001': () => ({ replies: [held({ taskId: 'b-mid', heldAt: 2000 })] }),
-    'bot-c-0001': () => { throw new Error('MAINTAINER_REQUIRED'); },
-    'bot-d-0001': () => { throw new Error('SERVICE_UNAVAILABLE'); },
-  };
+test('a single scoped batch returns tagged replies and preserves partial denials and failures', async () => {
+  const a = 'bot-a-0001', b = 'bot-b-0001', c = 'bot-c-0001', d = 'bot-d-0001';
   const sent: MessageCommand[] = [];
-  const api = { messages: async <T>(command: MessageCommand) => { sent.push(structuredClone(command)); return answers[(command as { payload: { sharedBotId: string } }).payload.sharedBotId]!() as T; } };
-  const read = await readHeldRepliesOf(api, SCOPE, ['bot-a-0001', 'bot-b-0001', 'bot-c-0001'], CHAT);
-  assert.deepEqual(read.map(reply => [reply.taskId, reply.sharedBotId]), [['a-new', 'bot-a-0001'], ['b-mid', 'bot-b-0001'], ['a-old', 'bot-a-0001']]);
-  assert.deepEqual(sent.map(command => (command as { payload: unknown }).payload), [{ sharedBotId: 'bot-a-0001', conversationId: CHAT }, { sharedBotId: 'bot-b-0001', conversationId: CHAT }, { sharedBotId: 'bot-c-0001', conversationId: CHAT }]);
-  await assert.rejects(readHeldRepliesOf(api, SCOPE, ['bot-c-0001']), /MAINTAINER_REQUIRED/, 'every Bot refusing is the person not being a maintainer');
-  await assert.rejects(readHeldRepliesOf(api, SCOPE, ['bot-a-0001', 'bot-d-0001']), /SERVICE_UNAVAILABLE/);
-  assert.deepEqual(await readHeldRepliesOf(api, SCOPE, []).catch(error => (error as Error).message), 'MAINTAINER_REQUIRED', 'no Bot, no replies to be shown');
-  sent.length = 0; await readHeldRepliesOf(api, SCOPE, ['bot-b-0001']);
-  assert.deepEqual((sent[0] as { payload: unknown }).payload, { sharedBotId: 'bot-b-0001' }, 'without a Chat, all of them');
+  const api = { messages: async <T>(command: MessageCommand) => {
+    sent.push(structuredClone(command));
+    if (command.action !== 'listHeldReplies') throw new Error('INVALID_INPUT');
+    const ids = command.payload.sharedBotIds;
+    if (ids.includes(d)) throw new Error('SERVICE_UNAVAILABLE');
+    if (ids.every(id => id === c)) throw new Error('MAINTAINER_REQUIRED');
+    const replies = [
+      held({ sharedBotId: a, taskId: 'a-old', heldAt: 1000 }), held({ sharedBotId: a, taskId: 'a-new', heldAt: 3000 }),
+      held({ sharedBotId: b, taskId: 'b-mid', heldAt: 2000 }),
+    ].filter(row => ids.includes(row.sharedBotId));
+    return { replies, deniedBotIds: ids.filter(id => id === c) } as T;
+  } };
+  const read = await readHeldRepliesOf(api, SCOPE, [a, b, c, a], CHAT);
+  assert.deepEqual(read.map(reply => [reply.taskId, reply.sharedBotId]), [['a-new', a], ['b-mid', b], ['a-old', a]]);
+  assert.deepEqual(sent.map(command => (command as { payload: unknown }).payload), [{ sharedBotIds: [a, b, c], conversationId: CHAT }]);
+  await assert.rejects(readHeldRepliesOf(api, SCOPE, [c]), /MAINTAINER_REQUIRED/);
+  await assert.rejects(readHeldRepliesOf(api, SCOPE, [a, d]), /SERVICE_UNAVAILABLE/);
+  sent.length = 0;
+  await assert.rejects(readHeldRepliesOf(api, SCOPE, []), /MAINTAINER_REQUIRED/);
+  assert.equal(sent.length, 0);
+  const mixed = await Promise.allSettled([readHeldRepliesOf(api, SCOPE, [b]), readHeldRepliesOf(api, SCOPE, [c])]);
+  assert.equal(mixed[0].status, 'fulfilled');
+  assert.equal(mixed[1].status, 'rejected');
+  assert.deepEqual(sent.map(command => (command as { payload: unknown }).payload), [{ sharedBotIds: [b, c] }]);
+  sent.length = 0;
+  await readHeldRepliesOf(api, SCOPE, Array.from({ length: 9 }, (_, i) => 'shared-bot-' + i));
+  assert.equal(sent.length, 2);
 });
 
 // ───────────────────────────── the list and the decisions on it, without a screen ─────────────────────────────
 
 /** A board over a list the test changes, and decisions it answers; `views` is every view it published. */
-function board(initial: HeldBotReply[], more: { clock?: () => number } = {}) {
+function board(initial: HeldReply[], more: { clock?: () => number } = {}) {
   const state = { replies: structuredClone(initial), reads: 0, approvals: [] as Array<{ taskId: string; text?: string; commandId: string }>, rejections: [] as Array<{ taskId: string; commandId: string }>,
     approve: async (taskId: string): Promise<HeldReplyDecision> => { state.replies = state.replies.filter(reply => reply.taskId !== taskId); return { taskId, state: 'completed', replyId: 'reply-0001', artifactId: null }; },
     reject: async (taskId: string): Promise<HeldReplyDecision> => { state.replies = state.replies.filter(reply => reply.taskId !== taskId); return { taskId, state: 'declined', declineReason: 'approval_rejected' }; },
-    read: async (): Promise<HeldBotReply[]> => structuredClone(state.replies) };
+    read: async (): Promise<HeldReply[]> => structuredClone(state.replies) };
   const views: HeldView[] = [];
   let id = 0;
   const instance = new HeldRepliesBoard(async () => { state.reads++; return state.read(); }, {
@@ -115,7 +127,7 @@ function board(initial: HeldBotReply[], more: { clock?: () => number } = {}) {
 }
 
 test('the list is read when asked, newest first, with each reply\'s Bot; the first answer says it is ready, and a read that fails keeps what was read', async () => {
-  const { board: list, state, views } = board([heldBot({ taskId: 'old', heldAt: 1000 }), heldBot({ taskId: 'new', heldAt: 5000 })]);
+  const { board: list, state, views } = board([held({ taskId: 'old', heldAt: 1000 }), held({ taskId: 'new', heldAt: 5000 })]);
   assert.equal(list.current.status, 'loading'); assert.equal(list.current.rows.length, 0);
   await list.load();
   assert.equal(list.current.status, 'ready'); assert.deepEqual(list.current.rows.map(row => row.reply.taskId), ['new', 'old']); assert.equal(views.length, 1);
@@ -133,21 +145,21 @@ test('the list is read when asked, newest first, with each reply\'s Bot; the fir
 
 test('reads do not pile up: one is made at a time, and requests that come while it is going on are answered by one more', async () => {
   const gates = [deferred<void>(), deferred<void>()], [firstGate, secondGate] = gates;
-  const { board: list, state } = board([heldBot()]);
+  const { board: list, state } = board([held()]);
   state.read = async () => { const gate = gates.shift(); if (gate) await gate.promise; return structuredClone(state.replies); };
   const [first, second, third] = [list.load(), list.load(), list.load()];
   await flush(); assert.equal(state.reads, 1, 'one read is on its way');
   firstGate!.resolve(); await flush(); assert.equal(state.reads, 2, 'and one more follows it, for all the requests that came meanwhile');
   state.replies = []; secondGate!.resolve(); await Promise.all([first, second, third]); await flush();
   assert.equal(state.reads, 2); assert.equal(list.current.status, 'ready');
-  const closing = board([heldBot()]); const stop = deferred<void>(); closing.state.read = async () => { await stop.promise; return structuredClone(closing.state.replies); };
+  const closing = board([held()]); const stop = deferred<void>(); closing.state.read = async () => { await stop.promise; return structuredClone(closing.state.replies); };
   const pending = closing.board.load(); closing.board.close(); stop.resolve(); await pending;
   assert.equal(closing.views.length, 0, 'a read that answers after the list was closed changes nothing');
   await closing.board.load(); assert.equal(closing.state.reads, 1, 'and a closed list reads no more');
 });
 
 test('approving sends the decision once; a retry of the same decision is the same command, a different one is a new command; what the service took leaves the list', async () => {
-  const { board: list, state } = board([heldBot(), heldBot({ taskId: 'task-2', heldAt: 1 })]);
+  const { board: list, state } = board([held(), held({ taskId: 'task-2', heldAt: 1 })]);
   await list.load();
   state.approve = async () => { throw new Error('SERVICE_UNAVAILABLE'); };
   assert.equal(await list.approve(TASK), false);
@@ -171,7 +183,7 @@ test('approving sends the decision once; a retry of the same decision is the sam
 });
 
 test('a reject is one command too, and drops the reply', async () => {
-  const { board: list, state } = board([heldBot()]);
+  const { board: list, state } = board([held()]);
   await list.load();
   state.reject = async () => { throw new Error('SERVICE_UNAVAILABLE'); };
   assert.equal(await list.reject(TASK), false); assert.equal(await list.reject(TASK), false);
@@ -183,7 +195,7 @@ test('a reject is one command too, and drops the reply', async () => {
 
 test('a reply the service says is no longer there stays on screen saying so until it is closed, and is not decided again; any other failure leaves it as it was', async () => {
   for (const code of ['REPLY_EXPIRED', 'REPLY_SUPERSEDED', 'REPLY_APPROVED', 'REPLY_REJECTED', 'REPLY_NOT_HELD', 'TASK_REQUIRED', 'MAINTAINER_REQUIRED']) {
-    const { board: list, state } = board([heldBot()]);
+    const { board: list, state } = board([held()]);
     await list.load();
     state.approve = async () => { throw new Error(code); }; state.replies = [];
     assert.equal(await list.approve(TASK), false, code);
@@ -193,14 +205,14 @@ test('a reply the service says is no longer there stays on screen saying so unti
     assert.equal(await list.reject(TASK), false, 'nothing more is sent for it'); assert.equal(state.approvals.length, 1); assert.equal(state.rejections.length, 0);
     list.dismiss(TASK); assert.deepEqual(list.current.rows, [], `${code}: read, and gone`);
   }
-  const { board: list, state } = board([heldBot()]);
+  const { board: list, state } = board([held()]);
   await list.load(); list.dismiss(TASK); assert.equal(list.current.rows.length, 1, 'a reply that is still to be decided is not dismissed');
   state.approve = async () => { throw new Error('INVALID_INPUT'); };
   await list.approve(TASK); assert.equal(list.current.rows[0]!.error, 'INVALID_INPUT'); assert.equal(list.current.rows[0]!.ended, undefined);
 });
 
 test('an approval the service took that posted nothing says so: the reply could no longer be posted', async () => {
-  const { board: list, state } = board([heldBot()]);
+  const { board: list, state } = board([held()]);
   await list.load();
   state.approve = async taskId => ({ taskId, state: 'declined', declineReason: 'revoked', replyId: null, artifactId: null });
   state.replies = [];
@@ -212,7 +224,7 @@ test('an approval the service took that posted nothing says so: the reply could 
 
 test('a reply that is no longer listed goes quietly, unless it is being decided or its time ran out while it was shown: then it says so', async () => {
   let now = 1_000_000;
-  const { board: list, state } = board([heldBot({ taskId: 'gone-elsewhere', expiresAt: now + 5 * MINUTE }), heldBot({ taskId: 'ran-out', expiresAt: now + MINUTE }), heldBot({ taskId: 'deciding', expiresAt: now + 8 * MINUTE })], { clock: () => now });
+  const { board: list, state } = board([held({ taskId: 'gone-elsewhere', expiresAt: now + 5 * MINUTE }), held({ taskId: 'ran-out', expiresAt: now + MINUTE }), held({ taskId: 'deciding', expiresAt: now + 8 * MINUTE })], { clock: () => now });
   await list.load();
   const slow = deferred<HeldReplyDecision>(); state.approve = () => slow.promise;
   const deciding = list.approve('deciding'); await flush();
@@ -229,7 +241,7 @@ test('a reply that is no longer listed goes quietly, unless it is being decided 
 test('the time moves on every 30 seconds, and the list is read again when the first reply runs out', async context => {
   const start = Date.UTC(2026, 10, 25, 9, 0, 0);
   context.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: start });
-  const { board: list, state, views } = board([heldBot({ taskId: 'first', expiresAt: start + 100_000 }), heldBot({ taskId: 'second', expiresAt: start + 400_000 })]);
+  const { board: list, state, views } = board([held({ taskId: 'first', expiresAt: start + 100_000 }), held({ taskId: 'second', expiresAt: start + 400_000 })]);
   assert.equal(HELD_TICK_MS, 30_000);
   list.start(); await list.load(); await flush();
   assert.equal(list.current.now, start); assert.equal(state.reads, 1);
@@ -259,7 +271,7 @@ test('an idle held board skips renders and a timer-aligned final expiry still re
     assert.equal(list.current.status, 'ready');
     context.mock.timers.tick(HELD_TICK_MS);
     assert.equal(views.length, firstEmpty);
-    state.replies = [heldBot({ expiresAt: start + 2 * HELD_TICK_MS })];
+    state.replies = [held({ expiresAt: start + 2 * HELD_TICK_MS })];
     await list.load();
     const rows = list.current.rows;
     state.replies = [];
@@ -291,8 +303,9 @@ function serve(fake: FakeTeams, options: { replies: HeldReply[]; tasks?: () => u
     if (command.action === 'listTasks') return { tasks: state.tasks() } as T;
     if (command.action === 'listSharedBots') return { bots: structuredClone(fake.bots) } as T;
     if (command.action === 'listHeldReplies') {
-      const { conversationId, sharedBotId } = command.payload;
-      return { replies: structuredClone(options.ofBot && !options.ofBot(sharedBotId) ? [] : state.replies.filter(reply => !conversationId || reply.conversationId === conversationId)) } as T;
+      const { conversationId, sharedBotIds } = command.payload;
+      return { replies: structuredClone(state.replies.filter(reply => sharedBotIds.includes(reply.sharedBotId)
+        && (!options.ofBot || options.ofBot(reply.sharedBotId)) && (!conversationId || reply.conversationId === conversationId))) } as T;
     }
     if (command.action === 'approveReply' || command.action === 'rejectReply') {
       const failure = state.failures.shift();
@@ -341,7 +354,7 @@ scenario('A reply that waits is shown to the Bot\'s maintainer where the Bot\'s 
   assert.doesNotMatch(maintainer.page.text(), /The Bot’s maintainer reads the reply before it is posted/, 'the line everyone else sees is the card\'s place here');
   await new Promise(resolve => setTimeout(resolve, 100));
   const reads = maintainer.service.sent('listHeldReplies'); assert.ok(reads.length >= 1 && reads.length <= 2, 'read when the Chat opened, and again when its task was known to wait for approval');
-  assert.ok(reads.every(read => JSON.stringify(read.payload) === JSON.stringify({ sharedBotId: BOT, conversationId: CHAT })));
+  assert.ok(reads.every(read => JSON.stringify(read.payload) === JSON.stringify({ sharedBotIds: [BOT], conversationId: CHAT })));
   await new Promise(resolve => setTimeout(resolve, 1300));
   assert.equal(maintainer.service.sent('listHeldReplies').length, reads.length, 'and no more while nothing changes: not on a timer, though the tasks of the Chat are read every second');
 
@@ -584,8 +597,9 @@ scenario('The Bot\'s card of its maintainer offers "Replies waiting" with a coun
   const card = page.find(node => node.type === 'li' && classesOf(node).includes('team-directory-card') && node.findAll((inner: any) => inner.type === 'button' && classesOf(inner).includes('tw-held-entry')).length === 1);
   assert.equal(card.length, 1); assert.match(textOf(card[0]!), /Fixture Bot/, 'on the card of the Bot they are the replies of');
   const reads = service.sent('listHeldReplies').map(command => command.payload);
-  assert.deepEqual(reads.map(payload => payload.sharedBotId).sort(), [BOT, 'quiet-bot-0001'], 'read for each Bot the person maintains and for no other'); assert.ok(reads.every(payload => payload.conversationId === undefined), 'across Chats');
-  assert.equal(service.sent('listHeldReplies').length, 2);
+  assert.equal(reads.length, 1);
+  assert.deepEqual([...(reads[0]!.sharedBotIds as string[])].sort(), [BOT, 'quiet-bot-0001']);
+  assert.equal(reads[0]!.conversationId, undefined);
 });
 
 scenario('The list opens from the card: replies grouped by Chat, each with the same decisions, and a way to the Chat', async context => {

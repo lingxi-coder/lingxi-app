@@ -33,9 +33,6 @@ export const delegationWaitMs = 10 * 60 * 1000;
 export const delegationRequestBytes = 2000;
 /** What of the target's reply is handed to the delegating run, in bytes: a continuation carries at most 8 KiB of text, and its Desktop adds a line to the reply. */
 export const handBackBytes = 7 * 1024;
-/** A task that waits for a Bot's reply stays 24 hours: its Desktop may be off when the reply comes. */
-const holdMs = 24 * 60 * 60 * 1000;
-
 const deny = (status, code) => { throw new SharedBotError(status, code); };
 const refused = code => ({ ok: false, code });
 
@@ -124,7 +121,7 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
         // Kept on the target's task, and shown with it.
         task: { delegationId: ref.id, rootTaskId: task.rootTaskId, parentTaskId: task.taskId, parentBotId: bot.identity.sharedBotId, depth, chain: links, expectReply: call.expectReply } },
       command: { payload: { conversationId: task.conversationId, messageId, changeId, text: `@${target.name} ${call.text}`, targets: [call.target], ...(replyTo ? { replyTo } : {}),
-        ...(conversation.data()?.kind === 'channel' ? { channelGeneration: task.channelGeneration ?? 1 } : {}) } } });
+        ...(conversation.data()?.kind === 'channel' ? { channelGeneration: task.channelGeneration } : {}) } } });
   } catch (error) {
     // `submit` writes nothing before it has checked everything: a refusal of the Chat, the person or the quota leaves the transaction as it was.
     if (error instanceof SharedBotError && error.status >= 400 && error.status < 500) return refused(error.code);
@@ -142,19 +139,22 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
  * this delegation, and its Bot is still the publication it was admitted under. A Bot that was published again, moved to another deployment or stopped
  * refuses its earlier tasks at their next step, as for every wait, so the reply is not handed to a run that can never use it: it is posted in the Chat.
  */
-export async function waiterOf(tx, team, delegation) {
+export async function waiterOf(tx, team, delegation, now) {
   const parentRef = team.collection('tasks').doc(delegation.parentTaskId), waitRef = team.collection('waits').doc(delegation.waitId);
   const lockRef = team.collection('chatExecutionLocks').doc(hash([delegation.parentBotId, delegation.conversationId]));
   const [parent, wait, lock, bot] = (await tx.getAll(parentRef, waitRef, lockRef, team.collection('sharedBots').doc(delegation.parentBotId))).map(doc => doc.data());
   const waiting = Boolean(delegation.waitId && parent && wait) && parent.state === 'waiting' && parent.currentWaitId === delegation.waitId
     && wait.kind === 'delegation' && wait.state === 'pending'
+    && parent.deadline > now && wait.holdsUntil > now && !parent.cancelRequestedAt
     && bot?.identity.state === 'published' && bot.identity.revision === parent.botRevision && bot.identity.activeDeploymentId === parent.deploymentId;
   return { parentRef, parent, waitRef, wait, lockRef, lock, waiting };
 }
 
 /** The waiting task goes on: queued again, with how the delegation ended as the outcome of its wait, which `continueTask` hands to its host. */
 function release(tx, team, waiter, now, outcome, delegation) {
-  const { parentRef, parent, waitRef, lockRef, lock } = waiter, deadline = now + holdMs;
+  const { parentRef, parent, waitRef, wait, lockRef, lock } = waiter;
+  // Resuming must not extend the absolute recovery window the host was given.
+  const deadline = Math.min(parent.deadline, wait.holdsUntil);
   tx.update(waitRef, { state: 'resolved', resolvedAt: now, delegationOutcome: outcome });
   tx.update(parentRef, { state: 'queued', deadline, resume: { waitId: parent.currentWaitId, delegation: delegation.delegationId } });
   if (!lock || lock.until <= now || lock.taskId === parent.taskId) tx.set(lockRef, { taskId: parent.taskId, until: deadline });
@@ -165,11 +165,11 @@ function release(tx, team, waiter, now, outcome, delegation) {
  * What `fate` reads, for a finished task that was delegated to and whose delegating task may wait for its reply: the record and its waiter.
  * `open` is whether the reply is to be handed back, rather than posted: the delegating task is still waiting for it.
  */
-export async function handBackOf(tx, team, task) {
+export async function handBackOf(tx, team, task, now) {
   if (!task.delegation?.expectReply) return null;
   const ref = team.collection('delegations').doc(task.delegation.delegationId), delegation = (await tx.get(ref)).data();
   if (!delegation || delegation.state !== 'open') return null;
-  const waiter = await waiterOf(tx, team, delegation);
+  const waiter = await waiterOf(tx, team, delegation, now);
   return waiter.waiting ? { ref, delegation, waiter } : null;
 }
 
@@ -191,11 +191,11 @@ export async function detach(store, { tx, team, identity, command: { payload: p 
   // A wait that was refused when it was made has no delegation and no time to run out.
   if (!wait.delegationId) return { taskId: task.taskId, state: task.state, outcome: 'refused' };
   const ref = team.collection('delegations').doc(wait.delegationId), delegation = (await tx.get(ref)).data();
-  const waiter = await waiterOf(tx, team, delegation);
+  if (task.state === 'waiting' && task.deadline <= now) deny(409, 'TASK_EXPIRED');
+  const waiter = await waiterOf(tx, team, delegation, now);
   if (!waiter.waiting) return { taskId: task.taskId, state: task.state, outcome: delegation.state };
   // The time is the service's: a host asking early is told how long is left.
   if (wait.expiresAt > now) deny(409, 'DELEGATION_WAIT_ACTIVE');
-  if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
   tx.update(ref, { state: 'detached', doneAt: now });
   release(tx, team, waiter, now, 'detached', delegation);
   return { taskId: task.taskId, state: 'queued', outcome: 'detached' };
@@ -234,14 +234,14 @@ const underTask = (family, taskId) => {
   under.delete(taskId);
   return family.filter(doc => under.has(doc.id));
 }
-export async function plan(tx, team, task) {
+export async function plan(tx, team, task, now) {
   const family = (await tx.get(team.collection('tasks').where('rootTaskId', '==', task.rootTaskId))).docs;
   const children = underTask(family, task.taskId).filter(doc => ['queued', 'waiting', 'running', 'awaiting_approval'].includes(doc.data().state));
   const locks = children.length ? await tx.getAll(...children.map(doc => team.collection('chatExecutionLocks').doc(hash([doc.data().sharedBotId, doc.data().conversationId])))) : [];
   const refs = family.filter(doc => doc.data().delegation?.expectReply).map(doc => team.collection('delegations').doc(doc.data().delegation.delegationId));
   const delegations = (refs.length ? await tx.getAll(...refs) : []).filter(doc => doc.exists);
   const own = task.delegation?.expectReply ? delegations.find(doc => doc.id === task.delegation.delegationId)?.data() : undefined;
-  const waiter = own?.state === 'open' ? await waiterOf(tx, team, own) : null;
+  const waiter = own?.state === 'open' ? await waiterOf(tx, team, own, now) : null;
   return { children, locks, delegations, own, waiter: waiter?.waiting ? waiter : null };
 }
 export function apply(tx, team, task, { children, locks, delegations, own, waiter }, now) {

@@ -115,7 +115,10 @@ test('the last bid settles the round: the best tier wins, the rest are declined 
   const row = (await execute('listTriage', { sharedBotId: alpha.id })).items.find(item => item.taskId === taskOf(1));
   assert.deepEqual([row.state, row.round], ['declined', { outcome: 'lost', tier: 'may_decline' }]);
   assert.equal((await execute('listTriage', { sharedBotId: beta.id }, member)).items[0].round.outcome, 'won');
-  const view = await execute('getTask', { taskId: taskOf(1) }, other);
+  await assert.rejects(execute('getTask', { taskId: taskOf(1) }, other), { status: 404, code: 'TASK_REQUIRED' });
+  const view = await execute('getTask', { taskId: taskOf(1, beta) }, other);
+  assert.equal(view.state, 'completed');
+  assert.equal(Object.hasOwn(view, 'triage'), false);
   assert.doesNotMatch(JSON.stringify(view), /"round"|coordination|"tier"|may_decline/u);
   assert.doesNotMatch(JSON.stringify(await execute('listTasks', { conversationId: trip }, other)), /"round"|coordination|"tier"/u);
 });
@@ -518,4 +521,27 @@ test('the round is the service\'s alone: it has no rule for a client, and what b
   assert.deepEqual(Object.keys(row).filter(key => /bid|tier|score/u.test(key)), []);
   // A host is told nothing of rounds in a task it asked nothing about: only the member's own tasks list, and without it.
   assert.doesNotMatch(JSON.stringify(await execute('listTasks', {}, member)), /round/u);
+});
+
+test('untargeted group messages get a single linked automatic reply after a previous abstention', options, async () => {
+  await settings(1, { targets: [alpha.id] });
+  const question = 'What is 31 plus 52?';
+  await say(other, 1, question);
+  await bid(alpha, 1, 'decline', undefined, 'quiet');
+  assert.equal((await taskData(taskOf(1))).state, 'declined');
+
+  await say(other, 2, question);
+  await say(other, 2, question); // Client retried the same create.
+  await execute('recordTriage', { ...alpha.host, taskId: taskOf(2), action: 'run', source: 'decision', probability: 0.93 });
+  assert.equal((await bid(alpha, 2, 'run', 0.93)).round, 'won');
+  const started = await begin(alpha, 2);
+  const output = result(started, alpha, { text: 'AUTO-83' });
+  const receipt = await execute('completeTask', output, owner, 'auto_delivery');
+  assert.equal(receipt.state, 'completed');
+  assert.deepEqual(await execute('completeTask', output, owner, 'auto_delivery'), receipt);
+  const messages = await chatRef(trip).collection('messages').get();
+  const replies = messages.docs.filter(doc => doc.get('author.kind') === 'shared_bot');
+  assert.deepEqual(replies.map(doc => [doc.id, doc.get('replyTo'), doc.get('author.sharedBotId'), doc.get('text')]),
+    [[receipt.replyId, messageId(2), alpha.id, 'AUTO-83']]);
+  assert.equal((await rounds()).length, 2, 'a Bot answer must not trigger another round');
 });

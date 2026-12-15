@@ -16,6 +16,26 @@ import java.util.Base64
  * (`apps/web/test/teams-attachments.test.ts`) and iOS `TeamAttachmentsTests`, and the commands that carry them.
  */
 class TeamAttachmentsTest {
+    @Test fun retryFilesStayWithinBudgetAndBelongOnlyToOneDraftAndLaunch() {
+        val directory = java.nio.file.Files.createTempDirectory("team-retry").toFile()
+        try {
+            val cache = TeamRetryFiles(directory, byteLimit = 5)
+            val first = cache.save("alice:team:1:chat", "one", byteArrayOf(1, 2, 3))
+            val second = cache.save("alice:team:1:other", "two", byteArrayOf(4, 5))
+            assertArrayEquals(byteArrayOf(1, 2, 3), first.read("alice:team:1:chat", "one", 3))
+            for (key in listOf("bob:team:1:chat", "alice:team:2:chat", "alice:team:1:other")) {
+                assertThrows(TeamMessageFailure::class.java) { first.read(key, "one", 3) }
+            }
+            assertThrows(TeamMessageFailure::class.java) { first.read("alice:team:1:chat", "two", 3) }
+            assertThrows(TeamMessageFailure::class.java) { cache.save("x", "three", byteArrayOf(1)) }
+            first.delete()
+            cache.save("x", "three", byteArrayOf(1))
+            TeamRetryFiles(directory).prepare()
+            assertThrows(TeamMessageFailure::class.java) { second.read("alice:team:1:other", "two", 2) }
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+        } finally { directory.deleteRecursively() }
+    }
+
     private val mib = 1024 * 1024
     private fun command(action: String, payload: JSONObject) =
         JSONObject().put("schemaVersion", 1).put("commandId", "command_0001").put("teamId", "team_0001").put("generation", 7).put("action", action).put("payload", payload)

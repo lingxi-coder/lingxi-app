@@ -185,3 +185,77 @@ test('renderer actions beyond a batch are retained for the next request', async 
   assert.equal(settled.at(-1), 'action-33');
   assert.equal(settled.length, 33);
 });
+
+test('renderer and gateway agree on the approval deadline and confirm committed operations across sessions', async t => {
+  const secret = randomBytes(32).toString('base64url');
+  const started = Date.now();
+  let now = started;
+  t.mock.method(Date, 'now', () => now);
+  const values = new Map();
+  const doc = path => ({
+    id: path.split('/').at(-1), path,
+    async get() { return { data: () => values.get(path) }; },
+  });
+  const save = (ref, fields) => {
+    const row = { ...values.get(ref.path), ...fields };
+    if (row.expiresAt instanceof Date) {
+      const milliseconds = row.expiresAt.getTime();
+      row.expiresAt = { toMillis: () => milliseconds };
+    }
+    values.set(ref.path, row);
+  };
+  const db = {
+    doc,
+    collection: path => ({
+      doc: id => doc(path + '/' + id),
+      where() { return this; }, limit() { return this; },
+      async get() {
+        return { docs: [...values.entries()].filter(([key, row]) => key.startsWith(path + '/') && row.status === 'pending')
+          .map(([key, row]) => ({ id: doc(key).id, data: () => row })) };
+      },
+    }),
+    runTransaction: work => work({ get: ref => ref.get(), create: save, set: save, update: save }),
+  };
+  const actions = { change: { mode: 'putRecord', record: 'one', fields: ['qty'] } };
+  const view = { tenant: 'orders-team', actions, bundle: { html: '<p>Orders</p>', assets: {}, actions }, state: null };
+  let sequence = 0;
+  const calls = [];
+  const answers = [];
+  const renderer = createRenderer({ secret, worker: () => {
+    const index = ++sequence;
+    return {
+      async request(request) {
+        if (request.action === 'mount') {
+          assert.equal(request.approvalMs, 300_000);
+          const intent = { id: 'action', alias: 'change', operation: 'op' + index, expiresAt: now + request.approvalMs };
+          return { ...frame, actions: [index === 4 ? { ...intent, kind: 'receipt', operation: 'op2' } : intent] };
+        }
+        if (request.action === 'executing') return { executing: true };
+        if (request.action === 'result') answers.push(request.result);
+        return frame;
+      },
+      stop() {},
+    };
+  } });
+  t.after(() => renderer.dispose());
+  const run = createDatasetRender({ origin: 'https://renderer.example', secret, db,
+    pages: { openForRenderer: () => view, verifyRenderer: () => view,
+      executeApprovedAction: async (_user, _token, intent) => { calls.push(intent.operation); return { written: true }; } },
+    fetchRequest: (url, options) => renderer.fetch(new Request(url, options)) });
+  const send = request => run(owner, 'viewer-token', { ...resource, ...request });
+  for (const wait of [34_000, 36_000, 300_001]) {
+    const opened = await send({ action: 'mount', dimensions: { width: 620, height: 480 } });
+    const session = opened.session;
+    assert.equal(opened.approvals[0].expiresAt, now + 300_000);
+    now += wait;
+    const decision = send({ action: 'approve', session, id: 'action' });
+    if (wait > 300_000) await assert.rejects(decision, { status: 409, code: 'RENDER_APPROVAL_CHANGED' });
+    else await decision;
+    const closing = send({ action: 'close', session });
+    if (wait > 300_000) await assert.rejects(closing, { status: 410, code: 'RENDER_GONE' });
+    else await closing;
+  }
+  assert.deepEqual(calls, ['op1', 'op2']);
+  await send({ action: 'mount', dimensions: { width: 620, height: 480 } });
+  assert.deepEqual(answers.at(-1), { operation: 'op2', status: 'committed' });
+});

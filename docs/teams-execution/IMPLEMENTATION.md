@@ -681,8 +681,10 @@ and its gate does not list the commands).
   its deadline is shown as `declined` even before the job that ends it has run. The maintainer reads the draft only through
   `listHeldReplies`, which also checks that they still read the Chat.
 - Commands (maintainer only, `MAINTAINER_REQUIRED` 403 for anyone else; `TASK_REQUIRED` 404 for an unknown task):
-  - `listHeldReplies { sharedBotId, conversationId? }` → `{ replies: [{ taskId, conversationId, messageId, requester, unasked, heldAt,
-    expiresAt, text, document?, conversationTitle? }] }`, newest first, at most 100, drafts past their time left out.
+  - `listHeldReplies { sharedBotIds, conversationId? }` accepts one to eight distinct Bot IDs and returns
+    `{ replies: [{ sharedBotId, taskId, conversationId, messageId, requester, unasked, heldAt, expiresAt, text, document?, conversationTitle? }], deniedBotIds? }`.
+    It checks each Bot's maintainer in the same transaction and returns up to 100 unexpired drafts per authorized Bot, newest first.
+    A partial denial lists only the requested IDs that were refused. If all were refused the request fails with `MAINTAINER_REQUIRED`.
   - `approveReply { taskId, text? }`: posts the draft by the same code `completeTask` posts with (`post`), as if the host had just finished, so
     it works while the Desktop is off. `text` replaces the reply text (trimmed, 1 to 8192 bytes); the document stays as the run made it.
     The output gate is checked again at that time: a message edited or recalled since, or a requester who left, ends the task as `declined`
@@ -738,7 +740,7 @@ is shown any of it; every other member keeps seeing a task that "Waits for appro
   "Auto-reply". (3) The Bot's card, where the log button is: "Replies waiting" with the number, only while there are some, opens the list of
   the Bot's replies in every Chat, grouped by Chat (`conversationTitle`), each with the same card and "Open chat". (4) The push opens the Chat
   by its route and the Chat reads the replies when it opens, so the card is there.
-- Reading. `listHeldReplies` is asked for each Bot of the Chat that the viewer maintains (membership and generation as now held), with
+- Reading. `listHeldReplies` batches the Bots of the Chat that the viewer maintains (membership and generation as now held), with
   `conversationId` in a Chat and without it on the Bot card, and only by a maintainer and only while there is a connection. It is read when
   the screen opens, whenever the Chat's tasks may have moved (the Bot signals, the Chat's last sequence, the set of tasks that await approval),
   when the connection returns and when a reply runs out; never on a timer of its own, so no oftener than the tasks are. One read at a time:

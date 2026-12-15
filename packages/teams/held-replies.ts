@@ -1,5 +1,5 @@
 import { executionCommand, type ExecutionScope, type HeldReply, type HeldReplyDecision, type SharedBotCard, type TaskState, type TeamDocument } from './execution.js';
-import { HELD_REPLY_BYTES } from './execution-validation.js';
+import { HELD_REPLY_BOT_LIMIT, HELD_REPLY_BYTES } from './execution-validation.js';
 import type { TeamsApi } from './index.js';
 import type { TeamConversation } from './messages.js';
 import { maintainsBot } from './triage-log.js';
@@ -23,12 +23,12 @@ function teamDocument(value: unknown): TeamDocument | undefined {
 export function heldReply(value: unknown): HeldReply | undefined {
   if (!record(value) || !record(value.requester)) return undefined;
   const { requester } = value, shown = value.document === undefined ? undefined : teamDocument(value.document);
-  if (!word(value.taskId) || !word(value.conversationId) || !word(value.messageId) || !word(requester.uid) || !generation(requester.generation)) return undefined;
+  if (!word(value.sharedBotId) || !word(value.taskId) || !word(value.conversationId) || !word(value.messageId) || !word(requester.uid) || !generation(requester.generation)) return undefined;
   if (typeof value.unasked !== 'boolean' || !moment(value.heldAt) || !moment(value.expiresAt) || !word(value.text)) return undefined;
   // A document that cannot be read is no reply to approve: the maintainer would be letting go of something they did not see.
   if (value.document !== undefined && !shown) return undefined;
   return {
-    taskId: value.taskId, conversationId: value.conversationId, messageId: value.messageId, requester: { uid: requester.uid, generation: requester.generation },
+    sharedBotId: value.sharedBotId, taskId: value.taskId, conversationId: value.conversationId, messageId: value.messageId, requester: { uid: requester.uid, generation: requester.generation },
     unasked: value.unasked, heldAt: value.heldAt, expiresAt: value.expiresAt, text: value.text,
     ...(shown ? { document: shown } : {}), ...(word(value.conversationTitle) ? { conversationTitle: value.conversationTitle } : {}),
   };
@@ -49,12 +49,6 @@ export function heldReplyDecision(value: unknown): HeldReplyDecision {
   };
 }
 
-/** The replies of one Bot that wait for this person, optionally in one Chat. `MAINTAINER_REQUIRED` when they do not maintain the Bot. */
-export async function readHeldReplies(api: Pick<TeamsApi, 'messages'>, scope: ExecutionScope, request: { sharedBotId: string; conversationId?: string }): Promise<HeldReply[]> {
-  return heldReplies(await api.messages<unknown>(executionCommand(scope, 'listHeldReplies', {
-    sharedBotId: request.sharedBotId, ...(request.conversationId ? { conversationId: request.conversationId } : {}),
-  })));
-}
 /**
  * Let a held reply go: as the Bot made it, or with `text` as the maintainer changed it to. `commandId` is that of the first attempt when this one retries it, so
  * that an approval whose answer was lost is answered again and not decided twice. A reply that is no longer held is refused with `REPLY_APPROVED`, `REPLY_REJECTED`,
@@ -128,12 +122,9 @@ export function groupHeldByChat(rows: readonly HeldRow[], untitled: string) {
 
 // ── The list ──
 
-/** A held reply and the Bot that made it: the service's answer says whose list it is, not whose each reply is, so the client keeps it from the list it asked for. */
-export interface HeldBotReply extends HeldReply { sharedBotId: string }
-
 /** One held reply as a screen shows it, and what is going on with it. */
 export interface HeldRow {
-  readonly reply: HeldBotReply;
+  readonly reply: HeldReply;
   /** A decision on it is on its way. */
   readonly busy: 'approve' | 'reject' | undefined;
   /** The last decision failed in a way that can be tried again: how (a code). */
@@ -155,7 +146,7 @@ export const HELD_TICK_MS = 30_000;
 /** How long after a reply's end it is read again: the service has dropped it by then, whatever its clock says. */
 const EXPIRY_SLACK_MS = 500;
 
-export type HeldRead = () => Promise<HeldBotReply[]>;
+export type HeldRead = () => Promise<HeldReply[]>;
 export interface HeldDecide {
   approve(taskId: string, options: { text?: string; commandId: string }): Promise<HeldReplyDecision>;
   reject(taskId: string, options: { commandId: string }): Promise<HeldReplyDecision>;
@@ -164,20 +155,63 @@ export interface HeldDecide {
 const errorCode = (error: unknown): string => error instanceof Error ? error.message : 'SERVICE_UNAVAILABLE';
 const newestFirst = (a: Pick<HeldReply, 'heldAt' | 'taskId'>, b: Pick<HeldReply, 'heldAt' | 'taskId'>): number => b.heldAt - a.heldAt || a.taskId.localeCompare(b.taskId);
 
-/**
- * The replies of the given Bots that wait for this person, in one Chat or in every one, newest first. A Bot the service says is not theirs after all adds nothing; if that
- * is every Bot the answer is `MAINTAINER_REQUIRED`, and any other failure is the failure of the read.
- */
-export async function readHeldRepliesOf(api: Pick<TeamsApi, 'messages'>, scope: ExecutionScope, bots: readonly string[], conversationId?: string): Promise<HeldBotReply[]> {
-  const answers = await Promise.allSettled(bots.map(async sharedBotId => (await readHeldReplies(api, scope, { sharedBotId, ...(conversationId ? { conversationId } : {}) })).map((reply): HeldBotReply => ({ ...reply, sharedBotId }))));
-  const failure = answers.find((answer): answer is PromiseRejectedResult => answer.status === 'rejected' && errorCode(answer.reason) !== 'MAINTAINER_REQUIRED');
-  if (failure) throw failure.reason;
-  const read = answers.flatMap(answer => answer.status === 'fulfilled' ? [answer.value] : []);
-  if (!read.length) throw new Error('MAINTAINER_REQUIRED');
-  return read.flat().sort(newestFirst);
+type HeldApi = Pick<TeamsApi, 'messages'>;
+type HeldBatch = { ids: Set<string>; result: Promise<Map<string, HeldReply[]>> };
+const pendingBatches = new WeakMap<HeldApi, Map<string, HeldBatch>>();
+
+// Directory cards mounted together share one request. No result is retained beyond that turn.
+function requestBatch(api: HeldApi, scope: ExecutionScope, ids: string[], conversationId?: string) {
+  const key = JSON.stringify([scope.teamId, scope.generation, conversationId]);
+  const batches = pendingBatches.get(api) ?? new Map<string, HeldBatch>();
+  pendingBatches.set(api, batches);
+  let batch = batches.get(key);
+  if (!batch || new Set([...batch.ids, ...ids]).size > HELD_REPLY_BOT_LIMIT) {
+    const requested = new Set(ids);
+    const result = Promise.resolve().then(async () => {
+      if (batches.get(key)?.ids === requested) batches.delete(key);
+      const value = await api.messages<unknown>(executionCommand(scope, 'listHeldReplies', {
+        sharedBotIds: [...requested], ...(conversationId ? { conversationId } : {}),
+      }));
+      if (!record(value)) throw new Error('INVALID_DATA');
+      const denied = value.deniedBotIds ?? [];
+      if (!Array.isArray(denied) || denied.some(id => !requested.has(id))) throw new Error('INVALID_DATA');
+      const groups = new Map<string, HeldReply[]>();
+      for (const id of requested) if (!denied.includes(id)) groups.set(id, []);
+      for (const reply of heldReplies(value)) {
+        const group = groups.get(reply.sharedBotId);
+        if (!group || (conversationId && reply.conversationId !== conversationId)) throw new Error('INVALID_DATA');
+        group.push(reply);
+      }
+      return groups;
+    });
+    batch = { ids: requested, result };
+    batches.set(key, batch);
+  } else for (const id of ids) batch.ids.add(id);
+  return batch.result;
 }
 
-interface Entry { reply: HeldBotReply; busy: HeldRow['busy']; error: string | undefined; ended: string | undefined }
+/** A denied Bot contributes no replies. If none is authorized the caller must clear the board. */
+export async function readHeldRepliesOf(api: HeldApi, scope: ExecutionScope, bots: readonly string[], conversationId?: string): Promise<HeldReply[]> {
+  const ids = [...new Set(bots)];
+  const read: HeldReply[] = [];
+  let authorized = false;
+  for (let start = 0; start < ids.length; start += HELD_REPLY_BOT_LIMIT) {
+    const chunk = ids.slice(start, start + HELD_REPLY_BOT_LIMIT);
+    try {
+      const groups = await requestBatch(api, scope, chunk, conversationId);
+      for (const id of chunk) {
+        const replies = groups.get(id);
+        if (replies) { read.push(...replies); authorized = true; }
+      }
+    } catch (error) {
+      if (errorCode(error) !== 'MAINTAINER_REQUIRED') throw error;
+    }
+  }
+  if (!authorized) throw new Error('MAINTAINER_REQUIRED');
+  return read.sort(newestFirst);
+}
+
+interface Entry { reply: HeldReply; busy: HeldRow['busy']; error: string | undefined; ended: string | undefined }
 
 /**
  * The held replies a screen shows and the decisions on them. It reads the list when asked to (`load`, one read at a time; a request that comes while one is going on
@@ -297,7 +331,7 @@ export class HeldRepliesBoard {
     this.publish();
   }
 
-  private merge(replies: readonly HeldBotReply[]): void {
+  private merge(replies: readonly HeldReply[]): void {
     const now = this.clock();
     const listed = new Set(replies.map(reply => reply.taskId));
     for (const [taskId, entry] of this.entries) {

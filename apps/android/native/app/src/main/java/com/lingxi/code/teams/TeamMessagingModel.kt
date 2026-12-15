@@ -48,6 +48,7 @@ private val recoverableChannelErrors = setOf("CHANNEL_MODE_CHANGED", "STALE_CHAN
 
 internal fun recoverChannelDraft(intent: JSONObject): ComposerDraft? {
     val payload = outboxPayload(intent)
+    if (intent.optString("action") == "answerWait" || payload.has("waitId")) return null
     val error = intent.optString("error")
     val removedChannel = error == "CONVERSATION_REQUIRED" && payload.optLong("channelGeneration") > 0
     if (!removedChannel && error !in recoverableChannelErrors) return null
@@ -183,6 +184,9 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private var historyJob: Job? = null
     private var historyChanges: MutableMap<String, TeamMessage>? = null
     private var syncJob: Job? = null
+    private var changeRetry: Job? = null
+    private var changeRetryDelay = 1_000L
+    private var changeFailure: String? = null
     private var lastChange = 0L
     private var selectionEpoch = 0L
     private val memberWatch = Watch()
@@ -218,7 +222,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         deadline?.cancel(); deadline = null
         directoryWatch.reset(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
         historyJob?.cancel(); historyJob = null; historyChanges = null
-        syncJob?.cancel(); syncJob = null
+        syncJob?.cancel(); syncJob = null; resetChangeRetry()
         membershipReady = false
         selectionEpoch++
         visualizationLeases.clear(); visibleVisualizations.clear(); triageLooked.clear()
@@ -473,6 +477,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val life = lifecycle
         if (!sessionCurrent(life)) return
         botsDirty = true
+        resetChangeRetry()
         listenMember(life)
         listenTeam(life, manual = true)
         resumeSelected(life, manual = true, requireServer = true)
@@ -483,7 +488,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         active = false; viewAttached = false; onDeliveryIdle = null; pendingOperations = 0; lifecycle++; job?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = null; job = null; retry = null
         visualizationLeases.clear(); visibleVisualizations.clear()
         directoryWatch.reset(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
-        historyJob?.cancel(); historyChanges = null; syncJob?.cancel(); membershipReady = false; selectionEpoch++; triageLooked.clear()
+        historyJob?.cancel(); historyChanges = null; syncJob?.cancel(); resetChangeRetry(); membershipReady = false; selectionEpoch++; triageLooked.clear()
         auth.removeAuthStateListener(authListener); running = false; again = false
         acceptedOutbox.clear()
         mutable.update { it.copy(messageEchoes = emptyMap()) }
@@ -499,10 +504,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         stop()
         retire?.invoke()
     }
-    private suspend fun commit(life: Long, reduce: (TeamMessageCache) -> TeamMessageCache) {
+    private suspend fun commit(life: Long, conversation: String? = null, originals: List<TeamDraftFile> = emptyList(), reduce: (TeamMessageCache) -> TeamMessageCache) {
         if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
         val owner = uid; val team = teamId; val epoch = generation
-        val cache = withContext(Dispatchers.IO) { storage.update(owner, team, epoch, reduce) }
+        val cache = withContext(Dispatchers.IO) { storage.update(owner, team, epoch, conversation, originals, reduce) }
         if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
         mutable.update { it.copy(cache = cache.copy(conversations = it.cache?.conversations ?: emptyList(), threads = it.cache?.threads ?: emptyMap())) }
     }
@@ -529,6 +534,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         historyJob?.cancel()
         historyChanges = null
         syncJob?.cancel()
+        resetChangeRetry()
         mutable.update { it.copy(selected = id, offline = sdkOffline(id), tasks = emptyList(), artifact = null,
             readsReady = false, loadingHistory = false, cache = it.cache?.copy(threads = emptyMap())) }
         resumeSelected(life)
@@ -622,7 +628,11 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             } catch (failure: Exception) {
                 if (selectionCurrent(life, epoch, id)) {
                     if (failure is FirebaseFirestoreException && failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) loseConversation(id)
-                    else if (failure is FirebaseFirestoreException) listenerFailed(failure)
+                    else if (failure is FirebaseFirestoreException) {
+                        listenerFailed(failure)
+                        if (requireServer && needsAuthoritativeHistory && !lostFirestoreAccess(failure))
+                            scheduleChangeRetry(life, epoch, id, "MESSAGE_LISTENER_FAILED")
+                    }
                     else mutable.update { it.copy(error = "INVALID_MESSAGE_SNAPSHOT") }
                 }
             } finally {
@@ -715,10 +725,36 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         return TeamMessage.parse(data)
     }
 
+    private fun resetChangeRetry() {
+        changeRetry?.cancel()
+        changeRetry = null
+        changeRetryDelay = 1_000L
+        changeFailure = null
+    }
+
+    // A quiet conversation has no pending delivery or busy Bot to drive an incremental read.
+    private fun scheduleChangeRetry(life: Long, epoch: Long, id: String, code: String, retryAfterMs: Long? = null) {
+        if (!selectionCurrent(life, epoch, id) || changeRetry?.isActive == true) return
+        changeFailure = code
+        val wait = maxOf(changeRetryDelay, retryAfterMs ?: 0L)
+        changeRetryDelay = (changeRetryDelay * 2).coerceAtMost(30_000L)
+        changeRetry = scope.launch {
+            delay(wait)
+            changeRetry = null
+            if (!selectionCurrent(life, epoch, id) || !teamWatchCurrent(life) || directoryCached) return@launch
+            if (needsAuthoritativeHistory) {
+                historyJob?.join()
+                if (!selectionCurrent(life, epoch, id) || directoryCached) return@launch
+                if (needsAuthoritativeHistory) resumeSelected(life, requireServer = true)
+                else syncChanges()
+            } else syncChanges()
+        }
+    }
+
     private fun syncChanges() {
         val id = mutable.value.selected
         val initial = mutable.value.cache?.threads?.get(id) ?: return
-        if (!active || id.isEmpty() || syncJob?.isActive == true || directoryCached || needsAuthoritativeHistory) return
+        if (!active || id.isEmpty() || syncJob?.isActive == true || changeRetry?.isActive == true || directoryCached || needsAuthoritativeHistory) return
         if (initial.messages.isEmpty() && historyJob?.isActive == true) return
         val life = lifecycle
         val epoch = selectionEpoch
@@ -759,6 +795,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                             .confirmOutbox(id, window.messages, uid)
                     }
                 }
+                if (selectionCurrent(life, epoch, id) && changeFailure != null) {
+                    mutable.update { it.copy(offline = sdkOffline(), error = if (it.error == changeFailure) "" else it.error) }
+                    resetChangeRetry()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -766,7 +806,12 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     val code = (failure as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
                     if (losesMessagingWorkspace(code)) invalidate()
                     else if (code == "CONVERSATION_REQUIRED" || code == "STALE_CHANNEL_MEMBERSHIP") loseConversation(id)
-                    else mutable.update { it.copy(offline = true, error = code) }
+                    else {
+                        mutable.update { it.copy(offline = true, error = code) }
+                        if (code == "CHANGE_GAP") needsAuthoritativeHistory = true
+                        if (code == "CHANGE_GAP" || retryDirectoryReads(failure))
+                            scheduleChangeRetry(life, epoch, id, code, (failure as? TeamMessageFailure)?.retryAfterMs)
+                    }
                 }
             }
         }
@@ -941,8 +986,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * and whether a message that mentions only people is judged like any other (`judge`) or is for them alone (`quiet`); what is left out is left as it is.
      * The listener brings the new setting.
      */
-    fun setConversationAutoReply(conversationId: String, expectedRevision: Long, targets: List<String>, maxReplies: Int? = null, humanMentions: String? = null, onFailed: () -> Unit = {}) = launchOperation {
-        val payload = JSONObject().put("conversationId", conversationId).put("expectedRevision", expectedRevision).put("targets", JSONArray(targets))
+    fun setConversationAutoReply(conversation: TeamMessageConversation, expectedRevision: Long, targets: List<String>, maxReplies: Int? = null, humanMentions: String? = null, onFailed: () -> Unit = {}) = launchOperation {
+        val payload = conversation.botSettingsPayload(uid, expectedRevision).put("targets", JSONArray(targets))
         if (maxReplies != null) payload.put("maxReplies", maxReplies)
         if (humanMentions != null) payload.put("humanMentions", humanMentions)
         try { execute("setConversationAutoReply", payload, lifecycle) }
@@ -953,8 +998,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * that Bot's entry in the Chat (0 when it has none), so a change someone else made meanwhile is not written over. Returns the revision of the Bot's entry that
      * the write made: the Chat's listener has brought the new setting once its entry has reached it. Fails with a [TeamMessageFailure].
      */
-    suspend fun setConversationBotScope(conversationId: String, sharedBotId: String, expectedRevision: Long, narrowing: TeamBotScopeNarrowing?): Long = onModel {
-        execute("setConversationBotScope", JSONObject().put("conversationId", conversationId).put("sharedBotId", sharedBotId).put("expectedRevision", expectedRevision)
+    suspend fun setConversationBotScope(conversation: TeamMessageConversation, sharedBotId: String, expectedRevision: Long, narrowing: TeamBotScopeNarrowing?): Long = onModel {
+        execute("setConversationBotScope", conversation.botSettingsPayload(uid, expectedRevision).put("sharedBotId", sharedBotId)
             .put("scope", narrowing?.json() ?: JSONObject.NULL), lifecycle).getLong("revision")
     }
     /** Reads the Bot cards again: what a Bot shares may have changed under the person looking at it. */
@@ -1077,8 +1122,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * The replies of a Bot that wait for the person who maintains it, as it made them (anyone else is refused: `MAINTAINER_REQUIRED`): in one Chat when [conversationId] is given,
      * else in every Chat of the Team. The service keeps a held reply where only its maintainer can read it, so this is the one way a client sees one.
      */
-    suspend fun listHeldReplies(sharedBotId: String, conversationId: String? = null): List<TeamHeldReply> = onModel {
-        TeamHeldAnswer.parse(execute("listHeldReplies", TeamHeldRules.listPayload(sharedBotId, conversationId), lifecycle))
+    suspend fun listHeldReplies(sharedBotIds: List<String>, conversationId: String? = null): List<TeamHeldReply> = onModel {
+        TeamHeldAnswer.parse(execute("listHeldReplies", TeamHeldRules.listPayload(sharedBotIds, conversationId), lifecycle))
     }
     /**
      * Lets a held reply go, as the Bot made it or with [text] as the maintainer changed it to. [commandId] is made once per decision by the caller: sending it again repeats the same
@@ -1113,11 +1158,6 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             if (shouldOpen()) { select(conversationId); onSuccess(conversationId) }
         }
     }
-    /**
-     * [waitId] makes a new message the answer to a Bot's question: it is sent as `answerWait`, asks no Bot and starts no task.
-     * [files]: checked uploads of [conversationId] that a new message carries; it may then have no text and ask no Bot. A message with
-     * files is only ever queued for the conversation they were uploaded for.
-     */
     private fun channelAdmission(conversationId: String): Long? =
         channelAdmission(mutable.value.cache?.conversations?.find { it.id == conversationId })
 
@@ -1128,9 +1168,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             ?: throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
     }
 
-    fun queue(operation: String, text: String, messageId: String? = null, replyTo: String? = null, targets: List<String> = emptyList(), waitId: String? = null,
+    /** An answer is always a checked continuation, never a plain reply or a new Bot request. */
+    fun queue(operation: String, text: String, messageId: String? = null, replyTo: String? = null, targets: List<String> = emptyList(),
               files: List<TeamDraftFile> = emptyList(), conversationId: String? = null,
-              mentionEntities: List<TeamMentionEntity>? = null, formats: List<TeamMessageFormat>? = null, onSuccess: () -> Unit = {}) {
+              mentionEntities: List<TeamMentionEntity>? = null, formats: List<TeamMessageFormat>? = null, answer: TeamAnswerIntent? = null, onSuccess: () -> Unit = {}) {
         if (mutable.value.submitting) return
         val destination = conversationId ?: mutable.value.selected
         val selection = selectionEpoch
@@ -1138,67 +1179,75 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val conversation = mutable.value.cache?.conversations?.find { it.id == destination }
         val expectedMode = conversation?.channelPosting?.mode?.takeIf { conversation.kind == "channel" && operation == "create" }
         mutable.update { it.copy(submitting = true) }
-        launchOperation {
-            try {
-                val carries = operation == "create" && waitId == null && files.isNotEmpty()
-                if (files.isNotEmpty() && (conversationId == null || !carries || files.size > TeamAttachments.MESSAGE_FILES ||
-                    files.any { it.state != TeamDraftFile.State.Ready })) throw TeamMessageFailure("INVALID_INPUT")
-                if (!selectionCurrent(life, selection, destination) || mutable.value.revoked || destination.isEmpty() ||
-                    (operation != "recall" && ((text.isBlank() && !carries) || text.toByteArray(Charsets.UTF_8).size > 8192))) throw TeamMessageFailure("INVALID_INPUT")
-                val admission = channelAdmission(conversation)
-                if (files.any { it.channelGeneration != admission }) throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
-                val hasBody = !(carries && text.isBlank())
-                if (formats != null && !TeamMessageFormat.valid(formats, text)) throw TeamMessageFailure("INVALID_INPUT")
-                val runs = formats?.let { JSONArray(if (hasBody) it.map(TeamMessageFormat::json) else emptyList()) }
-                if (waitId != null) {
-                    if (operation != "create") throw TeamMessageFailure("INVALID_INPUT")
-                    val changeId = UUID.randomUUID().toString()
-                    val payload = JSONObject().put("conversationId", destination).put("waitId", waitId).put("messageId", UUID.randomUUID().toString()).put("changeId", changeId).put("text", text)
-                    admission?.let { payload.put("channelGeneration", it) }
-                    if (runs != null) payload.put("formats", runs)
-                    commit(life) { it.copy(outbox = it.outbox + executionCommand("answerWait", payload, changeId)) }; onSuccess(); refresh()
-                    return@launchOperation
-                }
-                val targetsForSubmit = if (operation == "create") {
-                    val currentConversation = conversation ?: throw TeamMessageFailure("CONVERSATION_REQUIRED")
-                    val isThreadReply = expectedMode == "posts" && replyTo != null
-                    if (!currentConversation.canSendInChannel(uid, isThreadReply)) throw TeamMessageFailure("CHANNEL_POSTING_DENIED")
-                    if (currentConversation.kind == "bot_dm" && currentConversation.sharedBotIds.size != 1) throw TeamMessageFailure("BOT_SELECTION_STALE")
-                    val selected = if (currentConversation.kind == "bot_dm") currentConversation.sharedBotIds else targets
-                    requireTeamBotSelections(selected, mutable.value.bots, currentConversation.participants)
-                    // A group or channel still takes a message for a Bot whose Desktop is off (rule 6); a Bot DM does not.
-                    TeamBotEntry.requireNewRequest(selected, mutable.value.bots, waitsForHost = currentConversation.kind != "bot_dm")
-                    selected
-                } else emptyList()
-                val said = if (carries && text.isBlank()) "" else text
-                val intent = JSONObject().put("action", "mutate").put("teamId", teamId).put("generation", generation).put("conversationId", destination).put("messageId", messageId ?: UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString()).put("operation", operation).put("text", said)
-                admission?.let { intent.put("channelGeneration", it) }
-                expectedMode?.let { intent.put("channelMode", it) }
-                replyTo?.let { intent.put("replyTo", it) }
-                val entities = mentionEntities?.let { JSONArray(it.map { entity -> entity.json() }) }
-                if (entities != null) intent.put("mentionEntities", entities)
-                if (runs != null) intent.put("formats", runs)
-                val command = if (targetsForSubmit.isNotEmpty() || carries) {
-                    val payload = JSONObject().put("conversationId", intent.getString("conversationId")).put("messageId", intent.getString("messageId")).put("changeId", intent.getString("changeId")).put("text", said).put("targets", JSONArray(targetsForSubmit.distinct().sorted()))
-                    admission?.let { payload.put("channelGeneration", it) }
-                    expectedMode?.let { payload.put("channelMode", it) }
-                    replyTo?.let { payload.put("replyTo", it) }
-                    if (entities != null) payload.put("mentionEntities", entities)
-                    if (runs != null) payload.put("formats", runs)
-                    if (carries) payload.put("attachments", JSONArray(files.map { it.uploadId }))
-                    teamSubmitTimeZone(conversation, uid, targetsForSubmit)?.let { payload.put("timeZone", it) }
-                    executionCommand("submit", payload, intent.getString("changeId")).also { command ->
-                        if (carries) {
-                            command.put("attachmentNames", JSONArray(files.map { it.name }))
-                            if (admission != null) command.put("attachmentDrafts", JSONArray(files.map { file ->
-                                JSONObject().put("id", file.uploadId).put("name", file.name)
-                                    .put("mime", file.mime).put("byteLength", file.byteLength)
-                            }))
-                        }
+        launchOperation(onSettled = { mutable.update { it.copy(submitting = false) } }) {
+            val carries = operation == "create" && answer == null && files.isNotEmpty()
+            if (files.isNotEmpty() && (conversationId == null || !carries || files.size > TeamAttachments.MESSAGE_FILES ||
+                files.any { it.state != TeamDraftFile.State.Ready })) throw TeamMessageFailure("INVALID_INPUT")
+            if (!selectionCurrent(life, selection, destination) || mutable.value.revoked || destination.isEmpty() ||
+                (operation != "recall" && ((text.isBlank() && !carries) || text.toByteArray(Charsets.UTF_8).size > 8192))) throw TeamMessageFailure("INVALID_INPUT")
+            val admission = channelAdmission(conversation)
+            val state = mutable.value
+            if (answer != null) {
+                if (operation != "create" || replyTo != answer.questionId || answer.channelGeneration != admission)
+                    throw TeamMessageFailure("INVALID_INPUT")
+                val task = state.tasks.firstOrNull { it.taskId == answer.taskId }
+                if (state.offline || conversation == null || !answer.matches(conversation, task, TeamMemberRef(uid, generation),
+                        TeamTaskActions.pendingWaitIds(state.cache?.outbox.orEmpty()), System.currentTimeMillis()))
+                    throw TeamMessageFailure("WAIT_CLOSED")
+            } else if (replyTo != null && state.cache?.threads?.get(destination)?.messages?.any { it.id == replyTo && it.isRestrictedQuestion } == true) {
+                throw TeamMessageFailure("INVALID_INPUT")
+            }
+            if (files.any { it.channelGeneration != admission }) throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
+            val hasBody = !(carries && text.isBlank())
+            if (formats != null && !TeamMessageFormat.valid(formats, text)) throw TeamMessageFailure("INVALID_INPUT")
+            val runs = formats?.let { JSONArray(if (hasBody) it.map(TeamMessageFormat::json) else emptyList()) }
+            if (answer != null) {
+                val changeId = UUID.randomUUID().toString()
+                val payload = JSONObject().put("conversationId", destination).put("waitId", answer.waitId).put("messageId", UUID.randomUUID().toString()).put("changeId", changeId).put("text", text)
+                admission?.let { payload.put("channelGeneration", it) }
+                if (runs != null) payload.put("formats", runs)
+                commit(life) { it.copy(outbox = it.outbox + executionCommand("answerWait", payload, changeId)) }; onSuccess(); refresh()
+                return@launchOperation
+            }
+            val targetsForSubmit = if (operation == "create") {
+                val currentConversation = conversation ?: throw TeamMessageFailure("CONVERSATION_REQUIRED")
+                val isThreadReply = expectedMode == "posts" && replyTo != null
+                if (!currentConversation.canSendInChannel(uid, isThreadReply)) throw TeamMessageFailure("CHANNEL_POSTING_DENIED")
+                if (currentConversation.kind == "bot_dm" && currentConversation.sharedBotIds.size != 1) throw TeamMessageFailure("BOT_SELECTION_STALE")
+                val selected = if (currentConversation.kind == "bot_dm") currentConversation.sharedBotIds else targets
+                requireTeamBotSelections(selected, mutable.value.bots, currentConversation.participants)
+                // A group or channel still takes a message for a Bot whose Desktop is off (rule 6); a Bot DM does not.
+                TeamBotEntry.requireNewRequest(selected, mutable.value.bots, waitsForHost = currentConversation.kind != "bot_dm")
+                selected
+            } else emptyList()
+            val said = if (carries && text.isBlank()) "" else text
+            val intent = JSONObject().put("action", "mutate").put("teamId", teamId).put("generation", generation).put("conversationId", destination).put("messageId", messageId ?: UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString()).put("operation", operation).put("text", said)
+            admission?.let { intent.put("channelGeneration", it) }
+            expectedMode?.let { intent.put("channelMode", it) }
+            replyTo?.let { intent.put("replyTo", it) }
+            val entities = mentionEntities?.let { JSONArray(it.map { entity -> entity.json() }) }
+            if (entities != null) intent.put("mentionEntities", entities)
+            if (runs != null) intent.put("formats", runs)
+            val command = if (targetsForSubmit.isNotEmpty() || carries) {
+                val payload = JSONObject().put("conversationId", intent.getString("conversationId")).put("messageId", intent.getString("messageId")).put("changeId", intent.getString("changeId")).put("text", said).put("targets", JSONArray(targetsForSubmit.distinct().sorted()))
+                admission?.let { payload.put("channelGeneration", it) }
+                expectedMode?.let { payload.put("channelMode", it) }
+                replyTo?.let { payload.put("replyTo", it) }
+                if (entities != null) payload.put("mentionEntities", entities)
+                if (runs != null) payload.put("formats", runs)
+                if (carries) payload.put("attachments", JSONArray(files.map { it.uploadId }))
+                teamSubmitTimeZone(conversation, uid, targetsForSubmit)?.let { payload.put("timeZone", it) }
+                executionCommand("submit", payload, intent.getString("changeId")).also { command ->
+                    if (carries) {
+                        command.put("attachmentNames", JSONArray(files.map { it.name }))
+                        if (admission != null) command.put("attachmentDrafts", JSONArray(files.map { file ->
+                            JSONObject().put("id", file.uploadId).put("name", file.name)
+                                .put("mime", file.mime).put("byteLength", file.byteLength)
+                        }))
                     }
-                } else intent
-                commit(life) { it.copy(outbox = it.outbox + command) }; onSuccess(); refresh()
-            } finally { if (life == lifecycle) mutable.update { it.copy(submitting = false) } }
+                }
+            } else intent
+            commit(life, destination, if (admission == null) emptyList() else files) { it.copy(outbox = it.outbox + command) }; onSuccess(); refresh()
         }
     }
     fun pause(bot: TeamBotCard) = launchOperation {
@@ -1284,7 +1333,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             mutable.update { it.copy(cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == conversationId) c.copy(lastReadSeq = maxOf(c.lastReadSeq, value)) else c })) }
         }
     }
-    private fun launchOperation(block: suspend () -> Unit) {
+    private fun launchOperation(onSettled: (() -> Unit)? = null, block: suspend () -> Unit) {
         val life = lifecycle
         pendingOperations++
         scope.launch {
@@ -1298,6 +1347,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 }
             } finally {
                 if (life == lifecycle) {
+                    // Consumers may inspect the outcome as soon as submitting becomes false.
+                    onSettled?.invoke()
                     pendingOperations--
                     maybeRetireDelivery()
                 }
@@ -1342,10 +1393,6 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (!sessionCurrent(life)) throw TeamMessageFailure("INVALID_SESSION")
         val admission = channelAdmission(conversationId)
         if (admission != expectedChannelGeneration) throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
-        if (admission != null) {
-            val owner = uid; val team = teamId; val epoch = generation
-            withContext(Dispatchers.IO) { storage.saveDraftFile(owner, team, epoch, uploadId, bytes) }
-        }
         val digest = withContext(Dispatchers.Default) { TeamAttachments.sha256Hex(bytes) }
         val payload = JSONObject().put("conversationId", conversationId).put("uploadId", uploadId)
             .put("name", name).put("mime", mime).put("byteLength", bytes.size).put("sha256", digest)

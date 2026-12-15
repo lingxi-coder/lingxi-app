@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useContext, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { ChatTopbarHeader, ChatTopbarTarget } from '../../../../../packages/teams/ChatTopbar';
 import { Icon as ChatIcon } from '../../../../../packages/teams/ui';
 import { BotCardSummary } from '../../../../../packages/chat-ui/BotCardSummary';
@@ -15,13 +15,15 @@ import { sandboxOf, type BotsState } from '../bridge/botsStore';
 import type { UseBots } from '../bridge/useBots';
 import type { UseBridge } from '../bridge/bridgeTypes';
 import { AgentAvatar } from './AgentAvatar';
-import { BotDetail, BotStateChip } from './BotDetail';
+import { BotStateChip } from './BotStateChip';
 import { BotConfirm, BotFoldersField, BotGeneralFields, BotPermissionField, BotPersonaField, BotSandboxAcknowledge, useObservable, type ModelChoices } from './BotFields';
 import { BotCreateIntro } from './BotCreateIntro';
 import { BotLeaveGuard } from '../bridge/botLeaveGuard';
 import { draftFromProposal, type BotCreationProposal } from '../bridge/botCreation';
 import { BotsBackground } from './BotsBackground';
 import { Icon } from './Icon';
+
+const BotDetail = lazy(() => import('./BotDetail').then(module => ({ default: module.BotDetail })));
 
 /** The Bots page: the list, the form that makes a Bot, and one Bot with its settings. */
 export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onOpenRoutine, onAssist }: {
@@ -89,15 +91,17 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
         </section>
       </div>
     </ChatTopbarTarget.Provider>
-    {view.kind === 'detail' ? <BotDetail key={view.botId} botId={view.botId} listed={state.bots.find((bot) => bot.botId === view.botId)} api={api} bots={controller} guard={bots.guard}
-      activity={activityOf(view.botId)} models={models} pickFolder={bridge.pickBotFolder} style={style} sessionLoading={bridge.sessionLoading}
-      routines={bridge} requests={requests} deleteRequest={view.deleteRequest} sandboxRequest={view.sandboxRequest}
-      onClose={dismissSettings}
-      onNewRoutine={(scope) => { dismissSettings(); onNewRoutine(scope); }}
-      onOpenRoutine={(scope, id) => { dismissSettings(); onOpenRoutine(scope, id); }}
-      onOpenChat={async (workspaceId) => { await bridge.openBotSession(view.botId, undefined, undefined, workspaceId); dismissSettings(); onOpenChat(); }}
-      onOpenTaskChat={async (botId, sessionId) => { await bridge.openBotSession(botId, sessionId); dismissSettings(); onOpenChat(); }}
-      onDelete={async () => { await bridge.deleteBot(view.botId); controller.remove(view.botId); dismissSettings(); }} /> : null}
+    {view.kind === 'detail' ? <Suspense fallback={<p role="status" className="bots-muted">{tr('bots_detail_loading')}</p>}>
+      <BotDetail key={view.botId} botId={view.botId} listed={state.bots.find((bot) => bot.botId === view.botId)} api={api} bots={controller} guard={bots.guard}
+        activity={activityOf(view.botId)} models={models} pickFolder={bridge.pickBotFolder} style={style} sessionLoading={bridge.sessionLoading}
+        routines={bridge} requests={requests} deleteRequest={view.deleteRequest} sandboxRequest={view.sandboxRequest}
+        onClose={dismissSettings}
+        onNewRoutine={(scope) => { dismissSettings(); onNewRoutine(scope); }}
+        onOpenRoutine={(scope, id) => { dismissSettings(); onOpenRoutine(scope, id); }}
+        onOpenChat={async (workspaceId) => { await bridge.openBotSession(view.botId, undefined, undefined, workspaceId); dismissSettings(); onOpenChat(); }}
+        onOpenTaskChat={async (botId, sessionId) => { await bridge.openBotSession(botId, sessionId); dismissSettings(); onOpenChat(); }}
+        onDelete={async () => { await bridge.deleteBot(view.botId); controller.remove(view.botId); dismissSettings(); }} />
+    </Suspense> : null}
   </>;
 }
 

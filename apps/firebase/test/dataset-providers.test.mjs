@@ -39,7 +39,7 @@ test('provider commands reach Core unchanged, with the caller token, a datasetle
     assert.deepEqual(await answer.json(), { ok: true });
   }
   assert.deepEqual(requests.map(({ path, authorization, body }) => [path, authorization, body]),
-    calls.map(body => ['/v2/datasets', 'Bearer owner-token', body]));
+    calls.map(body => ['/v2/auth-v1/datasets', 'Bearer owner-token', body]));
   for (const { body } of requests) assert.equal(body.via, undefined);
 });
 
@@ -138,7 +138,7 @@ test('a registerProvider body with a secret reaches Core byte for byte and nothi
     assert.equal(answer.status, 200);
     assert.ok(!(await answer.text()).includes(secret), 'the secret is never echoed to the client');
   });
-  assert.deepEqual(requests.map(({ path, authorization, body: sent }) => [path, authorization, sent]), [['/v2/datasets', 'Bearer owner-token', body]]);
+  assert.deepEqual(requests.map(({ path, authorization, body: sent }) => [path, authorization, sent]), [['/v2/auth-v1/datasets', 'Bearer owner-token', body]]);
   assert.equal(requests[0].body.command.secret, secret);
   assert.equal(log, '', 'a successful call prints nothing');
 });
@@ -197,12 +197,12 @@ test('the request limit leaves room for the largest cloud secret and Core limits
   assert.equal(requests[0].body.command.secret, uri);
 });
 
-test('the cloud-plane commands are forwarded to /v2/datasets as they are, the capture one included', async () => {
+test('the cloud-plane commands are forwarded to /v2/auth-v1/datasets as they are, the capture one included', async () => {
   const { requests, send } = fixture(() => Response.json({ ok: true }));
   const calls = [command('checkProvider', { provider: 'orders_cloud' }), command('discoverProvider', { provider: 'orders_cloud', namespace: 'public' }),
     command('describeTable', { provider: 'orders_cloud', namespace: 'public', table: 'orders' }),
     { ...command('queryLive', { query: { select: ['id'] } }), dataset: 'orders', via: 'grant_01' },
     { ...command('captureReport', { plan: { provider: 'orders_cloud' } }, 'capture-1'), dataset: 'orders' }];
   for (const body of calls) assert.equal((await send('owner', body)).status, 200);
-  assert.deepEqual(requests.map(({ path, body }) => [path, body]), calls.map(body => ['/v2/datasets', body]));
+  assert.deepEqual(requests.map(({ path, body }) => [path, body]), calls.map(body => ['/v2/auth-v1/datasets', body]));
 });

@@ -111,11 +111,21 @@ export function QueryGrid({ locale, columns, keys, capabilities, filterable, cap
     try {
       const result = await run(gridQuery({ columns: columns.map(column => column.name), kinds, key: keys, after, ...over }));
       if (life.current === mark) setPage(result);
-    } catch (failure) { if (life.current === mark) setError(codeOf(failure)); }
+    } catch (failure) {
+      if (life.current !== mark) return;
+      const code = codeOf(failure);
+      if (['DATA_ACCESS_REQUIRED', 'LIVE_GRANT_CHANGED', 'STALE_MEMBERSHIP', 'STALE_CHANNEL_MEMBERSHIP',
+        'INVALID_SESSION', 'SIGN_IN_REQUIRED', 'DATA_NOT_FOUND'].includes(code)) {
+        at.current = undefined;
+        setBack([]);
+        setPage(undefined);
+      }
+      setError(code);
+    }
     finally { if (life.current === mark) setBusy(false); }
   }, [run, columns, kinds, keys]);
 
-  useEffect(() => { void read(undefined, [], {}); return () => { life.current++; }; }, [read]);
+  useEffect(() => { setPage(undefined); void read(undefined, [], {}); return () => { life.current++; }; }, [read]);
 
   const ops = filterOps(capabilities, kinds[draft.field] ?? 'other');
   function apply(event: FormEvent): void {

@@ -78,7 +78,7 @@ export function requireNotificationCompositeIndexes(indexes, deployed) {
 export function requireNotificationFunctions(functions, cutover) {
   const active = new Map(functions.filter(fn => fn.state === 'ACTIVE').map(fn => [lastComponent(fn.name), fn]));
   const inboxFunctions = [
-    'inboxApi', 'teamsApi', 'inboxWork', 'inboxUnreadBackfill', 'inboxMaintenance',
+    'inboxApi', 'teamsApi', 'inboxWork', 'inboxMaintenance',
     'pruneNotifications', 'prunePushRegistrations', 'pruneTeamUploads', 'sweepInboxWork',
     'onNotificationOfferRemoved', 'onInboxNotice', 'onInboxReadBatch', 'onInboxBootstrap', 'onInboxSourceBinding',
     'onInboxAssistantConsent',
@@ -151,7 +151,7 @@ async function checkCutover() {
   const functions = await gcloudJSON('functions', 'list', '--v2', '--regions', region);
   requireNotificationFunctions(functions, cutover);
 
-  for (const [name, concurrency, rate] of [['inboxWork', 16], ['inboxUnreadBackfill', 2, 2], ['inboxMaintenance', 4, 4]]) {
+  for (const [name, concurrency, rate] of [['inboxWork', 16], ['inboxMaintenance', 4, 4]]) {
     const queue = await gcloudJSON('tasks', 'queues', 'describe', name, '--location', region);
     if (queue.state !== 'RUNNING' || queue.rateLimits.maxConcurrentDispatches !== concurrency ||
         (rate !== undefined && queue.rateLimits.maxDispatchesPerSecond !== rate))

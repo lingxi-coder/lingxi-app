@@ -301,7 +301,7 @@ test('handover: maintaining a Bot, owning the team, paying for the model and the
   // Owning the team moves by itself too: the member who gets the team gets no Bot with it, reads no Chat they could not read, and hosts nothing.
   const chats = async () => Object.fromEntries((await db.collection(`teams/${teamId}/conversations`).get()).docs.map(doc => [doc.id, doc.data().memberUids]));
   const botBefore = await botData(), chatsBefore = await chats();
-  await teams.execute(owner, { action: 'handOver', teamId, uid: member.uid, generation: 1 });
+  await teams.execute(owner, { action: 'handOver', requestId: 'transfer_304', expectedDutyRevision: 0, teamId, uid: member.uid, generation: 1 });
   assert.deepEqual(await roles(), { owner: 'admin', member: 'owner', other: 'member' });
   assert.deepEqual([await botData(), await chats()], [botBefore, chatsBefore]);
   for (const actor of [member, owner]) await assert.rejects(execute('pauseSharedBot', { sharedBotId: botId, expectedRevision: 3 }, actor), { code: 'MAINTAINER_REQUIRED' });

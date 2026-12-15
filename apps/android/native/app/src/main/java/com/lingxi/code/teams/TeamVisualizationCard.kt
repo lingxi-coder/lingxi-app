@@ -32,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,6 +53,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.json.JSONObject
@@ -81,7 +84,12 @@ internal data class TeamVisualizationReference(val page: String, val version: St
 private const val surfaceOrigin = "https://team-visualization.invalid"
 private const val bridgeName = "teamVisualization"
 private const val surfacePath = "team-visualization.html"
-private val authorizationErrors = setOf("DATA_ACCESS_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "DATA_NOT_FOUND")
+private val terminalVisualizationErrors = setOf(
+    "DATA_ACCESS_REQUIRED", "STALE_MEMBERSHIP", "STALE_CHANNEL_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED",
+    "DATA_NOT_FOUND", "LIVE_GRANT_CHANGED", "LIVE_DATASET", "CONVERSATION_REQUIRED",
+)
+
+internal fun terminalVisualizationFailure(code: String?) = code in terminalVisualizationErrors
 
 internal fun objectOf(vararg entries: Pair<String, Any?>): JSONObject = JSONObject().also { json ->
     entries.forEach { (key, value) -> if (value != null) json.put(key, value) }
@@ -92,6 +100,19 @@ internal fun surfacePacket(type: String, data: Any? = null): JSONObject = object
 internal fun surfaceLoad(bundle: JSONObject, dark: Boolean, aliases: Collection<String> = emptyList(), state: Any? = null) =
     objectOf("bundle" to bundle, "aliases" to org.json.JSONArray(aliases), "locale" to Locale.getDefault().toLanguageTag(),
         "theme" to objectOf("mode" to if (dark) "dark" else "light", "tokens" to JSONObject()), "state" to state)
+
+/** The packaged shell is immutable for this app process. No card data or views are shared. */
+internal class VisualizationTemplate {
+    private val lock = Mutex()
+    @Volatile var markup: String? = null
+        private set
+
+    suspend fun load(read: () -> String): String = markup ?: withContext(Dispatchers.IO) {
+        lock.withLock { markup ?: read().also { markup = it } }
+    }
+}
+
+private val surfaceTemplate = VisualizationTemplate()
 
 private fun webView(context: Context) = WebView(context).apply {
     settings.javaScriptEnabled = true
@@ -116,6 +137,18 @@ internal fun TeamVisualizationSurface(load: JSONObject, height: Int, connected: 
         Text(stringResource(R.string.teams_data_unavailable))
         return
     }
+    val app = LocalContext.current.applicationContext
+    var template by remember { mutableStateOf(surfaceTemplate.markup) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(app) {
+        try {
+            template = surfaceTemplate.load { app.assets.open(surfacePath).bufferedReader().use { it.readText() } }
+        } catch (_: java.io.IOException) {
+            failed = true
+        }
+    }
+    if (failed) Text(stringResource(R.string.teams_data_unavailable))
+    val html = template ?: return
     AndroidView(
         modifier = Modifier.fillMaxWidth().height(height.dp),
         factory = { context ->
@@ -138,7 +171,6 @@ internal fun TeamVisualizationSurface(load: JSONObject, height: Int, connected: 
                         currentHandle(frame)
                     }
                 }
-                val html = context.assets.open(surfacePath).bufferedReader().use { it.readText() }
                 loadDataWithBaseURL("$surfaceOrigin/$surfacePath", html, "text/html", "utf-8", null)
             }
         },
@@ -287,7 +319,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
             } catch (error: Exception) {
                 if (opened !== viewer || subscriptions[alias] !== subscription) return
                 val code = (error as? TeamMessageFailure)?.code
-                if (code in authorizationErrors || code == "INVALID_DATA_REQUEST" || code == "CONVERSATION_REQUIRED") {
+                if (terminalVisualizationFailure(code) || code == "INVALID_DATA_REQUEST") {
                     retire()
                     failed = true
                     return
@@ -377,7 +409,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 try {
                     model.checkVisualization(conversation, reference.page, reference.version)
                 } catch (error: TeamMessageFailure) {
-                    if (error.code in authorizationErrors || error.code == "CONVERSATION_REQUIRED") throw error
+                    if (terminalVisualizationFailure(error.code)) throw error
                 } catch (_: java.io.IOException) {
                     // Each live binding independently retries transient transport errors.
                 }
@@ -424,7 +456,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                                     val code = (error as? TeamMessageFailure)?.code ?: "DATA_UNAVAILABLE"
                                     // A guest read or patch of a missing record is the guest's error, not lost access.
                                     val guestMiss = code == "DATA_NOT_FOUND" && packet.optString("action") != "watch"
-                                    if (opened === value && !guestMiss && (code in authorizationErrors || code == "CONVERSATION_REQUIRED")) {
+                                    if (opened === value && !guestMiss && terminalVisualizationFailure(code)) {
                                         retire()
                                         failed = true
                                     }
@@ -443,7 +475,8 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
         val selected = forwardTarget
         val audience = forwardAudience
         if (selected != null && audience != null) {
-            TeamVisualizationComposer(selected.id, model, person, audience, source = bundle, from = conversation, close = {
+            TeamVisualizationComposer(selected.id, model, person, audience, source = bundle,
+                sourceHtmlBytes = opened?.getLong("htmlBytes"), from = conversation, close = {
                 forwarding = false; forwardTarget = null; forwardAudience = null
             })
         } else {

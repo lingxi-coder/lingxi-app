@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from 'react';
 import { executionCommand, MAX_REPLIES_LIMIT, type ExecutionScope, type HumanMentionMode, type SharedBotCard } from './execution.js';
-import type { TeamConversation } from './messages.js';
+import { channelWriteScope, type TeamConversation } from './messages.js';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace.js';
 import { Dialog } from './ui';
 import { useTeamsText } from './i18n.js';
@@ -44,7 +44,7 @@ export function AutoReplyDialog({ workspace, snapshot, conversation, scope, loca
     const targets = [...bots.map(bot => bot.sharedBotId).filter(id => chosen.includes(id)), ...opened.kept];
     // What is not sent stays as it is on the service, so a save that touches only the Bots keeps its old request.
     const settings = { ...(most !== opened.maxReplies ? { maxReplies: most } : {}), ...(mode !== opened.humanMentions ? { humanMentions: mode } : {}) };
-    if (await workspace.run(() => workspace.api.messages(executionCommand(scope, 'setConversationAutoReply', { conversationId: conversation.id, expectedRevision: opened.revision, targets, ...settings })))) onClose();
+    if (await workspace.run(() => workspace.api.messages(executionCommand(scope, 'setConversationAutoReply', { ...channelWriteScope(conversation, snapshot.uid), conversationId: conversation.id, expectedRevision: opened.revision, targets, ...settings })))) onClose();
   };
   return <Dialog title={t('teams_auto_reply_title')} onClose={onClose}>
     <div className="tw-form">

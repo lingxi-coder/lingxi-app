@@ -405,8 +405,9 @@ final class FriendsWorkspace {
 
     /// Accept, decline or cancel one request (D4). The row is disabled meanwhile; the listener removes it.
     func respond(_ action: RequestAction, to card: FriendCard) async {
+        guard let version = card.version else { return }
         let done = await perform(["action": action.rawValue, "otherUid": card.uid,
-                                  "expectedVersion": card.version ?? FriendsLogic.legacyVersion], on: card.uid)
+                                  "expectedVersion": version], on: card.uid)
         if done, action == .accept { show(notice: String(localized: "friends_now_friends \(card.displayName)")) }
     }
 
@@ -457,7 +458,7 @@ final class FriendsWorkspace {
     func acceptOffer(_ offer: TeamOffer) async -> Bool {
         guard started, uid != nil, !offerBusy.contains(offer.teamId) else { return false }
         let life = lifecycle, key = offer.teamId
-        let version = offer.version ?? FriendsLogic.legacyVersion
+        guard let version = offer.version else { return false }
         let requestID = offerAttempts[key].flatMap { $0.version == version ? $0.id : nil } ?? FriendsLogic.newRequestID()
         offerAttempts[key] = (version, requestID)
         offerBusy.insert(key); offerFailures[key] = nil
@@ -482,12 +483,13 @@ final class FriendsWorkspace {
     /// listener removes the row; a failure shows under it.
     func declineOffer(_ offer: TeamOffer) async {
         guard started, uid != nil, !offerBusy.contains(offer.teamId) else { return }
+        guard let version = offer.version else { return }
         let life = lifecycle, key = offer.teamId
         offerBusy.insert(key); offerFailures[key] = nil
         defer { if life == lifecycle { offerBusy.remove(key) } }
         do {
             var body = FriendsLogic.declineOfferBody(offerID: key)
-            body["expectedVersion"] = offer.version ?? FriendsLogic.legacyVersion
+            body["expectedVersion"] = version
             let _: FriendCommandResult = try await call(body: body)
         } catch {
             if life == lifecycle { offerFailures[key] = OfferFailure(action: .declineOffer, code: Self.code(error)) }

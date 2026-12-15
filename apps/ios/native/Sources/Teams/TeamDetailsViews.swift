@@ -86,7 +86,7 @@ struct TeamConversationDetailsSheet: View {
         let targets = TeamAutoReply.targets(auto.bots, on: auto.on, kept: auto.kept)
         let revision = conversation.autoReply?.revision ?? 0
         autoReplySent = "\(conversation.id)#\(revision)"
-        Task { if await !workspace.run({ try await context.model.setConversationAutoReply(conversation.id, expectedRevision: revision, targets: targets, maxReplies: maxReplies, humanMentions: humanMentions) }) { autoReplySent = nil } }
+        Task { if await !workspace.run({ try await context.model.setConversationAutoReply(conversation.id, channelGeneration: context.channelAdmission, expectedRevision: revision, targets: targets, maxReplies: maxReplies, humanMentions: humanMentions) }) { autoReplySent = nil } }
     }
 
     private func details(_ context: TeamConversationContext) -> some View {
@@ -178,7 +178,7 @@ struct TeamConversationDetailsSheet: View {
                                 let targets = TeamAutoReply.targets(auto.bots, on: auto.on, kept: auto.kept, switching: card.sharedBotId, to: enabled)
                                 let revision = conversation.autoReply?.revision ?? 0
                                 autoReplySent = "\(conversation.id)#\(revision)"
-                                Task { if await !workspace.run({ try await model.setConversationAutoReply(conversation.id, expectedRevision: revision, targets: targets) }) { autoReplySent = nil } }
+                                Task { if await !workspace.run({ try await model.setConversationAutoReply(conversation.id, channelGeneration: context.channelAdmission, expectedRevision: revision, targets: targets) }) { autoReplySent = nil } }
                             }))
                             .disabled(autoReplyLocked(context) || !on && !TeamAutoReply.available(card))
                             .accessibilityIdentifier("teams.conversation.details.autoreply.\(card.sharedBotId)")

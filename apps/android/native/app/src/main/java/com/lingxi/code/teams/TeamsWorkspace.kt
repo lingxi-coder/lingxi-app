@@ -12,6 +12,11 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +28,6 @@ import java.io.File
 import com.lingxi.code.inbox.InboxController
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.teamsDataStore: DataStore<Preferences> by preferencesDataStore(name = "teams")
@@ -105,7 +109,8 @@ internal class TeamsWorkspace(
     val fileRefusals: StateFlow<Map<String, List<TeamFileRefusal>>> = mutableFileRefusals
     /** The uploads in progress, by upload id. */
     private val uploads = mutableMapOf<String, Job>()
-    private val uploadSources = mutableMapOf<String, ByteArray>()
+    private val retryFiles = TeamRetryFiles.shared(context.cacheDir)
+    private val retrySources = mutableMapOf<String, Pair<TeamRetryFiles.Source, Job>>()
 
     fun start() {
         if (started) return
@@ -129,6 +134,21 @@ internal class TeamsWorkspace(
             model.state.collect {
                 if (messagingModel === model) {
                     mutableMessaging.value = it
+                    if (it.revoked) endUploads()
+                    else if (mutableDraftFiles.value.isNotEmpty() && it.directoryReady && !it.directoryCached) {
+                        val active = it.cache?.conversations.orEmpty().associateBy { row -> draftKey(row.id) }
+                        for ((key, files) in mutableDraftFiles.value) {
+                            val row = active[key]
+                            val admission = row?.takeIf { value -> value.kind == "channel" }?.channelGeneration("user:$currentUid")
+                            for (file in files) {
+                                if (row == null || admission != file.channelGeneration) {
+                                    uploads.remove(file.uploadId)?.cancel()
+                                    releaseRetry(file.uploadId)
+                                    dropFiles(key) { candidate -> candidate.uploadId == file.uploadId }
+                                }
+                            }
+                        }
+                    }
                     if (pair == null) onMessaging(it)
                 }
             }
@@ -234,10 +254,7 @@ internal class TeamsWorkspace(
         val key = draftKey(conversationId)
         editedDrafts.add(key)
         if (draft == ComposerDraft()) drafts.remove(key) else drafts[key] = draft
-        val value = if (draft == ComposerDraft()) null else JSONObject().put("text", draft.text)
-            .put("replyTo", draft.replyToId).put("editingId", draft.editingId).put("targets", JSONArray(draft.targets.toList()))
-            .put("mentionEntities", JSONArray(draft.mentionEntities.map { it.json() }))
-            .put("formats", JSONArray(draft.formats.map { it.json() })).toString()
+        val value = if (draft == ComposerDraft()) null else draft.json().toString()
         draftWrites.launch {
             draftLock.withLock {
                 runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { inbox.store.setValue(owner, "draft:$key", value) } }
@@ -251,13 +268,10 @@ internal class TeamsWorkspace(
         if (!loadedDrafts.add(key)) return
         scope.launch {
             val restored = runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) {
-                draftLock.withLock { inbox.store.value(owner, "draft:$key") }?.let { JSONObject(it) }
+                draftLock.withLock { inbox.store.value(owner, "draft:$key") }?.let { ComposerDraft.parse(JSONObject(it)) }
             } }.getOrNull() ?: return@launch
             if (currentUid != owner || key in editedDrafts) return@launch
-            drafts[key] = ComposerDraft(restored.optString("text"), restored.stringOrNull("replyTo"),
-                restored.stringOrNull("editingId"), restored.optJSONArray("targets")?.strings()?.toSet().orEmpty(),
-                TeamMentionEntity.parse(restored.optJSONArray("mentionEntities"), restored.optString("text")),
-                TeamMessageFormat.parse(restored.optJSONArray("formats"), restored.optString("text")))
+            drafts[key] = restored
         }
     }
 
@@ -318,7 +332,6 @@ internal class TeamsWorkspace(
             val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), name, mime, item.bytes.size,
                 voicePreview = item.bytes.takeIf { mime == "audio/wav" }, channelGeneration = admission)
             mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
-            uploadSources[file.uploadId] = item.bytes
             startUpload(key, conversationId, file, item.bytes)
         }
         mutableFileRefusals.update { if (refused.isEmpty()) it - key else it + (key to refused) }
@@ -327,29 +340,79 @@ internal class TeamsWorkspace(
     fun retryFile(conversationId: String, uploadId: String) {
         val key = draftKey(conversationId)
         val file = mutableDraftFiles.value[key]?.find { it.uploadId == uploadId && it.retryable } ?: return
-        val bytes = uploadSources[uploadId] ?: return
         if (uploads.containsKey(uploadId)) return
+        val (source, expiry) = retrySources.remove(uploadId) ?: return
+        expiry.cancel()
         updateFile(key, uploadId) { it.copy(state = TeamDraftFile.State.Uploading, error = null, retryable = false) }
-        startUpload(key, conversationId, file, bytes)
+        startUpload(key, conversationId, file, null, source)
     }
 
-    private fun startUpload(key: String, conversationId: String, file: TeamDraftFile, bytes: ByteArray) {
+    private fun releaseRetry(id: String) {
+        val (source, expiry) = retrySources.remove(id) ?: return
+        expiry.cancel()
+        draftWrites.launch(Dispatchers.IO) { source.delete() }
+    }
+
+    private fun keepRetry(key: String, id: String, source: TeamRetryFiles.Source) {
+        val expiry = scope.launch {
+            delay(24 * 60 * 60_000L)
+            if (retrySources[id]?.first !== source) return@launch
+            retrySources.remove(id)
+            updateFile(key, id) { it.copy(error = "UPLOAD_EXPIRED", retryable = false) }
+            withContext(NonCancellable + Dispatchers.IO) { source.delete() }
+        }
+        retrySources[id] = source to expiry
+    }
+
+    private fun startUpload(key: String, conversationId: String, file: TeamDraftFile, initial: ByteArray?,
+                            retry: TeamRetryFiles.Source? = null) {
         val id = file.uploadId
         val model = messagingModel
         lateinit var job: Job
         job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var source = retry
+            var kept = false
             try {
+                val bytes = initial ?: withContext(Dispatchers.IO) {
+                    try { checkNotNull(retry).read(key, id, file.byteLength) }
+                    catch (_: java.io.IOException) { throw TeamMessageFailure("UPLOAD_EXPIRED") }
+                }
+                if (messagingModel !== model || draftKey(conversationId) != key || model.state.value.revoked) return@launch
                 model.upload(conversationId, id, file.name, file.mime, bytes, file.channelGeneration) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
-                uploadSources.remove(id)
-                updateFile(key, id) { it.copy(state = TeamDraftFile.State.Ready, sent = it.byteLength) }
+                if (file.channelGeneration != null && source == null) {
+                    withContext(NonCancellable + Dispatchers.IO) { source = retryFiles.save(key, id, bytes) }
+                }
+                currentCoroutineContext().ensureActive()
+                if (messagingModel !== model || draftKey(conversationId) != key || model.state.value.revoked ||
+                    mutableDraftFiles.value[key]?.none { it.uploadId == id } != false) return@launch
+                kept = file.channelGeneration != null
+                updateFile(key, id) { it.copy(state = TeamDraftFile.State.Ready, sent = it.byteLength, source = if (kept) source else null,
+                    voicePreview = bytes.takeIf { file.mime == "audio/wav" }) }
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val code = (error as? TeamMessageFailure)?.code
-                val retryable = !TeamAttachments.isFinal(code.orEmpty())
-                if (!retryable) uploadSources.remove(id)
-                updateFile(key, id) { it.copy(state = TeamDraftFile.State.Failed, error = code ?: "UPLOAD_FAILED", retryable = retryable) }
+                var code = (error as? TeamMessageFailure)?.code
+                if (!TeamAttachments.isFinal(code.orEmpty())) {
+                    if (source == null && initial != null) {
+                        try {
+                            withContext(NonCancellable + Dispatchers.IO) { source = retryFiles.save(key, id, initial) }
+                        } catch (failure: Exception) {
+                            code = (failure as? TeamMessageFailure)?.code ?: "ATTACHMENT_UNREADABLE"
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val row = model.state.value.cache?.conversations?.firstOrNull { it.id == conversationId }
+                    val admission = row?.takeIf { it.kind == "channel" }?.channelGeneration("user:$currentUid")
+                    if (source != null && row != null && admission == file.channelGeneration &&
+                        messagingModel === model && draftKey(conversationId) == key && !model.state.value.revoked) {
+                        keepRetry(key, id, checkNotNull(source))
+                        kept = true
+                    }
+                }
+                updateFile(key, id) { it.copy(state = TeamDraftFile.State.Failed, error = code ?: "UPLOAD_FAILED",
+                    retryable = kept, voicePreview = null) }
             } finally {
+                if (!kept) source?.let { saved -> withContext(NonCancellable + Dispatchers.IO) { saved.delete() } }
                 if (uploads[id] === job) uploads.remove(id)
             }
         }
@@ -362,6 +425,8 @@ internal class TeamsWorkspace(
     }
 
     private fun dropFiles(key: String, drop: (TeamDraftFile) -> Boolean) {
+        val released = mutableDraftFiles.value[key].orEmpty().filter(drop).mapNotNull { it.source }
+        if (released.isNotEmpty()) draftWrites.launch(Dispatchers.IO) { released.forEach { it.delete() } }
         mutableDraftFiles.update { all -> all[key]?.filterNot(drop)?.let { kept -> if (kept.isEmpty()) all - key else all + (key to kept) } ?: all }
     }
 
@@ -370,7 +435,7 @@ internal class TeamsWorkspace(
         val key = draftKey(conversationId)
         if (mutableDraftFiles.value[key]?.none { it.uploadId == uploadId } != false) return
         dropFiles(key) { it.uploadId == uploadId }
-        uploadSources.remove(uploadId)
+        releaseRetry(uploadId)
         val running = uploads.remove(uploadId)
         val model = messagingModel
         running?.cancel()
@@ -382,11 +447,12 @@ internal class TeamsWorkspace(
     /** The files a message was sent with leave the draft; they are the message's now. */
     fun filesSent(conversationId: String, uploadIds: List<String>) = dropFiles(draftKey(conversationId)) { it.uploadId in uploadIds }
 
-    /** An upload belongs to the team it was started in: closing the team ends it, and the file leaves its draft. Checked files stay. */
+    /** Unqueued originals belong only to this live workspace. Queued files are owned by its journal. */
     private fun endUploads() {
-        uploads.values.forEach { it.cancel() }; uploads.clear()
-        uploadSources.clear()
-        mutableDraftFiles.update { all -> all.mapValues { (_, files) -> files.filter { it.state == TeamDraftFile.State.Ready } }.filterValues { it.isNotEmpty() } }
+        uploads.values.toList().forEach { it.cancel() }; uploads.clear()
+        retrySources.keys.toList().forEach(::releaseRetry)
+        mutableDraftFiles.value.keys.forEach { key -> dropFiles(key) { true } }
+        mutableFileRefusals.value = emptyMap()
     }
 
     companion object {
@@ -408,7 +474,12 @@ internal class TeamsWorkspace(
                 CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
                 File(context.noBackupFilesDir, "team-messages"), FirebaseAuth.getInstance(), FirebaseFirestore.getInstance(),
                 InboxController.get(context.applicationContext),
-            ).also { deliveryInstance = it }
+            ).also {
+                deliveryInstance = it
+                // MainActivity wakes delivery even if the person never opens Teams after a restart.
+                val scratch = TeamRetryFiles.shared(context.cacheDir)
+                draftWrites.launch(Dispatchers.IO) { scratch.prepare() }
+            }
         }
 
         /**
@@ -448,6 +519,7 @@ internal class TeamMessagingDelivery(
     private var scan: Job? = null
 
     init {
+        scope.launch(Dispatchers.IO) { journal.pruneDraftFiles() }
         auth.addAuthStateListener { credentials ->
             val active = credentials.currentUser?.uid
             val expired = entries.filterKeys { it.uid != active }.values.toList()

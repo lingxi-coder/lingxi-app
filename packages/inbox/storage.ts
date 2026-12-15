@@ -50,8 +50,9 @@ type StoredIntent = QueuedIntent & {
   preferenceGeneration?: number;
 };
 type OutboxState = { count: number; bytes: number; nextSequence: number };
-type StoredMetadata = InboxMetadata & { version: 2 };
-type LegacyRecord = InboxMetadata & { version: 1; queue: Array<QueuedIntent & { lease?: ClaimedIntent['lease'] }> };
+// The physical database name is stable. Its schema version identifies the current outbox.
+const databaseName = 'lingxi-inbox-v1', schemaVersion = 2;
+type StoredMetadata = InboxMetadata & { version: typeof schemaVersion };
 
 const emptyOutbox = (): OutboxState => ({ count: 0, bytes: 0, nextSequence: 1 });
 const prefix = (key: IDBValidKey[]) => IDBKeyRange.bound(key, [...key, []]);
@@ -86,11 +87,8 @@ export function queuedPreference(intent: { id: string; command: PreferenceComman
 /** Walk a row's FIFO preferences once, retaining patches based on an independent observation. */
 export function rejectedPreferences(head: QueuedIntent) {
   const rejected = new Set([head.id]);
-  let previous = head.id;
   return (item: QueuedIntent) => {
-    // Legacy queue entries have no dependency metadata.
-    const dependsOn = item.preferenceDependsOn === undefined ? previous : item.preferenceDependsOn;
-    previous = item.id;
+    const dependsOn = item.preferenceDependsOn;
     if (dependsOn && rejected.has(dependsOn)) rejected.add(item.id);
     return rejected.has(item.id);
   };
@@ -109,41 +107,15 @@ function entry(uid: string, sequence: number, intent: QueuedIntent, part = 0): S
 let database: Promise<IDBDatabase> | undefined;
 function openDatabase(): Promise<IDBDatabase> {
   if (database) return database;
-  // Keep the original database and migrate the pending records in its exclusive upgrade transaction.
-  const open = indexedDB.open('lingxi-inbox-v1', 2);
+  const open = indexedDB.open(databaseName, schemaVersion);
   let blocked = false;
   database = new Promise((resolve, reject) => {
-    open.onupgradeneeded = event => {
+    open.onupgradeneeded = () => {
       const db = open.result;
       const rows = db.createObjectStore('outbox', { keyPath: ['uid', 'sequence', 'part'] });
       rows.createIndex('preferences', ['uid', 'preferenceKey', 'preferenceGeneration', 'sequence']);
-      const queues = db.createObjectStore('outboxState');
-      if (event.oldVersion === 0) {
-        db.createObjectStore('accounts');
-        return;
-      }
-      const accounts = open.transaction!.objectStore('accounts');
-      const scan = accounts.openCursor();
-      scan.onsuccess = () => {
-        const cursor = scan.result;
-        if (!cursor) return;
-        const old = cursor.value as LegacyRecord;
-        const uid = cursor.primaryKey;
-        if (typeof uid === 'string' && old?.version === 1 && Array.isArray(old.queue)) {
-          const { queue, ...metadata } = old;
-          const state = emptyOutbox();
-          for (const intent of queue) {
-            const row = entry(uid, state.nextSequence++, intent);
-            if (intent.lease) row.lease = intent.lease;
-            rows.add(row);
-            state.count++;
-            state.bytes += row.bytes;
-          }
-          if (state.count) queues.add(state, uid);
-          cursor.update({ ...metadata, version: 2 });
-        }
-        cursor.continue();
-      };
+      db.createObjectStore('outboxState');
+      if (!db.objectStoreNames.contains('accounts')) db.createObjectStore('accounts');
     };
     open.onblocked = () => { blocked = true; reject(new Error('INBOX_STORAGE_FAILED')); };
     open.onerror = () => { database = undefined; reject(open.error); };
@@ -181,10 +153,10 @@ function metadata<T>(uid: string, mode: IDBTransactionMode, apply: (record: Inbo
   return transact<T>(['accounts'], mode, (tx, listen, send) => {
     const accounts = tx.objectStore('accounts');
     listen(accounts.get(uid), (stored: StoredMetadata | undefined) => {
-      if (stored && stored.version !== 2) throw new Error('INBOX_STORAGE_INVALID');
-      const record = stored ?? {};
+      // Read only this account's current metadata. Never scan or import embedded queues.
+      const record = stored?.version === schemaVersion ? stored : {};
       const result = apply(record);
-      if (mode === 'readwrite' && (!shouldWrite || shouldWrite(result))) accounts.put({ ...record, version: 2 }, uid);
+      if (mode === 'readwrite' && (!shouldWrite || shouldWrite(result))) accounts.put({ ...record, version: schemaVersion }, uid);
       send(result);
     });
   });

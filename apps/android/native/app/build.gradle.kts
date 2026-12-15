@@ -23,6 +23,13 @@ URI(teamsApiOrigin).also { origin ->
     require(origin.scheme == "https" && origin.host != null && origin.rawUserInfo == null &&
         origin.rawQuery == null && origin.rawFragment == null && origin.rawPath.isNullOrEmpty()) { "Invalid Teams API origin" }
 }
+val stageWebOrigin = "https://lx-release-qa-47a8573.web.app"
+val stageTeams = teamsApiOrigin == "https://lxi-data-https-stg-261119-e3d7.web.app" || teamsApiOrigin == stageWebOrigin
+val datasetBrowserOrigin = providers.gradleProperty("lingxiDatasetBrowserOrigin").getOrElse(
+    if (stageTeams) stageWebOrigin else ""
+).trimEnd('/')
+require(!stageTeams || datasetBrowserOrigin == stageWebOrigin) { "Stage Teams requires its own Dataset web origin" }
+require(stageTeams || datasetBrowserOrigin != stageWebOrigin) { "A Stage Dataset origin requires the matching Teams project" }
 URI(botMarketApiRoot).also { root ->
     require(root.scheme == "https" && root.host != null && root.rawUserInfo == null && root.rawQuery == null && root.rawFragment == null && root.rawPath == "/api/v3/") { "Invalid botMarketApiRoot" }
 }
@@ -99,7 +106,7 @@ android {
         buildConfigField("String", "TEAMS_API_ORIGIN", groovy.json.JsonOutput.toJson(teamsApiOrigin))
         manifestPlaceholders["teamsInviteHost"] = URI(teamsApiOrigin).host
         buildConfigField("String", "LINGXI_DATASET_BROWSER_ORIGIN",
-            groovy.json.JsonOutput.toJson(providers.gradleProperty("lingxiDatasetBrowserOrigin").getOrElse("")))
+            groovy.json.JsonOutput.toJson(datasetBrowserOrigin))
         buildConfigField("String", "BOT_MARKET_API_ROOT", groovy.json.JsonOutput.toJson(botMarketApiRoot))
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

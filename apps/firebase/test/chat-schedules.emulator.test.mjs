@@ -30,6 +30,7 @@ beforeEach(async () => {
     maintainer: owner, revision: 1, state: 'published', usePolicy: { mode: 'all' }, activeDeploymentId: 'deployment_alpha' } });
   batch.set(chat, { kind: 'channel', memberUids: [creator.uid, admin.uid, reader.uid, owner.uid],
     participants: ['user:creator', 'user:mod', 'user:reader', 'shared_bot:' + sharedBotId],
+    channelMemberGenerations: { 'user:creator': 1, 'user:mod': 1, 'user:reader': 1 },
     posting: { mode: 'posts', senders: 'all', replies: 'all', selected: [] },
     channelGrants: { 'user:mod': { generation: 3, duties: ['manageBots'] } } });
   batch.set(chat.collection('messages').doc(host.messageId), { author: { kind: 'user', uid: creator.uid }, changeId: 'change_01', postId: 'post_root' });
@@ -403,4 +404,64 @@ test('a run the service ends makes the plans of its Chat that waited for it due 
   const admitted = (await ref.get()).data();
   assert.equal(admitted.activeTaskId, schedule.id + busyAt, 'the slot that waited runs as soon as its Chat is free');
   assert.equal(admitted.waitTaskId, undefined);
+});
+
+test('a minute cron skips the pause, runs once after resume and ignores a delayed host claim after cancellation', emulator, async () => {
+  const schedule = await createOne({ timeZone: 'UTC' });
+  const paused = (await call(change(schedule, 'pause'))).schedule;
+  await assert.rejects(call(change(schedule, 'resume')), { code: 'SCHEDULE_REVISION_CONFLICT' });
+  const at = start + 3 * minute;
+  const resumed = (await call(change(paused, 'resume'), { now: at })).schedule;
+  const due = at + minute;
+  assert.equal(resumed.nextRunAt, due);
+  const tasks = team.collection('tasks');
+  const engine = { async enqueueScheduledOccurrence(tx, root, _chat, row, scheduledFor, now) {
+    const taskId = row.id + scheduledFor;
+    tx.create(root.collection('tasks').doc(taskId), { state: 'running', deadline: now + day, conversationId, sharedBotId,
+      scheduledOccurrence: { scheduleId: row.id, scheduledFor } });
+    return { state: 'queued', taskId };
+  } };
+  await claim(resumed, engine, due - 1);
+  assert.equal((await tasks.get()).size, 0);
+  await claim(resumed, engine, due);
+  await claim(resumed, engine, due);
+  const [task] = (await tasks.get()).docs;
+  assert.equal(task.get('scheduledOccurrence.scheduledFor'), due);
+  await task.ref.update({ state: 'completed' });
+  const [ran] = await list(creator);
+  assert.deepEqual(ran.lastRun, { state: 'completed', taskId: task.id, scheduledFor: due });
+  const feed = (await feedRef(ran.id).get()).data();
+  const { schedule: cancelled } = await call(change(ran, 'cancel'), { now: due + 1 });
+  assert.equal(cancelled.status, 'cancelled');
+  await db.runTransaction(async tx => {
+    const [root, bot, maintainer] = await tx.getAll(team, team.collection('sharedBots').doc(sharedBotId), team.collection('members').doc(owner.uid));
+    return claimChatSchedule(tx, team, { root, bot: bot.data(), maintainer, store: engine, now: due + minute,
+      payload: { conversationId, scheduleId: ran.id, expectedRevision: feed.revision,
+        expectedClockVersion: feed.clockVersion, scheduledFor: due + minute } });
+  });
+  assert.deepEqual((await tasks.get()).docs.map(doc => doc.id), [task.id]);
+  assert.equal((await list(creator))[0].status, 'cancelled');
+});
+
+test('handover never masks a removed or replaced input in schedule summaries or details', emulator, async () => {
+  const bot = team.collection('sharedBots').doc(sharedBotId);
+  const grant = { resourceId: 'report_file', revision: 1, kind: 'file', digest: 'a'.repeat(64), publisher: owner,
+    sourceAudience: { mode: 'team' }, usePolicy: { mode: 'all' } };
+  await bot.update({ grants: [grant] });
+  const schedule = await createOne();
+  const check = async visible => {
+    for (const query of [{}, { summary: true }, { scheduleId: schedule.id }]) {
+      const { schedules: [row] } = await call({ action: 'list', ...query }, { identity: reader });
+      assert.deepEqual([row.title, row.prompt], [visible ? create.title : '', visible && !query.summary ? create.prompt : '']);
+    }
+  };
+  await check(true);
+  await bot.update({ 'identity.maintainer': admin, 'identity.revision': 2, lastHandoverRevision: 2 });
+  await check(true);
+  await bot.update({ grants: [] });
+  await check(false);
+  await bot.update({ 'identity.maintainer': owner, lastHandoverRevision: 0, grants: [{ ...grant, revision: 2 }] });
+  await check(false);
+  await bot.update({ 'identity.maintainer': admin, lastHandoverRevision: 3 });
+  await check(false);
 });

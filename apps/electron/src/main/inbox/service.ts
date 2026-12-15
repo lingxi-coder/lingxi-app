@@ -108,9 +108,6 @@ function matchesArchiveView(archived: boolean, view: { archived?: boolean; filte
   if (view.archived === true) return archived;
   return !archived || view.filter === 'unread' || view.filter === 'attention';
 }
-function strictInboxSchemaError(error: unknown) {
-  return error instanceof Error && 'status' in error && error.status === 400 && error.message === 'INVALID_INPUT';
-}
 
 export class InboxService {
   private readonly events = new EventEmitter();
@@ -279,7 +276,6 @@ export class InboxService {
       epoch = this.epoch;
     if (!uid) return;
     const revision = ++this.watchRevision;
-    let bootstrappingMessageBadge = false;
     const error = (err: Error) => {
       if (this.closed || uid !== this.uid || epoch !== this.epoch || revision !== this.watchRevision) return;
       this.watchRevision++;
@@ -324,12 +320,6 @@ export class InboxService {
             if (count !== this.cloudMessageBadge) {
               this.cloudMessageBadge = count;
               this.signal('messageBadge', undefined, count);
-            }
-            if (count === undefined && !bootstrappingMessageBadge) {
-              bootstrappingMessageBadge = true;
-              void this.post(uid, epoch, { action: 'bootstrapMessageUnread' }).catch(err => {
-                if (transient(err)) error(err);
-              });
             }
           },
           online => {
@@ -1065,28 +1055,16 @@ export class InboxService {
         return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
           ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else if (c.action === 'notificationCount') {
-        type Tally = NotificationCount & { sessionSummaries?: Record<string, { unread: boolean; pending: string[] }> };
-        const read = (includeSessions?: true | 'summaryWithReceipts') => this.cloudResult<Tally>(uid, epoch,
-          { action: 'notificationCount', ...(includeSessions ? { includeSessions } : {}) }, { count: 0 });
-        const cloud = await read('summaryWithReceipts').catch(async error => {
-          if (!strictInboxSchemaError(error)) throw error;
-          return read(true).catch(async previousError => {
-            if (!strictInboxSchemaError(previousError)) throw previousError;
-            const legacy = await read();
-            return { ...legacy, value: { ...legacy.value, legacyCount: !legacy.offline } };
-          });
-        });
+        type Tally = { count: number; sessionSummaries?: NotificationCount['cloudSessions'] };
+        const cloud = await this.cloudResult<Tally>(uid, epoch,
+          { action: 'notificationCount', includeSessions: 'summaryWithReceipts' }, { count: 0 });
         this.check(uid, epoch);
         const snapshot = await this.notificationSnapshot(uid);
-        const summaries = cloud.value.sessionSummaries;
-        const cloudSessions: NotificationCount['cloudSessions'] = summaries
-          ? Object.fromEntries(Object.entries(summaries).map(([key, session]) =>
-            [key, { unseen: [], summaryUnread: session.unread, pending: session.pending }]))
-          : uid ? cloud.value.cloudSessions : {};
+        const cloudSessions = cloud.value.sessionSummaries;
         const overlap = cloudSessions ? Object.entries(snapshot.localSessions)
-          .filter(([key, session]) => session.unread && (cloudSessions[key]?.summaryUnread ?? cloudSessions[key]?.unseen.length)).length : 0;
+          .filter(([key, session]) => session.unread && cloudSessions[key]?.unread).length : 0;
         return { count: cloud.value.count + snapshot.localCount - overlap, localCount: snapshot.localCount,
-          localSessions: snapshot.localSessions, cloudSessions, ...(summaries ? { pagedSessionReceipts: true } : {}), ...(cloud.value.legacyCount ? { legacyCount: true } : {}), ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+          localSessions: snapshot.localSessions, cloudSessions, ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else {
         if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
         const cloud = await this.cloudResult<NotificationPage>(uid, epoch, c, { items: [], next: null });
@@ -1109,18 +1087,7 @@ export class InboxService {
     if (c.action === 'list') return (await this.list(uid, epoch, c)) as T;
     if (c.action === 'notificationReceiptPage') {
       if (!uid) throw new Error('SIGN_IN_REQUIRED');
-      if (!c.legacyAfter) {
-        try { return await this.post<T>(uid, epoch, c); }
-        catch (error) { if (!strictInboxSchemaError(error)) throw error; }
-      }
-      // A queued open can outlive a server rollback. Resume the older timeline
-      // one authorized page at a time. Only this session's IDs leave the host.
-      const page = await this.post<NotificationPage>(uid, epoch,
-        { action: 'notices', after: c.legacyAfter ?? c.through });
-      return { ids: page.items.filter(item => item.key === c.key && item.generation === c.generation &&
-        item.seenAt === null && (item.lastActivityAt < c.through.lastActivityAt ||
-          (item.lastActivityAt === c.through.lastActivityAt && item.id >= c.through.key))).map(item => item.id),
-        next: null, ...(page.next ? { legacyNext: page.next } : {}) } as T;
+      return this.post<T>(uid, epoch, c);
     }
     if (c.action === 'inboxItems') {
       if (!Array.isArray(c.keys) || c.keys.length < 1 || c.keys.length > INBOX_PAGE_SIZE ||

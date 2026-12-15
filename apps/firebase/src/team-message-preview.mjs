@@ -36,11 +36,9 @@ function previewAuthor(author) {
     return { kind: 'shared_bot', sharedBotId: author.sharedBotId, displayName: author.displayName };
   if (author?.kind === 'task' && present(author.taskId) && present(author.logicalRun) && present(author.displayName))
     return { kind: 'task', taskId: author.taskId, logicalRun: author.logicalRun, displayName: author.displayName };
-  if (author?.kind === 'bot' && present(author.uid) && present(author.botKey))
-    return { kind: 'bot', uid: author.uid, botKey: author.botKey };
 }
 
-/** Validate an existing Firestore pointer without loading its message. Legacy bot identities remain readable by the repair tool. */
+/** Validate an existing Firestore pointer without loading its message. */
 export function completeLastMessage(value) {
   if (!value || !present(value.id) || !Number.isSafeInteger(value.seq) || typeof value.preview !== 'string' ||
       (value.at !== null && typeof value.at?.toDate !== 'function') || (value.recalled !== undefined && value.recalled !== true)) return;

@@ -11,6 +11,14 @@ class TeamShareLinksTest {
         TeamMessageConversation(id, kind, "", participants.toList(), 0, 0, 0)
     private fun card(id: String) = TeamBotCard.parse(JSONObject("""{"sharedBotId":"$id","name":"Helper","description":"","maintainer":{"uid":"owner","generation":1},"revision":1,"state":"published","permitted":true,"ready":true,"onlineUntil":0,"usePolicy":{"mode":"all"},"quotas":{"team":100,"member":10,"bot":50}}"""))
 
+    @Test fun datasetPageUsesOnlyTheConfiguredWebOrigin() {
+        val page = DatasetResourceRef.PageVersion("card_01", "a".repeat(64))
+        val origin = "https://lx-release-qa-47a8573.web.app"
+        assertEquals("$origin/chat?datasetPage=card_01&datasetVersion=${page.version}", TeamShareLinks.datasetPage(origin, page))
+        assertNull(TeamShareLinks.datasetPage(null, page))
+        assertNull(TeamShareLinks.datasetPage("", page))
+    }
+
     @Test fun linksMatchTheWebAndDesktopOnes() {
         assertEquals("https://lingxios.net/open/team/chat?conversation=c-1&team=design-team",
             TeamShareLinks.conversation("design-team", conversation("c-1", "group", "user:a", "user:b")))

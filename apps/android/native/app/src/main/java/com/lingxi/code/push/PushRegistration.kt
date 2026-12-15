@@ -63,6 +63,9 @@ internal data class PushIdentity(
 )
 
 object PushRegistration {
+    // The installation endpoint belongs exclusively to this Firebase project.
+    internal val supported: Boolean
+        get() = com.google.firebase.FirebaseApp.getInstance().options.projectId == "lingxi-5e4b2"
     private const val WORK = "lingxi-push-registration"
     private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
     private val lock = Any()
@@ -81,6 +84,7 @@ object PushRegistration {
             if (uid != null) observedSignedInOwner = true
             enqueue(context)
         }.also { FirebaseAuth.getInstance().addAuthStateListener(it) }
+        if (!supported) return
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             "$WORK-heartbeat", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<PushRegistrationWorker>(7, TimeUnit.DAYS)
@@ -89,6 +93,7 @@ object PushRegistration {
     }
 
     fun enqueue(context: Context) {
+        if (!supported) return
         try {
             synchronized(lock) {
                 val identity = read(context).let { it.copy(revision = it.revision + 1) }
@@ -160,6 +165,7 @@ object PushRegistration {
 
 class PushRegistrationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        if (!PushRegistration.supported) return Result.success()
         val requestedRevision = inputData.getLong("revision", -1)
         if (requestedRevision == -1L) {
             PushRegistration.enqueue(applicationContext)

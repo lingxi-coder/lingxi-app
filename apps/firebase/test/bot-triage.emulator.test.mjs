@@ -90,9 +90,7 @@ test('recordTriage: the verdict is kept on the task in codes and the service clo
   // The task a member can read says nothing of it, and a task nobody was shown is still not theirs to list.
   assert.equal((await taskData(taskId)).visibility, 'hidden');
   assert.deepEqual((await execute('listTasks', { conversationId: trip }, member)).tasks, []);
-  const view = await execute('getTask', { taskId }, member);
-  assert.equal(Object.hasOwn(view, 'triage'), false);
-  assert.doesNotMatch(JSON.stringify(view), /between_thresholds|run_may_decline/u);
+  await assert.rejects(execute('getTask', { taskId }, member), { status: 404, code: 'TASK_REQUIRED' });
   await assert.rejects(execute('recordTriage', { ...host, taskId, action: 'run', source: 'rule', text: 'I would rather not.' }), /./u);
 });
 

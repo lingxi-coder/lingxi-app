@@ -37,7 +37,7 @@ export type TeamCommand =
   | { action: 'updateProfile'; teamId: string; generation: number; version: number; changes: TeamProfileChanges }
   | { action: 'role'; teamId: string; uid: string; generation: number; role: 'admin' | 'member'; duties: TeamDuty[]; expectedDutyRevision: number }
   /** The owner gives the team to a current member and stays as an admin. Bots, Chats and model accounts stay where they are. */
-  | { action: 'handOver'; teamId: string; uid: string; generation: number };
+  | { action: 'handOver'; teamId: string; uid: string; generation: number; expectedDutyRevision: number; requestId: string };
 export interface TeamResult extends Partial<InvitePage<TeamInvite>> { teamId?: string; code?: string; generation?: number; alreadyMember?: boolean; ok?: boolean; blockingBots?: TeamRemovalBot[] }
 export function teamCommandPath(command: TeamCommand): string {
   return command.action === 'updateProfile' ? `/${encodeURIComponent(command.teamId)}/profile` : '';

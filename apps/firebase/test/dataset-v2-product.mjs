@@ -116,19 +116,21 @@ console.log('PASS product Teams API delivers a pinned Dataset once, and recallin
 const dataset = 'editable-page-fixture';
 const seed = { record: 'example', partition: 'north', schemaVersion: 1 };
 const action = (name, fields, operation) => ({ protocol: 5, dataset, operation, command: { action: name, ...fields } });
-await invoke(owner, 'datasets', action('create', { schema: { type: 'object', properties: { qty: { type: 'integer' } },
-  required: ['qty'], additionalProperties: false } }, 'create'));
-await invoke(owner, 'datasets', action('put', { ...seed, expectedRevision: 0, value: { qty: 7 } }, 'seed'));
+await invoke(owner, 'datasets', action('create', { schema: { type: 'object', properties: { qty: { type: 'integer' }, note: { type: 'string' } },
+  required: ['qty', 'note'], additionalProperties: false } }, 'create'));
+await invoke(owner, 'datasets', action('put', { ...seed, expectedRevision: 0, value: { qty: 7, note: 'preserve me' } }, 'seed'));
 const editAudience = await invoke(owner, 'datasets', action('audience', { destination }));
-const editShare = await invoke(owner, 'datasets', { ...share, dataset, mode: 'edit', operation: 'share-edit',
+const editShare = await invoke(owner, 'datasets', { ...share, dataset, mode: 'edit', operation: 'share-edit', projection: { fields: ['qty', 'note'], partitions: ['north'] },
   audienceDigest: editAudience.audienceDigest });
 const editTarget = { destination, dataset, via: editShare.grant };
 const editPrepare = await invoke(owner, 'dataset-pages', { action: 'prepare', ...editTarget });
 const editPage = (await invoke(owner, 'dataset-pages', { ...publication, ...editTarget, page: 'editable-page',
   audienceDigest: editPrepare.audienceDigest, bundle: { ...publication.bundle, actions: {
+    showQty: { mode: 'readLatest', record: seed.record, fields: ['qty'] },
     changeQty: { mode: 'putRecord', record: seed.record, fields: ['qty'] },
   } } })).reference;
 const editScope = { page: editPage.page, version: editPage.version };
+assert.deepEqual((await invoke(reader, 'dataset-pages', { action: 'invoke', ...editScope, alias: 'showQty' })).value, { qty: 7 });
 const proposed = { id: 'pending-qty', alias: 'changeQty', operation: 'update-qty',
   parameters: { partition: seed.partition, schemaVersion: 1, expectedRevision: 1, value: { qty: 9 } } };
 const direct = { action: 'invoke', ...editScope, alias: proposed.alias, operation: proposed.operation, parameters: proposed.parameters };
@@ -138,7 +140,8 @@ assert.equal((await invoke(reader, 'datasets', { action: 'page', request: direct
 const secret = randomBytes(32).toString('base64url');
 const renderer = createRenderer({ secret, worker: () => ({
   async request(command) {
-    return { png: 'test-frame', accessibility: [], actions: command.action === 'mount' ? [proposed] : [] };
+    if (command.action === 'executing') return { executing: true };
+    return { png: 'test-frame', accessibility: [], actions: command.action === 'mount' ? [{ ...proposed, expiresAt: Date.now() + command.approvalMs }] : [] };
   },
   stop() {},
 }) });
@@ -152,7 +155,7 @@ try {
   await render(readerActor, reader, approve);
   await render(readerActor, reader, approve);
   const written = await invoke(owner, 'datasets', action('latest', { record: seed.record }));
-  assert.equal(written.value.qty, 9);
+  assert.deepEqual(written.value, { qty: 9, note: 'preserve me' });
   assert.equal(written.reference.revision, 2);
 } finally {
   renderer.dispose();
@@ -181,7 +184,8 @@ const { id: _, ...taskInvoke } = taskIntent;
 assert.equal((await invoke(reader, 'dataset-pages', { action: 'invoke', ...taskScope, ...taskInvoke }, 403)).error.code, 'DATA_APPROVAL_REQUIRED');
 const taskRenderer = createRenderer({ secret, worker: () => ({
   async request(command) {
-    return { png: 'test-frame', accessibility: [], actions: command.action === 'mount' ? [taskIntent] : [] };
+    if (command.action === 'executing') return { executing: true };
+    return { png: 'test-frame', accessibility: [], actions: command.action === 'mount' ? [{ ...taskIntent, expiresAt: Date.now() + command.approvalMs }] : [] };
   },
   stop() {},
 }) });
@@ -190,7 +194,7 @@ try {
     fetchRequest: (url, options) => taskRenderer.fetch(new Request(url, options)) });
   const mount = { action: 'mount', ...taskScope, dimensions: { width: 620, height: 480 } };
   const declined = await render(readerActor, reader, mount);
-  assert.deepEqual(declined.approvals, [{ id: taskIntent.id, mode: 'startTask', alias: taskIntent.alias, bot, prompt }]);
+  assert.deepEqual(declined.approvals, [{ expiresAt: declined.approvals[0].expiresAt, id: taskIntent.id, mode: 'startTask', alias: taskIntent.alias, bot, prompt }]);
   await render(readerActor, reader, { action: 'deny', ...taskScope, session: declined.session, id: taskIntent.id });
   assert.equal((await team.collection('tasks').where('sharedBotId', '==', bot).get()).size, 0);
   await render(readerActor, reader, { action: 'close', ...taskScope, session: declined.session });

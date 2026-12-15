@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { friendsErrorText, offerErrorText } from './errors.js';
 import { FriendLeaveDialog, FriendProfileDialog } from './friend-dialogs';
-import { matchesFilter, friendCollator, LEGACY_FRIEND_VERSION, offerExpiry, sectionCards, SECTION_ROWS, unreadOf, type FriendCard, type OfferAction, type TeamOffer } from './friends.js';
+import { matchesFilter, friendCollator, offerExpiry, sectionCards, SECTION_ROWS, unreadOf, type FriendCard, type OfferAction, type TeamOffer } from './friends.js';
 import type { FriendsSnapshot, FriendsWorkspace } from './friends-workspace.js';
 import { formatListTime } from './stream.js';
-import { Avatar, Icon, PopupMenu, rovingKeys, TeamMark, UnreadBadge, useDocumentShown, type MenuItem, type RenderAvatar } from './ui';
+import { Avatar, Icon, PopupMenu, rovingIndex, rovingKeys, TeamMark, UnreadBadge, useDocumentShown, type MenuItem, type RenderAvatar } from './ui';
 import { ConversationRowContent, conversationAvatarSize } from './ConversationRowContent';
 import { pointerPreviewParts } from './workspace.js';
 import { intlTag, useTeamsText } from './i18n.js';
@@ -26,6 +26,47 @@ export interface FriendsSidebarProps extends FriendsViewProps {
   onAddFriend?(): void;
 }
 
+// Requests and offers scroll with the friends. Measure their offset and the real CSS row height
+// on resize, then use only scrollTop while scrolling. Keep a small overscan above and below.
+function useFriendWindow(count: number, tabStop: string, hasRequests: boolean, hasOffers: boolean, query: string) {
+  const host = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const [range, setRange] = useState({ start: 0, end: 14, height: 74 });
+  const virtual = count > 40;
+  useLayoutEffect(() => {
+    if (host.current) host.current.scrollTop = 0;
+  }, [query]);
+  useLayoutEffect(() => {
+    const scroll = host.current, rows = list.current;
+    if (!virtual || !scroll || !rows) return;
+    const probe = rows.querySelector('[data-row][tabindex="0"]')?.parentElement;
+    let height: number, viewport: number, offset: number;
+    const update = () => {
+      const top = scroll.scrollTop - offset;
+      const start = Math.max(0, Math.min(count - 1, Math.floor(top / height)) - 3);
+      const end = Math.min(count, Math.max(start + 1, Math.ceil((top + viewport) / height) + 4));
+      setRange(previous => previous.start === start && previous.end === end && previous.height === height
+        ? previous : { start, end, height });
+    };
+    const measure = () => {
+      height = probe?.getBoundingClientRect().height || 74;
+      viewport = scroll.clientHeight || 560;
+      offset = rows.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+      update();
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(scroll);
+    if (probe) observer?.observe(probe);
+    scroll.querySelectorAll('.tw-section').forEach(section => observer?.observe(section));
+    scroll.addEventListener('scroll', update);
+    return () => { scroll.removeEventListener('scroll', update); observer?.disconnect(); };
+  }, [virtual, count, tabStop, hasRequests, hasOffers, query]);
+  return { host, list, range, virtual };
+}
+
+type FriendDialog = { kind: 'profile' | 'remove'; uid: string };
+
 /**
  * The Friends root (D3): the header with Add friend and the more menu, the name banner, the team invitations (D27), the requests (D4),
  * the filter and the friends in last-activity order (D5). A friend opens its chat; the two screens behind the menu and Add friend are pages of the workspace.
@@ -41,17 +82,44 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
   const [menu, setMenu] = useState(false);
   const [notice, setNotice] = useState('');
   const [menuFor, setMenuFor] = useState(''), [focusId, setFocusId] = useState('');
-  const [dialog, setDialog] = useState<{ kind: 'profile' | 'remove'; uid: string }>();
+  const [dialog, setDialog] = useState<FriendDialog>();
   // The dialog shows the friend as the list has them now (a refreshed name, for one), and is gone with the friendship.
   const dialogCard = dialog && snapshot.cards.find(card => card.uid === dialog.uid && card.state === 'friends');
   const moreRef = useRef<HTMLButtonElement>(null), requestsRef = useRef<HTMLElement>(null);
-  const nowMs = now === undefined ? Date.now() : typeof now === 'number' ? now : now.getTime();
+  // A row's relative date depends on today's calendar day, not the current millisecond.
+  const today = new Date(now ?? Date.now()).setHours(0, 0, 0, 0);
   const friends = useMemo(() => sections.friends.filter(card => matchesFilter(card, query)), [sections.friends, query]);
   const requests = sections.received.length + sections.sent.length;
   const searching = query.trim() !== '';
   const shown = useDocumentShown();
   const openUid = snapshot.page === 'chat' ? snapshot.chat?.uid : undefined;
-  const tabStop = friends.some(card => card.uid === focusId) ? focusId : friends.some(card => card.uid === openUid) ? openUid! : friends[0]?.uid ?? '';
+  const positions = useMemo(() => new Map(friends.map((card, index) => [card.uid, index])), [friends]);
+  const tabStop = positions.has(focusId) ? focusId : openUid && positions.has(openUid) ? openUid : friends[0]?.uid ?? '';
+  const { host, list, range, virtual } = useFriendWindow(snapshot.loading || snapshot.loadError ? 0 : friends.length,
+    tabStop, !!requests, !!snapshot.offers.length, query);
+  const indices = new Set<number>();
+  for (let i = virtual ? range.start : 0; i < (virtual ? Math.min(range.end, friends.length) : friends.length); i++) indices.add(i);
+  // The tab stop, active chat and popup anchor must survive scrolling out of view.
+  for (const id of [tabStop, openUid, menuFor]) {
+    const index = id ? positions.get(id) : undefined;
+    if (index !== undefined) indices.add(index);
+  }
+  const pendingFocus = useRef('');
+  const move = (event: KeyboardEvent<HTMLElement>) => {
+    const from = positions.get((event.target as HTMLElement).dataset.row ?? '');
+    if (from === undefined) return;
+    const next = rovingIndex(friends.length, from, event.key);
+    if (next === undefined) return;
+    event.preventDefault();
+    if (next === from) return;
+    pendingFocus.current = friends[next]!.uid;
+    setFocusId(pendingFocus.current);
+  };
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return;
+    if (pendingFocus.current === tabStop) list.current?.querySelector<HTMLButtonElement>('[data-row][tabindex="0"]')?.focus();
+    pendingFocus.current = '';
+  }, [tabStop]);
 
   // D28: the badge and the offers' state follow the clock, so they are worked out again whenever the view is shown.
   useEffect(() => { if (shown) workspace.recount(); }, [shown, workspace]);
@@ -117,7 +185,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
         <p>{t('friends_empty_body')}</p>
         <div className="tw-empty-actions"><button type="button" className="tw-primary" aria-haspopup={onAddFriend ? 'dialog' : undefined} onClick={addFriend}>{t('friends_add')}</button></div>
       </div>
-      : <div className="tw-sections" onKeyDown={rovingKeys}>
+      : <div ref={host} className="tw-sections" onKeyDown={virtual ? move : rovingKeys}>
         {snapshot.offers.length ? <section ref={requestsRef} className="tw-section" aria-labelledby="tw-friends-offers">
           <div className="tw-section-head"><h3 id="tw-friends-offers">{t('friends_section_offers')}</h3></div>
           <Offers offers={snapshot.offers} focus={snapshot.focusedOffer} now={snapshot.now} tag={tag} workspace={workspace} locale={locale}
@@ -130,11 +198,14 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
           <Requests title={t('friends_requests_sent')} cards={sections.sent} kind="sent" workspace={workspace} locale={locale} renderAvatar={renderAvatar} compact={compactSentRequests} />
         </section> : null}
         {searching && !friends.length ? <p className="tw-empty-line" role="status">{t('friends_filter_empty')}</p> : null}
-        <ul className="tw-rows" aria-label={t('friends_title')}>
-          {friends.map(card => <FriendRow key={card.uid} card={card} uid={snapshot.uid} locale={locale} tag={tag} now={nowMs} renderAvatar={renderAvatar}
-            selected={card.uid === openUid} tabStop={card.uid === tabStop} menuOpen={menuFor === card.uid} onMenu={setMenuFor} onFocusRow={setFocusId}
-            onOpen={() => workspace.openChat(card.uid)} onBots={() => workspace.openChat(card.uid, false, true)}
-            onProfile={() => setDialog({ kind: 'profile', uid: card.uid })} onRemove={() => setDialog({ kind: 'remove', uid: card.uid })} />)}
+        <ul ref={list} className="tw-rows" aria-label={t('friends_title')} style={virtual ? { position: 'relative', height: friends.length * range.height } : undefined}>
+          {[...indices].sort((a, b) => a - b).map(index => {
+            const card = friends[index]!;
+            return <FriendRow key={card.uid} card={card} uid={snapshot.uid} locale={locale} tag={tag} now={today} renderAvatar={renderAvatar}
+              index={index} count={friends.length} height={virtual ? range.height : undefined}
+              selected={card.uid === openUid} tabStop={card.uid === tabStop} menuOpen={menuFor === card.uid} onMenu={setMenuFor} onFocusRow={setFocusId}
+              workspace={workspace} onDialog={setDialog} />;
+          })}
         </ul>
       </div>}
 
@@ -145,24 +216,26 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
   </nav>;
 }
 
-function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabStop, menuOpen, onMenu, onFocusRow, onOpen, onBots, onProfile, onRemove }: {
+const FriendRow = memo(function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabStop, menuOpen, onMenu, onFocusRow, workspace, onDialog, index, count, height }: {
   card: FriendCard; uid: string; locale: string; tag: string; now: number; renderAvatar?: RenderAvatar; selected: boolean; tabStop: boolean; menuOpen: boolean;
-  onMenu(uid: string): void; onFocusRow(uid: string): void; onOpen(): void; onBots(): void; onProfile(): void; onRemove(): void;
+  onMenu(uid: string): void; onFocusRow(uid: string): void; workspace: FriendsWorkspace; onDialog(dialog: FriendDialog): void;
+  index: number; count: number; height?: number;
 }): ReactElement {
   const t = useTeamsText(locale);
   const mainRef = useRef<HTMLButtonElement>(null), moreRef = useRef<HTMLButtonElement>(null), origin = useRef<'main' | 'more'>('more');
   const unread = unreadOf(card);
   const time = formatListTime(card.lastMessage?.at, now, tag);
   const items: MenuItem[] = [
-    { id: 'profile', label: t('friends_menu_view_profile'), onSelect: onProfile },
-    { id: 'bots', label: t('friends_bots_title'), onSelect: onBots },
-    { id: 'remove', label: t('friends_menu_remove'), danger: true, separated: true, onSelect: onRemove },
+    { id: 'profile', label: t('friends_menu_view_profile'), onSelect: () => onDialog({ kind: 'profile', uid: card.uid }) },
+    { id: 'bots', label: t('friends_bots_title'), onSelect: () => workspace.openChat(card.uid, false, true) },
+    { id: 'remove', label: t('friends_menu_remove'), danger: true, separated: true, onSelect: () => onDialog({ kind: 'remove', uid: card.uid }) },
   ];
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : card.uid); };
-  return <li className="tw-row" data-selected={selected} data-unread={unread > 0 || card.manualUnread === true}>
+  return <li className="tw-row" data-selected={selected} data-unread={unread > 0 || card.manualUnread === true}
+    aria-posinset={index + 1} aria-setsize={count} style={height ? { position: 'absolute', top: index * height, insetInline: 0 } : undefined}>
     {/* The browser raises `contextmenu` for the Menu key and Shift+F10 on the focused row too. */}
     <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} title={card.displayName} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
-      onClick={onOpen} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
+      onClick={() => workspace.openChat(card.uid)} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
       <ConversationRowContent
         avatar={<Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={conversationAvatarSize} render={renderAvatar} photo={card.avatar} />}
         title={card.displayName} time={time} dateTime={card.lastMessage?.at}
@@ -170,11 +243,11 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
         badges={<UnreadBadge count={unread} manual={card.manualUnread} locale={locale} />} />
     </button>
     <button ref={moreRef} type="button" className="tw-row-more" aria-label={`${t('tw_more')}: ${card.displayName}`} title={t('tw_more')}
-      aria-haspopup="menu" aria-expanded={menuOpen} tabIndex={tabStop ? 0 : -1} onClick={() => open('more')}><Icon name="more" /></button>
+      aria-haspopup="menu" aria-expanded={menuOpen} tabIndex={tabStop ? 0 : -1} onFocus={() => onFocusRow(card.uid)} onClick={() => open('more')}><Icon name="more" /></button>
     {menuOpen ? <PopupMenu label={card.displayName} items={items} anchor={moreRef} align="end"
       onClose={restore => { onMenu(''); if (restore) (origin.current === 'more' ? moreRef : mainRef).current?.focus(); }} /> : null}
   </li>;
-}
+});
 
 /** One group of requests (D4): at most 20 rows, then "Show all (n)". A row is disabled while one of its actions runs. */
 function Requests({ title, cards, kind, workspace, locale, renderAvatar, compact, onAccepted }: {
@@ -187,8 +260,9 @@ function Requests({ title, cards, kind, workspace, locale, renderAvatar, compact
   if (!cards.length) return null;
   const shown = all ? cards : cards.slice(0, SECTION_ROWS);
   const act = async (card: FriendCard, action: 'accept' | 'decline' | 'cancel') => {
+    if (!card.version) { setFailed({ uid: card.uid, code: 'STALE_REQUEST' }); return; }
     setBusy(card.uid); setFailed(undefined);
-    const code = await workspace.respond(card.uid, action, card.version ?? LEGACY_FRIEND_VERSION);
+    const code = await workspace.respond(card.uid, action, card.version);
     setBusy(undefined);
     if (code) setFailed({ uid: card.uid, code }); else if (action === 'accept') onAccepted?.(card.displayName);
   };
@@ -233,8 +307,9 @@ function Offers({ offers, focus, now, tag, workspace, locale, onJoined }: {
   const ordered = focused ? [focused, ...offers.filter(offer => offer !== focused)] : offers;
   const shown = all ? ordered : ordered.slice(0, SECTION_ROWS);
   const act = async (offer: TeamOffer, action: 'acceptOffer' | 'declineOffer') => {
+    if (!offer.version) { setFailed({ teamId: offer.teamId, action, code: 'OFFER_UNAVAILABLE' }); return; }
     setBusy(offer.teamId); setFailed(undefined);
-    const code = await (action === 'acceptOffer' ? workspace.acceptOffer(offer.teamId, offer.version ?? LEGACY_FRIEND_VERSION) : workspace.declineOffer(offer.teamId, offer.version ?? LEGACY_FRIEND_VERSION));
+    const code = await (action === 'acceptOffer' ? workspace.acceptOffer(offer.teamId, offer.version) : workspace.declineOffer(offer.teamId, offer.version));
     setBusy(undefined);
     if (code) setFailed({ teamId: offer.teamId, action, code }); else if (action === 'acceptOffer') onJoined(offer.teamName);
   };

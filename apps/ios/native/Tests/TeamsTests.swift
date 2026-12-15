@@ -19,6 +19,22 @@ final class TeamsTests: XCTestCase {
         XCTAssertNotEqual(attempt.identifier(uid: "member", value: "Team 2"), other)
     }
 
+    func testDatasetPageURLRequiresConfiguredHTTPSOrigin() throws {
+        XCTAssertNil(DatasetResourceRef.pageURL(origin: nil, page: "page_001", version: "version_1"))
+        XCTAssertNil(DatasetResourceRef.pageURL(origin: URL(string: "http://localhost"), page: "page_001", version: "version_1"))
+        let url = DatasetResourceRef.pageURL(origin: URL(string: "https://lx-release-qa-47a8573.web.app"), page: "page_001", version: "version_1")
+        XCTAssertEqual(url?.absoluteString, "https://lx-release-qa-47a8573.web.app/chat?datasetPage=page_001&datasetVersion=version_1")
+    }
+
+    func testChannelRequiresExplicitCurrentAdmission() throws {
+        var conversation = TeamMessageConversation(id: "thread_1", kind: "channel", title: "room", participants: ["user:actor"],
+                                                   lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0)
+        XCTAssertEqual(conversation.channelGeneration(for: "actor"), 0)
+        conversation.channelMemberGenerations = ["user:actor": 1, "user:removed": 5]
+        XCTAssertEqual(conversation.channelGeneration(for: "actor"), 1)
+        XCTAssertEqual(conversation.channelGeneration(for: "removed"), 0)
+    }
+
     func testChannelGrantProtectionDependsOnCurrentDutiesOrDelegation() {
         var grant = ChannelDutyGrant(generation: 2, duties: [], delegate: false, revision: 3)
         XCTAssertFalse(grant.protectsMember)
@@ -190,7 +206,7 @@ final class TeamsTests: XCTestCase {
     func testChannelAdmissionIsDurableAndPresentInBothMessageForms() throws {
         let intent = TeamMessageIntent(teamId: "team_one", generation: 2, conversationId: "channel_one",
             messageId: "message_one", changeId: "change_one", operation: "create", text: "draft", replyTo: nil,
-            channelMode: "posts", channelGeneration: 4, channelModeCaptured: true)
+            channelMode: "posts", channelGeneration: 4)
         let roundTrip = try JSONDecoder().decode(TeamMessageIntent.self, from: JSONEncoder().encode(intent))
         XCTAssertEqual(roundTrip.body["channelGeneration"] as? Int, 4)
         XCTAssertEqual(roundTrip.body["channelMode"] as? String, "posts")
@@ -205,8 +221,41 @@ final class TeamsTests: XCTestCase {
         answer.channelGeneration = nil
         XCTAssertNil((answer.body["payload"] as? [String: Any])?["channelGeneration"])
         answer.error = "STALE_CHANNEL_MEMBERSHIP"
-        XCTAssertTrue(answer.recoverableChannelFailure)
+        XCTAssertFalse(answer.recoverableChannelFailure, "A restricted answer must not be restored into an ordinary draft")
         XCTAssertEqual(answer.text, "draft")
+    }
+
+    func testRetryFilesPreserveTheOutboxAndRespectAccountAndDiskBudget() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = TeamCommandFiles(directory: directory, retryByteLimit: 4)
+        let source = Data([1, 2, 3])
+        try await files.storeAttachmentSource(source, uid: "alice", id: "queued")
+        let command = TeamMessageIntent(teamId: "team_0001", generation: 1, conversationId: "channel_1", messageId: "message_1",
+            changeId: "change_1", operation: "create", text: "", replyTo: nil, attachments: ["queued"])
+        _ = try await files.update(uid: "alice", teamId: command.teamId, generation: 1) { $0.outbox = [command] }
+        try await files.storeAttachmentSource(source, uid: "alice", id: "one")
+        do {
+            try await files.storeAttachmentSource(source, uid: "alice", id: "two")
+            XCTFail("Draft budget was not enforced")
+        } catch let failure as TeamMessageFailure { XCTAssertEqual(failure.code, "UPLOAD_QUOTA_EXCEEDED") }
+        do {
+            _ = try await files.resumeAttachment(uid: "bob", id: "one", byteLength: 3)
+            XCTFail("Another account resumed this file")
+        } catch {}
+        let data = try await files.resumeAttachment(uid: "alice", id: "one", byteLength: 3)
+        XCTAssertEqual(data, source)
+        let orphan = directory.appendingPathComponent("orphan.attachment")
+        try source.write(to: orphan)
+        let restarted = TeamCommandFiles(directory: directory)
+        let root = try await restarted.prepareRetryDirectory()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+        let durable = try await restarted.attachmentSource(uid: "alice", id: "queued")
+        XCTAssertEqual(durable, data)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        _ = try await restarted.update(uid: "alice", teamId: command.teamId, generation: 1) { $0.outbox = [] }
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(remaining.contains(where: { $0.hasSuffix(".attachment") }))
     }
 
     func testPendingScopeDiscoveryAndAttachmentRecoveryAreAccountScoped() async throws {
@@ -214,14 +263,14 @@ final class TeamsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let files = TeamCommandFiles(directory: directory)
         let intent = TeamMessageIntent(teamId: "f_pair_one", generation: 2, conversationId: "friend_chat",
-            messageId: "message_one", changeId: "change_one", operation: "create", text: "draft", replyTo: nil)
+            messageId: "message_one", changeId: "change_one", operation: "create", text: "draft", replyTo: nil, attachments: ["upload_one"])
+        try await files.storeAttachmentSource(Data([1, 2, 3]), uid: "alice", id: "upload_one")
         _ = try await files.update(uid: "alice", teamId: intent.teamId, generation: intent.generation) {
             $0.outbox.append(intent)
         }
-        try await files.storeAttachmentSource(Data([1, 2, 3]), uid: "alice", id: intent.id)
         let alice = try await files.pendingScopes(uid: "alice")
         let bob = try await files.pendingScopes(uid: "bob")
-        let restored = try await files.attachmentSource(uid: "alice", id: intent.id)
+        let restored = try await files.attachmentSource(uid: "alice", id: "upload_one")
         XCTAssertEqual(alice, [.init(teamId: "f_pair_one", generation: 2)])
         XCTAssertEqual(bob, [])
         XCTAssertEqual(restored, Data([1, 2, 3]))
@@ -230,6 +279,43 @@ final class TeamsTests: XCTestCase {
         }
         let noPendingScopes = try await files.pendingScopes(uid: "alice")
         XCTAssertEqual(noPendingScopes, [])
+    }
+
+    @MainActor
+    func testTimelineReplacesPartialCacheAndCanPageThroughEverySequence() throws {
+        func page(_ seqs: ClosedRange<Int>) throws -> [TeamMessage] {
+            try seqs.map { seq in
+                try TeamMessagingModel.decodeMessage(documentID: "message_\(seq)", data: [
+                    "seq": seq, "author": ["kind": "user", "uid": "alice"], "kind": "text", "text": "row",
+                    "changeSeq": seq, "changeId": "change_\(seq)"
+                ])
+            }
+        }
+        var window = TeamMessageWindow()
+        window.receive(try page(1...10), fromCache: true)
+        window.receive(try page(101...150), fromCache: false)
+        XCTAssertTrue(window.hasOlder)
+        XCTAssertEqual(window.messages.map(\.seq), Array(101...150))
+        window.receive(try page(251...300), fromCache: false)
+        XCTAssertEqual(window.messages.map(\.seq), Array(251...300))
+        var seen = Set(window.messages.map(\.seq))
+        for from in [201, 151, 101, 51, 1] {
+            try window.extend(page(from...from+49), older: true)
+            let rows = window.messages.map(\.seq)
+            XCTAssertEqual(rows, Array(from...min(300, from+199)))
+            seen.formUnion(rows)
+        }
+        XCTAssertEqual(seen, Set(1...300))
+        XCTAssertFalse(window.hasOlder)
+        XCTAssertTrue(window.hasLater)
+        window.receive(try page(252...301), fromCache: false)
+        XCTAssertEqual(window.messages.map(\.seq), Array(1...200))
+        try window.extend(page(201...250), older: false)
+        try window.extend(page(251...300), older: false)
+        try window.extend(page(301...301), older: false)
+        XCTAssertEqual(window.messages.map(\.seq), Array(102...301))
+        XCTAssertFalse(window.hasLater)
+        XCTAssertThrowsError(try window.extend(page(350...360), older: false))
     }
 
     @MainActor
@@ -328,17 +414,25 @@ final class TeamsTests: XCTestCase {
         XCTAssertEqual(message.resourceGrant, "share-grant")
     }
 
-    func testInvitationPreservesCaseAndRejectsAmbiguousLinks() {
+    func testInvitationPreservesCaseAndRejectsAmbiguousLinks() throws {
         let code = "AbCdEfGhIjKlMnOpQrStUvWxYz_12345"
-        for raw in [TeamInvitation.link(code), "lingxi://team/join?code=\(code)"] {
-            XCTAssertEqual(TeamInvitation.code(raw), code)
-            XCTAssertEqual(CanonicalDeepLink.parse(raw)?.route, "team/join")
-            XCTAssertEqual(CanonicalDeepLink.parse(raw)?.params["code"], code)
-            XCTAssertFalse(CanonicalDeepLink.parse(raw)!.needsContextRebind(workspace: "project.other", mode: "code"))
+        let scheme = TeamInvitation.nativeScheme
+        let other = scheme == "lingxi" ? "lingxi-datasetqa" : "lingxi"
+        let native = "\(scheme)://team/join"
+        for raw in [TeamInvitation.link(code), "\(native)?code=\(code)"] {
+            XCTAssertEqual(TeamInvitation.code(raw), code, raw)
+            let link = try XCTUnwrap(CanonicalDeepLink.parse(raw), raw)
+            XCTAssertEqual(link.route, "team/join")
+            XCTAssertEqual(link.params["code"], code)
+            XCTAssertFalse(link.needsContextRebind(workspace: "project.other", mode: "code"))
         }
-        for raw in ["lingxi://team/join", "lingxi://team/join?code=short", "lingxi://team/join?code=\(code)&code=\(code)",
-                    "lingxi://team/join?code=\(code)&workspace=secret", "lingxi://team/join?code=\(code)#payload=x",
-                    "https://user:password@lingxios.net/open/team/join?code=\(code)"] {
+        let authorized = try XCTUnwrap(URLComponents(string: TeamInvitation.link(code)))
+        var withUser = authorized
+        withUser.user = "user"
+        withUser.password = "password"
+        for raw in [native, "\(native)?code=short", "\(native)?code=\(code)&code=\(code)",
+                    "\(native)?code=\(code)&workspace=secret", "\(native)?code=\(code)#payload=x",
+                    "\(other)://team/join?code=\(code)", try XCTUnwrap(withUser.string)] {
             XCTAssertNil(TeamInvitation.code(raw), raw)
             XCTAssertNil(CanonicalDeepLink.parse(raw), raw)
         }

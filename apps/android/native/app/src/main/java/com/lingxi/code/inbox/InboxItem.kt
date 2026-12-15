@@ -166,6 +166,11 @@ internal fun JSONObject.nullableString(key: String): String? = if (isNull(key)) 
 internal fun JSONObject.nullableLong(key: String): Long? = (opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }
 
 internal const val CLOUD_INBOX_AUTHORIZATION_MS = 5 * 60 * 1_000L
+internal fun cloudInboxRenewalAt(account: Long, visible: Sequence<Long>, lastAttempt: Long): Long {
+    val oldest = minOf(account, visible.minOrNull() ?: account)
+    return maxOf(oldest + CLOUD_INBOX_AUTHORIZATION_MS - 30_000, lastAttempt + 15_000)
+}
+
 internal fun isCloudInboxLeaseFresh(verifiedAt: Long, now: Long): Boolean =
     verifiedAt > 0 && now >= verifiedAt && now - verifiedAt < CLOUD_INBOX_AUTHORIZATION_MS
 

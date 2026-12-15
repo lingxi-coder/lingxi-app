@@ -182,9 +182,12 @@ jobs:
           cargo test --locked --manifest-path "${sdk_root}/Cargo.toml" -p platform-pty --test windows_file_exports
 
       - name: Build and test shared SDK
+        id: bridge
+        shell: bash
         working-directory: packages/bridge-client
         run: |
           npm run build
+          node --input-type=module -e "import { bridgeClientFingerprint } from '../../apps/electron/scripts/package-support.mjs'; console.log('fingerprint=' + bridgeClientFingerprint())" >> "$GITHUB_OUTPUT"
           npm test
 
       - name: Install macOS test search tool
@@ -199,7 +202,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb ripgrep
 
-      - name: Typecheck, test, and build Desktop
+      - name: Typecheck and test Desktop
         shell: bash
         working-directory: apps/electron
         run: |
@@ -209,13 +212,13 @@ jobs:
           else
             npm test
           fi
-          npm run build
 
-      - name: Package native Desktop target
+      - name: Build and package native Desktop target
         shell: bash
         working-directory: apps/electron
         run: node scripts/package-desktop.mjs --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}'
         env:
+          LINGXI_BRIDGE_CLIENT_FINGERPRINT: ${{ steps.bridge.outputs.fingerprint }}
           # Explicitly test package layout without pretending an ad-hoc build
           # can access Data Protection Keychain. Release packaging uses the
           # profile-gated package-mac path.

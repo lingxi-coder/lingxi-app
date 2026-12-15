@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DatasetRunSession, type DatasetApproval, type DatasetExecutor } from '../../../../../packages/teams/dataset-run.js';
+import { DatasetRunError, DatasetRunSession, type DatasetApproval, type DatasetExecutor } from '../../../../../packages/teams/dataset-run.js';
 import { DATA_PROTOCOL_VERSION } from '../../../../../packages/teams/dataset-resource.js';
 import type { DatasetTaskVault } from '../credential-broker.js';
 import type { Account } from './service.js';
@@ -13,9 +13,9 @@ export interface DatasetTaskProgram {
   recipe: unknown;
 }
 export interface DatasetTaskHooks {
-  /** `checkDataset` is shown the approved dataset before the run opens, and throws to stop it. */
+  /** Check the dataset and the immutable approval identity before making a run request. */
   open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal,
-    checkDataset?: (dataset: string) => void): Promise<DatasetRunSession | undefined>;
+    checkDataset?: (dataset: string, approvalId: string) => void): Promise<DatasetRunSession | undefined>;
 }
 interface StoredApproval extends DatasetApproval {
   uid: string;
@@ -93,7 +93,7 @@ export class DatasetTaskHost implements DatasetTaskHooks {
   }
 
   async open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal,
-    checkDataset?: (dataset: string) => void): Promise<DatasetRunSession | undefined> {
+    checkDataset?: (dataset: string, approvalId: string) => void): Promise<DatasetRunSession | undefined> {
     const uid = this.account.snapshot().user?.uid;
     if (!uid) return undefined;
     const key = this.key(uid, program);
@@ -105,9 +105,13 @@ export class DatasetTaskHost implements DatasetTaskHooks {
     const approval: StoredApproval = JSON.parse(stored);
     const recipeSha256 = taskRecipeDigest(program);
     if (approval.uid !== uid || approval.permit !== marker.permit || approval.recipeSha256 !== recipeSha256) {
-      throw new Error('Dataset task program changed and requires approval');
+      throw new DatasetRunError(403, 'Dataset task program changed and requires approval');
     }
-    checkDataset?.(approval.dataset);
+    // The journal must identify the same approved plan without retaining its credential.
+    const approvalId = createHash('sha256').update(JSON.stringify([
+      this.origin, uid, approval.dataset, approval.permit, approval.planDigest, recipeSha256,
+    ])).digest('hex');
+    checkDataset?.(approval.dataset, approvalId);
     const epoch = this.account.sessionEpoch?.();
     const scopedFetch: typeof fetch = async (input, init) => {
       const current = () => this.account.snapshot().user?.uid === uid && this.account.sessionEpoch?.() === epoch;

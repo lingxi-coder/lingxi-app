@@ -120,6 +120,28 @@ final class TeamTaskUsageTests: XCTestCase {
         XCTAssertFalse(try task("cancelled", #","cancelRequestedAt":5"#).cancelling)
     }
 
+    func testBoundAnswerSurvivesReloadAndCannotChangeRecipientsOrBecomePlainText() throws {
+        let binding = TeamAnswerBinding(uid: "asker", teamId: "team", generation: 3, conversationId: "c", channelGeneration: 2,
+                                        taskId: "t", questionId: "question", waitId: "wait_1")
+        let draft = TeamComposerDraft(text: "private", replyToID: "question", answer: binding)
+        var restored = try JSONDecoder().decode(TeamComposerDraft.self, from: JSONEncoder().encode(draft))
+        let answer = try XCTUnwrap(restored.answer)
+        let live = try task("waiting", wait)
+        func verify(_ value: TeamTask?, admission: Int = 2, pending: Set<String> = []) throws {
+            try answer.verify(value, viewer: asker, team: "team", conversation: "c", admission: admission, pending: pending)
+        }
+        XCTAssertNoThrow(try verify(live))
+        XCTAssertThrowsError(try verify(nil))
+        XCTAssertThrowsError(try verify(task("cancelled")))
+        XCTAssertThrowsError(try verify(live, admission: 3))
+        XCTAssertThrowsError(try verify(live, pending: ["wait_1"]))
+        XCTAssertThrowsError(try answer.verify(live, viewer: other, team: "team", conversation: "c", admission: 2, pending: []))
+        XCTAssertEqual(restored.answer, binding)
+        restored.cancelReply()
+        XCTAssertTrue(restored.isEmpty)
+        XCTAssertEqual(restored.text, "")
+    }
+
     func testOnlyTheMemberATaskWaitsForMayAnswerItAndOnlyOnce() throws {
         let waiting = try task("waiting", wait)
         XCTAssertEqual(TeamTaskActions.answerableWait(waiting, viewer: asker, pendingWaitIds: []), "wait_1")
@@ -165,6 +187,37 @@ final class TeamTaskUsageTests: XCTestCase {
             XCTAssertEqual(TeamTaskActions.approvalState(waitId: "wait_1", task: done, viewer: asker, messages: [stray]), .closed)
         }
         XCTAssertEqual(TeamTaskActions.approvalState(waitId: "wait_2", task: done, viewer: asker, messages: [approved]), .closed)
+    }
+
+    func testDiscussionCacheSeparatesAccountsAdmissionsWindowsAndChanges() throws {
+        let cache = TeamDiscussionCache()
+        let root = try message("root", person, #","channelPost":true"#)
+        let reply = try message("reply", person, #","postId":"root""#)
+        let edited = try message("reply", person, #","postId":"root","recalled":true"#)
+        let original = TeamTranscriptIndex([root, reply])
+        func read(_ owner: String = "alice", admission: Int = 1, window: Int? = nil, post: String? = nil,
+                  messages: [TeamMessage]? = nil, replies: [TeamMessage] = []) -> TeamDiscussionCache.Entry {
+            let source = messages ?? original.messages
+            return cache.resolve(.init(draftKey: owner, channelAdmission: admission, windowFirst: window, postID: post,
+                source: source, root: nil, replies: replies), original: messages == nil ? original : TeamTranscriptIndex(source))
+        }
+        let timeline = read()
+        XCTAssertTrue(timeline === read())
+        XCTAssertEqual(timeline.transcript.messages, [root])
+        XCTAssertEqual(timeline.replyRoots["reply"], "root")
+        XCTAssertFalse(timeline === read("bob"))
+        let channel = read(admission: 2)
+        XCTAssertFalse(channel === read(admission: 3))
+        let older = read(window: 2, messages: [reply])
+        XCTAssertEqual(older.earlierPosts, ["root"])
+        XCTAssertFalse(older === read(window: 3, messages: [reply]))
+        let post = read(post: "root")
+        XCTAssertTrue(post === read(post: "root"))
+        XCTAssertFalse(post === read(post: "root", replies: [reply]))
+        XCTAssertEqual(read(post: "root", messages: [root, edited]).transcript.messagesByID["reply"], edited)
+        let before = read()
+        cache.clear()
+        XCTAssertFalse(before === read())
     }
 
     func testTranscriptIndexPreservesTheFirstValidDecisionAndAnUnloadedWait() throws {

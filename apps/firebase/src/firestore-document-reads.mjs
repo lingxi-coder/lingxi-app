@@ -1,7 +1,8 @@
 // Share complete document snapshots across readers in a single transaction.
 // Each microtask batches its pending paths before any dependent reads begin.
-export function batchDocumentReads(tx) {
-  const snapshots = new Map();
+// Only seed with complete snapshots already read from this transaction.
+export function batchDocumentReads(tx, known = []) {
+  const snapshots = new Map(known.map(doc => [doc.ref.path, Promise.resolve(doc)]));
   let pending = new Map();
   async function flush() {
     const entries = [...pending.values()];

@@ -7,10 +7,10 @@ import { createDatasetGateway } from './dataset-product.mjs';
 import { createDatasetRender } from './dataset-render.mjs';
 import { createTeamVisualizations } from './team-visualizations.mjs';
 
-export function createTeamDatasetRuntime({ app, db, verifyToken, renderOrigin, renderSecret }) {
+export function createTeamDatasetRuntime({ app, db, renderOrigin, renderSecret }) {
   const origin = process.env.LINGXI_DATASET_ORIGIN;
   const gateway = createDatasetGateway(origin,
-    origin && process.env.LINGXI_DATASET_PRIVATE_RUN === '1' ? createPrivateDatasetFetch(origin) : fetch, verifyToken);
+    origin && process.env.LINGXI_DATASET_PRIVATE_RUN === '1' ? createPrivateDatasetFetch(origin) : fetch);
   const bucketName = process.env.LINGXI_DATASET_PAGES_BUCKET;
   const bucket = bucketName ? getStorage(app).bucket(bucketName) : undefined;
   const pages = bucket ? createDatasetPages({ db, bucket, datasets: gateway?.datasets }) : undefined;

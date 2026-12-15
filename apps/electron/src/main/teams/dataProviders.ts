@@ -1,3 +1,4 @@
+import { mapLimited } from './mapLimited.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
@@ -583,28 +584,41 @@ export class DataProviders {
     const { providers: registered } = await this.gateway<{ providers: Array<Record<string, unknown>> }>(context, { command: { action: 'listProviders' } });
     const local = await this.readLocal(context.uid);
     const status = this.binary ? await this.hostStatus(context).catch(() => undefined) : undefined;
-    const rows: ProviderRow[] = [];
+    const entries: Array<Record<string, unknown>> = [];
     const seen = new Set<string>();
     for (const entry of registered) {
       // A cloud provider lives in the Data service: nothing of it is here, so it is neither a registry file nor a keychain item, and this list does not show it.
       if (entry.plane === 'cloud') continue;
       const id = String(entry.provider);
       seen.add(id);
-      rows.push(await this.row(entry, local.get(id), status));
+      entries.push(entry);
     }
     for (const [id, file] of local) {
       if (seen.has(id)) continue;
       // Added here but never registered with the account (the app stopped in between): shown so it can be removed.
-      rows.push(await this.row({ provider: id, kind: file.kind, name: id, device, version: 0, enabled: file.enabled, online: false,
-        capabilities: { catalog: false, query: { aggregate: false, or: false, startsWith: false, keyset: false }, snapshot: false, write: null } }, file, status));
+      entries.push({ provider: id, kind: file.kind, name: id, device, version: 0, enabled: file.enabled, online: false,
+        capabilities: { catalog: false, query: { aggregate: false, or: false, startsWith: false, keyset: false }, snapshot: false, write: null } });
     }
+    this.teams.assertHostContext(context);
+    const rows = await mapLimited(entries, 4, async entry => {
+      this.teams.assertHostContext(context);
+      return this.row(entry, local.get(String(entry.provider)), status);
+    });
+    this.teams.assertHostContext(context);
     return { available: this.available(), device, providers: rows, rejected: status?.rejected ?? [] };
   }
 
   private async row(entry: Record<string, unknown>, file: LocalProvider | undefined, status: HostStatus | undefined): Promise<ProviderRow> {
     const id = String(entry.provider);
     const live = status?.providers.find(item => item.provider === id);
-    const secretSet = file?.secrets.length ? (await Promise.all(file.secrets.map(item => this.keychain.exists(item.service, item.account).catch(() => false)))).every(Boolean) : undefined;
+    // One keychain process per worker, even for providers with multiple secrets.
+    let secretSet = file?.secrets.length ? true : undefined;
+    for (const item of file?.secrets ?? []) {
+      if (!await this.keychain.exists(item.service, item.account).catch(() => false)) {
+        secretSet = false;
+        break;
+      }
+    }
     return {
       provider: id, plane: 'desktop', kind: entry.kind as ProviderKind, name: String(entry.name), device: String(entry.device), version: Number(entry.version),
       registered: Number(entry.version) > 0,
@@ -901,11 +915,10 @@ export class DataProviders {
     const directory = this.registryPath(uid);
     const found = new Map<string, LocalProvider>();
     const names = await readdir(directory).catch(() => [] as string[]);
-    for (const name of names.sort()) {
-      if (!name.endsWith('.json') || name.startsWith('.')) continue;
-      const file = localProvider(name, await readFile(join(directory, name), 'utf8').catch(() => ''));
-      if (file) found.set(file.provider, file);
-    }
+    const files = names.filter(name => name.endsWith('.json') && !name.startsWith('.')).sort();
+    const parsed = await mapLimited(files, 8, async name =>
+      localProvider(name, await readFile(join(directory, name), 'utf8').catch(() => '')));
+    for (const file of parsed) if (file) found.set(file.provider, file);
     return found;
   }
 

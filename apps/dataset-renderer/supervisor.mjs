@@ -77,8 +77,8 @@ function error(status, code) {
   return Object.assign(new Error(code), { status, code });
 }
 
-export function createRenderer({ secret, worker, clock = Date.now, capacity = 2 }) {
-  if (!/^[A-Za-z0-9_-]{43}$/u.test(secret)) throw new Error('A dedicated renderer credential is required');
+export function createRenderer({ secret, authorize, worker, clock = Date.now, capacity = 2 }) {
+  if (authorize ? typeof authorize !== 'function' || secret !== undefined : !/^[A-Za-z0-9_-]{43}$/u.test(secret)) throw new Error('A dedicated renderer credential is required');
   if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error('Invalid renderer capacity');
   const expected = Buffer.from('Bearer ' + secret);
   const sessions = new Map();
@@ -135,7 +135,7 @@ export function createRenderer({ secret, worker, clock = Date.now, capacity = 2 
       sessions.set(id, value);
       nextCollection = Math.min(nextCollection, expires(value));
       try {
-        const frame = await value.worker.request({ action: 'mount', bundle: body.bundle, state: body.state,
+        const frame = await value.worker.request({ action: 'mount', approvalMs: body.approvalMs, bundle: body.bundle, state: body.state,
           stateVersion: body.stateVersion, dimensions: body.dimensions, deferFrame: body.deferFrame === true });
         if (frame.error) throw error(503, frame.error);
         return { ...frame, session: id };
@@ -151,7 +151,7 @@ export function createRenderer({ secret, worker, clock = Date.now, capacity = 2 
       if (!await close(body.session, value)) throw error(503, 'RENDER_UNAVAILABLE');
       return { closed: true };
     }
-    if (path !== '/frame' || !['frame', 'input', 'result'].includes(body.command?.action)) throw error(400, 'RENDER_INVALID');
+    if (path !== '/frame' || !['frame', 'input', 'result', 'executing'].includes(body.command?.action)) throw error(400, 'RENDER_INVALID');
     if (value.busy) throw error(409, 'RENDER_BUSY');
     value.busy = true;
     value.accessed = clock();
@@ -168,7 +168,8 @@ export function createRenderer({ secret, worker, clock = Date.now, capacity = 2 
     async fetch(request) {
       const headers = { 'Cache-Control': 'no-store' };
       const reply = (value, status = 200) => Response.json(value, { status, headers });
-      if (request.method !== 'POST' || !sharedSecret(request.headers.get('Authorization') ?? '', expected)) {
+      const bearer = request.headers.get('Authorization') ?? '';
+      if (request.method !== 'POST' || !(authorize ? await authorize(bearer) : sharedSecret(bearer, expected))) {
         return reply({ error: 'RENDER_FORBIDDEN' }, 403);
       }
       try {
@@ -188,7 +189,10 @@ export function createRenderer({ secret, worker, clock = Date.now, capacity = 2 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const image = process.env.LINGXI_RENDER_IMAGE;
   if (!qualifiedImage.test(image ?? '')) throw new Error('Expected an immutable renderer worker image');
-  const renderer = createRenderer({ secret: readFileSync(process.env.LINGXI_RENDER_KEY_FILE, 'utf8').trim(), worker: () => openWorker(image),
+  const credentials = process.env.LINGXI_RENDER_CALLER
+    ? { authorize: (await import('./stage-workload.mjs')).verifyStageWorkload(process.env.LINGXI_RENDER_AUDIENCE, process.env.LINGXI_RENDER_CALLER) }
+    : { secret: readFileSync(process.env.LINGXI_RENDER_KEY_FILE, 'utf8').trim() };
+  const renderer = createRenderer({ ...credentials, worker: () => openWorker(image),
     capacity: Number(process.env.LINGXI_RENDER_CAPACITY ?? 2) });
   createServer({ key: readFileSync(process.env.LINGXI_RENDER_TLS_KEY), cert: readFileSync(process.env.LINGXI_RENDER_TLS_CERT) }, async (input, output) => {
     const chunks = [];

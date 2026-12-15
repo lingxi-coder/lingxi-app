@@ -63,7 +63,7 @@ test('T1: removal denies the very next SDK read, rejoin increments the durable e
   const revision = `${initialStamp.seconds}:${initialStamp.nanoseconds}`;
   assert.equal((await store.detail(owner.uid, teamId)).rosterRevision, revision);
   await channel.set({ kind: 'channel', memberUids: [owner.uid, alice.uid], participants: ['user:owner', 'user:alice'],
-    channelGrants: { 'user:alice': { generation: 1, duties: ['managePosting'], delegate: false } },
+    channelMemberGenerations: { 'user:owner': 1, 'user:alice': 1 }, channelGrants: { 'user:alice': { generation: 1, duties: ['managePosting'], delegate: false } },
     posting: { mode: 'posts', senders: 'selected', selected: ['user:owner', 'user:alice'], replies: 'none' } });
   await pending.set({ uid: alice.uid, generation: 1, status: 'pending' });
   await assertSucceeds(getDoc(doc(client(alice.uid), `teams/${teamId}`)));
@@ -76,7 +76,7 @@ test('T1: removal denies the very next SDK read, rejoin increments the durable e
   assert.deepEqual(await cleanTeamMembershipPage(db, teamId, alice.uid, 1, 0), { pending: false });
   assert.equal((await pending.get()).exists, false);
   assert.deepEqual((await channel.get()).data(), {
-    kind: 'channel', memberUids: [owner.uid], participants: ['user:owner'], channelGrants: {},
+    kind: 'channel', memberUids: [owner.uid], participants: ['user:owner'], channelMemberGenerations: { 'user:owner': 1 }, channelGrants: {},
     posting: { mode: 'posts', senders: 'selected', selected: ['user:owner'], replies: 'none' },
   });
   await assertFails(getDoc(doc(client(alice.uid), `teams/${teamId}`)));
@@ -161,17 +161,17 @@ test('team invite history pages tied timestamps and validates role and team scop
 test('M3-3: the owner hands the team to a current member and stays as an admin; only an owner can, and asking again changes nothing', options, async () => {
   const bob = { uid: 'bob', name: 'Bob' }, roles = async () => Object.fromEntries((await store.detail(owner.uid, teamId)).members.map(member => [member.uid, member.role]));
   await create(); const { code } = await invite(); await join(code); await join(code, bob);
-  await assert.rejects(store.execute(alice, { action: 'handOver', teamId, uid: bob.uid, generation: 1 }), { code: 'OWNER_REQUIRED' });
-  await assert.rejects(store.execute(owner, { action: 'handOver', teamId, uid: owner.uid, generation: 1 }), { code: 'ROLE_REQUIRED' });
-  await assert.rejects(store.execute(owner, { action: 'handOver', teamId, uid: alice.uid, generation: 2 }), { code: 'STALE_MEMBERSHIP' });
-  await assert.rejects(store.execute(owner, { action: 'handOver', teamId, uid: 'stranger', generation: 1 }), { code: 'STALE_MEMBERSHIP' });
+  await assert.rejects(store.execute(alice, { action: 'handOver', requestId: 'transfer_164', expectedDutyRevision: 0, teamId, uid: bob.uid, generation: 1 }), { code: 'OWNER_REQUIRED' });
+  await assert.rejects(store.execute(owner, { action: 'handOver', requestId: 'transfer_165', expectedDutyRevision: 0, teamId, uid: owner.uid, generation: 1 }), { code: 'ROLE_REQUIRED' });
+  await assert.rejects(store.execute(owner, { action: 'handOver', requestId: 'transfer_166', expectedDutyRevision: 0, teamId, uid: alice.uid, generation: 2 }), { code: 'STALE_MEMBERSHIP' });
+  await assert.rejects(store.execute(owner, { action: 'handOver', requestId: 'transfer_167', expectedDutyRevision: 0, teamId, uid: 'stranger', generation: 1 }), { code: 'STALE_MEMBERSHIP' });
   assert.deepEqual(await roles(), { owner: 'owner', alice: 'member', bob: 'member' });
-  assert.deepEqual(await store.execute(owner, { action: 'handOver', teamId, uid: alice.uid, generation: 1 }), { ok: true });
+  assert.deepEqual(await store.execute(owner, { action: 'handOver', requestId: 'transfer_169', expectedDutyRevision: 0, teamId, uid: alice.uid, generation: 1 }), { ok: true });
   assert.deepEqual(await roles(), { owner: 'admin', alice: 'owner', bob: 'member' });
   assert.deepEqual([(await store.list(alice.uid)).teams[0].role, (await store.list(owner.uid)).teams[0].role], ['owner', 'admin'], 'each person’s own list agrees');
   // Its answer was lost: the earlier owner asks again and nothing moves; nobody takes the team back that way.
-  assert.deepEqual(await store.execute(owner, { action: 'handOver', teamId, uid: alice.uid, generation: 1 }), { ok: true });
-  await assert.rejects(store.execute(owner, { action: 'handOver', teamId, uid: bob.uid, generation: 1 }), { code: 'OWNER_REQUIRED' });
+  assert.deepEqual(await store.execute(owner, { action: 'handOver', requestId: 'transfer_169', expectedDutyRevision: 0, teamId, uid: alice.uid, generation: 1 }), { ok: true });
+  await assert.rejects(store.execute(owner, { action: 'handOver', requestId: 'transfer_174', expectedDutyRevision: 0, teamId, uid: bob.uid, generation: 1 }), { code: 'OWNER_REQUIRED' });
   assert.deepEqual(await roles(), { owner: 'admin', alice: 'owner', bob: 'member' });
   // The new owner has the owner's rights and duties, and the earlier one an admin's.
   await assert.rejects(store.execute(owner, { action: 'delete', teamId }), { code: 'OWNER_REQUIRED' });
@@ -179,8 +179,17 @@ test('M3-3: the owner hands the team to a current member and stays as an admin; 
   await store.execute(alice, { action: 'role', teamId, uid: bob.uid, generation: 1, role: 'admin',
     duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   await store.execute(owner, { action: 'leave', teamId, generation: 1 });
-  assert.deepEqual(await store.execute(alice, { action: 'handOver', teamId, uid: bob.uid, generation: 1 }), { ok: true });
+  assert.deepEqual(await store.execute(alice, { action: 'handOver', requestId: 'transfer_182', expectedDutyRevision: 1, teamId, uid: bob.uid, generation: 1 }), { ok: true });
   assert.deepEqual(Object.fromEntries((await store.detail(bob.uid, teamId)).members.map(member => [member.uid, member.role])), { alice: 'admin', bob: 'owner' });
+});
+test('ownership retries cannot replay a transfer after the recipient hands it back', options, async () => {
+  await create(); const { code } = await invite(); await join(code);
+  const first = { action: 'handOver', requestId: 'transfer_first', teamId, uid: alice.uid, generation: 1, expectedDutyRevision: 0 };
+  await store.execute(owner, first);
+  await store.execute(alice, { ...first, requestId: 'transfer_return', uid: owner.uid, expectedDutyRevision: 1 });
+  await store.execute(owner, first);
+  await assert.rejects(store.execute(owner, { ...first, requestId: 'transfer_stale' }), { code: 'DUTIES_CHANGED' });
+  assert.equal((await store.detail(owner.uid, teamId)).members.find(m => m.uid === owner.uid).role, 'owner');
 });
 test('T1: leave preserves the epoch, and stale leave cannot remove a rejoin', options, async () => {
   await create(); const { code } = await invite(); await join(code);
@@ -350,8 +359,9 @@ test('team removal requires every published Bot to be paused or handed over, inc
   const identity = { maintainer: { uid: alice.uid, generation: 1 }, state: 'published', revision: 1, usePolicy: { mode: 'listed', members: [] } };
   await privateBot.set({ name: 'Private Bot', identity, transfer: { transferId: 'first-transfer' } });
   await teamRef.collection('transfers').doc('first-transfer').set({ state: 'offered' });
-  const transferPart = privateBot.collection('transferParts').doc('first-part');
-  await transferPart.set({ data: 'package part' });
+  const transferPart = privateBot.collection('transferParts').doc('0');
+  const expiresAt = now + 60_000;
+  await transferPart.set({ transferId: 'first-transfer', index: 0, expiresAt: new Date(expiresAt), data: 'package part' });
   await otherBot.set({ name: 'Second Bot', identity });
   await teamRef.collection('sharedBots').doc('previous-membership').set({ name: 'Old Bot', identity: { ...identity, maintainer: { uid: alice.uid, generation: 0 } } });
 
@@ -368,7 +378,8 @@ test('team removal requires every published Bot to be paused or handed over, inc
   await stop(privateBot.id, 1);
   assert.equal((await privateBot.get()).data().identity.state, 'paused');
   assert.equal((await teamRef.collection('transfers').doc('first-transfer').get()).data().state, 'cancelled');
-  assert.equal((await transferPart.get()).exists, false);
+  assert.equal((await privateBot.get()).get('transfer'), undefined);
+  assert.equal((await transferPart.get()).get('expiresAt').toMillis(), expiresAt, 'unlinked upload slots retain their TTL');
   // A re-publish during removal makes the old confirmation insufficient.
   await privateBot.update({ 'identity.state': 'published', 'identity.revision': 3 });
   await assert.rejects(remove(), { code: 'TEAM_MEMBER_HAS_BOTS' });

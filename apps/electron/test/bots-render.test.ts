@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 
 import type { BotMemoryEntryUi, BotSkillUi, BotUi, BotWorkspaceRequestUi, BotsApi, BotsAvailability } from '../src/shared/bots';
 import { BotMemoryController } from '../src/renderer/bridge/botMemory';
@@ -287,7 +287,14 @@ test('the acknowledgement is asked for again, with the box marked, once creating
 
 test('a Bot whose sandbox is on, on a computer that has none, says its chats cannot start and leads to the setting', async () => {
   const bots = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha' })], NO_SANDBOX);
-  const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
+  const element = React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop });
+  // Static rendering alone returns the loading fallback while the detail chunk is in flight.
+  await new Promise<void>((resolve, reject) => {
+    renderToPipeableStream(React.createElement(Theme.Provider, { value: tokens(true) }, element), {
+      onAllReady: resolve, onError: reject,
+    });
+  });
+  const html = render(element);
   assert.match(html, /role="alert" class="bots-problem">This device can&#x27;t isolate this Bot\. The sandbox is on for this Bot, and this device cannot provide one, so its chats cannot start\. Turn the sandbox off to use the Bot here\.<button type="button">Sandbox settings<\/button>/);
 
   const off = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha', sandbox: { enabled: false, allowedDomains: [] } })], NO_SANDBOX);

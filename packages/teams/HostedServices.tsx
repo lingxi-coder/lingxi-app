@@ -6,7 +6,7 @@ import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } 
 import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './ChatTopbar';
 import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamArtifact, type TeamTaskView } from './execution.js';
 import { NotificationsContext } from '../inbox/notification-context.js';
-import { availabilityText, finishHostedPublication, HostedPublicationClosed, newServiceId, readHostedPublication, serviceCommand, serviceErrorText, serviceIdFrom, storeHostedPublication,
+import { availabilityText, finishHostedPublication, HostedPublicationClosed, newServiceId, readHostedPublication, serviceCommand, serviceErrorText, serviceIdFrom, serviceSendJournal, storeHostedPublication,
   type HostedPublication, type HostedServicesApi, type PublishedService,
   type ServiceList, type ServiceMessage, type ServiceReportReason, type ServiceScope, type ServiceSession, type ServiceSync, type ServiceView } from './hosted-service.js';
 import { Avatar, Dialog, Icon, PopupMenu, useIsoLayoutEffect, type RenderMarkdown } from './ui';
@@ -134,7 +134,15 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
   const sessionId = selection.id;
   const [messages, setMessages] = useState<ServiceMessage[]>([]), [tasks, setTasks] = useState<TeamTaskView[]>([]);
   const [openedDocument, setOpenedDocument] = useState<{ messageId: string; artifact: TeamArtifact }>();
-  const [text, setText] = useState(''), [status, setStatus] = useState(''), [busy, setBusy] = useState(false);
+  // This component is keyed by the account, service and entry generation. Within it each
+  // session owns its edits, with object identity serving as the submitted draft revision.
+  type Draft = { text: string; waitId?: string };
+  const drafts = useRef(new Map<string | undefined, Draft>());
+  const draftFor = (id?: string): Draft => drafts.current.get(id)
+    ?? (id ? serviceSendJournal(uid, scope, id).restore() : undefined) ?? { text: '' };
+  const [draft, setDraft] = useState(() => draftFor(sessionId));
+  const { text } = draft;
+  const [status, setStatus] = useState(''), [busy, setBusy] = useState(false);
   const [syncErrors, setSyncErrors] = useState<Partial<Record<SessionCheck, string>>>({});
   const syncError = syncErrors.entitled ?? syncErrors.conversation ?? syncErrors.tasks;
   const [checks, setChecks] = useState({ entitled: false, conversation: false, tasks: false });
@@ -158,10 +166,15 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     readiness.current = next;
     setChecks(next);
   };
-  const selectSession = (id: string | undefined) => {
+  const selectSession = (id: string | undefined, carryFirstDraft = false) => {
     if (selected.current.id === id) return selected.current;
     const next = { id };
+    if (carryFirstDraft && id) {
+      drafts.current.set(id, draftFor());
+      drafts.current.delete(undefined);
+    }
     selected.current = next;
+    setDraft(draftFor(id));
     cursor.current.key = '';
     updateChecks({ conversation: false, tasks: false });
     setSelection(next);
@@ -419,12 +432,12 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
   const mayCreate = () => isCurrent() && readiness.current.entitled && !acting.current;
   const mayAct = () => mayCreate() && readiness.current.conversation && readiness.current.tasks;
   const recheckActions = () => { updateChecks({ tasks: false }); refreshCurrent.current?.(); };
-  async function createSession(title: string) {
+  async function createSession(title: string, carryFirstDraft = false) {
     const conversationId = crypto.randomUUID();
     await api.serviceMessages(serviceCommand(scope, 'createConversation', { conversationId, kind: 'bot_dm', title, participantUids: [uid], sharedBotIds: [service.sharedBotId] }));
     if (!isCurrent()) return undefined;
     setSessions(found => [...(found ?? []), { id: conversationId, title, kind: 'bot_dm', lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0 }]);
-    return selectSession(conversationId);
+    return selectSession(conversationId, carryFirstDraft);
   }
   const newSession = () => {
     if (!mayCreate()) return;
@@ -437,17 +450,21 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     let owner = selection;
     return attempt(async () => {
       if (!owner.id) {
-        const created = await createSession(body.slice(0, 60));
+        const created = await createSession(body.slice(0, 60), true);
         if (!created) return;
         owner = created;
       }
       const conversationId = owner.id;
       if (!conversationId || !isCurrent(owner) || !readiness.current.entitled) return;
-      const ids = { conversationId, messageId: crypto.randomUUID(), changeId: crypto.randomUUID(), text: body };
-      if (waiting?.wait?.kind === 'human_input') await api.serviceMessages(serviceCommand(scope, 'answerWait', { ...ids, waitId: waiting.wait.waitId }));
-      else await api.serviceMessages(serviceCommand(scope, 'submit', { ...ids, targets: [service.sharedBotId] }));
+      const journal = serviceSendJournal(uid, scope, conversationId);
+      const command = journal.prepare(body, service.sharedBotId, draft.waitId ?? (answering ? waiting.wait?.waitId : undefined));
+      await api.serviceMessages(command);
+      journal.confirm(command.commandId);
       if (isCurrent(owner)) {
-        setText('');
+        if ((drafts.current.get(conversationId) ?? draft) === draft) {
+          drafts.current.delete(conversationId);
+          setDraft({ text: '' });
+        }
         recheckActions();
       }
     }, () => owner);
@@ -533,7 +550,12 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     <form className="tw-composer hosted-service-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
       <ComposerSurface className="tw-compose-box">
         <ComposerEditor><textarea className="composer-editor-control tw-message-box" aria-label={t('tw_composer_message')} value={text} maxLength={8000} disabled={view.availability === 'withdrawn'} placeholder={waiting?.wait?.kind === 'human_input' ? t('services_answer_hint') : t('services_ask_hint_fmt', view.name)}
-          onChange={event => setText(event.target.value)} onKeyDown={event => {
+          onChange={event => {
+            const text = event.target.value;
+            const next = { text, waitId: text ? draft.waitId ?? (answering ? waiting.wait?.waitId : undefined) : undefined };
+            drafts.current.set(sessionId, next);
+            setDraft(next);
+          }} onKeyDown={event => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault(); void send();
           }} /></ComposerEditor>

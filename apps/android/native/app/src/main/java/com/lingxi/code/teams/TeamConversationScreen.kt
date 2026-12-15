@@ -52,7 +52,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,10 +159,11 @@ internal fun TeamConversationScreen(
     val strings = rememberTeamsListStrings()
     val bots = messaging.bots
     val label = friend?.name ?: conversation?.let { TeamsListLogic.conversationLabel(it, members, uid, bots, strings) }.orEmpty()
-    var showDetails by rememberSaveable(conversationId) { mutableStateOf(false) }
+    val admission = conversation?.channelGeneration("user:$uid")
+    var showDetails by remember(uid, team.id, team.generation, conversationId, admission) { mutableStateOf(false) }
     var manageChannel by remember(conversation?.id, team.generation) { mutableStateOf(false) }
     var recalling by remember(conversationId) { mutableStateOf<TeamMessage?>(null) }
-    var showBotScope by remember(conversationId) { mutableStateOf(false) }
+    var showBotScope by remember(uid, team.id, team.generation, conversationId, admission) { mutableStateOf(false) }
     var triageBot by remember(conversationId, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     val online = !messaging.offline
     val scheduleDestination = conversation?.chatScheduleScope(uid)?.takeUnless { messaging.revoked }
@@ -246,7 +246,7 @@ internal fun TeamConversationScreen(
     )
 
     // The auto-reply switches wait for their own change: until the listener brings the next revision, another toggle would send the old one and conflict.
-    var autoReplySent by remember(conversation?.id) { mutableStateOf<Long?>(null) }
+    var autoReplySent by remember(uid, team.id, team.generation, conversation?.id, admission) { mutableStateOf<Long?>(null) }
     // The auto-reply log of one Bot of this Chat, and the Bots the service said this person does not maintain after all: their entry is not offered again.
     var triageDenied by remember(conversation?.id, team.generation) { mutableStateOf(emptySet<String>()) }
     // A friendship has no log of its own to open from its chat.
@@ -265,7 +265,7 @@ internal fun TeamConversationScreen(
         hasUnread = hasUnread, online = online,
         onMarkRead = { workspace.messagingModel.markRead(conversation.id, conversation.lastSeq) }, onDismiss = { showDetails = false },
         onAutoReply = { targets, maxReplies, humanMentions -> val revision = conversation.autoReply?.revision ?: 0; autoReplySent = revision
-            workspace.messagingModel.setConversationAutoReply(conversation.id, revision, targets, maxReplies, humanMentions, onFailed = { autoReplySent = null }) },
+            workspace.messagingModel.setConversationAutoReply(conversation, revision, targets, maxReplies, humanMentions, onFailed = { autoReplySent = null }) },
         busy = autoReplySent != null && autoReplySent == (conversation.autoReply?.revision ?: 0),
         // Not in a friend chat, which has no Bots of its own to limit. The details give way to the editor.
         onBotScope = if (friend == null) ({ showDetails = false; showBotScope = true }) else null,
@@ -289,7 +289,7 @@ internal fun TeamConversationScreen(
     }
     if (showBotScope && conversation != null) TeamBotScopeSheet(
         conversation = conversation, bots = bots, uid = uid, online = online,
-        onSave = { sharedBotId, revision, narrowing -> workspace.messagingModel.setConversationBotScope(conversation.id, sharedBotId, revision, narrowing) },
+        onSave = { sharedBotId, revision, narrowing -> workspace.messagingModel.setConversationBotScope(conversation, sharedBotId, revision, narrowing) },
         onRefreshBots = workspace.messagingModel::refreshBots, onDismiss = { showBotScope = false },
     )
     recalling?.let { message ->
@@ -649,10 +649,14 @@ private fun ConversationBody(
     var editingId by remember(conversationId) { mutableStateOf<String?>(null) }
     val replyTo = draft.replyToId?.let { byId[it] }?.takeIf { row ->
         if (postId == null) !row.channelPost && row.postId == null else row.id == postId || row.postId == postId
-    } ?: activePost
-    val editing = editingId?.let { byId[it] }
+    } ?: activePost.takeIf { draft.answer == null }
+    val editing = editingId?.let { byId[it] }.takeIf { draft.answer == null }
     var composerFocusRequest by remember(uid, inboxRef) { mutableIntStateOf(0) }
-    fun setDraft(next: ComposerDraft) { workspace.setDraft(conversationId, next) }
+    val fileKey = workspace.draftKey(conversationId)
+    fun setDraft(next: ComposerDraft) {
+        if (workspace.draftKey(conversationId) == fileKey && workspace.draft(conversationId).answer == draft.answer)
+            workspace.setDraft(conversationId, next)
+    }
     LaunchedEffect(scrollTarget, stream, initial) {
         val target = scrollTarget ?: return@LaunchedEffect
         if (!initial) return@LaunchedEffect
@@ -669,7 +673,7 @@ private fun ConversationBody(
         startId = null
         openedPost = id
         editingId = null
-        setDraft(draft.copy(replyToId = null))
+        if (draft.answer == null) setDraft(draft.copy(replyToId = null))
     }
     BackHandler(enabled = postId != null) { showPost(null) }
     val canCompose = editing != null || if (postId == null) conversation.canSendInChannel(uid, reply = false)
@@ -688,11 +692,12 @@ private fun ConversationBody(
             for (message in messages) message.waitId?.let { getOrPut(it) { mutableListOf() }.add(message) }
         }
     }
+    val visualizationKinds = setOf("channel", "dm", "bot_dm")
     val conversations = messaging.cache?.conversations.orEmpty()
     val forwardTargets = remember(conversations, uid) {
         lazy {
             val principal = "user:$uid"
-            conversations.filter { it.kind == "channel" && principal in it.participants }
+            conversations.filter { it.kind in visualizationKinds && principal in it.participants }
         }
     }
     fun personName(id: String) = memberNames[id]?.takeIf { it.isNotEmpty() } ?: if (id == uid) strings.you else strings.member
@@ -716,23 +721,21 @@ private fun ConversationBody(
     reviewing?.let { taskId ->
         TeamOperationsDialog(taskId, workspace.messagingModel, TeamOperationRules.maintains(taskId, messaging.tasks, bots, viewer), members) { reviewing = null }
     }
-    val pendingWaits = remember(outbox) { TeamTaskActions.pendingWaitIds(outbox.map { it.intent }) }
-    // The draft's files: a new message carries them, an edit and an answer to a Bot's question do not (the files wait in the draft).
-    val answering = if (editing == null) TeamTaskActions.answerableWait(replyTo, tasksById, viewer, pendingWaits) else null
-    val carriesFiles = editing == null && answering == null
+    val pendingWaits = remember(cache?.outbox) { TeamTaskActions.pendingWaitIds(cache?.outbox.orEmpty()) }
+    val answerAvailable = online && draft.answer?.verified(replyTo, conversation, tasksById, viewer, pendingWaits, tick.value) == true
+    val carriesFiles = editing == null && draft.answer == null
     val draftFiles by workspace.draftFiles.collectAsState()
     val fileRefusals by workspace.fileRefusals.collectAsState()
-    val fileKey = workspace.draftKey(conversationId)
     val files = if (carriesFiles) draftFiles[fileKey].orEmpty() else emptyList()
     val canShareResources = online && postId == null && canCompose && "user:$uid" in conversation.participants
-    val canAddResources = canShareResources && editing == null
+    val canAddResources = canShareResources && carriesFiles
     var showDataset by remember(uid, inboxRef) { mutableStateOf(false) }
     var showVisualization by remember(uid, inboxRef) { mutableStateOf(false) }
     val messagingModel = workspace.messagingModel
     var visualizationAudience by remember(uid, inboxRef, messagingModel) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(inboxRef, messagingModel, canShareResources, conversation.kind) {
         visualizationAudience = null
-        if (canShareResources && conversation.kind == "channel") {
+        if (canShareResources && conversation.kind in visualizationKinds) {
             visualizationAudience = try { messagingModel.visualization(conversationId, objectOf("action" to "audience")) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
@@ -814,10 +817,15 @@ private fun ConversationBody(
                                 item, uid, viewer, pendingWaits, ::personName, conversation, bots, strings, messaging, tick, byId, ::authorOf, workspace, pictures,
                                 botsById = botsById, tasksById = tasksById, messagesByWait = messagesByWait, forwardTargets = forwardTargets,
                                 onReply = {
+                                    val awaitingAnswer = TeamTaskActions.answerableWait(it, tasksById, viewer, pendingWaits) != null
                                     if (postId == null && it.channelPost) showPost(it.id)
-                                    else { setDraft(draft.copy(replyToId = it.id)); editingId = null; composerFocusRequest++ }
+                                    if (postId != null || !it.channelPost || awaitingAnswer || it.isRestrictedQuestion) {
+                                        setDraft(draft.replyingTo(it, conversation, uid, awaitingAnswer))
+                                        editingId = null
+                                        composerFocusRequest++
+                                    }
                                 },
-                                onEdit = { editingId = it.id; setDraft(draft.copy(replyToId = null)); composerFocusRequest++ },
+                                onEdit = { if (draft.answer == null) { editingId = it.id; setDraft(draft.copy(replyToId = null)); composerFocusRequest++ } },
                                 onRecall = onRecall, onCopy = { copyText(it.text) }, onArtifact = { workspace.messagingModel.openArtifact(it) }, onRefreshTask = { workspace.messagingModel.refreshTask(it) }, onCancelTask = { workspace.messagingModel.cancelTask(it) }, onReviewTask = { reviewing = it },
                                 onDecideWait = { waitId, taskId, approve, ids -> workspace.messagingModel.decideWait(waitId, taskId, approve, ids) },
                                 held = held,
@@ -892,32 +900,33 @@ private fun ConversationBody(
         if (restoreFailure) TextButton(onClick = { restoreFailure = false }) {
             Text(stringResource(teamsErrorRes("UPLOAD_FAILED")))
         }
-        if (canCompose) TeamComposer(
+        if (canCompose) androidx.compose.runtime.key(fileKey, draft.answer, editing?.id) { TeamComposer(
             conversation = conversation, label = label, uid = uid, messaging = messaging, draft = draft, members = members,
             replyTo = replyTo, editing = editing, replyAuthor = replyTo?.let(::authorOf).orEmpty(),
-            onDraft = ::setDraft, onCancelReply = { setDraft(draft.copy(replyToId = null)) }, onCancelEdit = { editingId = null },
-            voiceTarget = workspace.draftKey(conversationId),
+            onDraft = ::setDraft, onCancelReply = { setDraft(draft.cancelReply()) }, onCancelEdit = { editingId = null },
+            voiceTarget = "$fileKey:${draft.answer?.waitId.orEmpty()}", answerAvailable = answerAvailable,
             readDraft = { workspace.draft(conversationId) },
             modifier = Modifier.widthIn(max = ConversationContentWidth),
             onAddData = if (canAddResources) ({ showDataset = true }) else null,
             onAddVisualization = if (canAddResources && visualizationAudience != null) ({ showVisualization = true }) else null,
             focusRequest = composerFocusRequest,
-            onSend = { text, targets, mentions, formats, done ->
+            onSend = send@{ text, targets, mentions, formats, done ->
                 val editingMessage = editing
                 val submittedDraft = workspace.draft(conversationId)
-                // A reply to a Bot's question that still waits for the viewer is its answer: it continues that task and asks no Bot.
-                val waitId = if (editingMessage == null) TeamTaskActions.answerableWait(replyTo, tasksById, viewer, pendingWaits) else null
+                if (workspace.draftKey(conversationId) != fileKey || submittedDraft.answer != draft.answer) return@send
+                val answer = submittedDraft.answer
+                if (answer != null && !answerAvailable || answer == null && editingMessage == null && replyTo?.isRestrictedQuestion == true) return@send
                 // The files are this conversation's draft's, read at the moment of sending: no other conversation's are ever sent here.
-                val sending = if (editingMessage == null && waitId == null) workspace.draftFiles.value[workspace.draftKey(conversationId)].orEmpty() else emptyList()
-                workspace.messagingModel.queue(if (editingMessage == null) "create" else "edit", text, editingMessage?.id, if (editingMessage == null) replyTo?.id else null, if (waitId == null) targets else emptyList(), waitId,
-                    files = sending, conversationId = conversationId, mentionEntities = mentions.takeIf { it.isNotEmpty() || editingMessage?.mentionEntities?.isNotEmpty() == true },
+                val sending = if (editingMessage == null && answer == null) workspace.draftFiles.value[workspace.draftKey(conversationId)].orEmpty() else emptyList()
+                workspace.messagingModel.queue(if (editingMessage == null) "create" else "edit", text, editingMessage?.id, if (editingMessage == null) replyTo?.id else null, if (answer == null) targets else emptyList(),
+                    files = sending, conversationId = conversationId, answer = answer, mentionEntities = mentions.takeIf { it.isNotEmpty() || editingMessage?.mentionEntities?.isNotEmpty() == true },
                     formats = formats.takeIf { it.isNotEmpty() || editingMessage?.formats?.isNotEmpty() == true }) {
                     workspace.filesSent(conversationId, sending.map { it.uploadId })
                     if (editingMessage != null) {
                         editingId = null
                     } else if (workspace.draft(conversationId) == submittedDraft) {
                         done()
-                        setDraft(ComposerDraft())
+                        setDraft(answer?.original ?: ComposerDraft())
                     }
                 }
             },
@@ -925,7 +934,7 @@ private fun ConversationBody(
             onChooseFiles = if (carriesFiles) ({ chosen -> workspace.addFiles(conversationId, chosen) }) else null,
             onRemoveFile = { workspace.removeFile(conversationId, it) }, onRetryFile = { workspace.retryFile(conversationId, it) },
             onDismissRefusals = { workspace.dismissRefusals(conversationId) },
-        ) else if (conversation.kind == "channel") Text(
+        ) } else if (conversation.kind == "channel") Text(
             stringResource(R.string.teams_settings_channel_posting_denied),
             Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
         )
@@ -983,6 +992,8 @@ private fun MessageCell(
     var menu by remember { mutableStateOf(false) }
     val own = message.authorKind == "user" && message.authorUid == uid
     val canAct = !message.recalled
+    val answerable = TeamTaskActions.answerableWait(message, tasksById, viewer, pendingWaits) != null
+    val canReply = conversation.canReplyTo(uid, message) && (!message.isRestrictedQuestion || answerable)
     val reply = stringResource(R.string.teams_message_reply)
     val edit = stringResource(R.string.teams_message_edit)
     val recall = stringResource(R.string.teams_message_recall)
@@ -1031,7 +1042,7 @@ private fun MessageCell(
                     Column(
                         Modifier.semantics(mergeDescendants = true) {
                             if (canAct) customActions = buildList {
-                                add(CustomAccessibilityAction(reply) { onReply(message); true })
+                                if (canReply) add(CustomAccessibilityAction(reply) { onReply(message); true })
                                 if (editable) {
                                     if (canEditText) add(CustomAccessibilityAction(edit) { onEdit(message); true })
                                     add(CustomAccessibilityAction(recall) { onRecall(message); true })
@@ -1097,10 +1108,9 @@ private fun MessageCell(
                     }
                     if (!message.recalled) (message.resourceRef as? DatasetResourceRef.PageVersion)?.let { reference ->
                         val context = androidx.compose.ui.platform.LocalContext.current
-                        val uri = android.net.Uri.parse(com.lingxi.code.apps.LocalAppDatasetAccess.origin ?: "https://lingxios.net")
-                            .buildUpon().path("/chat").appendQueryParameter("datasetPage", reference.page)
-                            .appendQueryParameter("datasetVersion", reference.version).build()
-                        TextButton(onClick = { com.lingxi.code.apps.LocalAppBrowser.open(context, uri.toString()) }) {
+                        val url = TeamShareLinks.datasetPage(com.lingxi.code.apps.LocalAppDatasetAccess.origin, reference)
+                        if (url == null) Text(stringResource(R.string.teams_data_unavailable))
+                        else TextButton(onClick = { com.lingxi.code.apps.LocalAppBrowser.open(context, url) }) {
                             Text(stringResource(R.string.teams_dataset_open_page))
                         }
                     }
@@ -1127,10 +1137,9 @@ private fun MessageCell(
                     if (task != null && heldRow != null) TeamHeldCard(heldRow, held.list.now, held, botName = botsById[task.sharedBotId]?.name ?: strings.bot)
                     else if (task != null) {
                         val taskBot = botsById[task.sharedBotId]
-                        val answerable = conversation.canReplyTo(uid, message) && TeamTaskActions.answerableWait(message, tasksById, viewer, pendingWaits) != null
                         TeamTaskCard(
                             task, taskBot?.name ?: strings.bot, onArtifact, onRefreshTask, viewer = viewer, maintainer = taskBot?.maintainer, bots = bots, tasks = messaging.tasks,
-                            recipientName = task.wait?.let { personName(it.recipient.uid) }.orEmpty(), onCancel = onCancelTask, onReply = if (answerable) ({ onReply(message) }) else null, onReview = onReviewTask,
+                            recipientName = task.wait?.let { personName(it.recipient.uid) }.orEmpty(), onCancel = onCancelTask, onReply = if (canReply && answerable) ({ onReply(message) }) else null, onReview = onReviewTask,
                             reason = messaging.triageReasons[taskId],
                         )
                     }
@@ -1142,7 +1151,7 @@ private fun MessageCell(
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (conversation.canReplyTo(uid, message)) {
+            if (canReply) {
                 DropdownMenuItem(text = { Text(reply) }, onClick = { menu = false; onReply(message) })
             }
             if (editable) {

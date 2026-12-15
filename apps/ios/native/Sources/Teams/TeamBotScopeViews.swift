@@ -109,6 +109,9 @@ struct TeamBotScopeEditor: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .onChange(of: workspace.messaging?.cache?.conversations.first(where: { $0.id == conversationID })?.channelGeneration(for: workspace.uid ?? "")) {
+            drafts = [:]; written = [:]; outcome = nil
+        }
         .navigationTitle("teams_bot_scope_title")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("teams.botscope")
@@ -144,7 +147,7 @@ struct TeamBotScopeEditor: View {
             var code = "", made = 0
             let sent = await workspace.run {
                 do {
-                    made = try await model.setConversationBotScope(conversationId, sharedBotId: bot.sharedBotId, expectedRevision: revision, scope: narrowing)
+                    made = try await model.setConversationBotScope(conversationId, channelGeneration: context.channelAdmission, sharedBotId: bot.sharedBotId, expectedRevision: revision, scope: narrowing)
                 } catch {
                     code = (error as? TeamMessageFailure)?.code ?? "UNKNOWN"
                     throw error

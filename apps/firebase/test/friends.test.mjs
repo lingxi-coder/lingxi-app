@@ -144,8 +144,9 @@ function pushWorld({ locale = 'en-US', cards = {} } = {}) {
 }
 
 test('friend push: generic localized copy, the friend route, no note text, and only while the announced card exists', async () => {
-  const request = { kind: 'request', to: 'alice', from: 'bob', name: ' Bob ', key: 'pair:request-1' };
-  const en = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'incoming', note: 'a private note' } } });
+  const version = 'request_01', teamId = 'friendship_01';
+  const request = { kind: 'request', version, to: 'alice', from: 'bob', name: ' Bob ', key: 'pair:request-1' };
+  const en = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'incoming', version, note: 'a private note' } } });
   await en.notify(request);
   assert.equal(en.sent.length, 1);
   const [message] = en.sent;
@@ -153,20 +154,25 @@ test('friend push: generic localized copy, the friend route, no note text, and o
     ['friend/requests', 'friend_request', 'Bob', FRIEND_COPY.request.en, 'alice']);
   assert.ok(!JSON.stringify(message).includes('private note'));
   assert.equal(message.apns.payload.aps.alert.body, FRIEND_COPY.request.en);
-  const zh = pushWorld({ locale: 'zh-Hans', cards: { 'users/alice/friends/bob': { state: 'friends' } } });
-  await zh.notify({ ...request, kind: 'accepted' });
+  const zh = pushWorld({ locale: 'zh-Hans', cards: { 'users/alice/friends/bob': { state: 'friends', teamId } } });
+  await zh.notify({ ...request, teamId, kind: 'accepted' });
   assert.equal(zh.sent[0].data.body, FRIEND_COPY.accepted.zh);
   assert.equal(zh.sent[0].data.kind, 'friend_accepted');
-  await zh.notify({ ...request, kind: 'linked', key: 'pair:linked-1' });
+  await zh.notify({ ...request, teamId, kind: 'linked', key: 'pair:linked-1' });
   assert.equal(zh.sent[1].data.body, FRIEND_COPY.linked.zh);
   assert.notEqual(zh.sent[0].data.notificationId, zh.sent[1].data.notificationId);
   // The request was cancelled (no card), or a request card is no longer 'incoming': nothing is sent.
   const gone = pushWorld({ cards: {} });
   await gone.notify(request);
-  const moved = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'friends' } } });
+  const moved = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'friends', teamId } } });
   await moved.notify(request);
   assert.equal(gone.sent.length + moved.sent.length, 0);
-  const blank = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'incoming' } } });
+  const replaced = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'incoming', version: 'request_02' } } });
+  const missing = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'incoming' } } });
+  await replaced.notify(request);
+  await missing.notify(request);
+  assert.equal(replaced.sent.length + missing.sent.length, 0);
+  const blank = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'incoming', version } } });
   await blank.notify({ ...request, name: '   ' });
   assert.equal(blank.sent[0].data.title, 'LingXi');
   assert.ok(blank.sent[0].android.collapseKey.startsWith('friend:'));

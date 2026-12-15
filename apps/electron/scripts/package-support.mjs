@@ -529,6 +529,25 @@ export function walkTree(root) {
   return result;
 }
 
+/** Match the SDK that was built before the test steps, including all emitted files and relative paths. */
+export function bridgeClientFingerprint(root = join(repoRoot, 'packages', 'bridge-client')) {
+  const hash = createHash('sha256');
+  try {
+    for (const entry of ['package.json', 'package-lock.json', 'tsconfig.json', 'src', 'dist']) {
+      for (const path of walkTree(join(root, entry))) {
+        const stat = lstatSync(path);
+        if (stat.isDirectory()) continue;
+        if (!stat.isFile()) return '';
+        hash.update(JSON.stringify([relative(root, path), stat.size])).update(readFileSync(path));
+      }
+    }
+    return hash.digest('hex');
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
 export function normalizeTimestamps(root, epochSeconds = FIXED_MTIME_SECONDS) {
   for (const path of walkTree(root).reverse()) {
     normalizeTimestamp(path, epochSeconds);

@@ -1,5 +1,62 @@
 import SwiftUI
 
+/// One entry per open view. The arrays share storage with their source until an edit or a new page arrives.
+final class TeamDiscussionCache {
+    struct Key: Equatable {
+        let draftKey: String
+        let channelAdmission: Int?
+        let windowFirst: Int?
+        let postID: String?
+        let source: [TeamMessage]
+        let root: TeamMessage?
+        let replies: [TeamMessage]
+    }
+
+    final class Entry {
+        let key: Key
+        let transcript: TeamTranscriptIndex
+        let replyRoots: [String: String]
+        let earlierPosts: [String]
+
+        init(_ key: Key, original: TeamTranscriptIndex) {
+            self.key = key
+            guard key.channelAdmission != nil else {
+                transcript = key.windowFirst == nil ? original : TeamTranscriptIndex(key.source)
+                replyRoots = [:]
+                earlierPosts = []
+                return
+            }
+            var roots: [String: String] = [:]
+            for message in key.source { roots[message.id] = message.discussionRoot }
+            for message in key.replies { roots[message.id] = message.discussionRoot }
+            if let root = key.root { roots[root.id] = root.discussionRoot }
+            replyRoots = roots
+            if let id = key.postID {
+                let fetched = key.replies + (key.root.map { [$0] } ?? [])
+                transcript = TeamTranscriptIndex(TeamMessage.mergeVersions(fetched + key.source.filter { $0.discussionRoot == id }))
+                earlierPosts = []
+            } else {
+                let posts = Set(key.source.compactMap(\.postId))
+                let timeline = posts.isEmpty ? key.source : key.source.filter { $0.postId == nil }
+                transcript = posts.isEmpty && key.windowFirst == nil ? original : TeamTranscriptIndex(timeline)
+                let known = Set(timeline.lazy.filter { $0.channelPost == true }.map(\.id))
+                earlierPosts = posts.subtracting(known).sorted()
+            }
+        }
+    }
+
+    private var current: Entry?
+
+    func resolve(_ key: Key, original: TeamTranscriptIndex) -> Entry {
+        if let current, current.key == key { return current }
+        let result = Entry(key, original: original)
+        current = result
+        return result
+    }
+
+    func clear() { current = nil }
+}
+
 /// An open conversation (spec §6.3): header, banners, the message stream, the composer. A pushed screen on
 /// phones (the tab bar leaves with it) and the detail pane on wide layouts. The rules are
 /// `TeamsStreamLogic` (rows, grouping, the window), `TeamsComposeLogic` (composer) and `TeamsReadLogic`
@@ -53,15 +110,15 @@ struct TeamConversationView: View {
     @State private var showNotice = false
     @State private var recalling: TeamMessage?
     @State private var editing: TeamMessage?
-    @State private var savedText: String?
-    @State private var savedMentions: [TeamMentionEntity]?
-    @State private var savedFormats: [TeamMessageFormat]?
+    @State private var savedDraft: TeamComposerDraft?
+    @State private var discardAnswer = false
     @State private var draft = TeamComposerDraft()
     @State private var draftLoaded = false
     @State private var ownedDraftKey = ""
     /// The app's voice input, made the first time the microphone is used here. What it hears goes into the box.
     @State private var voice: VoiceInteractionController?
     @State private var composerFocused = false
+    @State private var discussionCache = TeamDiscussionCache()
     @State private var openPostID: String?
     @State private var postRoot: TeamMessage?
     @State private var postReplies: [TeamMessage] = []
@@ -114,6 +171,10 @@ struct TeamConversationView: View {
             if selectedTabIsVisible { workspace.openConversation(conversationID) }
             else if workspace.messaging?.selected == conversationID { workspace.openConversation("") }
         }
+        .confirmationDialog("teams_doc_unsaved", isPresented: $discardAnswer) {
+            Button("teams_message_discard", role: .destructive) { draft.cancelReply() }
+            Button("common_cancel", role: .cancel) {}
+        }
         .onMainSectionHidden {
             voice?.close()
             composerFocused = false
@@ -135,6 +196,7 @@ struct TeamConversationView: View {
         .onChange(of: inboxRef) { _, _ in viewedNotificationMessages.removeAll() }
         .onChange(of: workspace.messaging?.mayDisplayConversation(conversationID)) { _, allowed in
             guard allowed != true else { return }
+            discussionCache.clear()
             resolvedNotification = nil
             showPost(nil)
             showDetails = false; showDataset = false; showVisualization = false
@@ -143,14 +205,16 @@ struct TeamConversationView: View {
             voice?.close()
         }
         .onDisappear {
+            discussionCache.clear()
             if let ref = inboxRef { inbox.setCurrent(nil, replacing: ref) }
             if draftLoaded, editing == nil, ownedDraftKey == workspace.draftKey(conversationID) { workspace.setDraft(draft, for: conversationID) }
             voice?.close()
         }
         // Another account, another team, or the viewer's membership changed: what was being said is dropped, not moved.
         .onChange(of: workspace.draftKey(conversationID)) { _, _ in
+            discussionCache.clear()
             voice?.close()
-            editing = nil; savedText = nil; savedMentions = nil; savedFormats = nil
+            editing = nil; savedDraft = nil; discardAnswer = false
             resolvedNotification = nil
             showPost(nil)
             schedulePresentation = nil
@@ -251,15 +315,20 @@ struct TeamConversationView: View {
 
     // MARK: Loaded
 
+    private func discussionIndex(_ context: TeamConversationContext, window: Int? = nil) -> TeamDiscussionCache.Entry {
+        let original = context.model.transcriptIndex(context.conversation.id)
+        let source = window == nil ? original.messages : notificationWindow?.messages ?? []
+        return discussionCache.resolve(.init(draftKey: workspace.draftKey(conversationID),
+            channelAdmission: context.channelAdmission, windowFirst: window, postID: openPostID,
+            source: source, root: postRoot, replies: postReplies), original: original)
+    }
+
     private func loaded(_ context: TeamConversationContext) -> some View {
         let model = context.model
         let conversation = context.conversation
         let unread = model.unread(of: conversation)
-        let transcript = model.transcriptIndex(conversation.id)
-        let source = windowFirst == nil ? transcript.messages : notificationWindow?.messages ?? []
-        let visibleTranscript = conversation.kind == "channel" ? TeamTranscriptIndex(discussionMessages(source))
-            : windowFirst == nil ? transcript : TeamTranscriptIndex(source)
-        let messages = visibleTranscript.messages
+        let discussion = discussionIndex(context, window: windowFirst)
+        let messages = discussion.transcript.messages
         let selectedReadReady = model.selected == conversation.id && model.readsReady
         let sourceRow = model.inboxRow(for: conversation)
         let preferenceRow = inboxRef.flatMap { inbox.row($0) }
@@ -299,11 +368,11 @@ struct TeamConversationView: View {
                     }
                 }.padding(.horizontal)
             }
-            stream(context, transcript: visibleTranscript, sourceMessages: source, readRef: readRef, observationRef: observationRef)
+            stream(context, discussion: discussion, readRef: readRef, observationRef: observationRef)
             voicePanel
             if channelCanCompose || editing != nil || conversation.kind != "channel" {
                 TeamComposerView(
-                context: context, draft: $draft, editing: editing, answeringWait: answering(context) != nil, replying: replying(context, messages: messages), busy: workspace.messageBusy,
+                context: context, draft: $draft, editing: editing, answeringWait: draft.answer != nil, replying: replying(context, messages: messages), busy: workspace.messageBusy,
                 postsMode: conversation.kind == "channel" && conversation.channelPosting.mode == "posts",
                 postReply: openPostID != nil,
                 files: carrying ? workspace.files(for: conversationID) : [], refusals: carrying ? workspace.refusals(for: conversationID) : [],
@@ -313,15 +382,15 @@ struct TeamConversationView: View {
                 onRemoveFile: { workspace.removeFile($0, from: conversationID) },
                 onRetryFile: { workspace.retryFile($0, in: conversationID) }, onDismissRefusals: { workspace.dismissRefusals(for: conversationID) },
                 onAddData: canShareResources ? { showDataset = true } : nil,
-                onAddVisualization: canShareResources && conversation.kind == "channel" && canPublishVisualization ? { showVisualization = true } : nil,
+                onAddVisualization: canShareResources && canPublishVisualization ? { showVisualization = true } : nil,
                 listening: voice?.capturePhase == .listening, onVoice: toggleVoice,
                 focused: $composerFocused, onSend: { Task { await send(context) } },
-                onCancelEdit: endEdit, onCancelReply: { draft.replyToID = nil })
+                onCancelEdit: endEdit, onCancelReply: cancelReply)
             } else if context.participant {
                 VStack(spacing: 4) {
                     Text("teams_settings_channel_posting_denied").font(.footnote).foregroundStyle(.secondary)
                     if openPostID == nil, draft.replyToID != nil {
-                        Button("common_cancel") { draft.replyToID = nil }
+                        Button("common_cancel", action: cancelReply)
                     }
                 }.padding()
             }
@@ -358,9 +427,9 @@ struct TeamConversationView: View {
             } catch is CancellationError {} catch { if windowFirst == first { notificationFailed = true } }
         }
         .sheet(isPresented: $showDataset) { TeamDatasetShareSheet(context: context) }
-        .task(id: "\(conversation.id):\(model.directoryReady):\(model.offline)") {
+        .task(id: "\(conversation.id):\(model.directoryReady):\(model.offline):\(context.participant)") {
             canPublishVisualization = false
-            guard conversation.kind == "channel", context.participant, !model.offline else { return }
+            guard ["channel", "dm", "bot_dm"].contains(conversation.kind), context.participant, !model.offline else { return }
             let audience = try? await model.visualization(conversationId: conversation.id, body: ["action": "audience"])
             if !Task.isCancelled { canPublishVisualization = audience != nil }
         }
@@ -372,7 +441,11 @@ struct TeamConversationView: View {
                                    model: model, presentation: presentation, creatorName: context.userName,
                                    botName: { context.card(forKey: $0)?.name })
         }
-        .onChange(of: context.channelAdmission) { _, _ in schedulePresentation = nil }
+        .onChange(of: context.channelAdmission) { _, _ in
+            discussionCache.clear()
+            showPost(nil)
+            schedulePresentation = nil
+        }
         .onChange(of: canShowSchedules) { _, allowed in if !allowed { schedulePresentation = nil } }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -544,8 +617,9 @@ struct TeamConversationView: View {
         let container: CGFloat
     }
 
-    private func stream(_ context: TeamConversationContext, transcript: TeamTranscriptIndex, sourceMessages: [TeamMessage],
+    private func stream(_ context: TeamConversationContext, discussion: TeamDiscussionCache.Entry,
                         readRef: InboxRef?, observationRef: InboxRef?) -> some View {
+        let transcript = discussion.transcript
         let conversation = context.conversation
         let messages = transcript.messages
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -568,15 +642,12 @@ struct TeamConversationView: View {
         let locked = TeamsComposeLogic.composerLock(
             uid: context.uid, kind: conversation.kind, participants: conversation.participants, readers: conversation.readers,
             bots: context.bots, botsLoaded: context.model.botsLoaded, botsUnverified: context.model.botsUnverified) != .none
-        let replyRoots = (sourceMessages + postReplies + (postRoot.map { [$0] } ?? [])).reduce(into: [String: String]()) {
-            $0[$1.id] = $1.discussionRoot
-        }
+        let replyRoots = discussion.replyRoots
         let outbox = context.model.visibleOutbox(conversation.id).filter { row in
             if row.intent.recoverableChannelFailure && openPostID == nil { return true }
             return row.intent.replyTo.flatMap { replyRoots[$0] } == openPostID
         }
-        let knownPosts = Set(messages.filter { $0.channelPost == true }.map(\.id))
-        let earlierPosts = openPostID == nil ? Set(sourceMessages.compactMap(\.postId)).subtracting(knownPosts).sorted() : []
+        let earlierPosts = discussion.earlierPosts
         // A reply nobody asked for has no task in the Chat: it is a row of its own at the end, as the stream is.
         let heldList = held.list
         let heldRows = TeamHeldRules.place(heldList.rows, listed: Set(context.model.tasks.map(\.taskId))).orphans
@@ -647,7 +718,7 @@ struct TeamConversationView: View {
                             let observing = exposed ? observationRef : nil
                             TeamMessageCell(
                                 message: message, grouped: grouped, context: context, quote: quote(of: message, byID: byID, context: context),
-                                onReply: locked || !canReply(to: message, context: context) ? nil : { startReply($0) },
+                                onReply: locked || !canReply(to: message, context: context) ? nil : { startReply($0, context: context) },
                                 onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" && !(message.waitId != nil && message.artifactId != nil) ? { beginEdit($0) } : nil,
                                 onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil,
                                 showsReadReceipt: message.id == receiptID,
@@ -687,6 +758,25 @@ struct TeamConversationView: View {
                             }
                         }
                     }
+                }
+                if windowFirst == nil, openPostID == nil, context.model.hasLaterMessages {
+                    HStack {
+                        Button("teams_live_load_more") {
+                            Task {
+                                if let previous = await context.model.loadLater() {
+                                    startID = context.model.cache?.threads[conversationID]?.messages.first?.id
+                                    await Task.yield()
+                                    position.scrollTo(id: "message:" + previous, anchor: .bottom)
+                                }
+                            }
+                        }
+                        Button("teams_jump_latest") {
+                            context.model.jumpToLatest()
+                            startID = nil
+                            Task { await Task.yield(); position.scrollTo(edge: .bottom) }
+                        }
+                    }
+                    .disabled(context.model.loadingOlder)
                 }
                 if let first = windowFirst, first + TeamNotificationWindow.width <= conversation.lastSeq {
                     Button("teams_live_load_more") { windowFirst = first + TeamNotificationWindow.width }
@@ -836,13 +926,8 @@ struct TeamConversationView: View {
     private func showPost(_ id: String?) {
         openPostID = id; postRoot = nil; postReplies = []; nextPostReply = nil; postError = false; loadingPost = false
         postRequest = nil; focusMessageID = nil; windowFirst = nil; notificationWindow = nil; notificationFailed = false
-        draft.replyToID = nil; startID = nil
-    }
-
-    private func discussionMessages(_ live: [TeamMessage]) -> [TeamMessage] {
-        guard let openPostID else { return live.filter { $0.postId == nil } }
-        let fetched = postReplies + (postRoot.map { [$0] } ?? [])
-        return TeamMessage.mergeVersions(fetched + live.filter { $0.discussionRoot == openPostID })
+        if draft.answer == nil { draft.replyToID = nil }
+        startID = nil
     }
 
     private func showNotifiedMessage(_ target: String, context: TeamConversationContext) async {
@@ -888,7 +973,9 @@ struct TeamConversationView: View {
     }
 
     private func canReply(to message: TeamMessage, context: TeamConversationContext) -> Bool {
-        guard message.recalled != true else { return false }
+        guard message.recalled != true, draft.answer == nil, savedDraft?.answer == nil else { return false }
+        if message.author.kind == "shared_bot", message.waitId != nil, message.approval == nil,
+           context.answerableWait(of: message) == nil { return false }
         let conversation = context.conversation
         guard conversation.kind == "channel" else { return true }
         if conversation.channelPosting.mode == "posts" {
@@ -911,6 +998,9 @@ struct TeamConversationView: View {
     }
 
     private func replying(_ context: TeamConversationContext, messages: [TeamMessage]) -> (author: String, text: String)? {
+        if let answer = draft.answer, !messages.contains(where: { $0.id == answer.questionId }) {
+            return (context.strings.bot, String(localized: "teams_task_waiting"))
+        }
         guard let id = draft.replyToID, let target = messages.first(where: { $0.id == id }) else { return nil }
         return (context.identity(of: target).name, target.recalled == true ? String(localized: "teams_message_recalled") : said(target))
     }
@@ -920,15 +1010,12 @@ struct TeamConversationView: View {
         TeamsComposeLogic.snippet(TeamAttachments.said(text: message.text, names: message.files.map(\.name)))
     }
 
-    /// The wait the message being written would answer: it replies to a Bot's question that still waits for the viewer.
-    private func answering(_ context: TeamConversationContext) -> String? {
-        guard editing == nil, let id = draft.replyToID,
-              let question = discussionMessages(context.model.transcriptIndex(context.conversation.id).messages).first(where: { $0.id == id }) else { return nil }
-        return context.answerableWait(of: question)
-    }
+    private func carriesFiles(_ context: TeamConversationContext) -> Bool { editing == nil && draft.answer == nil }
 
-    /// Whether the message being written carries the draft's files: a new message does, an edit and an answer to a Bot's question do not.
-    private func carriesFiles(_ context: TeamConversationContext) -> Bool { editing == nil && answering(context) == nil }
+    private func cancelReply() {
+        if draft.answer != nil, !draft.text.isEmpty { discardAnswer = true }
+        else { draft.cancelReply() }
+    }
 
     // MARK: Voice
 
@@ -970,8 +1057,16 @@ struct TeamConversationView: View {
         }
     }
 
-    private func startReply(_ message: TeamMessage) {
+    private func startReply(_ message: TeamMessage, context: TeamConversationContext) {
         if editing != nil { endEdit() }
+        guard draft.answer == nil, ownedDraftKey == workspace.draftKey(conversationID), workspace.messaging === context.model else { return }
+        if message.author.kind == "shared_bot", let waitId = message.waitId, message.approval == nil {
+            guard let taskId = message.taskId else { return }
+            draft.answer = TeamAnswerBinding(uid: context.uid, teamId: context.team.id, generation: context.team.generation,
+                conversationId: conversationID, channelGeneration: context.channelAdmission, taskId: taskId,
+                questionId: message.id, waitId: waitId)
+            draft.targets = []
+        }
         draft.replyToID = message.id
         composerFocused = true
     }
@@ -980,10 +1075,9 @@ struct TeamConversationView: View {
     private func beginEdit(_ message: TeamMessage) {
         // Words still being spoken were for the message set aside, not for the one being changed.
         voice?.cancelDictation()
-        if editing == nil { savedText = draft.text; savedMentions = draft.mentionEntities; savedFormats = draft.formats }
+        if editing == nil { savedDraft = draft }
         editing = message
-        draft.replyToID = nil
-        draft.targets = []
+        draft = TeamComposerDraft()
         draft.text = message.text
         draft.mentionEntities = message.mentionEntities
         draft.formats = TeamMessageFormat.isValid(message.formats ?? [], in: message.text) ? message.formats : nil
@@ -993,10 +1087,8 @@ struct TeamConversationView: View {
     private func endEdit() {
         voice?.cancelDictation()
         editing = nil
-        draft.text = savedText ?? ""
-        draft.mentionEntities = savedMentions
-        draft.formats = savedFormats
-        savedText = nil; savedMentions = nil; savedFormats = nil
+        draft = savedDraft ?? TeamComposerDraft()
+        savedDraft = nil
     }
 
     private func outboxCell(_ row: TeamOutboxRow, context: TeamConversationContext, messages: [TeamMessage]) -> TeamOutboxCell {
@@ -1038,24 +1130,24 @@ struct TeamConversationView: View {
 
     private func send(_ context: TeamConversationContext) async {
         let ownerKey = workspace.draftKey(conversationID)
-        guard ownedDraftKey == ownerKey, editing != nil || canCompose(context, messages: discussionMessages(context.model.transcriptIndex(conversationID).messages)) else { return }
+        guard ownedDraftKey == ownerKey, editing != nil || canCompose(context, messages: discussionIndex(context).transcript.messages) else { return }
         let submittedDraft = draft
         let body = submittedDraft.text, targets = submittedDraft.targets, changing = editing
         let reply = changing == nil ? submittedDraft.replyToID ?? openPostID : nil
         // A reply to a Bot's question that still waits for the viewer is its answer: it continues that task and asks no Bot.
-        let waitId = answering(context)
+        let answer = submittedDraft.answer
         let entities = TeamMentionEntity.valid(submittedDraft.mentionEntities ?? [], in: body)
             .filter { context.conversation.participants.contains("user:\($0.userId)") }
         // The files are this conversation's draft's, read at the moment of sending: no other conversation's are ever sent here.
-        let files = changing == nil && waitId == nil ? workspace.files(for: conversationID) : []
+        let files = changing == nil && answer == nil ? workspace.files(for: conversationID) : []
         let runs = submittedDraft.formats ?? []
         guard TeamAttachments.canSend(text: body, files: files), TeamMessageFormat.isValid(runs, in: body) else { return }
         let formats = !runs.isEmpty || changing?.formats?.isEmpty == false ? runs : nil
         let sent = await workspace.run {
             let model = context.model
-            if let waitId {
-                try await model.queue(operation: "create", text: body, replyTo: reply, waitId: waitId, formats: formats,
-                                      expectedChannelGeneration: context.channelAdmission)
+            if let answer {
+                guard reply == answer.questionId, changing == nil else { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+                try await model.queueAnswer(answer, text: body, formats: formats)
                 return
             }
             // A Bot the viewer picked may have been revoked since: the draft is never sent with a stale target.
@@ -1069,6 +1161,10 @@ struct TeamConversationView: View {
                 expectedChannelGeneration: context.channelAdmission)
         }
         guard sent, ownedDraftKey == ownerKey, workspace.draftKey(conversationID) == ownerKey, workspace.messaging === context.model else { return }
+        if answer != nil {
+            if draft == submittedDraft { draft = TeamComposerDraft() }
+            return
+        }
         workspace.filesSent(files.map(\.uploadId), in: conversationID)
         if changing != nil {
             // The set-aside draft comes back (Desktop: `onClearEditing` restores the text kept while editing).

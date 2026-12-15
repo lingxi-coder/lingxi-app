@@ -3,7 +3,7 @@ import { isMemberExecutionCommand } from '../../../packages/teams/execution-vali
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executionCommand, sharedBotUsable, type TeamTaskView } from '../../../packages/teams/execution';
-import { TeamMessaging, pendingPayload, projectionKey } from '../../../packages/teams/messages';
+import { TeamMessaging, channelWriteScope, pendingPayload, projectionKey } from '../../../packages/teams/messages';
 import type { MessageCommand, PendingCommands } from '../../../packages/teams/messages';
 import { FakeTeams, botCard, conversation, memoryStorage, until } from './support/fakeTeams';
 const scope = { teamId: 'test-team', generation: 7 };
@@ -88,9 +88,9 @@ test('host-unavailable messages can be retried explicitly with their original co
 
 test('Shared member boundary vectors accept only the new strict envelope', () => { for (const vector of vectors.commands) assert.equal(isMemberExecutionCommand(vector.input), vector.valid, vector.name); });
 
-test('IndexedDB upgrade deletes only the retired command store and preserves unrelated stores', async context => {
+test('IndexedDB creates one journal and leaves pre-existing stores untouched', async context => {
   const { indexedDbCommandStorage } = await import('../../../packages/teams/command-storage');
-  const stores = new Set(['projections', 'protected-sentinel']);
+  const stores = new Set(['projections', 'commands-v2', 'protected-sentinel']);
   const deleted: string[] = [], opened: unknown[] = [];
   const factory = { open(name: string, version: number) {
     opened.push([name, version]);
@@ -98,7 +98,7 @@ test('IndexedDB upgrade deletes only the retired command store and preserves unr
     request.result = { objectStoreNames: { contains: (key: string) => stores.has(key) },
       deleteObjectStore(key: string) { deleted.push(key); stores.delete(key); }, createObjectStore(key: string) { stores.add(key); }, close() {},
       transaction(store: string) {
-        assert.equal(store, 'commands-v2'); const tx: Record<string, any> = {};
+        assert.equal(store, 'commands'); const tx: Record<string, any> = {};
         tx.objectStore = () => ({ get() { const record = { result: undefined }; queueMicrotask(() => tx.oncomplete()); return record; } }); return tx;
       } };
     queueMicrotask(() => { request.onupgradeneeded(); request.onsuccess(); }); return request;
@@ -106,9 +106,9 @@ test('IndexedDB upgrade deletes only the retired command store and preserves unr
   const before = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: factory }); context.after(() => { if (before) Object.defineProperty(globalThis, 'indexedDB', before); else Reflect.deleteProperty(globalThis, 'indexedDB'); });
   assert.equal(await indexedDbCommandStorage().load('account-team-generation'), undefined);
-  assert.deepEqual(opened, [['lingxi-team-messages', 3]]); assert.deepEqual(deleted, ['projections']); assert.deepEqual([...stores], ['protected-sentinel', 'commands-v2']);
+  assert.deepEqual(opened, [['lingxi-team-messages', 4]]); assert.deepEqual(deleted, []); assert.deepEqual([...stores], ['projections', 'commands-v2', 'protected-sentinel', 'commands']);
 });
-test('structured and channel commands keep the shared v2 journals readable by older tabs', async context => {
+test('one account journal keeps ordered mixed messages, cancellations and receipts across tabs and restarts', async context => {
   const { indexedDbCommandStorage } = await import('../../../packages/teams/command-storage');
   const { emptyProjection, pendingCommands } = await import('../../../packages/teams/messages');
   const records = new Map<string, unknown>();
@@ -142,33 +142,23 @@ test('structured and channel commands keep the shared v2 journals readable by ol
     mentionEntities: [{ userId: 'mary', offset: 0, length: 10 }] } };
   const formatted = { command: { ...mention.command, messageId: 'format_1', changeId: 'format_1',
     formats: [{ offset: 0, length: 10, style: 3 }] } };
-  const first = plain('plain_1'), second = plain('plain_2'), fromOldTab = plain('plain_3');
-  await storage.update(key, () => ({ ...emptyProjection('alice', scope), outbox: [first, mention, formatted, second] }));
-  const legacy = records.get(key) as ReturnType<typeof pendingCommands>;
-  assert.deepEqual(legacy.outbox, [first, second]);
-  assert.deepEqual((records.get('mentions:' + key) as typeof legacy).outbox, [mention]);
-  assert.deepEqual((records.get('formats:' + key) as typeof legacy).outbox, [formatted]);
-  records.set(key, { ...legacy, outbox: [second, fromOldTab] });
-  assert.deepEqual((await storage.load(key))?.outbox, [mention, formatted, second, fromOldTab]);
-
-  await storage.update(key, old => ({ ...old!, outbox: old!.outbox.map(row =>
-    pendingPayload(row).changeId === 'mention_1' ? { ...row, attempted: true, error: 'MENTION_TARGET_REQUIRED' } : row) }));
-  const restored = await indexedDbCommandStorage().load(key);
-  assert.deepEqual(restored?.outbox, [{ ...mention, attempted: true, error: 'MENTION_TARGET_REQUIRED' }, formatted, second, fromOldTab]);
-  await storage.update(key, old => ({ ...old!, outbox: old!.outbox.filter(row => !['mention_1', 'format_1'].includes(pendingPayload(row).changeId)) }));
-  assert.deepEqual((await storage.load(key))?.outbox, [second, fromOldTab]);
-  assert.deepEqual([...records.keys()], [key]);
-
+  const first = plain('plain_1'), second = plain('plain_2');
   const channel = { command: { ...plain('channel_1').command, channelGeneration: 9 } };
-  await storage.update(key, old => ({ ...old!, outbox: [second, channel, fromOldTab] }));
-  const beforeDelivery = records.get(key) as typeof legacy;
-  assert.deepEqual(beforeDelivery.outbox, [second, fromOldTab], 'an older tab never sees a channel-generation command');
-  assert.deepEqual((await storage.load(key))?.outbox, [second, channel, fromOldTab]);
+  const firstTab = [first, mention, formatted, channel];
+  await storage.update(key, () => ({ ...emptyProjection('alice', scope), outbox: firstTab }));
+  assert.deepEqual([...records.keys()], [key]);
+  assert.deepEqual((records.get(key) as ReturnType<typeof pendingCommands>).outbox, firstTab);
+  const other = indexedDbCommandStorage();
+  await other.update(key, old => ({ ...old!, outbox: [...old!.outbox, second] }));
   const receipt = { changeId: 'channel_1', conversationId: 'chat_0001', acceptedAt: Date.now() };
-  await storage.update(key, old => ({ ...old!, outbox: [second, fromOldTab], accepted: [receipt] }));
-  records.set(key, { ...beforeDelivery, outbox: [fromOldTab] });
-  assert.deepEqual((await storage.load(key))?.accepted, [receipt], 'an older tab rewriting the plain journal cannot drop a delivery receipt');
-  assert.deepEqual((await storage.load(key))?.outbox, [fromOldTab]);
+  const cancellation = { uploadId: 'upload_0001', commandId: 'command001' };
+  await storage.update(key, old => ({ ...old!, outbox: old!.outbox.filter(row => pendingPayload(row).changeId !== 'channel_1'),
+    accepted: [receipt], cancellations: [cancellation] }));
+  const restored = await indexedDbCommandStorage().load(key);
+  assert.deepEqual(restored?.outbox, [first, mention, formatted, second]);
+  assert.deepEqual(restored?.accepted, [receipt]);
+  assert.deepEqual(restored?.cancellations, [cancellation]);
+  assert.deepEqual([...records.keys()], [key]);
 });
 
 test('durable wait member commands are strict and host-only commands are not member commands', () => {
@@ -235,4 +225,70 @@ test('document and operation member commands are strict; ledger writes belong to
   assert.throws(() => executionCommand(scope, 'resolveOperation', { taskId: 'task_0001', operationId: 'a'.repeat(64), resolution: 'unknown' as never }, 'command001'));
   assert.equal(executionCommand(scope, 'listOperations', { taskId: 'task_0001' }, 'command001').action, 'listOperations');
   for (const action of ['recordOperation', 'settleOperation']) assert.equal(isMemberExecutionCommand({ schemaVersion: 1, commandId: 'command001', ...scope, action, payload: { taskId: 'task_0001' } }), false, action);
+});
+
+test('channel settings carry the exact admission and a DM never invents one', () => {
+  assert.throws(() => channelWriteScope(conversation('test-chat', { channelMemberGenerations: {} }), 'alice'), /STALE_CHANNEL_MEMBERSHIP/);
+  assert.deepEqual(channelWriteScope(conversation('test-chat', { kind: 'bot_dm' }), 'alice'), {});
+  const channel = channelWriteScope(conversation('test-chat', { channelMemberGenerations: { 'user:alice': 3 } }), 'alice');
+  assert.deepEqual(channel, { channelGeneration: 3 });
+  const payload = { conversationId: 'test-chat', expectedRevision: 4, ...channel };
+  for (const command of [
+    executionCommand(scope, 'setConversationAutoReply', { ...payload, targets: [] }),
+    executionCommand(scope, 'setConversationPolicy', { ...payload, targets: [] }),
+    executionCommand(scope, 'setConversationBotScope', { ...payload, sharedBotId: 'bot-123456', scope: null }),
+  ]) {
+    assert.ok(isMemberExecutionCommand(command));
+    assert.equal(isMemberExecutionCommand({ ...command, payload: { ...command.payload, channelGeneration: 0 } }), false);
+  }
+});
+
+test('discard releases only the last local reference and resumes an interrupted cancellation after restart', async context => {
+  const { fake, model, storage } = fixture();
+  context.after(() => model.close());
+  const calls: MessageCommand[] = [];
+  fake.messages = async command => {
+    if (command.action === 'submit') throw new Error('CHANNEL_POSTING_DENIED');
+    if (command.action !== 'cancelUpload') throw new Error('Unexpected command');
+    calls.push(structuredClone(command));
+    throw new Error(calls.length === 1 ? 'SERVICE_UNAVAILABLE' : 'UPLOAD_SEALED');
+  };
+  await model.start();
+  model.select('test-chat');
+  await model.queue('create', 'First', undefined, undefined, [], ['upload_001']);
+  await model.queue('create', 'Second', undefined, undefined, [], ['upload_001']);
+  await until(() => model.state.outbox.filter(item => item.error === 'CHANNEL_POSTING_DENIED').length === 2);
+  const ids = model.state.outbox.map(item => pendingPayload(item).changeId);
+  await model.discard(ids[0]!);
+  assert.equal(calls.length, 0);
+  await model.discard(ids[1]!);
+  await until(() => !!model.state.cancellations?.[0]?.retryAt);
+  model.close();
+  const future = Date.now() + 6000;
+  context.mock.method(Date, 'now', () => future);
+  const reopened = new TeamMessaging(fake.api, storage, 'alice', scope);
+  context.after(() => reopened.close());
+  await reopened.start();
+  await until(() => calls.length === 2 && !reopened.state.cancellations?.length);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(reopened.state.outbox.length, 0);
+});
+
+test('a permanent immutable edit can be dismissed and never holds up a later send', async context => {
+  const { fake, model } = fixture();
+  context.after(() => model.close());
+  const calls: MessageCommand[] = [];
+  fake.messages = async command => {
+    calls.push(structuredClone(command));
+    if (command.action === 'mutate' && command.operation === 'edit') throw new Error('MESSAGE_IMMUTABLE');
+    return {} as never;
+  };
+  await model.start();
+  model.select('test-chat');
+  await model.queue('edit', 'Edited', 'outside-window');
+  await model.queue('create', 'Next');
+  await until(() => model.state.outbox.length === 1 && model.state.outbox[0]?.error === 'MESSAGE_IMMUTABLE');
+  assert.deepEqual(calls.map(command => command.action), ['mutate', 'submit']);
+  await model.discard(pendingPayload(model.state.outbox[0]!).changeId);
+  assert.equal(model.state.outbox.length, 0);
 });

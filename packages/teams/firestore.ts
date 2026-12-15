@@ -307,7 +307,7 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
         if (!mark.metadata.fromCache) personal.delete(conversationId);
         return;
       }
-      const value={unreadCount:count(row.unreadCount)??0,manualUnread:row.manualUnread===true,
+      const value={personalConfirmed: !mark.metadata.fromCache, unreadCount:count(row.unreadCount)??0,manualUnread:row.manualUnread===true,
         unreadSourceRevision:count(row.sourceRevision)??0,unreadStateRevision:count(row.stateRevision)??0,
         manualUnreadRevision:count(row.manualUnreadRevision)??0,pendingActionRevision:count(row.pendingActionRevision),failureRevision:count(row.failureRevision)};
       personal.set(conversationId,value);
@@ -427,9 +427,17 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
     const visible = (row: TeamConversation) => row.kind !== 'dm' || scope.teamId.startsWith('f_') && row.id === 'friend_chat';
     const rows=sourceWindow.filter(row=>visible(row) && (row.id!==conversationId || !stopExact));
     if(exact && visible(exact) && !rows.some(r=>r.id===exact!.id))rows.push(exact);
+    const previous = directory?.conversations.find(row => row.id === conversationId);
+    const selected = rows.find(row => row.id === conversationId);
+    const principal = 'user:' + uid;
+    selectedAllowed = !!conversationId && !!selected;
+    if (!selectedAllowed || previous?.channelMemberGenerations?.[principal] !== selected?.channelMemberGenerations?.[principal]) {
+      stopMessages?.();
+      stopMessages = undefined;
+      personal.delete(conversationId);
+      readSeq.delete(conversationId);
+    }
     directory={fromCache:windowCache,conversations:rows};
-    selectedAllowed=!!conversationId && rows.some(row=>row.id===conversationId);
-    if(!selectedAllowed){stopMessages?.();stopMessages=undefined;}
     publish();
   }
   stops.push(onSnapshot(doc(db, ...root, 'members', uid), { includeMetadataChanges: true }, snapshot => {

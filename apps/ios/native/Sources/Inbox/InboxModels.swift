@@ -614,7 +614,6 @@ struct InboxAccountState: Codable, Equatable, Sendable {
 
     var queue: [InboxOperation] = []
     var personal: [String: Personal] = [:]
-    var drafts: [String: Data] = [:]
     var assistantSync = false
     var assistantGenerations: [String: Int] = [:]
     var assistantConsentRevision: Int?

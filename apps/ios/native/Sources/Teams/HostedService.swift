@@ -189,6 +189,94 @@ struct HostedServiceLog: Equatable, Sendable {
     }
 }
 
+/// A draft belongs to one account, service membership and session, including an uncreated first session.
+/// Its pending request stays immutable while the person continues typing.
+struct HostedServiceDraft: Codable, Equatable, Sendable {
+    struct Scope: Codable, Equatable, Sendable {
+        let uid: String
+        let serviceId: String
+        let generation: Int
+        let sharedBotId: String
+        let sessionId: String?
+
+        var key: String { "hosted:\(generation):\(serviceId):\(sessionId ?? "")" }
+
+        func question(in tasks: [TeamTask]) -> Question? {
+            let viewer = TeamMemberRef(uid: uid, generation: generation)
+            for task in tasks where task.conversationId == sessionId && task.sharedBotId == sharedBotId {
+                guard let wait = task.wait, !task.cancelling,
+                      TeamTaskActions.answerableWait(task, viewer: viewer, pendingWaitIds: []) == wait.waitId else { continue }
+                return Question(taskId: task.taskId, questionId: wait.messageId, waitId: wait.waitId)
+            }
+            return nil
+        }
+    }
+
+    struct Question: Codable, Equatable, Sendable {
+        let taskId: String
+        let questionId: String
+        let waitId: String
+    }
+
+    struct Pending: Codable, Equatable, Sendable {
+        let scope: Scope
+        let revision: UUID
+        let sessionId: String
+        let text: String
+        let question: Question?
+        let creationId: String
+        let messageId: String
+        let changeId: String
+        let commandId: String
+
+        func command() throws -> [String: Any] {
+            var payload: [String: Any] = ["conversationId": sessionId, "messageId": messageId, "changeId": changeId, "text": text]
+            if let question { payload["waitId"] = question.waitId }
+            else { payload["targets"] = [scope.sharedBotId] }
+            return try HostedServiceCommands.task(serviceId: scope.serviceId, generation: scope.generation,
+                action: question == nil ? "submit" : "answerWait", payload: payload, commandId: commandId)
+        }
+    }
+
+    let scope: Scope
+    private(set) var text = ""
+    private(set) var revision = UUID()
+    private(set) var question: Question?
+    private(set) var pending: Pending?
+
+    init(scope: Scope) { self.scope = scope }
+
+    mutating func edit(_ value: String, tasks: [TeamTask]) {
+        guard !text.utf8.elementsEqual(value.utf8) else { return }
+        if text.isEmpty { question = scope.question(in: tasks) }
+        if value.isEmpty { question = nil }
+        text = value
+        revision = UUID()
+    }
+
+    mutating func prepare(tasks: [TeamTask]) throws -> Pending {
+        if let pending {
+            guard pending.scope == scope else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+            return pending
+        }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard TeamsComposeLogic.canSendText(body) else { throw TeamMessageFailure(code: "INVALID_INPUT") }
+        if let question, scope.question(in: tasks) != question { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+        let next = Pending(scope: scope, revision: revision, sessionId: scope.sessionId ?? UUID().uuidString,
+                           text: body, question: question, creationId: UUID().uuidString, messageId: UUID().uuidString,
+                           changeId: UUID().uuidString, commandId: UUID().uuidString)
+        _ = try next.command()
+        pending = next
+        return next
+    }
+
+    mutating func finish(_ attempt: Pending) {
+        guard pending == attempt else { return }
+        pending = nil
+        if revision == attempt.revision { edit("", tasks: []) }
+    }
+}
+
 /// The commands a caller sends in a service's scope. The service refuses every other one.
 enum HostedServiceCommands {
     static let taskActions: Set<String> = ["createConversation", "submit", "answerWait", "decideWait", "cancelTask", "getTask", "listTasks", "readArtifact"]
@@ -208,20 +296,9 @@ enum HostedServiceCommands {
         guard HostedService.isServiceId(serviceId), generation >= 1, after >= 0 else { throw TeamMessageFailure(code: "INVALID_INPUT") }
         return ["action": "sync", "serviceId": serviceId, "generation": generation, "conversationId": sessionId, "after": after, "limit": 50]
     }
-    /// What a typed message is: the answer to the Bot's question when a request of this session waits for one from the
-    /// viewer, else a new request.
-    static func send(serviceId: String, generation: Int, sharedBotId: String, sessionId: String, text: String, tasks: [TeamTask], uid: String,
-                     messageId: String = UUID().uuidString, changeId: String = UUID().uuidString, commandId: String = UUID().uuidString) throws -> [String: Any] {
-        let viewer = TeamMemberRef(uid: uid, generation: generation)
-        let ids: [String: Any] = ["conversationId": sessionId, "messageId": messageId, "changeId": changeId, "text": text]
-        if let waitId = tasks.lazy.filter({ $0.conversationId == sessionId }).compactMap({ TeamTaskActions.answerableWait($0, viewer: viewer, pendingWaitIds: []) }).first {
-            return try task(serviceId: serviceId, generation: generation, action: "answerWait", payload: ids.merging(["waitId": waitId]) { $1 }, commandId: commandId)
-        }
-        return try task(serviceId: serviceId, generation: generation, action: "submit", payload: ids.merging(["targets": [sharedBotId]]) { $1 }, commandId: commandId)
-    }
-    static func newSession(serviceId: String, generation: Int, sharedBotId: String, sessionId: String, title: String, uid: String) throws -> [String: Any] {
+    static func newSession(serviceId: String, generation: Int, sharedBotId: String, sessionId: String, title: String, uid: String, commandId: String = UUID().uuidString) throws -> [String: Any] {
         try task(serviceId: serviceId, generation: generation, action: "createConversation",
-                 payload: ["conversationId": sessionId, "kind": "bot_dm", "title": title, "participantUids": [uid], "sharedBotIds": [sharedBotId]])
+                 payload: ["conversationId": sessionId, "kind": "bot_dm", "title": title, "participantUids": [uid], "sharedBotIds": [sharedBotId]], commandId: commandId)
     }
     /// The request that waits for the viewer to approve or decline, if any.
     static func approval(in tasks: [TeamTask], uid: String, generation: Int) -> TeamTask? {

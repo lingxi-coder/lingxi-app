@@ -217,7 +217,7 @@ const payloads = {
     .refine(value => value.text.length > 0, 'A held reply has text'),
   // The maintainer's side of it: the replies of one of their Bots that wait (optionally in one Chat), and the decision on one. An approval may carry the
   // text as the maintainer edited it; the document the run made stays as it is.
-  listHeldReplies: z.object({ sharedBotId: executionId, conversationId: executionId.optional() }).strict(),
+  listHeldReplies: z.object({ sharedBotIds: z.array(executionId).min(1).max(8).refine(unique), conversationId: executionId.optional() }).strict(),
   approveReply: z.object({ ...task, text: approvedText.optional() }).strict(),
   rejectReply: z.object(task).strict(),
   // The host leaves an optional task unanswered before any model runs: its triage said no, or a later message of the
@@ -282,14 +282,14 @@ const payloads = {
   listArtifactRevisions: z.object({ artifactId: executionId }).strict(),
   // A member's edit of a shared document. `expectedRevision` is the revision the edit was made from.
   reviseArtifact: z.object({ artifactId: executionId, expectedRevision: positive, operationId: executionId, document: artifactDocument }).strict(),
-  setConversationPolicy: z.object({ ...thread, expectedRevision: cursor,
+  setConversationPolicy: z.object({ ...thread, channelGeneration: positive.optional(), expectedRevision: cursor,
     targets: z.array(executionId).max(8).refine(unique) }).strict(),
   // The Bots of this Chat that may answer messages nobody asked them about. Each must allow it itself. `maxReplies` is how many of them may answer one
   // message (1 when never set) and `humanMentions` what a message that mentions only people does to them; a field left out keeps its value.
-  setConversationAutoReply: z.object({ ...thread, expectedRevision: cursor, targets: z.array(executionId).max(8).refine(unique),
+  setConversationAutoReply: z.object({ ...thread, channelGeneration: positive.optional(), expectedRevision: cursor, targets: z.array(executionId).max(8).refine(unique),
     maxReplies: z.number().int().min(1).max(maxRepliesLimit).optional(), humanMentions: z.enum(humanMentionModes).optional() }).strict(),
   // What one Bot of this Chat may use here, within what it published: `scope: null` lifts the narrowing.
-  setConversationBotScope: z.object({ ...thread, sharedBotId: executionId, expectedRevision: cursor, scope: narrowing.nullable() }).strict(),
+  setConversationBotScope: z.object({ ...thread, channelGeneration: positive.optional(), sharedBotId: executionId, expectedRevision: cursor, scope: narrowing.nullable() }).strict(),
 };
 export const sharedBotCommand = z.discriminatedUnion('action', Object.entries(payloads).map(([action, payload]) => z.object({
   schemaVersion: z.literal(1), commandId: executionId, teamId: executionId,

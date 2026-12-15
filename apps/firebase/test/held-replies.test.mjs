@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { approvalOutcomes, sharedBotCommand } from '../src/shared-bot-commands.mjs';
-import { approvalMs, approvalOutcome } from '../src/held-replies.mjs';
+import { approvalMs, approvalOutcome, listHeldReplies } from '../src/held-replies.mjs';
 import { notificationPushMessage } from '../src/inbox-delivery.mjs';
 import { becameHeld } from '../src/held-reply-jobs.mjs';
 
@@ -42,8 +42,11 @@ test('a reply is held with exactly what completeTask would carry for a run that 
 
 test('the maintainer reads the replies of a Bot by its id and decides one by its task; an approval may carry their own text', () => {
   const parse = (action, payload) => sharedBotCommand.safeParse(command(action, payload)).success;
-  for (const payload of [{ sharedBotId: 'sharedbot_01' }, { sharedBotId: 'sharedbot_01', conversationId: 'chat_0001' }]) assert.equal(parse('listHeldReplies', payload), true, JSON.stringify(payload));
-  for (const payload of [{}, { sharedBotId: 'x' }, { sharedBotId: 'sharedbot_01', conversationId: 'x' }, { sharedBotId: 'sharedbot_01', limit: 5 }, { sharedBotId: 'sharedbot_01', ...host }]) {
+  for (const payload of [{ sharedBotIds: ['sharedbot_01'] }, { sharedBotIds: ['sharedbot_01', 'sharedbot_02'], conversationId: 'chat_0001' }])
+    assert.equal(parse('listHeldReplies', payload), true, JSON.stringify(payload));
+  for (const payload of [{}, { sharedBotId: 'sharedbot_01' }, { sharedBotIds: ['x'] }, { sharedBotIds: [] },
+    { sharedBotIds: ['sharedbot_01', 'sharedbot_01'] }, { sharedBotIds: Array.from({ length: 9 }, (_, i) => 'sharedbot_0' + i) },
+    { sharedBotIds: ['sharedbot_01'], conversationId: 'x' }, { sharedBotIds: ['sharedbot_01'], limit: 5 }, { sharedBotIds: ['sharedbot_01'], ...host }]) {
     assert.equal(parse('listHeldReplies', payload), false, JSON.stringify(payload));
   }
   for (const action of ['approveReply', 'rejectReply']) {
@@ -113,4 +116,55 @@ test('a held reply push carries only the generic approval notification and its o
   assert.deepEqual(message.apns.payload.aps.alert, { title: 'LingXi', body: 'Conversation update' });
   assert.equal(message.data.body, 'Conversation update');
   assert.doesNotMatch(JSON.stringify(message), /Private title|Dinner at 7|team:private/);
+});
+
+test('a held batch checks all maintainers once, skips denied Bots and fills each authorized limit separately', async () => {
+  const identity = { uid: 'owner', generation: 2 };
+  const ids = ['sharedbot_01', 'sharedbot_02', 'sharedbot_03'];
+  const snapshots = new Map(), queries = [], reads = [];
+  const ref = (collection, id) => ({ id, path: collection + '/' + id });
+  const snapshot = (ref, data) => ({ id: ref.id, ref, data: () => data });
+  for (const id of ids) snapshots.set('sharedBots/' + id, { identity: { maintainer: id === ids[2] ? { ...identity, generation: 1 } : identity } });
+  const query = (scope = {}) => ({
+    ...scope,
+    where(field, op, value) { return query({ ...scope, [field]: [op, value] }); },
+    orderBy(field, direction) { return query({ ...scope, order: [field, direction] }); },
+    startAfter(doc) { return query({ ...scope, cursor: doc.id }); },
+    limit(limit) { return { ...scope, limit }; },
+  });
+  const team = { collection: name => name === 'heldReplies' ? query() : { doc: id => ref(name, id) } };
+  const drafts = [];
+  const tx = {
+    async getAll(...refs) {
+      reads.push(refs.map(item => item.path));
+      return refs.map(item => snapshot(item, snapshots.get(item.path)));
+    },
+    async get(q) {
+      queries.push(q);
+      assert.deepEqual(q.conversationId, ['==', 'chat_0001']);
+      assert.deepEqual(q.expiresAt, ['>', 1000]);
+      assert.deepEqual(q.order, ['expiresAt', 'desc']);
+      const at = q.cursor ? drafts.findIndex(doc => doc.id === q.cursor) + 1 : 0;
+      return { docs: drafts.slice(at).filter(doc => q.sharedBotId[1].includes(doc.data().sharedBotId)).slice(0, q.limit) };
+    },
+  };
+  const store = { requesterAuthorized: () => true, outputGate: async () => ({ allowed: true, c: { memberUids: ['owner'] } }) };
+  const request = () => listHeldReplies(store, { tx, team, identity, now: 1000,
+    command: command('listHeldReplies', { sharedBotIds: ids, conversationId: 'chat_0001' }) });
+  assert.deepEqual(await request(), { replies: [], deniedBotIds: [ids[2]] });
+  assert.deepEqual(reads, [ids.map(id => 'sharedBots/' + id)]);
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0].sharedBotId, ['in', ids.slice(0, 2)]);
+  reads.length = queries.length = 0;
+  for (let n = 0; n < 204; n++) {
+    const taskId = 'task-' + n, sharedBotId = ids[n % 2];
+    const row = { taskId, sharedBotId, conversationId: 'chat_0001', messageId: 'm-' + n, heldAt: 900 - n };
+    drafts.push(snapshot(ref('heldReplies', taskId), { ...row, expiresAt: 2000 - n, result: { text: 'draft' } }));
+    snapshots.set('tasks/' + taskId, { ...row, state: 'awaiting_approval', deadline: 2000, maintainer: identity });
+  }
+  const { replies, deniedBotIds } = await request();
+  assert.deepEqual(deniedBotIds, [ids[2]]);
+  assert.deepEqual(replies.map(reply => reply.taskId), drafts.slice(0, 200).map(doc => doc.id));
+  assert.deepEqual(queries.map(q => [q.limit, q.cursor]), [[100, undefined], [50, 'task-99'], [50, 'task-99']]);
+  assert.deepEqual(reads.map(batch => batch.length), [3, 200]);
 });

@@ -395,11 +395,13 @@ struct ChannelDutyList: View {
         ForEach(workspace.directory.filter { member in
             roster.contains(member.uid) && member.role != "owner" && (assign || member.uid != workspace.uid)
         }) { member in
-            NavigationLink(member.displayName) {
-                ChannelDutyEdit(team: team, channel: channel, member: member, grant: grants[member.uid],
-                    channelGeneration: result.channelMemberGenerations?["user:" + member.uid] ?? 1,
-                    actorChannelGeneration: result.channelMemberGenerations?["user:" + (workspace.uid ?? "")] ?? 0,
-                    assign: assign, ownDuties: ownDuties, isCurrent: isCurrent, reload: reload)
+            if let generation = result.channelMemberGenerations?["user:" + member.uid], generation > 0 {
+                NavigationLink(member.displayName) {
+                    ChannelDutyEdit(team: team, channel: channel, member: member, grant: grants[member.uid],
+                        channelGeneration: generation,
+                        actorChannelGeneration: result.channelMemberGenerations?["user:" + (workspace.uid ?? "")] ?? 0,
+                        assign: assign, ownDuties: ownDuties, isCurrent: isCurrent, reload: reload)
+                }
             }
         }
     }

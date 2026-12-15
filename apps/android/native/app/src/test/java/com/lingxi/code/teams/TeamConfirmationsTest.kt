@@ -64,14 +64,18 @@ class TeamConfirmationsTest {
     }
 
     @Test fun handingTheTeamOverAsksOnceWithItsOwnVerbAndSendsTheHandOverCommand() {
-        val c = TeamConfirmations.makeOwner(team, member, "Mia")
+        val c = TeamConfirmations.makeOwner(team, member, "Mia", ownerRevision = 8)
         assertEquals(R.string.teams_confirm_make_owner_title_fmt, c.title)
         assertEquals("Mia", c.subject)
         assertEquals(R.string.teams_confirm_make_owner, c.body)
         assertEquals(R.string.teams_make_owner, c.button)
         assertFalse(c.destructive)
         assertFalse(c.closesDetails)
-        assertEquals(mapOf("action" to "handOver", "teamId" to "t1", "uid" to "u2", "generation" to 5L), c.command)
+        assertEquals(mapOf("action" to "handOver", "teamId" to "t1", "uid" to "u2", "generation" to 5L,
+            "expectedDutyRevision" to 8L), c.command - "requestId")
+        val id = java.util.UUID.fromString(c.command["requestId"] as String).toString()
+        assertEquals(id, c.command["requestId"])
+        assertFalse(id == TeamConfirmations.makeOwner(team, member, "Mia", ownerRevision = 10).command["requestId"])
     }
 
     @Test fun revokingAnInviteHasATitleWithNoNameInIt() {
@@ -88,7 +92,7 @@ class TeamConfirmationsTest {
     @Test fun noConfirmationIsTitleOnlyOrSaysConfirm() {
         val all = listOf(
             TeamConfirmations.leave(team), TeamConfirmations.delete(team), TeamConfirmations.remove(team, member, "Mia"),
-            TeamConfirmations.changeRole(team, member, "Mia"), TeamConfirmations.changeRole(team, admin, "Mia"), TeamConfirmations.makeOwner(team, member, "Mia"),
+            TeamConfirmations.changeRole(team, member, "Mia"), TeamConfirmations.changeRole(team, admin, "Mia"), TeamConfirmations.makeOwner(team, member, "Mia", ownerRevision = 8),
             TeamConfirmations.revokeInvite(team, invite),
         )
         // The retired "Confirm" strings are gone from the catalog, so a title or a button cannot name them; what is left to hold is the body.

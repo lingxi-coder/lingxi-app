@@ -40,7 +40,8 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
     var applicationRevision: Int = 0
     func channelGeneration(for uid: String) -> Int {
         let principal = "user:\(uid)"
-        return channelMemberGenerations[principal] ?? (participants.contains(principal) ? 1 : 0)
+        guard participants.contains(principal), let generation = channelMemberGenerations[principal], generation > 0 else { return 0 }
+        return generation
     }
     /// The pointer to the newest message; `nil` = no message yet. Parsed strictly (`TeamsPointerParser`).
     var lastMessage: TeamLastMessage? = nil
@@ -200,6 +201,58 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     }
 
 }
+/// The transcript is always one contiguous range. The current live tail is kept separately
+/// while the reader pages back so a bounded window never concatenates two disjoint pages.
+struct TeamMessageWindow {
+    static let capacity = 200
+    private(set) var messages: [TeamMessage] = []
+    private(set) var confirmed = false
+    private var live: [TeamMessage] = []
+    var hasOlder: Bool { confirmed && (messages.first?.seq ?? 0) > 1 }
+    var hasLater: Bool { (messages.last?.seq ?? 0) < (live.last?.seq ?? 0) }
+
+    private static func contiguousTail(_ rows: [TeamMessage]) -> [TeamMessage] {
+        var start = rows.count
+        while start > 0 && rows.count - start < capacity {
+            if start < rows.count, rows[start].seq - rows[start - 1].seq != 1 { break }
+            start -= 1
+        }
+        return Array(rows[start...])
+    }
+
+    mutating func receive(_ page: [TeamMessage], fromCache: Bool, paging: Bool = false) {
+        guard !fromCache || !confirmed else { return }
+        let browsing = hasLater || paging
+        live = Self.contiguousTail(TeamMessage.mergeVersions(page))
+        if !confirmed {
+            messages = live
+            confirmed = !fromCache
+        } else if browsing {
+            update(live)
+        } else {
+            messages = Self.contiguousTail(TeamMessage.mergeVersions(messages + live))
+        }
+    }
+
+    mutating func update(_ changes: [TeamMessage]) {
+        let changed = Dictionary(changes.map { ($0.id, $0) }, uniquingKeysWith: { $0.newerVersion($1) })
+        func applying(_ row: TeamMessage) -> TeamMessage { changed[row.id].map(row.newerVersion) ?? row }
+        messages = messages.map(applying)
+        live = live.map(applying)
+    }
+
+    mutating func extend(_ page: [TeamMessage], older: Bool) throws {
+        let merged = TeamMessage.mergeVersions(messages + page)
+        guard zip(merged, merged.dropFirst()).allSatisfy({ $1.seq - $0.seq == 1 }) else {
+            throw TeamMessageFailure(code: "INVALID_MESSAGE_SNAPSHOT")
+        }
+        messages = older ? Array(merged.prefix(Self.capacity)) : Array(merged.suffix(Self.capacity))
+        update(live)
+    }
+
+    mutating func jumpToLatest() { messages = live }
+}
+
 struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
     var action = "mutate"
     let teamId: String
@@ -226,11 +279,10 @@ struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
     var attempted: Bool?
     var channelMode: String? = nil
     var channelGeneration: Int? = nil
-    var channelModeCaptured: Bool? = nil
     var recoveryFiles: [TeamRecoveryFile]? = nil
     var timeZone: String? = nil
     var recoverableChannelFailure: Bool {
-        operation == "create" && (
+        operation == "create" && waitId == nil && (
             ["CHANNEL_MODE_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "CHANNEL_POST_REQUIRED"].contains(error ?? "") ||
                 error == "CONVERSATION_REQUIRED" && channelGeneration != nil)
     }
@@ -306,6 +358,8 @@ struct TeamMessageProjection: Codable, Equatable, Sendable {
     var creation: TeamMessageCreation?
     var commands: [TeamExecutionIntent]? = nil
 
+    var attachmentIds: Set<String> { Set(outbox.flatMap { $0.attachments ?? [] }) }
+
     mutating func recordSendFailure(_ id: String, code: String, terminal: Bool) {
         guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
         outbox[index].leaseUntil = nil
@@ -335,7 +389,12 @@ struct TeamCommandScope: Hashable, Sendable {
 actor TeamCommandFiles {
     static let shared = TeamCommandFiles()
     private let directory: URL?
-    init(directory: URL? = nil) { self.directory = directory }
+    private let retryByteLimit: Int
+    private var retryDirectory: URL?
+    init(directory: URL? = nil, retryByteLimit: Int = 4 * TeamAttachments.messageBytes) {
+        self.directory = directory
+        self.retryByteLimit = retryByteLimit
+    }
     private func storageDirectory() throws -> URL {
         let directory = try self.directory ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("TeamMessages", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -349,19 +408,77 @@ actor TeamCommandFiles {
         return try storageDirectory().appendingPathComponent(hash + ".attachment")
     }
 
+    private func draftURL(uid: String, id: String) throws -> URL {
+        try prepareRetryDirectory().appendingPathComponent(attachmentURL(uid: uid, id: id).lastPathComponent)
+    }
+
+    /// Uploading, failed and ready drafts share one bounded, process-local area.
     func storeAttachmentSource(_ data: Data, uid: String, id: String) throws {
-        let url = try attachmentURL(uid: uid, id: id)
+        let url = try draftURL(uid: uid, id: id)
+        let manager = FileManager.default
+        let used = try manager.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: [.fileSizeKey])
+            .filter { $0.lastPathComponent != url.lastPathComponent }
+            .reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+        guard (1...TeamAttachments.fileBytes).contains(data.count), data.count <= retryByteLimit - used else {
+            throw TeamMessageFailure(code: "UPLOAD_QUOTA_EXCEEDED")
+        }
         try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     func attachmentSource(uid: String, id: String) throws -> Data {
         try Data(contentsOf: attachmentURL(uid: uid, id: id))
     }
 
-    func removeAttachmentSources(uid: String, ids: [String]) {
+    /// Replay every current queue, including terminal rows that can still be recovered. If a
+    /// journal is unavailable, retain durable files until the next complete inventory.
+    func prepareRetryDirectory() throws -> URL {
+        if let retryDirectory { return retryDirectory }
+        let directory = try storageDirectory()
+        let root = directory.appendingPathComponent("upload-retries", isDirectory: true)
+        let manager = FileManager.default
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var retained = Set<String>(), complete = true
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  let queue = try? JSONDecoder().decode(TeamMessageProjection.self, from: data), queue.version == 1 else {
+                complete = false
+                continue
+            }
+            for id in queue.attachmentIds {
+                retained.insert(try attachmentURL(uid: queue.uid, id: id).lastPathComponent)
+            }
+        }
+        if complete {
+            for file in files where file.pathExtension == "attachment" && !retained.contains(file.lastPathComponent) {
+                try manager.removeItem(at: file)
+            }
+        }
+        if manager.fileExists(atPath: root.path) { try manager.removeItem(at: root) }
+        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        retryDirectory = root
+        return root
+    }
+
+    func hasDraftSource(uid: String, id: String) -> Bool {
+        guard let url = try? draftURL(uid: uid, id: id) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func resumeAttachment(uid: String, id: String, byteLength: Int) throws -> Data {
+        let url = try draftURL(uid: uid, id: id)
+        guard (1...TeamAttachments.fileBytes).contains(byteLength),
+              try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == byteLength else {
+            throw TeamMessageFailure(code: "UPLOAD_EXPIRED")
+        }
+        let data = try Data(contentsOf: url)
+        guard data.count == byteLength else { throw TeamMessageFailure(code: "UPLOAD_EXPIRED") }
+        return data
+    }
+
+    func removeDraftSources(uid: String, ids: [String]) {
         for id in ids {
-            if let url = try? attachmentURL(uid: uid, id: id) { try? FileManager.default.removeItem(at: url) }
+            if let url = try? draftURL(uid: uid, id: id) { try? FileManager.default.removeItem(at: url) }
         }
     }
 
@@ -390,30 +507,40 @@ actor TeamCommandFiles {
         let file = try url(uid: uid, teamId: teamId, generation: generation)
         guard FileManager.default.fileExists(atPath: file.path) else { return TeamMessageProjection(version: 1, uid: uid, teamId: teamId, generation: generation) }
         let data = try Data(contentsOf: file)
-        guard var raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TeamMessageFailure(code: "STORAGE_FAILED") }
-        var cleaned = raw.removeValue(forKey: "botOutbox") != nil
-        if let creation = raw["creation"] as? [String: Any], (creation["botKeys"] as? [String])?.isEmpty == false { raw.removeValue(forKey: "creation"); cleaned = true }
-        if let outbox = raw["outbox"] as? [[String: Any]] {
-            let retained = outbox.filter { !(($0["targets"] as? [String])?.contains(where: { $0.hasPrefix("bot:") }) ?? false) }
-            if retained.count != outbox.count { raw["outbox"] = retained; cleaned = true }
-        }
-        let value = try JSONDecoder().decode(TeamMessageProjection.self, from: JSONSerialization.data(withJSONObject: raw))
+        let value = try JSONDecoder().decode(TeamMessageProjection.self, from: data)
         guard value.version == 1, value.uid == uid, value.teamId == teamId, value.generation == generation else { throw TeamMessageFailure(code: "STORAGE_FAILED") }
-        if cleaned { try JSONSerialization.data(withJSONObject: raw).write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen]) }
         return value
     }
+
+    /// Promote only new outbox sources before the atomic journal write. A failed write leaves
+    /// every draft retryable. Any interrupted link is collected by the startup inventory.
     func update(uid: String, teamId: String, generation: Int, _ reduce: @Sendable (inout TeamMessageProjection) throws -> Void) throws -> TeamMessageProjection {
         let old = try load(uid: uid, teamId: teamId, generation: generation)
         var value = old
         try reduce(&value)
         guard value != old else { return old }
         let file = try url(uid: uid, teamId: teamId, generation: generation)
-        var raw: [String: Any] = [:]
-        if let data = try? Data(contentsOf: file), let existing = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { raw = existing }
-        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
-        for key in ["version", "uid", "teamId", "generation", "outbox", "creation", "commands"] { raw[key] = encoded[key] }
-        try JSONSerialization.data(withJSONObject: raw).write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let contents = try JSONEncoder().encode(value)
+        let before = old.attachmentIds, after = value.attachmentIds
+        let added = after.subtracting(before)
+        var links = [URL]()
+        do {
+            for id in added {
+                let source = try draftURL(uid: uid, id: id)
+                let destination = try attachmentURL(uid: uid, id: id)
+                try FileManager.default.linkItem(at: source, to: destination)
+                links.append(destination)
+            }
+            try contents.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch {
+            for link in links { try? FileManager.default.removeItem(at: link) }
+            throw error
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        removeDraftSources(uid: uid, ids: Array(added))
+        for id in before.subtracting(after) {
+            if let source = try? attachmentURL(uid: uid, id: id) { try? FileManager.default.removeItem(at: source) }
+        }
         return value
     }
 }

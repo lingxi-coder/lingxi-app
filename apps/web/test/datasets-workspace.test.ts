@@ -297,3 +297,90 @@ scenario('a CSV file is inferred, then created and imported row by row with idem
   assert.deepEqual(puts.map(request => request.operation), [`imp_${token}_1`, `imp_${token}_2`]);
   assert.ok(puts.every(request => request.command.expectedRevision === 0 && request.command.schemaVersion === 1));
 });
+
+scenario('workspace offers eligible channels and directs Bot shares only to supported destinations', async () => {
+  const { eligibleDestination } = loadTeamsModule<typeof import('../../../packages/teams/DatasetDestination')>('DatasetDestination');
+  const channel: TeamConversation = { id: 'updates', kind: 'channel', title: 'Updates', participants: ['user:u1'],
+    lastReadSeq: 0, lastSeq: 1, lastChangeSeq: 1, channelMemberGenerations: { 'user:u1': 3 } };
+  assert.equal(eligibleDestination(channel, 'u1', false), true);
+  assert.equal(eligibleDestination({ ...channel, channelMemberGenerations: {} }, 'u1', true), false);
+  const dm: TeamConversation = { ...channel, kind: 'bot_dm', participants: ['user:u1', 'shared_bot:bot1'] };
+  assert.equal(eligibleDestination(dm, 'u1', true), true);
+  assert.equal(eligibleDestination(dm, 'u1', false), false);
+});
+
+scenario('leaving during a migration keeps the original operation for explicit server cancellation', async context => {
+  withDom(context);
+  const storage = new Map<string, string>();
+  Object.defineProperty(window, 'localStorage', { value: {
+    getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  } });
+  const { api: base } = fake();
+  const operations: (string | undefined)[] = [];
+  let release!: (reply: unknown) => void;
+  const api = { ...base, datasets: async (request: Req) => {
+    switch (request.command.action) {
+      case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
+      case 'beginMigration': operations.push(request.operation); return { migration: 'm', state: 'building' };
+      case 'advanceMigration': return new Promise(resolve => { release = resolve; });
+      case 'cancelMigration': assert.equal(request.command.migration, 'm'); return { state: 'cancelled' };
+      default: return base.datasets!(request);
+    }
+  } } as unknown as TeamsApi;
+  const page = await mount(still, workspace(api));
+  const tab = (title: string) => page.find(node => node.type === 'button' && node.props.role === 'tab' && textOf(node) === title)[0];
+  await page.click(tab('Structure'));
+  await page.click(page.byLabel('Remove field note')[0]);
+  await page.click(page.button('Check records'));
+  await page.click(page.button('Update structure'));
+  await page.click(tab('Records'));
+  await page.during(() => release({ state: 'building' }));
+  assert.equal(storage.size, 1);
+  await page.click(tab('Structure'));
+  assert.equal(page.has('Continue'), true);
+  await page.click(page.button('Cancel'));
+  assert.equal(operations.length, 2);
+  assert.equal(operations[0], operations[1]);
+  assert.equal(storage.size, 0);
+});
+
+scenario('workspace submits exactly one share to each selected channel, group or Bot', async context => {
+  withDom(context);
+  const { api: base } = fake();
+  const submissions: Record<string, unknown>[] = [];
+  const channel = { kind: 'channel', participants: ['user:u1'], channelMemberGenerations: { 'user:u1': 4 } };
+  const conversations = [
+    { ...channel, id: 'chat', title: 'Chat' },
+    { ...channel, id: 'posts', title: 'Posts', posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' } },
+    { id: 'group', title: 'Group', kind: 'group', participants: ['user:u1', 'user:u2'] },
+    { id: 'bot', title: 'Bot', kind: 'bot_dm', participants: ['user:u1', 'shared_bot:reporter'] },
+  ];
+  const api = { ...base,
+    watchMessages(scope: object, _id: string, next: (value: unknown) => void) {
+      next({ ...scope, uid: 'u1', kind: 'directory', fromCache: false, conversations });
+      return () => {};
+    },
+    datasets: async (body: Req & { action?: string }) => {
+      if (body.action === 'share') { submissions.push(body); return { status: 'published' }; }
+      if (body.command.action === 'audience') return { audience: { u1: 1 }, audienceDigest: 'digest' };
+      return base.datasets!(body);
+    },
+  } as unknown as TeamsApi;
+  const page = await mount(still, () => createElement(DatasetsWorkspace, { api, uid: 'u1', locale: 'en',
+    teams: [{ id: 'team1', name: 'Sales', memberCount: 2, role: 'owner', generation: 7 }] }));
+  await page.click(page.find(node => node.type === 'button' && node.props.role === 'tab' && textOf(node) === 'Share')[0]);
+  const choose = (label: string, value: string) => page.during(() => page.find(node => node.type === 'select'
+    && textOf(node.parent).startsWith(label))[0].props.onChange({ currentTarget: { value } }));
+  await choose('Team', 'team1');
+  for (const { id } of conversations) {
+    await choose('Conversation', id);
+    await page.submit();
+  }
+  assert.deepEqual(submissions.map(row => [row.destination, row.generation, row.channelGeneration, row.channelMode, row.sharedBot]), [
+    [{ team: 'team1', conversation: 'chat' }, 7, 4, 'chat', undefined],
+    [{ team: 'team1', conversation: 'posts' }, 7, 4, 'posts', undefined],
+    [{ team: 'team1', conversation: 'group' }, 7, undefined, undefined, undefined],
+    [{ team: 'team1', conversation: 'bot' }, 7, undefined, undefined, 'reporter'],
+  ]);
+});

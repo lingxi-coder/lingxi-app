@@ -80,10 +80,33 @@ export function editorNode() {
   return node;
 }
 
+export function withDraftStorage(context: TestContext) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  return storage;
+}
+
 export function withDom(context: TestContext): void {
-  const names = ['document', 'window', 'HTMLElement'] as const;
+  const names = ['document', 'window', 'HTMLElement', 'ResizeObserver', 'getComputedStyle'] as const;
   const saved = names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
   class FakeElement {}
+  class TestResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver });
+  Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => ({ fontSize: '16px' }) });
   Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: FakeElement });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null, addEventListener() {}, removeEventListener() {}, contains: () => true, getElementById: () => null } });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {},

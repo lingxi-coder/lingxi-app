@@ -14,7 +14,7 @@ import { messageErrorText } from './errors.js';
 import { sharedBotUsable, type SharedBotCard } from './execution.js';
 import { botDmHandedOver, byteLength, canSendText, mentionCandidates, MESSAGE_BYTES, sendsOnEnter, snippet, withoutMention } from './compose.js';
 import { canChannelSend } from './channel-settings';
-import { ANSWER_REFUSED, type TeamConversation, type TeamMessage } from './messages.js';
+import { ANSWER_REFUSED, canEditMessage, type TeamConversation, type TeamMessage } from './messages.js';
 import { Avatar, Icon, SLOT, useIsoLayoutEffect, withSlot, type RenderAvatar } from './ui';
 import type { PickedFile, TeamsSnapshot, TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
@@ -60,7 +60,11 @@ export interface ComposerProps {
   /** The message being answered, and who wrote it. */
   reply?: { message: TeamMessage; author: string };
   /** The Bot question being answered: the next message answers `waitId` instead of asking anything. `question` is the Bot's message, once loaded. */
-  answering?: { waitId: string; author: string; question?: TeamMessage };
+  answering?: {
+    waitId: string; author: string; question?: TeamMessage; text: string; formats: MessageFormat[];
+    checking: boolean; ready: boolean; expiresAt?: number; storageFailed: boolean;
+    update(text: string, formats: MessageFormat[]): void; refuse(): void;
+  };
   /** Increase to move focus into the box (after choosing Reply or Edit). */
   focusToken: number;
   onClearEditing(): void;
@@ -94,9 +98,9 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const list = useRef<HTMLUListElement>(null);
   const beforeInput = useRef<{ text: string; range: MentionEditRange }>();
   const [firstRow, setFirstRow] = useState(0);
-  const [text, setText] = useState(() => workspace.draft(conversation.id));
-  const [entities, setEntities] = useState(() => workspace.draftMentions(conversation.id));
-  const [formats, setFormats] = useState(() => workspace.draftFormats(conversation.id));
+  const [text, setText] = useState(() => answering?.text ?? workspace.draft(conversation.id));
+  const [entities, setEntities] = useState(() => answering ? [] : workspace.draftMentions(conversation.id));
+  const [formats, setFormats] = useState(() => answering?.formats ?? workspace.draftFormats(conversation.id));
   const [queuedAnswer, setQueuedAnswer] = useState<{
     waitId: string; changeId: string; draft: { text: string; entities: MentionEntity[]; formats: MessageFormat[] };
   }>();
@@ -117,13 +121,10 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   useEffect(() => {
     if (!pendingAnswer || !answerOutcome || !('error' in answerOutcome || answerOutcome.status === 'accepted')) return;
     setQueuedAnswer(undefined);
-    onClearAnswering();
+    if ('error' in answerOutcome || latest.current !== pendingAnswer.draft) answering?.refuse();
+    else onClearAnswering();
     onAnswered();
-    if ('error' in answerOutcome || latest.current !== pendingAnswer.draft) return;
-    latest.current = { text: '', entities: [], formats: [] };
-    setText(''); setEntities([]); setFormats([]);
-    workspace.setDraft(conversation.id, '', [], []);
-  }, [pendingAnswer, answerOutcome, onClearAnswering, onAnswered, workspace, conversation.id]);
+  }, [pendingAnswer, answerOutcome, answering, onClearAnswering, onAnswered]);
   const postingDenied = !editing && !answering && !canChannelSend(conversation, snapshot.uid, reply?.message);
   const lock = composerLock({ uid: snapshot.uid, conversation, bots: snapshot.bots, botsLoaded: snapshot.botsLoaded, botsUnverified: snapshot.botsUnverified }, locale)
     || (postingDenied ? t('tw_channel_posting_denied') : '');
@@ -240,7 +241,8 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const update = (value: string, nextEntities: MentionEntity[], nextFormats: MessageFormat[]) => {
     latest.current = { text: value, entities: nextEntities, formats: nextFormats };
     setText(value); setEntities(nextEntities); setFormats(nextFormats);
-    if (!editing) workspace.setDraft(conversation.id, value, nextEntities, nextFormats);
+    if (answering) answering.update(value, nextFormats);
+    else if (!editing) workspace.setDraft(conversation.id, value, nextEntities, nextFormats);
   };
 
   useIsoLayoutEffect(() => {
@@ -372,10 +374,12 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     if (!event.dataTransfer.files.length) return;
     event.preventDefault(); add([...event.dataTransfer.files]);
   };
-  const sendable = !voiceBusy && !pendingAnswer && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
+  const sendable = (!answering || answering.ready) && !voiceBusy && !pendingAnswer && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
 
   const send = async () => {
     if (lock || unavailable || !sendable || snapshot.messageBusy) return;
+    if (answering && (!answering.expiresAt || answering.expiresAt <= Date.now())) { answering.refuse(); return; }
+    if (editing && !canEditMessage(editing, snapshot.uid)) return;
     const body = text, replied = reply?.message, changing = editing, answered = answering?.waitId, carried = ready;
     let pendingAnswerId: string | undefined;
     const submittedDraft = latest.current;
@@ -394,8 +398,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
         formats.length || changing?.formats?.length ? formats : undefined);
     });
     if (!ok) {
-      // A refused answer ends answer mode; the text stays in the box.
-      if (answered && ANSWER_REFUSED.includes(workspace.getSnapshot().actionError)) onClearAnswering();
+      if (answered && ANSWER_REFUSED.includes(workspace.getSnapshot().actionError)) answering?.refuse();
       return;
     }
     if (answered) {
@@ -404,7 +407,10 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
         setQueuedAnswer({ waitId: answered, changeId: pendingAnswerId, draft: submittedDraft });
         return;
       }
-      onClearAnswering(); onAnswered();
+      if (latest.current === submittedDraft) onClearAnswering();
+      else answering?.refuse();
+      onAnswered();
+      return;
     }
     if (changing) onClearEditing();
     else {
@@ -425,7 +431,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     if (event.key === 'Tab' && !composing) saveActionSelection(event.currentTarget);
     if (sendsOnEnter({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })) { event.preventDefault(); void send(); return; }
     if (event.key === 'Escape' && (editing || reply || answering)) { event.preventDefault(); if (editing) onClearEditing(); else if (reply) onClearReply(); else onClearAnswering(); return; }
-    if (event.key === 'ArrowUp' && !text && !editing && !composing) { event.preventDefault(); onEditLast(); }
+    if (event.key === 'ArrowUp' && !text && !editing && !answering && !composing) { event.preventDefault(); onEditLast(); }
   };
 
   // After a handover the Bot answers in a new chat, which its new maintainer can read: one step from here.
@@ -446,7 +452,9 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
         {reply ? <div className="tw-context"><Icon name="reply" /><span className="tw-context-text">{withSlot(t('teams_replying_to_fmt', SLOT), <b>{reply.author}</b>)}: {snippet(reply.message.recalled ? t('tw_composer_recalled') : reply.message.text)}</span>
           <button type="button" className="tw-icon-btn" aria-label={t('teams_cancel_reply')}
             onClick={() => { onClearReply(); input.current?.focus(); }}><Icon name="x" /></button></div> : null}
-        {answering ? <div className="tw-context"><Icon name="reply" /><span className="tw-context-text">{withSlot(t('tw_composer_answering_fmt', SLOT), <b>{answering.author}</b>)}{answering.question ? <>: {snippet(answering.question.text)}</> : null}</span>
+        {answering ? <div className="tw-context"><Icon name="reply" /><span className="tw-context-text">{answering.ready
+            ? withSlot(t('tw_composer_answering_fmt', SLOT), <b>{answering.author}</b>)
+            : answering.checking || pendingAnswer ? t('teams_loading') : messageErrorText('WAIT_CLOSED', locale)}{answering.question ? <>: {snippet(answering.question.text)}</> : null}</span>
           <button type="button" className="tw-icon-btn" aria-label={t('teams_cancel_reply')}
             onClick={() => { onClearAnswering(); input.current?.focus(); }}><Icon name="x" /></button></div> : null}
         {targets.length && !answering ? <ul className="tw-targets" aria-label={t('teams_composer_bots_asked')}>
@@ -521,6 +529,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       {editing && conversation.kind !== 'dm' ? `${t('teams_edit_no_notify_hint')} ` : ''}
       {files.some(file => file.state === 'failed' && !file.retryable) ? `${t('teams_file_note_failed')} `
         : files.some(file => file.state === 'uploading') ? `${t('teams_file_note_uploading')} ` : ''}
+      {answering?.storageFailed && <span role="alert">{messageErrorText('STORAGE_FAILED', locale)}</span>}
       {answering ? t('tw_composer_reply_note')
         : conversation.kind === 'bot_dm' ? t('teams_composer_note_bot_dm')
         : askable && !editing ? t('teams_composer_note_group')

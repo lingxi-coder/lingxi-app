@@ -332,7 +332,7 @@ class BotCards {
   private deadline: ReturnType<typeof setTimeout> | undefined;
   private cards: SharedBotCard[] = [];
   private readonly blocked = new Set<string>();
-  private expiresAt = (bot: SharedBotCard): number | undefined => bot.statusExpiresAt ?? (bot.ready ? bot.onlineUntil : undefined);
+  private expiresAt = (bot: SharedBotCard): number | undefined => bot.statusExpiresAt;
   private expire = (): void => {
     const now = Date.now();
     this.cards = this.cards.map(bot => { const at = this.expiresAt(bot); return at !== undefined && at <= now ? { ...bot, ready: false, availability: 'unverified' } : bot; });
@@ -805,7 +805,14 @@ export class TeamsWorkspace {
     if (!this.listed) this.initialTeamId = teamId;
   };
   /** Reconnect the selected team's listeners and retry pending commands. */
-  reconnect = (): void => { this.messaging?.reconnect(); };
+  reconnect = (): void => {
+    if (this.closed) return;
+    const model = this.messaging;
+    if (!model?.isClosed) { model?.reconnect(); return; }
+    if (!this.pair) { void this.refresh(); return; }
+    // A pair workspace is scoped by the signed-in friend's card and has no Team index.
+    if (model.error === 'INVALID_SESSION' || model.error === 'SIGN_IN_REQUIRED') this.openMessaging(this.pair.team);
+  };
   refreshBots = (): Promise<void> => this.botCards?.refresh() ?? Promise.resolve();
 
   /**
@@ -952,7 +959,7 @@ export class TeamsWorkspace {
     this.initialTeamId = '';
     const summary = this.teams.find(team => team.id === this.selection);
     if (!summary) this.closeMessaging();
-    else if (this.messagingTeam?.id !== summary.id || this.messagingTeam.generation !== summary.generation) {
+    else if (this.messaging?.isClosed || this.messagingTeam?.id !== summary.id || this.messagingTeam.generation !== summary.generation) {
       if (this.detail?.team.generation !== summary.generation) {
         this.detail = null;
         this.directories.delete(summary.id);
@@ -970,8 +977,14 @@ export class TeamsWorkspace {
     const account = this.accountOutbox?.attach(scope);
     const messaging = account?.model ?? new TeamMessaging(this.api, this.storage(), this.uid, scope);
     const stop = messaging.onChanged(() => { if (this.messaging === messaging) this.publish(); });
-    const online = () => { void messaging.refresh(); void this.refresh(); };
-    const focus = () => { void messaging.refresh(); if (this.error) void this.refresh(); };
+    const online = () => {
+      if (messaging.isClosed) { this.reconnect(); return; }
+      void messaging.refresh(); void this.refresh();
+    };
+    const focus = () => {
+      if (messaging.isClosed) { this.reconnect(); return; }
+      void messaging.refresh(); if (this.error) void this.refresh();
+    };
     this.environment?.addEventListener('online', online); this.environment?.addEventListener('focus', focus);
     this.releaseMessaging = () => {
       stop();

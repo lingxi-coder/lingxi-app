@@ -1,7 +1,8 @@
 import { scheduledDatasetProgram, type DatasetTaskHooks } from './teams/datasetTasks.js';
+import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, lstat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, unlink, lstat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { CronJobDto, CronRequestDto, CronAutomationDto, CronRunDto } from '@lingxi/bridge-client';
 import type { ScheduledScope } from '../shared/scheduled.js';
@@ -71,6 +72,18 @@ export interface RoutineBots {
 /** The id of a Bot's own folder, which a routine runs in unless it was given another. */
 const DEFAULT_ROUTINE_FOLDER = 'default';
 const MAX_RECENT_SCHEDULED_RUNS = 500;
+
+async function writeScheduledState(file: string, state: unknown): Promise<void> {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify(state), { mode: 0o600 });
+    await rename(temporary, file);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
 /** How long before a Bot's routine is due the computer starts being kept awake, so that it does not drift into sleep just before the routine runs. */
 export const DUE_SOON_MS = 10 * 60_000;
 
@@ -95,6 +108,8 @@ export class ScheduledTaskService {
   private disposed = false;
   private notificationWrites: Promise<void> = Promise.resolve();
   private delivered?: Set<string>;
+  private pendingReceiptRollback?: Set<string>;
+  private cacheDirty = false;
   private retention?: Promise<void>;
   private readonly scopeCache = new Map<string, { label: string; jobs: CronJobDto[] }>();
   private cacheWrites: Promise<void> = Promise.resolve();
@@ -240,7 +255,7 @@ export class ScheduledTaskService {
           if (document.tasks?.some((task) => !task.automation || task.automation.status === 'active')) {
             const runtime = await this.controller(path);
             const jobs = await runtime.manageCron({ action: 'list' });
-            await this.cacheJobs(path, jobs);
+            this.updateCache(path, jobs);
             if (this.bots?.routineBotFor(path)) botRuns.push(...jobs.flatMap((job) => job.next_run_at !== undefined && (!job.automation || job.automation.status === 'active') ? [job.next_run_at] : []));
           }
           else { this.controllers.get(path)?.release(); this.controllers.delete(path); }
@@ -249,6 +264,7 @@ export class ScheduledTaskService {
         }
       }));
       this.keepAwakeForDue(botRuns);
+      if (this.cacheDirty) await this.persistCache();
       await this.enforceHistoryLimit();
     };
     this.syncing = work().finally(() => { this.syncing = undefined; });
@@ -412,13 +428,20 @@ export class ScheduledTaskService {
     }
   }
 
-  private cacheJobs(path: string, jobs: CronJobDto[]): Promise<void> {
+  private updateCache(path: string, jobs: CronJobDto[]): void {
     // The cache keeps the tasks of projects that were removed. A Bot's tasks
     // are not kept: they go with the Bot, and a run still finishing after the
     // Bot was deleted must not bring them back as an unavailable project.
-    if (this.bots?.isBotWorkspace(path)) return Promise.resolve();
-    this.scopeCache.set(path, { label: basename(path), jobs });
-    return this.persistCache();
+    if (this.bots?.isBotWorkspace(path)) return;
+    const value = { label: basename(path), jobs };
+    if (isDeepStrictEqual(this.scopeCache.get(path), value)) return;
+    this.scopeCache.set(path, value);
+    this.cacheDirty = true;
+  }
+
+  private async cacheJobs(path: string, jobs: CronJobDto[]): Promise<void> {
+    this.updateCache(path, jobs);
+    if (this.cacheDirty) await this.persistCache();
   }
 
   /**
@@ -429,17 +452,24 @@ export class ScheduledTaskService {
   releaseScope(path: string): void {
     const controller = this.controllers.get(path);
     if (controller) { controller.release(); this.controllers.delete(path); }
-    if (this.scopeCache.delete(path)) void this.persistCache();
+    if (this.scopeCache.delete(path)) {
+      this.cacheDirty = true;
+      void this.persistCache();
+    }
   }
 
   private persistCache(): Promise<void> {
-    if (typeof this.settings.settingsPath !== 'string') return Promise.resolve();
     const operation = this.cacheWrites.then(async () => {
+      if (!this.cacheDirty) return;
+      this.cacheDirty = false;
+      if (typeof this.settings.settingsPath !== 'string') return;
       const file = join(dirname(this.settings.settingsPath), 'scheduled-scopes.json');
-      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      const temporary = `${file}.${randomUUID()}.tmp`;
-      await writeFile(temporary, JSON.stringify([...this.scopeCache].map(([path, value]) => ({ path, ...value }))), { mode: 0o600 });
-      await rename(temporary, file);
+      try {
+        await writeScheduledState(file, [...this.scopeCache].map(([path, value]) => ({ path, ...value })));
+      } catch (error) {
+        this.cacheDirty = true;
+        throw error;
+      }
     });
     this.cacheWrites = operation.catch(this.report);
     return this.cacheWrites;
@@ -496,28 +526,34 @@ export class ScheduledTaskService {
     const operation = this.notificationWrites.then(async () => {
       const file = typeof this.settings.settingsPath === 'string' ? join(dirname(this.settings.settingsPath), 'scheduled-notification-receipts.json') : undefined;
       if (!this.delivered) {
-        try { this.delivered = new Set<string>(file ? JSON.parse(await readFile(file, 'utf8')) : []); }
-        catch { this.delivered = new Set(); }
+        let receipts: unknown = [];
+        if (file) {
+          try { receipts = JSON.parse(await readFile(file, 'utf8')); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        }
+        if (!Array.isArray(receipts) || !receipts.every(item => typeof item === 'string')) {
+          throw new Error('Invalid scheduled notification receipts');
+        }
+        this.delivered = new Set<string>(receipts);
       }
-      if (this.delivered.has(key)) return;
-      const persist = async () => {
-        if (!file) return;
-        await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-        const temporary = `${file}.${randomUUID()}.tmp`;
-        await writeFile(temporary, JSON.stringify([...this.delivered!]), { mode: 0o600 });
-        await rename(temporary, file);
+      const persist = async (next: Set<string>) => {
+        if (file) await writeScheduledState(file, [...next]);
+        this.delivered = next;
       };
-      this.delivered.add(key);
-      this.delivered = new Set([...this.delivered].slice(-500));
-      // Reserve before delivering; a process restart must not notify twice.
-      await persist();
-      // …but a refused delivery (notifications disabled, the notifier already
-      // disposed after `before-quit`, or the kind switched off) must give the
-      // key back, or re-enabling the toggle can never recover this run and a
-      // restart cannot either.
+      // Repair a refused notification before reserving any other occurrence.
+      if (this.pendingReceiptRollback) {
+        await persist(this.pendingReceiptRollback);
+        this.pendingReceiptRollback = undefined;
+      }
+      const previous = this.delivered;
+      if (previous.has(key)) return;
+      await persist(new Set([...previous, key].slice(-MAX_RECENT_SCHEDULED_RUNS)));
       if (!this.notify(title, body.replace(/^(paused|cancelled|interrupted):\s*/, ''), ref)) {
-        this.delivered.delete(key);
-        await persist();
+        try { await persist(previous); }
+        catch (cause) {
+          this.pendingReceiptRollback = previous;
+          throw new Error('Scheduled notification refused, receipt rollback pending', { cause });
+        }
       }
     });
     this.notificationWrites = operation.catch(this.report);
@@ -563,7 +599,9 @@ export class ScheduledTaskService {
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (!hostAdmitted && task.automation?.notificationPolicy !== 'none' && !message.startsWith('busy:') && !message.startsWith('cancelled:')) await this.notifyOnce(`${source.projectPath}:${occurrenceId}`, 'Scheduled task needs attention', message);
+      // An interrupted occurrence may have no delivery receipt. notifyOnce checks
+      // the persisted receipt before reporting it, including after a restart.
+      if (task.automation?.notificationPolicy !== 'none' && !message.startsWith('busy:') && !message.startsWith('cancelled:')) await this.notifyOnce(`${source.projectPath}:${occurrenceId}`, 'Scheduled task needs attention', message);
       throw error;
     }
   }

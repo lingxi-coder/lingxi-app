@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import type { ClientCommand } from '@lingxi/bridge-client';
 import { DataToolBridge } from '../src/main/dataToolBridge.js';
-import { AgentDataError, digest, operationId, parseAgentCall, runAgentCall, type AgentDataCall, type AgentDataPlane } from '../src/main/teams/agentData.js';
+import { AgentDataError, operationId, parseAgentCall, runAgentCall, type AgentDataCall, type AgentDataPlane } from '../src/main/teams/agentData.js';
 
 const contract = JSON.parse(readFileSync(new URL('../../../packages/teams/agent-tools.json', import.meta.url), 'utf8')) as {
   vectors: Array<{ tool: string; input: Record<string, unknown>; valid: boolean; principal?: string; command?: unknown }>;
@@ -33,7 +33,7 @@ function plane(overrides: Partial<AgentDataPlane> = {}): { sent: Array<Record<st
     holds: async provider => provider === 'mac-db',
     discover: async () => ({ namespaces: [{ name: 'public', tables: [] }, { name: 'other', tables: [] }] }) as never,
     describeTable: async (_provider, namespace, table) => ({ namespace, table, columns: [] }) as never,
-    hostQuery: async () => ({ rows: [{ id: 1 }, { id: 2 }], truncated: false }) as never,
+    hostQuery: async () => ({ authorizedDigest: 'a'.repeat(43), rows: [{ id: 1 }, { id: 2 }], truncated: false }) as never,
     ...overrides,
   };
   return { sent, data };
@@ -85,9 +85,7 @@ test('queries carry the Agent label; a desktop live query is recorded by digest 
   assert.deepEqual(sent.at(-1), { dataset: 'cloud-live', agent, command: { action: 'queryLive', query } });
   const page = await runAgentCall(data, call('DataQuery', { dataset: 'mac-live', query }));
   assert.deepEqual(page, { rows: [{ id: 1 }, { id: 2 }], truncated: false });
-  assert.deepEqual(sent.at(-1), { dataset: 'mac-live', agent, command: { action: 'agentAudit', digest: digest(query), rows: 2 } });
-  assert.equal(digest({ b: 1, a: [{ d: 1, c: 2 }] }), digest({ a: [{ c: 2, d: 1 }], b: 1 }));
-  assert.match(digest(query), /^[A-Za-z0-9_-]{43}$/u);
+  assert.deepEqual(sent.at(-1), { dataset: 'mac-live', agent, command: { action: 'agentAudit', digest: 'a'.repeat(43), rows: 2 } });
 });
 
 test('a write uses an operation derived from the tool call, so a repeated delivery is applied once', async () => {

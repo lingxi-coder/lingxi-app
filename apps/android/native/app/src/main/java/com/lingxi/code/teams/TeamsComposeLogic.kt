@@ -1,7 +1,78 @@
 package com.lingxi.code.teams
 
-/** Unsent state stays in the existing workspace draft, never a second message store. */
-internal data class ComposerDraft(val text: String = "", val replyToId: String? = null, val editingId: String? = null, val targets: Set<String> = emptySet(), val mentionEntities: List<TeamMentionEntity> = emptyList(), val formats: List<TeamMessageFormat> = emptyList())
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The workspace key scopes both drafts to one account, team membership and conversation. */
+internal data class ComposerDraft(
+    val text: String = "", val replyToId: String? = null, val editingId: String? = null,
+    val targets: Set<String> = emptySet(), val mentionEntities: List<TeamMentionEntity> = emptyList(),
+    val formats: List<TeamMessageFormat> = emptyList(), val answer: TeamAnswerIntent? = null,
+) {
+    fun replyingTo(message: TeamMessage, conversation: TeamMessageConversation, uid: String, answerable: Boolean): ComposerDraft {
+        if (answer != null) return this
+        if (!message.isRestrictedQuestion && !answerable) return copy(replyToId = message.id)
+        if (!message.isBotQuestion) return this
+        val admission = if (conversation.kind == "channel") conversation.channelGeneration("user:$uid") else null
+        val intent = TeamAnswerIntent(message.id, message.taskId.orEmpty(), message.sharedBotId.orEmpty(), requireNotNull(message.waitId), admission, this)
+        return ComposerDraft(replyToId = message.id, answer = intent)
+    }
+
+    fun cancelReply(): ComposerDraft = answer?.original ?: copy(replyToId = null)
+
+    fun json(): JSONObject = JSONObject().put("kind", if (answer == null) "message" else "answer")
+        .put("text", text).put("replyTo", replyToId).put("editingId", editingId).put("targets", JSONArray(targets.toList()))
+        .put("mentionEntities", JSONArray(mentionEntities.map { it.json() })).put("formats", JSONArray(formats.map { it.json() }))
+        .put("answer", answer?.let {
+            JSONObject().put("questionId", it.questionId).put("taskId", it.taskId).put("botId", it.botId).put("waitId", it.waitId)
+                .put("channelGeneration", it.channelGeneration).put("original", it.original.json())
+        })
+
+    companion object {
+        fun parse(row: JSONObject): ComposerDraft {
+            val answer = when (row.getString("kind")) {
+                "message" -> { require(!row.has("answer")); null }
+                "answer" -> {
+                    val intent = row.getJSONObject("answer")
+                    val original = intent.getJSONObject("original")
+                    require(original.getString("kind") == "message")
+                    require(intent.getString("questionId") == row.getString("replyTo"))
+                    TeamAnswerIntent(intent.getString("questionId"), intent.getString("taskId"), intent.getString("botId"), intent.getString("waitId"),
+                        if (intent.has("channelGeneration")) requireNotNull(TeamsPointerParser.safeInteger(intent.get("channelGeneration"))) else null,
+                        parse(original))
+                }
+                else -> throw TeamMessageFailure("INVALID_INPUT")
+            }
+            val text = row.getString("text")
+            return ComposerDraft(text, row.stringOrNull("replyTo"), row.stringOrNull("editingId"), row.getJSONArray("targets").strings().toSet(),
+                TeamMentionEntity.parse(row.getJSONArray("mentionEntities"), text), TeamMessageFormat.parse(row.getJSONArray("formats"), text), answer)
+        }
+    }
+}
+
+internal val TeamMessage.isBotQuestion get() = authorKind == "shared_bot" && waitId != null && approval == null
+internal val TeamMessage.isRestrictedQuestion get() = authorKind == "shared_bot" && waitId != null && artifactId != null
+
+internal data class TeamAnswerIntent(
+    val questionId: String, val taskId: String, val botId: String, val waitId: String, val channelGeneration: Long?, val original: ComposerDraft,
+) {
+    fun verified(question: TeamMessage?, conversation: TeamMessageConversation, tasks: Map<String, TeamTask>,
+                 viewer: TeamMemberRef, pending: Set<String>, now: Long): Boolean {
+        if (question == null || !question.isBotQuestion || question.recalled || question.id != questionId ||
+            question.taskId != taskId || question.sharedBotId != botId || question.waitId != waitId) return false
+        return matches(conversation, tasks[taskId], viewer, pending, now)
+    }
+
+    fun matches(conversation: TeamMessageConversation, task: TeamTask?, viewer: TeamMemberRef, pending: Set<String>, now: Long): Boolean {
+        if (conversation.kind == "channel") {
+            if (channelGeneration == null || channelGeneration <= 0 || conversation.channelGeneration("user:${viewer.uid}") != channelGeneration) return false
+        } else if (channelGeneration != null) return false
+        if (task == null || task.taskId != taskId || task.sharedBotId != botId) return false
+        val wait = task.wait ?: return false
+        return task.conversationId == conversation.id && wait.messageId == questionId && wait.expiresAt > now &&
+            TeamTaskActions.answerableWait(task, viewer, pending) == waitId
+    }
+}
 
 /** Why the composer cannot be used (SPEC-mobile-team-bot-ui section 8.3; mirrors `Composer.tsx`). */
 internal enum class ComposerLock { None, OwnerReading, BotHandedOver, BotUnverified, BotChecking, BotUnavailable }

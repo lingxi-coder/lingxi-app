@@ -10,7 +10,7 @@ import { TeamsWorkspace } from '../../../packages/teams/workspace';
 import { block, card, friendsFixture, offer, pairTeamId, pointer, profile, uid, until, type FakeFriends } from './support/fakeFriends';
 import { FakeTeams, botCard, conversation, memoryStorage, message, team } from './support/fakeTeams';
 import { loadTeamsModule } from './support/loadTeamsModule';
-import { classes, mount, reactTestRenderer, scenario, textOf, withDom } from './support/workspacePage';
+import { classes, hostNode, mount, reactTestRenderer, scenario, textOf, withDom } from './support/workspacePage';
 
 const { FriendsSidebar } = loadTeamsModule<typeof import('../../../packages/teams/FriendsSidebar')>('FriendsSidebar');
 const { AddFriendView } = loadTeamsModule<typeof import('../../../packages/teams/AddFriendView')>('AddFriendView');
@@ -191,6 +191,51 @@ scenario('the friends are one tab stop: the arrow keys, Home and End move betwee
   assert.deepEqual(mains().map(node => node.props.tabIndex), [-1, 0, -1], 'and the row that had the focus is the stop after it');
   await page.type(page.oneByLabel('Search friends'), 'zz'); assert.equal(mains().length, 0);
   await page.type(page.oneByLabel('Search friends'), ''); assert.equal(mains().filter(node => node.props.tabIndex === 0).length, 1, 'there is always exactly one stop');
+});
+
+scenario('500 friends use a measured window, preserve menu and selection, and navigate beyond mounted rows', async context => {
+  const { workspace, snapshot } = friendsFixture(f => {
+    f.cards = Array.from({ length: 500 }, (_, index) => card('f' + String(index).padStart(3, '0')));
+  });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  let update = () => {};
+  const scroll = { ...hostNode(), clientHeight: 400, scrollTop: 0,
+    addEventListener(event: string, handler: () => void) { if (event === 'scroll') update = handler; } };
+  const focused: string[] = [];
+  const list = { ...hostNode(), getBoundingClientRect: () => ({ top: 160 - scroll.scrollTop }),
+    querySelector: () => ({ parentElement: { getBoundingClientRect: () => ({ height: 80 }) },
+      focus: () => focused.push('row') }) };
+  const page = await mount(workspace, view(workspace, FriendsSidebar), element =>
+    element.props.className === 'tw-sections' ? scroll : element.props.className === 'tw-rows' ? list : hostNode());
+  context.after(() => page.unmount());
+  const rows = () => page.byClass('tw-row');
+  const stop = () => page.byClass('tw-row-main').filter(node => node.props.tabIndex === 0).map(node => node.props['data-row']);
+  const press = (key: string, row: string) => page.key(page.oneByClass('tw-sections'), key, { target: { dataset: { row } } });
+  assert.ok(rows().length < 20);
+  assert.equal(rows()[0].props['aria-setsize'], 500);
+  assert.deepEqual(stop(), ['f000']);
+  await page.click(page.byClass('tw-row-main')[1]);
+  await page.click(page.byClass('tw-row-more')[2]);
+  await page.during(() => { scroll.scrollTop = 160 + 80 * 300; update(); });
+  assert.ok(rows().length < 20);
+  assert.ok(rows().some(node => node.props['aria-posinset'] === 301));
+  assert.ok(rows().some(node => node.props['data-selected'] && node.props['aria-posinset'] === 2));
+  assert.equal(page.oneByClass('tw-menu').props['aria-label'], 'F002');
+  await page.click(page.byClass('tw-row-more').find(node => node.props['aria-expanded']));
+  assert.ok(await press('End', 'f001'));
+  assert.deepEqual(stop(), ['f499']);
+  assert.ok(await press('ArrowUp', 'f499'));
+  assert.deepEqual(stop(), ['f498']);
+  assert.ok(await press('Home', 'f498'));
+  assert.deepEqual(stop(), ['f000']);
+  assert.equal(focused.length, 3);
+  await page.type(page.oneByLabel('Search friends'), 'F350');
+  assert.deepEqual(stop(), ['f350']);
+  assert.equal(rows().length, 1);
+  await page.type(page.oneByLabel('Search friends'), '');
+  assert.ok(rows().length < 20);
+  assert.equal(stop().length, 1);
 });
 
 scenario('a friend\'s menu opens from its more button, a right click, the Menu key or Shift+F10; Shared Bots opens the chat with its Bots', async context => {
@@ -859,8 +904,8 @@ scenario('Join says so once and leaves the row to the listener; a failure is tol
 
   await page.click(buttonOf(row('Beta'), 'Decline')); await page.click(buttonOf(row('Gamma'), 'Dismiss'));
   assert.deepEqual(fake.executed('declineOffer'), [
-    { action: 'declineOffer', offerId: 't-2', expectedVersion: 'legacy-v1' },
-    { action: 'declineOffer', offerId: 't-3', expectedVersion: 'legacy-v1' },
+    { action: 'declineOffer', offerId: 't-2', expectedVersion: 'offer-t-2' },
+    { action: 'declineOffer', offerId: 't-3', expectedVersion: 'offer-t-3' },
   ]);
   fake.emitOffers([]); await page.during(() => undefined);
   assert.ok(!page.has('Join') && !page.text().includes('Team invitations'), 'no offers, no section');
@@ -957,7 +1002,11 @@ scenario('Message opens a Bot DM in the plain Teams view with a way back; the fr
   const created = teams.commands.find(command => command.action === 'createConversation')!;
   assert.ok(created.action === 'createConversation' && created.teamId === pairTeamId('bob') && created.payload.kind === 'bot_dm' && created.payload.sharedBotIds[0] === 'assistant-fixture');
   assert.equal(page.byClass('tw-friends-bots').length, 0, 'the panel closed');
-  assert.equal(page.byLabel('Back').length, 1); assert.equal(page.byLabel('More').length, 0, 'no friend menu in a Bot DM');
+  assert.equal(page.byLabel('Back').length, 1); assert.equal(page.byClass('tw-schedule-menu').length, 1);
+  assert.equal(page.byLabel('More').length, 1, 'only the Bot schedule menu is available');
+  await page.click(page.oneByLabel('More'));
+  assert.ok(page.text().includes('Schedules'), 'the Bot menu offers its schedules');
+  await page.click(page.oneByLabel('More'));
   assert.ok(!page.text().includes('@bobby'), 'nor the friend\'s header');
   assert.ok(page.messageEditor(), 'the composer is the Teams composer');
   assert.equal(page.byLabel('Shared Bots').length, 0, 'the Bots action is the friend chat\'s');

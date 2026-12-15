@@ -202,17 +202,18 @@ final class TeamMessagingModel {
     @ObservationIgnored private var directoryReadAuthority: Int?
     @ObservationIgnored private var directoryReadTask: Task<Void, Never>?
     @ObservationIgnored private var directoryReadsUnsupported = false
+    @ObservationIgnored private var directoryReadSignal = 0
     @ObservationIgnored private var changesListener: ListenerRegistration?
     @ObservationIgnored private var applyingChanges: Task<Void, Never>?
-    @ObservationIgnored private var liveIDs: Set<String> = []
+    @ObservationIgnored private var window = TeamMessageWindow()
     @ObservationIgnored private var historyUpdates: [String: TeamMessage] = [:]
     @ObservationIgnored private var consumedChanges: (conversation: String, sequence: Int)?
     @ObservationIgnored private var selectedRevision = 0
     @ObservationIgnored private var chatScheduleCommands = TeamChatScheduleCommands()
     private(set) var loadingOlder = false
     private(set) var hasOlderMessages = false
+    private(set) var hasLaterMessages = false
     private static let messagePageSize = 50
-    private static let messageWindowSize = 200
     @ObservationIgnored private var directoryCached = true
     @ObservationIgnored private var messagesCached = true
     private var membershipReady = false
@@ -549,15 +550,13 @@ final class TeamMessagingModel {
         let conversations = cache?.conversations ?? []
         if let indexedDestinations, indexedDestinations.source == conversations { return indexedDestinations.targets }
         let principal = "user:\(uid)"
-        let targets = conversations.filter { $0.kind == "channel" && $0.participants.contains(principal) }
+        let targets = conversations.filter { ["channel", "dm", "bot_dm"].contains($0.kind) && $0.participants.contains(principal) }
         indexedDestinations = (conversations, targets)
         return targets
     }
 
     private func retireAcceptedOutbox(_ id: String) async throws {
-        let files = cache?.outbox.first(where: { $0.id == id })?.attachments ?? []
         try await commit { $0.outbox.removeAll { $0.id == id } }
-        await TeamCommandFiles.shared.removeAttachmentSources(uid: uid, ids: files)
         acceptedOutbox.remove(id)
     }
     private func reload() async throws {
@@ -578,10 +577,10 @@ final class TeamMessagingModel {
         messageListener?.remove(); messageListener = nil
         applyingChanges?.cancel(); applyingChanges = nil
         readsPending = []
-        liveIDs = []
+        window = TeamMessageWindow()
         historyUpdates = [:]
         loadingOlder = false
-        hasOlderMessages = false
+        hasOlderMessages = false; hasLaterMessages = false
     }
 
     private func selectedThread(_ id: String) -> DocumentReference {
@@ -620,12 +619,8 @@ final class TeamMessagingModel {
                     guard let snapshot else { return }
                     do {
                         let page = try snapshot.documents.map { try self.decodeMessage($0) }
-                        let initialPage = self.liveIDs.isEmpty
-                        self.liveIDs = Set(page.map(\.id))
-                        // A removed change in a limit query can be window
-                        // eviction. Explicit recall/change records own removal.
-                        self.merge(id, page: page, retainingOlder: false)
-                        if initialPage { self.hasOlderMessages = page.count == Self.messagePageSize && (page.last?.seq ?? 0) > 1 }
+                        self.window.receive(page, fromCache: snapshot.metadata.isFromCache, paging: self.loadingOlder)
+                        self.showWindow(id)
                         self.messagesCached = snapshot.metadata.isFromCache
                         self.updateOffline()
                         if !snapshot.metadata.isFromCache {
@@ -652,33 +647,37 @@ final class TeamMessagingModel {
         active && mayDisplayConversation(id) && selectedRevision == revision && selected == id && auth.currentUser?.uid == uid
     }
 
-    private func merge(_ id: String, page: [TeamMessage], retainingOlder: Bool) {
-        let existing = cache?.threads[id]?.messages ?? []
-        let merged = TeamMessage.mergeVersions(existing + page)
-        let window: [TeamMessage]
-        if retainingOlder {
-            // Keep the page just requested and the tail used by live updates.
-            let older = merged.filter { !liveIDs.contains($0.id) }.prefix(Self.messageWindowSize - liveIDs.count)
-            window = (Array(older) + merged.filter { liveIDs.contains($0.id) }).sorted { $0.seq < $1.seq }
-        } else {
-            window = Array(merged.suffix(Self.messageWindowSize))
-        }
-        cache?.threads[id] = TeamMessageProjection.Thread(messages: window)
+    private func showWindow(_ id: String) {
+        cache?.threads[id] = TeamMessageProjection.Thread(messages: window.messages)
+        hasOlderMessages = window.hasOlder
+        hasLaterMessages = window.hasLater
     }
 
-    func loadOlder() async -> String? {
-        guard !loadingOlder, hasOlderMessages, !selected.isEmpty, let oldest = cache?.threads[selected]?.messages.first else { return nil }
+    func jumpToLatest() {
+        guard !loadingOlder, admitsThread(selected, revision: selectedRevision) else { return }
+        window.jumpToLatest()
+        showWindow(selected)
+    }
+
+    func loadOlder() async -> String? { await loadAdjacent(older: true) }
+    func loadLater() async -> String? { await loadAdjacent(older: false) }
+
+    private func loadAdjacent(older: Bool) async -> String? {
+        guard !loadingOlder, older ? hasOlderMessages : hasLaterMessages, !selected.isEmpty,
+              let anchor = older ? window.messages.first : window.messages.last else { return nil }
         let id = selected, revision = selectedRevision
         loadingOlder = true
         defer { if admitsThread(id, revision: revision) { loadingOlder = false; historyUpdates = [:] } }
         do {
-            let snapshot = try await selectedThread(id).collection("messages").whereField("seq", isLessThan: oldest.seq)
-                .order(by: "seq", descending: true).limit(to: Self.messagePageSize).getDocuments(source: .server)
-            guard admitsThread(id, revision: revision) else { return nil }
+            let collection = selectedThread(id).collection("messages")
+            let query = older ? collection.whereField("seq", isLessThan: anchor.seq)
+                              : collection.whereField("seq", isGreaterThan: anchor.seq)
+            let snapshot = try await query.order(by: "seq", descending: older).limit(to: Self.messagePageSize).getDocuments(source: .server)
+            guard admitsThread(id, revision: revision), !Task.isCancelled else { return nil }
             let page = try snapshot.documents.map(decodeMessage)
-            hasOlderMessages = page.count == Self.messagePageSize && (page.last?.seq ?? 0) > 1
-            merge(id, page: page.map { historyUpdates[$0.id].map($0.newerVersion) ?? $0 }, retainingOlder: true)
-            return oldest.id
+            try window.extend(page.map { historyUpdates[$0.id].map($0.newerVersion) ?? $0 }, older: older)
+            showWindow(id)
+            return anchor.id
         } catch {
             if admitsThread(id, revision: revision) {
                 if (error as NSError).code == FirestoreErrorCode.permissionDenied.rawValue { denyThread(id) }
@@ -749,7 +748,7 @@ final class TeamMessagingModel {
                                 }
                             }
                             let visibleUpdates = updates.filter { current.contains($0.id) }
-                            if !visibleUpdates.isEmpty { self.merge(id, page: visibleUpdates, retainingOlder: false) }
+                            if !visibleUpdates.isEmpty { self.window.update(visibleUpdates); self.showWindow(id) }
                             self.consumedChanges = (id, next)
                             self.watchChanges(id, after: next, revision: revision)
                         } catch {
@@ -852,22 +851,6 @@ final class TeamMessagingModel {
                 try await retireAcceptedOutbox(intentID)
                 continue
             }
-            if pending.operation == "create", pending.waitId == nil,
-               pending.channelModeCaptured != true, pending.channelMode == nil {
-                if viewing && !directoryFromServer {
-                    deferredConversations.insert(pending.conversationId)
-                    continue
-                }
-                if cache?.conversations.first(where: { $0.id == pending.conversationId })?.channelPosting.mode == "posts" {
-                    try await commit { value in
-                        if let index = value.outbox.firstIndex(where: { $0.id == intentID }) {
-                            value.outbox[index].error = "CHANNEL_MODE_CHANGED"
-                            value.outbox[index].leaseUntil = nil
-                        }
-                    }
-                    continue
-                }
-            }
             let lease = Date().timeIntervalSince1970 * 1000 + 30000
             try await commit { value in
                 if let index = value.outbox.firstIndex(where: { $0.id == intentID }), value.outbox[index].error == nil, (value.outbox[index].leaseUntil ?? 0) <= Date().timeIntervalSince1970 * 1000 { value.outbox[index].leaseUntil = lease; value.outbox[index].attempted = true }
@@ -883,7 +866,7 @@ final class TeamMessagingModel {
             } catch {
                 let code = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
                 if code == "CONVERSATION_REQUIRED" { onConversationDenied?(intent) }
-                let permanent = ["CONVERSATION_REQUIRED", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "BOT_MAINTAINER_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "INVALID_BOT_TARGET", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED"].contains(code)
+                let permanent = ["CONVERSATION_REQUIRED", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "BOT_MAINTAINER_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "INVALID_BOT_TARGET", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "WAIT_KIND_MISMATCH", "TASK_REVOKED", "ARTIFACT_READ_REQUIRED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED"].contains(code)
                 try await commit { $0.recordSendFailure(intent.id, code: code, terminal: permanent) }
                 if TeamsErrors.isMembershipLoss(code) { throw error }
                 if !permanent { deferredConversations.insert(intent.conversationId) }
@@ -932,8 +915,9 @@ final class TeamMessagingModel {
     /// Sets which Bots of a Chat judge for themselves whether to answer it, and, when given, how many of them answer one message nobody asked them about (1 to 5)
     /// and whether a message that mentions only people is judged like any other (`judge`) or is for them alone (`quiet`); what is left out is left as it is.
     /// The listener brings the new setting.
-    func setConversationAutoReply(_ conversationId: String, expectedRevision: Int, targets: [String], maxReplies: Int? = nil, humanMentions: String? = nil) async throws {
+    func setConversationAutoReply(_ conversationId: String, channelGeneration: Int?, expectedRevision: Int, targets: [String], maxReplies: Int? = nil, humanMentions: String? = nil) async throws {
         var payload: [String: Any] = ["conversationId": conversationId, "expectedRevision": expectedRevision, "targets": targets]
+        payload["channelGeneration"] = try checkedAdmission(conversationId, expected: channelGeneration)
         if let maxReplies { payload["maxReplies"] = maxReplies }
         if let humanMentions { payload["humanMentions"] = humanMentions }
         let _: TeamAutoReplyAck = try await execute("setConversationAutoReply", payload: payload, life: lifecycle)
@@ -942,9 +926,11 @@ final class TeamMessagingModel {
     /// of that Bot's entry in the Chat (0 when it has none), so a change someone else made meanwhile is not written over. The listener brings the new setting.
     /// Returns the revision of the Bot's entry that the write made: the Chat's listener has brought it once its entry has reached it.
     @discardableResult
-    func setConversationBotScope(_ conversationId: String, sharedBotId: String, expectedRevision: Int, scope: TeamBotScopeNarrowing?) async throws -> Int {
-        let ack: TeamBotScopeAck = try await execute("setConversationBotScope", payload: ["conversationId": conversationId, "sharedBotId": sharedBotId,
-                                                                                            "expectedRevision": expectedRevision, "scope": scope?.payload ?? NSNull()], life: lifecycle)
+    func setConversationBotScope(_ conversationId: String, channelGeneration: Int?, sharedBotId: String, expectedRevision: Int, scope: TeamBotScopeNarrowing?) async throws -> Int {
+        var payload: [String: Any] = ["conversationId": conversationId, "sharedBotId": sharedBotId,
+                                      "expectedRevision": expectedRevision, "scope": scope?.payload ?? NSNull()]
+        payload["channelGeneration"] = try checkedAdmission(conversationId, expected: channelGeneration)
+        let ack: TeamBotScopeAck = try await execute("setConversationBotScope", payload: payload, life: lifecycle)
         return ack.revision
     }
     /// Reads the Bot cards again: what a Bot shares may have changed under the person looking at it.
@@ -1115,9 +1101,9 @@ final class TeamMessagingModel {
     /// theirs adds nothing; if that is every Bot the answer is `MAINTAINER_REQUIRED`. The service keeps a held reply where only the Bot's maintainer can read it.
     func listHeldReplies(_ sharedBotIds: [String], conversationId: String? = nil) async throws -> [TeamHeldReply] {
         let life = lifecycle
-        return try await TeamHeldRules.read(sharedBotIds) { [self] id in
+        return try await TeamHeldRules.read(sharedBotIds) { [self] ids in
             do {
-                let answer: TeamHeldAnswer = try await execute("listHeldReplies", payload: TeamHeldRules.listPayload(sharedBotId: id, conversationId: conversationId), life: life)
+                let answer: TeamHeldAnswer = try await execute("listHeldReplies", payload: TeamHeldRules.listPayload(sharedBotIds: ids, conversationId: conversationId), life: life)
                 return answer.replies
             } catch is DecodingError { throw TeamMessageFailure(code: "INVALID_DATA") }
         }
@@ -1148,21 +1134,37 @@ final class TeamMessagingModel {
         select(id)
         return id
     }
-    /// `waitId` makes a new message the answer to a Bot's question: it asks no Bot and starts no task.
-    /// `files`: checked uploads of this conversation that a new message carries; it may then have no text.
-    func queue(operation: String, text: String, messageId: String? = nil, replyTo: String? = nil, targets: [String] = [], waitId: String? = nil, files: [TeamDraftFile] = [], mentionEntities: [TeamMentionEntity]? = nil, formats: [TeamMessageFormat]? = nil, expectedChannelMode: String? = nil,
+    /// The task may be outside the current window or may have changed on another device.
+    /// A failed verification leaves the bound draft in the composer for a future retry.
+    func queueAnswer(_ answer: TeamAnswerBinding, text: String, formats: [TeamMessageFormat]?) async throws {
+        let revision = selectedRevision
+        let id = answer.conversationId
+        guard admitsThread(id, revision: revision), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= 8192, TeamMessageFormat.isValid(formats ?? [], in: text)
+        else { throw TeamMessageFailure(code: "INVALID_INPUT") }
+        let task: TeamTask = try await execute("getTask", payload: ["taskId": answer.taskId], life: lifecycle, sourceConversation: id)
+        guard admitsThread(id, revision: revision) else { throw CancellationError() }
+        try answer.verify(task, viewer: .init(uid: uid, generation: generation), team: teamId,
+                          conversation: selected, admission: writingChannelGeneration(id), pending: taskIndex().pendingWaits)
+        let intent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: id,
+            messageId: UUID().uuidString, changeId: UUID().uuidString, operation: "create", text: text,
+            replyTo: answer.questionId, waitId: answer.waitId, formats: formats, channelGeneration: answer.channelGeneration)
+        try await commit { value in
+            guard !value.outbox.contains(where: { $0.waitId == answer.waitId && $0.error == nil })
+            else { throw TeamMessageFailure(code: "MESSAGE_IN_FLIGHT") }
+            value.outbox.append(intent)
+        }
+        refresh()
+    }
+
+    func queue(operation: String, text: String, messageId: String? = nil, replyTo: String? = nil, targets: [String] = [], files: [TeamDraftFile] = [], mentionEntities: [TeamMentionEntity]? = nil, formats: [TeamMessageFormat]? = nil, expectedChannelMode: String? = nil,
                expectedChannelGeneration: Int? = nil) async throws {
         let admission = try writingChannelGeneration(selected)
         guard admission == expectedChannelGeneration else { throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP") }
-        let carries = operation == "create" && waitId == nil && !files.isEmpty
+        let carries = operation == "create" && !files.isEmpty
         guard active, !revoked, !selected.isEmpty, files.isEmpty || carries, files.count <= TeamAttachments.messageFiles, files.allSatisfy({ $0.state == .ready }),
               operation == "recall" || ((carries || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && text.utf8.count <= 8192) else { throw TeamMessageFailure(code: "INVALID_INPUT") }
         guard TeamMessageFormat.isValid(formats ?? [], in: text) else { throw TeamMessageFailure(code: "INVALID_INPUT") }
-        if let waitId {
-            guard operation == "create" else { throw TeamMessageFailure(code: "INVALID_INPUT") }
-            let intent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: selected, messageId: messageId ?? UUID().uuidString, changeId: UUID().uuidString, operation: operation, text: text, replyTo: replyTo, waitId: waitId, formats: formats, channelGeneration: admission)
-            try await commit { $0.outbox.append(intent) }; refresh(); return
-        }
         if operation == "create" {
             guard let conversation = cache?.conversations.first(where: { $0.id == selected }), TeamBotSelection.canSend(in: conversation, selected: Set(targets), cards: bots) else { throw TeamMessageFailure(code: "BOT_USE_REQUIRED") }
         }
@@ -1182,7 +1184,7 @@ final class TeamMessagingModel {
         let intent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: selected, messageId: messageId ?? UUID().uuidString, changeId: UUID().uuidString, operation: operation, text: carries && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text, replyTo: replyTo, targets: resolvedTargets ?? nil,
                                        attachments: carries ? files.map(\.uploadId) : nil, attachmentNames: carries ? files.map(\.name) : nil, mentionEntities: mentionEntities,
                                        formats: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : formats,
-                                       channelMode: channelMode, channelGeneration: admission, channelModeCaptured: operation == "create",
+                                       channelMode: channelMode, channelGeneration: admission,
                                        recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime) } : nil,
                                        timeZone: timeZone)
         try await commit { $0.outbox.append(intent) }; refresh()
@@ -1196,7 +1198,6 @@ final class TeamMessagingModel {
                   value.outbox[index].channelGeneration == admission else { return }
             value.outbox[index].changeId = changeId
             value.outbox[index].channelMode = mode
-            value.outbox[index].channelModeCaptured = true
             value.outbox[index].error = nil
             value.outbox[index].attempted = nil
         }
@@ -1278,7 +1279,6 @@ final class TeamMessagingModel {
             if value.outbox.contains(where: { $0.id == id && (($0.attempted == true && $0.error == nil) || ($0.leaseUntil ?? 0) > Date().timeIntervalSince1970 * 1000) }) { throw TeamMessageFailure(code: "MESSAGE_IN_FLIGHT") }
             value.outbox.removeAll { $0.id == id }
         }
-        await TeamCommandFiles.shared.removeAttachmentSources(uid: uid, ids: files)
         for uploadId in files { await cancelUpload(uploadId) }
     }
 
@@ -1360,8 +1360,18 @@ final class TeamMessagingModel {
     }
 
     /// The sender takes a file of their message back: its bytes are deleted and the message says so.
-    func revokeAttachment(_ attachmentId: String) async throws {
-        let _: TeamBotAck = try await execute("revokeAttachment", payload: ["attachmentId": attachmentId, "changeId": UUID().uuidString], life: lifecycle)
+    func revokeAttachment(_ attachmentId: String, conversationId: String, expectedChannelGeneration: Int?) async throws {
+        guard selected == conversationId else { throw CancellationError() }
+        let admission = try checkedAdmission(conversationId, expected: expectedChannelGeneration)
+        var payload: [String: Any] = ["attachmentId": attachmentId, "changeId": UUID().uuidString]
+        payload["channelGeneration"] = admission
+        let _: TeamBotAck = try await execute("revokeAttachment", payload: payload, life: lifecycle, sourceConversation: conversationId)
+    }
+
+    private func checkedAdmission(_ conversationId: String, expected: Int?) throws -> Int? {
+        let current = try writingChannelGeneration(conversationId)
+        guard expected == current else { throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP") }
+        return current
     }
 
     /// A step of an upload: tried again, a little later each time, unless the answer will not change by asking again.
@@ -1415,6 +1425,7 @@ final class TeamMessagingModel {
     }
 
     private func refreshDirectoryReads() {
+        directoryReadSignal &+= 1
         guard active, directoryFromServer, !directoryReadsUnsupported, directoryReads.hasPending, directoryReadTask == nil else { return }
         let life = lifecycle, watch = watchGeneration
         directoryReadTask = Task { [weak self] in
@@ -1422,10 +1433,12 @@ final class TeamMessagingModel {
             defer { if self.watchGeneration == watch { self.directoryReadTask = nil } }
             var retryDelay = 1
             while !Task.isCancelled, self.watchGeneration == watch, self.directoryFromServer, let request = self.directoryReads.takeRequest() {
+                let signal = self.directoryReadSignal
                 do {
                     let page: TeamDirectoryReads = try await self.call(["action": "readStates", "conversationIds": request.ids], life: life)
                     guard !Task.isCancelled, self.watchGeneration == watch else { return }
                     self.directoryReads.receive(page.states, for: request)
+                    if ["INVALID_INPUT", "INVALID_COMMAND", "NOT_FOUND"].contains(self.error) { self.error = "" }
                     let denied = self.directoryReads.denied.intersection(request.ids)
                     for id in denied { self.denyThread(id) }
                     if !denied.isEmpty, InboxStore.shared.uid == self.uid {
@@ -1439,11 +1452,19 @@ final class TeamMessagingModel {
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled, self.watchGeneration == watch else { return }
-                    // Older servers can still serve the personal inbox and selected read document.
-                    if (error as? TeamMessageFailure)?.code == "INVALID_INPUT" {
-                        self.directoryReadsUnsupported = true
-                        self.directoryReads.updateDirectory([])
-                        return
+                    if let failure = error as? TeamMessageFailure {
+                        if failure.code == "SERVICE_SCOPE_UNSUPPORTED" {
+                            self.directoryReadsUnsupported = true
+                            self.directoryReads.updateDirectory([])
+                            return
+                        }
+                        if [400, 404].contains(failure.statusCode ?? 0) || ["INVALID_INPUT", "INVALID_COMMAND", "NOT_FOUND"].contains(failure.code) {
+                            self.error = failure.code
+                            self.directoryReads.retry(request)
+                            // A signal received during the request also warrants another attempt.
+                            if signal == self.directoryReadSignal { return }
+                            continue
+                        }
                     }
                     do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
                     self.directoryReads.retry(request)
@@ -1602,6 +1623,12 @@ final class TeamMessagingModel {
         let watch = visualization && binding?["action"] as? String == "changes" && binding?["wait"] as? Bool == true
         return try await post(action: body["action"] as? String, life: life, timeout: timeout, dataConversation: dataConversation,
                        visualization: visualization, watch: watch, sourceConversation: sourceConversation) {
+            if visualization, let dataConversation, body.count == 5, body["action"] as? String == "putPart",
+               let message = body["message"] as? String, let version = body["version"] as? String,
+               let index = body["index"] as? Int, let data = body["data"] as? String {
+                return try await TeamVisualizationTransfer.uploadBody(teamID: teamId, generation: generation,
+                    conversationID: dataConversation, message: message, version: version, index: index, data: data)
+            }
             var body = body
             if let dataConversation {
                 if visualization { body["teamId"] = teamId; body["generation"] = generation; body["conversationId"] = dataConversation }
@@ -1620,27 +1647,36 @@ final class TeamMessagingModel {
 
     private func post(action: String?, life: Int, timeout: TimeInterval, dataConversation: String? = nil,
                       visualization: Bool = false, watch: Bool = false, sourceConversation: String? = nil,
-                      prepare: () throws -> Data) async throws -> Data {
+                      prepare: () async throws -> Data) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
-        let token = try await user.getIDToken()
-        try checkSession(life)
-        let selectedSource = sourceConversation ?? dataConversation
-        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision {
-            if dataConversation == nil { throw CancellationError() }
-            throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+        func checkRequest() throws {
+            try checkSession(life)
+            if let source = sourceConversation ?? dataConversation,
+               source != selected || dataSelection != selectedRevision {
+                if dataConversation == nil { throw CancellationError() }
+                throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+            }
         }
+        let token = try await user.getIDToken()
+        try checkRequest()
         let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
             visualization ? (watch ? "visualization-watch" : "visualizations") : "datasets")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = timeout; request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try prepare()
-        let (data, response) = try await session.data(for: request)
-        try checkSession(life)
-        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision {
-            if dataConversation == nil { throw CancellationError() }
-            throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+        request.httpBody = try await prepare()
+        try checkRequest()
+        var (data, response) = try await session.data(for: request)
+        try checkRequest()
+        // A rejected bearer can be refreshed without changing team membership. Keep the
+        // original request, including the command ID, and never cross a session or selection.
+        if (response as? HTTPURLResponse)?.statusCode == 401 {
+            let refreshed = try await user.getIDToken(forcingRefresh: true)
+            try checkRequest()
+            request.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
+            (data, response) = try await session.data(for: request)
+            try checkRequest()
         }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

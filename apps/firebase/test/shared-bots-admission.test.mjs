@@ -46,7 +46,7 @@ test('channel auto-reply admission overlaps the four independent eligibility rea
       return [{ data: () => undefined }];
     },
   };
-  const channel = { kind: 'channel', participants: ['shared_bot:bot', 'user:owner'], autoReply: { targets: ['bot'] } };
+  const channel = { kind: 'channel', channelMemberGenerations: { 'user:owner': 1 }, participants: ['shared_bot:bot', 'user:owner'], autoReply: { targets: ['bot'] } };
   const read = new SharedBotsStore({}).optionalTasks(tx, team, channel, {
     conversationId: 'channel_01', messageId: 'message_01', changeId: 'change_01', text: 'Hello everyone',
   }, { uid: 'owner', generation: 1 }, [], 1);
@@ -65,9 +65,9 @@ test('hosted service batches each task once across caller and service concurrenc
   const values = new Map([
     ['service/active/caller', { taskIds: ['ended', 'running'] }],
     ['service/active/_service', { taskIds: ['other', 'running', 'ended'] }],
-    ['service/tasks/running', { state: 'running' }],
-    ['service/tasks/other', { state: 'queued' }],
-    ['service/tasks/ended', { state: 'completed' }],
+    ['service/tasks/running', { requester: { uid: 'caller', generation: 1 }, state: 'running' }],
+    ['service/tasks/other', { requester: { uid: 'peer', generation: 1 }, state: 'queued' }],
+    ['service/tasks/ended', { requester: { uid: 'caller', generation: 1 }, state: 'completed' }],
   ]);
   const reads = [], writes = new Map();
   const tx = {
@@ -78,7 +78,7 @@ test('hosted service batches each task once across caller and service concurrenc
     },
     set: (ref, value) => writes.set(ref.path, value.taskIds),
   };
-  const leave = await serviceScope.enter({ tx, root: ref('service'), service: { online: true, limits: { userConcurrent: 2, serviceConcurrent: 3 } },
+  const leave = await serviceScope.enter({ tx, root: ref('service'), service: { state: 'active', audience: { mode: 'public' }, online: true, limits: { userConcurrent: 2, serviceConcurrent: 3 } },
     self: { role: 'member' }, identity: { uid: 'caller' }, action: 'submit',
     payload: { conversationId: 'chat', messageId: 'message', targets: ['bot'] }, now: 10, liveState: task => task.state });
   leave({ tasks: [{ taskId: 'new' }] });

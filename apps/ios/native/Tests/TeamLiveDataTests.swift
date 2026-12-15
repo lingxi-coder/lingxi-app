@@ -89,6 +89,33 @@ final class TeamLiveDataTests: XCTestCase {
         XCTAssertNil(LiveQuery().command(in: unkeyed)["orderBy"])
     }
 
+    @MainActor
+    func testLatePageDoesNotChangeNewQueryAndRevocationRemovesAllRows() async throws {
+        let pages = LivePages(), table = try makeTable()
+        let a = LiveQuery(filterColumn: "status", filterText: "A")
+        let b = LiveQuery(filterColumn: "status", filterText: "B")
+        func page(_ id: Int) -> [String: Any] { ["rows": [["id": id]], "after": [id], "truncated": true] }
+        await pages.load(table: table, query: a, read: { _ in page(10) })?.value
+        var resume: CheckedContinuation<Void, Never>?
+        let old = pages.load(table: table, query: a, more: true) { _ in
+            await withCheckedContinuation { resume = $0 }
+            return page(20)
+        }
+        while resume == nil { await Task.yield() }
+        await pages.load(table: table, query: b, read: { _ in page(30) })?.value
+        resume?.resume()
+        await old?.value
+        XCTAssertEqual(pages.records.rows.count, 1)
+        XCTAssertEqual(pages.records.after?.first as? Int, 30)
+        XCTAssertFalse(pages.loading)
+        await pages.load(table: table, query: b, more: true, read: { _ in throw URLError(.timedOut) })?.value
+        XCTAssertEqual(pages.records.rows.count, 1)
+        await pages.load(table: table, query: b, more: true, read: { _ in throw TeamMessageFailure(code: "LIVE_GRANT_CHANGED") })?.value
+        XCTAssertEqual(pages.failure, .access)
+        XCTAssertTrue(pages.records.rows.isEmpty)
+        XCTAssertFalse(pages.records.hasMore)
+    }
+
     func testPagesAppendAndStopWhenTheServiceDoes() throws {
         let table = try makeTable()
         var records = LiveRecords()

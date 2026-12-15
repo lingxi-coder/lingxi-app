@@ -27,6 +27,7 @@ function snapshot():TeamPersonaSnapshot{const text='Only the published role';ret
 function fakeService(){
  const events=new EventEmitter();let context:TeamAccountContext|undefined={uid:'owner',epoch:0};const commands:any[]=[],tasks:any[]=[],reads:any[]=[],cards:any[]=[];let deployment:any,inputs:any[]=[];const publicationReceipts=new Map<string,any>();
  const service:TeamHostApi={hostContext:()=>context,assertHostContext:c=>{if(!context||c.uid!==context.uid||c.epoch!==context.epoch)throw Error('INVALID_SESSION');},list:async()=>({teams:[{id:teamId,name:'Team',memberCount:1,role:'owner',generation:1}]}),onChanged:cb=>{events.on('change',cb);return()=>events.off('change',cb);},onMessagesChanged:cb=>{events.on('messages',cb);return()=>events.off('messages',cb);},
+ reconcileHostSignals() {},
  watchHostChatSchedules:async()=>()=>undefined,
  hostMessages:async<T>(c,command)=>{service.assertHostContext(c);commands.push(command);const p=command.payload as any;let result:any={};
  if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=p.deployment;inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1},persona:p.inputs.find((input:any)=>input.kind==='persona')});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
@@ -223,7 +224,7 @@ test('the member commands of a held reply reach the service and a decision refre
  globalThis.fetch=(async(_url,init)=>{bodies.push(JSON.parse(String(init?.body)));return new Response(JSON.stringify({forwarded:true}),{status:200});}) as typeof fetch;
  let refreshed=0;t.after(service.onMessagesChanged(()=>{refreshed++;}));
  const decisions:Array<[string,Record<string,unknown>]>=[['approveReply',{taskId:'task00001'}],['approveReply',{taskId:'task00001',text:'Edited by the maintainer'}],['rejectReply',{taskId:'task00001'}]];
- for(const [action,payload] of [['listHeldReplies',{sharedBotId}] as [string,Record<string,unknown>],...decisions]){
+ for(const [action,payload] of [['listHeldReplies',{sharedBotIds:[sharedBotId]}] as [string,Record<string,unknown>],...decisions]){
   const command={schemaVersion:1,commandId:'command001',teamId,generation:1,action,payload};
   assert.deepEqual(await service.messages(command as any,'owner'),{forwarded:true},action);assert.deepEqual(bodies.at(-1),command);}
  assert.equal(refreshed,decisions.length,'a decision shows in the chat and its tasks; reading the list does not');
@@ -352,6 +353,31 @@ test('an older source edited between range and change reads rejects before the s
 
 const queued=(taskId='task00001')=>({taskId,conversationId,sharedBotId,requester:{uid:'member',generation:1},state:'queued',messageId:'message000001',messageSeq:1,createdAt:Date.now(),deadline:Date.now()+300000});
 const completions=(f:{mock:{commands:any[]}})=>f.mock.commands.filter(c=>c.action==='completeTask');
+test('interactive output requires a server offer in a channel or Bot DM', async t => {
+  for (const [kind, offered, expected] of [
+    ['bot_dm', true, true], ['channel', true, true], ['bot_dm', false, false], ['group', true, false],
+  ] as const) {
+    const seen: boolean[] = [];
+    const f = fixture(t, async o => {
+      if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+      if (o.bootstrap.type === 'run') seen.push(o.bootstrap.visualizations === true);
+      return { status: 'completed', cursor, text: 'Done', finishedAt: Date.now() };
+    });
+    const original = f.mock.service.hostMessages.bind(f.mock.service);
+    f.mock.service.hostMessages = async (context, command) => {
+      const response = await original(context, command);
+      return command.action === 'prepareTask'
+        ? { ...response, conversationKind: kind, ...(offered ? { visualizations: true } : {}) } : response;
+    };
+    await f.connector.publishLocalBot('owner', f.input);
+    f.mock.tasks.push(queued());
+    f.mock.wake();
+    await settle(() => completions(f).length === 1);
+    assert.deepEqual(seen, [expected]);
+    await f.connector.idle();
+  }
+});
+
 test('delivery omits the automatic reply copy and keeps the full result when the chat text differs', async t => {
   const body = '{"probeId":"fixture"}';
   const document = { title: 'Shared Bot result', markdown: body, operationId: 'operation1', deliveryId: 'delivery01', sha256: digest(body) };
@@ -2157,7 +2183,7 @@ test('Dataset v2 normal Team Bot task commits its approved reply', { skip: !hasD
   const staging = await datasetExecutorFixture(t, 'teamBot');
   const f = fixture(t, undefined, { datasetTasks: () => staging.hooks });
   await f.connector.publishLocalBot('owner', f.input);
-  const task = queued('dataset-bot-task');
+  const task = queued(staging.runId);
   const scope = { team: f.input.teamId, bot: task.sharedBotId, conversation: task.conversationId };
   const program = await f.connector.datasetBotProgram('owner', scope);
   const otherChat = await f.connector.datasetBotProgram('owner', { ...scope, conversation: 'other-chat' });
@@ -3530,3 +3556,250 @@ test('a scheduled occurrence reprepares its input when a changed source rejects 
   assert.deepEqual(attempts, [1, 2]);
   assert.deepEqual(watermarks, [2]);
 });
+
+test('all due heartbeats precede slow task pages and the last binding releases the signal', async t => {
+  let now = Date.now();
+  const f = fixture(t, undefined, { monotonicNow: () => now });
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  await f.connector.publishLocalBot('owner', { ...f.input, publicationId: 'publication002', sharedBotId: 'sharedbot002' });
+  await f.connector.idle();
+  const initial = f.mock.commands.length;
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  let releases!: () => void;
+  const gate = new Promise<void>(resolve => { releases = resolve; });
+  const calls: string[] = [];
+  let watchers: Array<{ teamId: string; generation: number }> = [];
+  f.mock.service.reconcileHostSignals = bindings => { watchers = Array.from(bindings); };
+  f.mock.service.hostMessages = async <T>(context: TeamAccountContext, command: Record<string, unknown>) => {
+    if (command.action === 'listHostTasks') {
+      calls.push(String((command.payload as any).deploymentId));
+      if (calls.length === 1) await gate;
+    }
+    return original<T>(context, command);
+  };
+  now += 31_000;
+  f.mock.wake();
+  try {
+    for (let i = 0; i < 100 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(f.mock.commands.slice(initial).filter(command => command.action === 'heartbeatDeployment').length, 2);
+    assert.equal(new Set(calls).size, 2);
+  } finally { releases(); await f.connector.idle(); }
+  assert.equal(watchers.length, 2);
+  f.connector.stopBinding(teamId, sharedBotId);
+  assert.equal(watchers.length, 1);
+  f.connector.stopBinding(teamId, 'sharedbot002');
+  assert.equal(watchers.length, 0);
+});
+
+test('host signal reconciliation drops stale generations and retries but preserves UI watchers', t => {
+  const service = new TeamsService({ snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => '', onChanged: () => () => {} }, {});
+  t.after(() => service.close());
+  const removed: string[] = [];
+  for (const key of ['host:signals:a:1', 'host:signals:a:2', 'ui:chat']) (service as any).stops.set(key, () => removed.push(key));
+  const retries = (service as any).hostSignalRetries as Map<string, number>;
+  retries.set('host:signals:b:1', 100);
+  service.reconcileHostSignals([{ teamId: 'a', generation: 2 }, { teamId: 'a', generation: 2 }]);
+  assert.deepEqual(removed, ['host:signals:a:1']);
+  assert.equal(retries.size, 0);
+  service.reconcileHostSignals([]);
+  assert.deepEqual(removed, ['host:signals:a:1', 'host:signals:a:2']);
+});
+
+test('a failed shared file batch commits no tokens and unused tokens expire without another pick', async t => {
+  let now = Date.now();
+  const f = fixture(t, undefined, { now: () => now });
+  const path = join(f.root, 'prices.md');
+  writeFileSync(path, 'Prices');
+  f.select([path, join(f.root, 'bad.bin')]);
+  await assert.rejects(f.connector.selectSharedFiles('owner', f.bot.bot_id), /INVALID_SHARED_FILE/);
+  const connector = f.connector as any;
+  assert.equal(connector.selections.size, 0);
+  f.select([path]);
+  await f.connector.selectSharedFiles('owner', f.bot.bot_id);
+  assert.equal(connector.selections.size, 1);
+  assert.equal(connector.selectionExpiry.hasRef(), false);
+  now += 600_001;
+  connector.expireSelections();
+  assert.equal(connector.selections.size, 0);
+});
+
+test('a stalled renewal does not serialize heartbeats or start polling before health checks finish', async t => {
+  let now = 100_000;
+  const f = fixture(t, undefined, { monotonicNow: () => now });
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  await f.connector.publishLocalBot('owner', { ...f.input, publicationId: 'publication002', sharedBotId: 'sharedbot002' });
+  await f.connector.idle();
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  f.mock.service.hostMessages = async <T>(context: TeamAccountContext, command: Record<string, unknown>) => {
+    if (command.action === 'heartbeatDeployment' || command.action === 'listHostTasks') calls.push(command.action);
+    if (command.action === 'heartbeatDeployment' && calls.length === 1) await gate;
+    return original<T>(context, command);
+  };
+  now += 25_000;
+  f.mock.wake();
+  try {
+    for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(calls, ['heartbeatDeployment', 'heartbeatDeployment']);
+  } finally { release(); await f.connector.idle(); }
+  assert.deepEqual(calls.slice(2), ['listHostTasks', 'listHostTasks']);
+});
+
+test('a transient Bot policy read error cannot turn required review into automatic publication', async t => {
+  const events: string[] = [];
+  const f = autoFixture(t, { more: { retryMs: 40, diagnostics: (_name, details) => { if (details.code) events.push(String(details.code)); } } });
+  approving(f, 'always');
+  await f.connector.publishLocalBot('owner', f.input);
+  const get = f.store.get.bind(f.store), send = f.mock.service.hostMessages;
+  let pending = false, injected = false;
+  f.mock.service.hostMessages = async (context, command) => {
+    const answer = await send(context, command);
+    if (command.action === 'prepareTask' && !injected) pending = true;
+    return answer;
+  };
+  f.store.get = id => {
+    if (pending) { pending = false; injected = true; throw Error('EIO'); }
+    return get(id);
+  };
+  f.mock.tasks.push(mentioned(f));
+  f.mock.wake();
+  await settle(() => injected && holds(f).length === 1);
+  await f.connector.idle();
+  assert.ok(events.includes('TEAM_BOT_POLICY_UNAVAILABLE'));
+  assert.equal(f.sent('prepareTask').length, 2);
+  assert.equal(f.sent('startTask').length, 1);
+  assert.equal(f.runs().length, 1);
+  assert.equal(f.sent('completeTask').length, 0);
+});
+
+for (const fault of ['before-put', 'after-put', 'publish-ack', 'changed-approval'] as const) {
+  test(`a recovered Dataset commit uses the same run before reporting success (${fault})`, async t => {
+    const { DatasetTaskHost } = await import('../src/main/teams/datasetTasks.js');
+    const secrets = new Map<string, string>(), publications = new Set<string>(), effects = new Set<string>();
+    const runIds = new Set<string>(), vault = {
+      read: async (key: string) => secrets.get(key),
+      write: async (key: string, value: string) => { secrets.set(key, value); },
+      remove: async (key: string) => { secrets.delete(key); },
+    };
+    let host: InstanceType<typeof DatasetTaskHost> | undefined;
+    let failed = false, runs = 0, finished = false, starts = 0, approval = 0;
+    const f = fixture(t, async o => {
+      if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+      assert.equal(o.bootstrap.type, 'run');
+      runs++;
+      const result = done('Approved output');
+      const dir = join(o.bootstrap.storageRoot, 'results');
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(dir, 'task00001.json'), JSON.stringify({ version: 3, type: 'result', ...result }), { mode: 0o600 });
+      return result;
+    }, { datasetTasks: () => host });
+    const account = { snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => 'unused', onChanged: () => () => {} };
+    const unavailable = () => { failed = true; return Response.json({ error: 'temporarily unavailable' }, { status: 503 }); };
+    host = new DatasetTaskHost(join(f.userData, 'data-plans'), 'https://data.example', account, vault,
+      async <T>() => ({ permit: 'permit-' + ++approval, planDigest: 'plan-' + approval, credential: 'private-run-token' }) as T,
+      async (_url, init) => {
+        const { logicalRun, command, planDigest } = JSON.parse(String(init?.body));
+        runIds.add(logicalRun);
+        assert.equal(planDigest, 'plan-1', 'replacement approval never executes an earlier model result');
+        switch (command.action) {
+          case 'start':
+            starts++;
+            return Response.json({ status: 'ready', inputs: [], finished, credential: 'scoped-token',
+              expires: Math.floor(Date.now() / 1000) + 300, automaticSteps: ['publish'],
+              outputBindings: ['first', 'second'].map(step => ({ step, fields: { answer: ['text'] }, expectedRevision: 0 })) });
+          case 'effect':
+            return Response.json({ applied: effects.has(command.step) });
+          case 'put':
+            if ((fault === 'before-put' || fault === 'changed-approval') && !failed) return unavailable();
+            assert.equal(command.value.answer, 'Approved output');
+            assert.equal(effects.has(command.step), false, 'a recorded put is not applied again');
+            effects.add(command.step);
+            if (fault === 'after-put' && !failed) return unavailable();
+            return Response.json({ reference: { kind: 'record', dataset: 'demo', record: command.step, revision: 1, schemaVersion: 1 } });
+          case 'publish':
+            publications.add(logicalRun + '/' + command.step);
+            if (fault === 'publish-ack' && !failed) return unavailable();
+            return Response.json({ status: 'published' });
+          case 'finish':
+            finished = true;
+            return Response.json({ status: 'finished' });
+          default: throw new Error('Unexpected run command');
+        }
+      });
+    await f.connector.publishLocalBot('owner', f.input);
+    const program = await f.connector.datasetBotProgram('owner', { team: teamId, bot: sharedBotId, conversation: conversationId });
+    await host.approve(program, 'demo', {}, 'approval-1', 'owner');
+    f.mock.tasks.push(queued()); f.mock.wake();
+    await settle(() => failed && (f.connector as any).active.size === 0);
+    await f.connector.idle();
+    f.connector.close();
+    assert.equal(completions(f).length, 0);
+    const pending = (await f.privateStore.executions('owner'))[0]!;
+    assert.equal(pending.dataset?.phase, 'pending');
+    assert.doesNotMatch(JSON.stringify(pending), /private-run-token|scoped-token/);
+    if (fault === 'changed-approval') await host.approve(program, 'demo', {}, 'approval-2', 'owner');
+    const restarted = new TeamConnector({ ...(f.connector as any).options });
+    t.after(() => restarted.close());
+    await settle(() => completions(f).length === 1);
+    await restarted.idle();
+    assert.equal(runs, 1);
+    assert.deepEqual([...runIds], ['task00001']);
+    assert.deepEqual(await f.privateStore.executions('owner'), []);
+    if (fault === 'changed-approval') {
+      assert.equal(starts, 1);
+      assert.equal(effects.size + publications.size, 0);
+      assert.equal(completions(f)[0].payload.outcome, 'failed');
+      assert.doesNotMatch(completions(f)[0].payload.text, /Approved output/);
+    } else {
+      assert.equal(starts, 2);
+      assert.equal(finished, true);
+      assert.deepEqual([...effects], ['first', 'second']);
+      assert.deepEqual([...publications], ['task00001/publish']);
+      assert.equal(completions(f)[0].payload.outcome, 'completed');
+    }
+  });
+}
+
+for (const mode of ['cancelled', 'expired', 'retired', 'uncertain'] as const) {
+  test(`host recovery retains only recoverable continuations and delegation waits (${mode})`, async t => {
+    let now = Date.now();
+    const f = fixture(t, undefined, { now: () => now });
+    await f.connector.publishLocalBot('owner', f.input);
+    await f.connector.idle(); f.connector.close();
+    const [binding] = await f.privateStore.bindings('owner');
+    const taskId = 'task00001', scope = { teamId, sharedBotId, conversationId, sessionEpoch: binding!.sessionEpoch };
+    const payload = { deploymentId: binding!.deploymentId, hostId: f.privateStore.hostId, accountEpoch: binding!.accountEpoch, taskId };
+    const base = await savedExecution(f, { scope, teamId, taskId, deadlineAt: now + 300000, commandId: 'delivery001', payload });
+    if (mode === 'retired' || mode === 'uncertain') {
+      await f.privateStore.compareExecution('owner', undefined, { ...base,
+        wait: { waitId: 'waiting_01', expiresAt: now + 24 * 3600000 },
+        answered: { waitId: 'waiting_01', messageId: 'answer_01', text: 'Original answer' },
+        grant: { action: 'continueTask', phase: 'pending', nonce: 'a'.repeat(64), commandId: 'grantcmd001',
+          targetEpoch: 2, payload, binding: binding!, messageId: 'message000001', requester: { uid: 'member', generation: 1 } } });
+      if (mode === 'retired') await f.privateStore.saveBinding('owner', {
+        ...binding!, revision: binding!.revision + 1, deploymentId: 'new_deployment_01',
+      });
+    } else {
+      await f.privateStore.compareExecution('owner', undefined, { ...base,
+        wait: { waitId: 'waiting_01', expiresAt: now + 600000, delegation: { until: now + 86400000 } } });
+    }
+    const send = f.mock.service.hostMessages;
+    let detaches = 0;
+    f.mock.service.hostMessages = async (context, command) => {
+      if (command.action === 'detachDelegation') { detaches++; return { taskId, state: 'cancelled', outcome: 'cancelled' } as any; }
+      if (mode === 'uncertain' && command.action === 'validateTask') throw new TeamsApiError('SERVICE_UNAVAILABLE', 503);
+      return send(context, command);
+    };
+    now += mode === 'expired' ? 2 * 86400000 : 600000;
+    const restarted = new TeamConnector({ ...(f.connector as any).options });
+    t.after(() => restarted.close());
+    await restarted.idle(); now += 60000; f.mock.wake(); await restarted.idle();
+    assert.equal((await f.privateStore.executions('owner')).length, Number(mode === 'uncertain'));
+    assert.equal(existsSync(base.batch.path), mode === 'uncertain');
+    assert.equal(detaches, Number(mode === 'cancelled'));
+  });
+}

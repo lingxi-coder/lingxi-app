@@ -47,6 +47,17 @@ beforeEach(async () => {
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
 
+test('channel creation retry requires current channel membership', options, async () => {
+  const create = { action: 'create', ...scope, conversationId: 'channel-retry', kind: 'channel',
+    title: 'Retry', participantUids: [owner.uid, alice.uid] };
+  const first = await execute(create);
+  assert.deepEqual(await execute(create), first);
+  await db.doc(`teams/${teamId}/conversations/${create.conversationId}`).update({
+    memberUids: [alice.uid], participants: ['user:alice'], lastSeq: 42,
+  });
+  await assert.rejects(execute(create), { status: 403, code: 'CONVERSATION_REQUIRED' });
+});
+
 test('neither participant can create a private chat in an ordinary team', options, async () => {
   const open = (actor, peer, proposed) => execute({ action: 'create', ...scope, kind: 'dm',
     conversationId: proposed, title: peer.name, participantUids: [actor.uid, peer.uid] }, actor);
@@ -1090,11 +1101,10 @@ test('post likes are reversible and views unique across retries, members and old
   await execute(post({ messageId: 'reply-one', changeId: 'recall-reply', operation: 'recall', text: '' }), alice);
   assert.equal((await interact(owner)).stats.replies, 1);
   const root = db.doc(`teams/${teamId}/conversations/${room.conversationId}/messages/${postId}`);
-  const { postStats, ...legacy } = (await root.get()).data();
-  await root.set(legacy);
-  await root.collection('postViewers').doc(alice.uid).delete();
-  await root.collection('postViewers').doc(owner.uid).delete();
-  assert.deepEqual((await interact(alice)).stats, { replies: 1, likes: 0, views: 1, revision: 1 });
+  const { postStats } = (await root.get()).data();
+  assert.deepEqual((await interact(alice)).stats, postStats);
+  assert.equal(postStats.views, 2);
+  assert.equal(postStats.replies, 1);
   await execute(post({ messageId: postId, changeId: 'recall-post', operation: 'recall', text: '' }));
   await assert.rejects(interact(alice, true), { code: 'CHANNEL_POST_REQUIRED' });
   const afterRecall = (await root.parent.parent.get()).data();

@@ -53,13 +53,6 @@ export interface AgentDataPlane {
   hostQuery(dataset: string, query: DataQuery): Promise<QueryPage>;
 }
 
-/** Core's digest form (SHA-256, unpadded base64url) of a canonical JSON value: object keys sorted. */
-export function digest(value: unknown): string {
-  const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical)
-    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(key => [key, canonical((v as Record<string, unknown>)[key])])) : v;
-  return createHash('sha256').update(JSON.stringify(canonical(value))).digest('base64url');
-}
-
 /** The write's operation ID: derived from the tool call, so a repeated delivery of one call is applied once. */
 export function operationId(callId: string): string {
   return 'agent-' + createHash('sha256').update(callId).digest('base64url').slice(0, 40);
@@ -104,8 +97,9 @@ export async function runAgentCall(data: AgentDataPlane, { request, agent, callI
       if (typeof provider !== 'string') throw new AgentDataError('NOT_LIVE_DATASET');
       if (await plane(data, provider) === 'cloud') return data.gateway({ dataset, agent, command: { action: 'queryLive', query } });
       // Core never sees a query a desktop host answers, so this computer records it in the dataset's Agent activity.
-      const page = await data.hostQuery(dataset, query as DataQuery);
-      await data.gateway({ dataset, agent, command: { action: 'agentAudit', digest: digest(query), rows: page.rows.length } });
+      const { authorizedDigest, ...page } = await data.hostQuery(dataset, query as DataQuery) as QueryPage & { authorizedDigest: string };
+      if (typeof authorizedDigest !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(authorizedDigest)) throw new AgentDataError('DATA_UNAVAILABLE');
+      await data.gateway({ dataset, agent, command: { action: 'agentAudit', digest: authorizedDigest, rows: page.rows.length } });
       return page;
     }
     case 'put': case 'patch': {

@@ -112,16 +112,12 @@ export async function interactWithPost(tx, conversation, channel, userId, postId
   const root = post.data();
   if (!root?.channelPost || root.recalled) fail(404, 'CHANNEL_POST_REQUIRED');
 
-  const stats = { replies: 0, likes: 0, views: 0, revision: 0, ...root.postStats };
-  const legacy = root.postStats?.views === undefined;
-  if (legacy) {
-    const replies = conversation.collection('messages').where('postId', '==', postId);
-    const [total, recalled] = await Promise.all([tx.get(replies.count()), tx.get(replies.where('recalled', '==', true).count())]);
-    stats.replies = total.data().count - recalled.data().count;
-  }
+  const stats = root.postStats;
+  if (!stats || ![stats.views, stats.replies, stats.likes, stats.revision].every(value => Number.isSafeInteger(value) && value >= 0))
+    fail(409, 'CHANNEL_POST_REQUIRED');
   const previousLike = activity.data()?.liked === true;
   const nextLike = liked ?? previousLike;
-  if (!activity.exists || nextLike !== previousLike || legacy) {
+  if (!activity.exists || nextLike !== previousLike) {
     if (!activity.exists) stats.views++;
     stats.likes += Number(nextLike) - Number(previousLike);
     stats.revision++;

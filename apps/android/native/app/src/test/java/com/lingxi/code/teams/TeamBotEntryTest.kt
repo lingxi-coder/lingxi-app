@@ -136,15 +136,13 @@ class TeamBotEntryTest {
         assertEquals(expired, TeamBotEntry.unverified(expired))
     }
 
-    @Test fun statusExpiryPrefersProjectionAndFallsBackOnlyForLegacyReadyCards() {
+    @Test fun statusExpiryUsesOnlyTheServerDeadline() {
         val now = 1_000L
-        val legacyReady = card().copy(onlineUntil = 91_000)
-        val legacyNotReady = legacyReady.copy(ready = false)
-        val projectedNotReady = legacyNotReady.copy(availability = "maintenance", statusExpiresAt = 46_000)
-        assertEquals(91_000L, TeamBotEntry.nextStatusDeadline(listOf(legacyReady), now))
-        assertNull(TeamBotEntry.nextStatusDeadline(listOf(legacyNotReady), now))
-        assertEquals(46_000L, TeamBotEntry.nextStatusDeadline(listOf(legacyReady, projectedNotReady), now))
-        assertEquals("unverified", TeamBotEntry.expireStatuses(listOf(legacyReady), 91_000).single().availability)
+        val withoutDeadline = card().copy(onlineUntil = 91_000)
+        val maintenance = withoutDeadline.copy(ready = false, availability = "maintenance", statusExpiresAt = 46_000)
+        assertNull(TeamBotEntry.nextStatusDeadline(listOf(withoutDeadline), now))
+        assertEquals(46_000L, TeamBotEntry.nextStatusDeadline(listOf(withoutDeadline, maintenance), now))
+        assertEquals("unverified", TeamBotEntry.expireStatuses(listOf(maintenance), 46_000).single().availability)
         assertNull(card(""", "statusExpiresAt":"123"""").statusExpiresAt)
         assertNull(card(""", "statusExpiresAt":-1""").statusExpiresAt)
     }

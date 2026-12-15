@@ -50,6 +50,7 @@ export async function prepareSharedConversation(transaction, team, identity, inp
     const record = existing.data();
     if (record.kind === archivedChannelKind || record.requestDigest !== requestDigest)
       throw new TeamConversationError(409, 'Conversation identity conflict');
+    if (!record.memberUids.includes(identity.uid)) throw new TeamConversationError(403, 'Current reader required', 'CONVERSATION_REQUIRED');
     return { ref, record, write() {} };
   }
   const record = { kind, title, participants, memberUids,
@@ -113,6 +114,7 @@ export async function createTeamConversation(db, input) {
       const previous = existing.data();
       if (previous.kind === archivedChannelKind || previous.requestDigest !== requestDigest)
         throw new TeamConversationError(409, 'Conversation identity conflict');
+      if (!previous.memberUids.includes(args.callerUid)) throw new TeamConversationError(403, 'Current reader required', 'CONVERSATION_REQUIRED');
       return { conversationId, record: previous };
     }
     Object.assign(record, initialChannelSettings(args.kind, args.callerUid, args.callerGeneration, memberUids));

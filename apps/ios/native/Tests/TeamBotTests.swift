@@ -224,7 +224,7 @@ final class TeamBotTests: XCTestCase {
             XCTAssertTrue(isolated.outbox.isEmpty); XCTAssertTrue(isolated.commands?.isEmpty ?? true)
         }
     }
-    func testRetiredBotCommandCleanupPreservesHumanCommandsAndUnrelatedData() async throws {
+    func testCurrentJournalWriteDropsUnrecognizedFieldsAndKeepsCommands() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let storage = TeamCommandFiles(directory: directory)
@@ -233,13 +233,27 @@ final class TeamBotTests: XCTestCase {
         let file = try await storage.url(uid: "member", teamId: "team_0001", generation: 7)
         var raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         raw["botOutbox"] = [["action": "botAnswer", "answerId": "retired_01"]]
-        raw["businessSentinel"] = "human history is preserved"
+        raw["threads"] = ["message": "stale-content"]
         try JSONSerialization.data(withJSONObject: raw).write(to: file)
         let restored = try await storage.load(uid: "member", teamId: "team_0001", generation: 7)
         XCTAssertEqual(restored.outbox, [human])
         _ = try await storage.update(uid: "member", teamId: "team_0001", generation: 7) { $0.creation = nil; $0.outbox = [] }
         let cleaned = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        XCTAssertNil(cleaned["botOutbox"]); XCTAssertEqual(cleaned["businessSentinel"] as? String, "human history is preserved")
+        XCTAssertNil(cleaned["botOutbox"]); XCTAssertNil(cleaned["threads"])
+        XCTAssertEqual(Set(cleaned.keys), ["uid", "teamId", "generation", "version", "outbox"])
+    }
+    func testConversationSettingsValidateExplicitChannelMembership() throws {
+        for action in ["setConversationPolicy", "setConversationAutoReply", "setConversationBotScope"] {
+            var input = command(action)
+            var payload: [String: Any] = ["conversationId": "chat_0001", "expectedRevision": 0, "channelGeneration": 4]
+            if action == "setConversationBotScope" { payload["sharedBotId"] = sharedBotId; payload["scope"] = NSNull() }
+            else { payload["targets"] = [sharedBotId] }
+            input["payload"] = payload
+            XCTAssertNoThrow(try TeamExecutionContract.validate(input), action)
+            payload["channelGeneration"] = 0
+            input["payload"] = payload
+            XCTAssertThrowsError(try TeamExecutionContract.validate(input), action)
+        }
     }
     func testRawSelectionIdsMatchOnlyExplicitSharedBotPrincipals() throws {
         let raw = #"{"sharedBotId":"sharedbot_01","name":"Helper","description":"","maintainer":{"uid":"owner","generation":1},"revision":1,"state":"published","permitted":true,"ready":false,"onlineUntil":0,"usePolicy":{"mode":"all"},"quotas":{"team":100,"member":10,"bot":50}}"#
@@ -448,10 +462,9 @@ final class TeamBotMemberEntryTests: XCTestCase {
         XCTAssertEqual(TeamBotMemberRules.blockedAvailability(targets: ["sharedbot_01"], cards: [expired]), .maintenance)
         XCTAssertEqual(TeamBotMemberRules.nextStatusRefresh([ready, expired], now: 2000), 6000)
         XCTAssertNil(TeamBotMemberRules.nextStatusRefresh([ready, expired], now: 6000))
-        let legacy = try card(["onlineUntil": 5000]), legacyOffline = try card(["ready": false, "onlineUntil": 5000])
-        XCTAssertEqual(legacy.memberStatusExpiry, 5000)
-        XCTAssertNil(legacyOffline.memberStatusExpiry)
-        XCTAssertEqual(TeamBotMemberRules.nextStatusRefresh([legacy, legacyOffline], now: 4000), 5000)
+        let withoutDeadline = try card(["onlineUntil": 5000])
+        XCTAssertNil(withoutDeadline.memberStatusExpiry)
+        XCTAssertNil(TeamBotMemberRules.nextStatusRefresh([withoutDeadline], now: 4000))
     }
 
     func testRefreshedCardsKeepIncomingOrderAndFirstPreviousRefusalForDuplicateIDs() throws {

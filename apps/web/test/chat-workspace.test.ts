@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
-import type { InboxItem } from '../../../packages/inbox/contracts';
+import { matchesInboxCategory, type InboxCommand, type InboxItem } from '../../../packages/inbox/contracts';
+import { memoryInbox } from './support/inboxMemory';
+import { card, friendsFixture, pairTeamId } from './support/fakeFriends';
+import { conversation, message } from './support/fakeTeams';
+import { mount, scenario, withDom } from './support/workspacePage';
+import { createChatInboxes } from '../src/chat/inboxes';
 import { agentGroup, ChatSidebar } from '../src/chat/ChatSidebar';
 import { destinationOf, isOpen, sectionOf } from '../src/chat/routeFromInbox';
 import { loadTeamsCatalog } from '../src/teams/locale';
@@ -108,4 +113,57 @@ test('the sidebar lists each section, marks the open chat and unread, and opens 
   const more = tree.root.findAll((n: any) => n.type === 'button' && textOf(n) === 'Show more conversations')[0];
   renderer.act(() => { bob.props.onClick(); more.props.onClick(); });
   assert.deepEqual(opened, [{ kind: 'chat', target: { kind: 'friend', uid: 'Bob' } }, 'more']);
+});
+
+test('navigation pages through every chat section while private chats keep an independent query', async context => {
+  const rows = [
+    row('team', 'T1', 'C1', { conversationKind: 'channel' }),
+    row('team', 'T1', 'B1', { conversationKind: 'bot_dm' }),
+    row('team', 'f_abc', 'friend_chat', { category: 'friend', peerUid: 'Bob', conversationKind: 'dm' }),
+    row('service', 's_abcdef', 'S1'),
+    row('assistant', 'src', 'sess', { remoteHostId: 'AbC_-xYz0123456789AAAA' }),
+  ];
+  const request = async <T,>(command: InboxCommand) => {
+    if (command.action !== 'list') throw new Error('Unexpected command');
+    const matching = rows.filter(item => matchesInboxCategory(item, command.category));
+    if (matching.length <= 2 || command.after) return { items: matching.slice(command.after ? 2 : 0) } as T;
+    return { items: matching.slice(0, 2), next: { key: matching[1]!.key, lastActivityAt: 1 } } as T;
+  };
+  const { inbox, navigation } = createChatInboxes('alice', request, () => () => {}, memoryInbox().storage);
+  context.after(() => { inbox.close(); navigation.close(); });
+  await Promise.all([inbox.start(), navigation.start()]);
+  assert.equal(navigation.getSnapshot().hasMore, true);
+  assert.equal(inbox.getSnapshot().hasMore, false);
+  await navigation.more();
+  assert.deepEqual(navigation.getSnapshot().items.map(sectionOf).sort(), ['bots', 'bots', 'computers', 'friends', 'teams']);
+  assert.deepEqual(inbox.getSnapshot().items.map(sectionOf), ['friends']);
+});
+
+scenario('a pair Bot in navigation opens its own transcript and Back follows the human friend', async context => {
+  withDom(context);
+  const { FriendPane } = loadTeamsModule<typeof import('../src/chat/panes/FriendPane')>(new URL('../src/chat/panes/FriendPane.tsx', import.meta.url).pathname);
+  const id = pairTeamId('bob');
+  const bot = row('team', id, 'bot-chat-1', { category: 'friend', conversationKind: 'bot_dm', peerUid: 'bob' });
+  assert.deepEqual(destinationOf(bot), { kind: 'chat', target: { kind: 'team', teamId: id, conversationId: 'bot-chat-1' } });
+  const { workspace, snapshot } = friendsFixture((friends, teams) => {
+    friends.cards = [card('bob')];
+    teams.conversations.set(id, [
+      conversation('friend_chat', { kind: 'dm', lastSeq: 1 }),
+      conversation('bot-chat-1', { kind: 'bot_dm', participants: ['user:alice', 'shared_bot:bot-0011'], lastSeq: 1 }),
+    ]);
+    teams.threads.set('friend_chat', [message(1, { text: 'Person transcript' })]);
+    teams.threads.set('bot-chat-1', [message(1, { text: 'Bot transcript' })]);
+  });
+  context.after(() => workspace.close());
+  const followed: unknown[] = [];
+  const onFollow = (value: unknown) => followed.push(value);
+  const page = await mount(workspace, state => createElement(FriendPane, {
+    friends: { workspace, snapshot: state, signedIn: true }, pairTeamId: id, conversationId: 'bot-chat-1', locale: 'en', onFollow,
+  }));
+  context.after(() => page.unmount());
+  assert.match(page.text(), /Bot transcript/);
+  assert.doesNotMatch(page.text(), /Person transcript/);
+  assert.deepEqual(followed, []);
+  await page.during(() => snapshot().chat!.workspace!.selectConversation('friend_chat'));
+  assert.deepEqual(followed, [{ kind: 'friend', uid: 'bob' }]);
 });

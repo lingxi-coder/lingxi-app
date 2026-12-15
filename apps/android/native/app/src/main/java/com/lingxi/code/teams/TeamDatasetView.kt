@@ -188,7 +188,7 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                 } else if (current?.live != null) {
                     current.live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
                     when (val access = current.live.access) {
-                        is LiveAccess.Cloud -> TeamLiveRecords(access.table) { query ->
+                        is LiveAccess.Cloud -> TeamLiveRecords(access.table, onReauthorize = { page = null; next = null; attempt++ }) { query ->
                             model.dataset(conversation, request(liveDataset, JSONObject().put("action", "queryLive").put("query", query)))
                         }
                         LiveAccess.Desktop -> {

@@ -81,7 +81,7 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
     val applicationRevision: Long = 0,
 ) {
     fun channelGeneration(principal: String): Long =
-        channelMemberGenerations[principal] ?: if (principal in participants) 1L else 0L
+        channelMemberGenerations[principal]?.takeIf { principal in participants && it > 0 } ?: 0L
 
     fun merging(old: TeamMessageConversation?): TeamMessageConversation {
         if (old == null) return this
@@ -119,7 +119,7 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
                 TeamBotScopeRules.decode(data["botScopes"]), data["description"] as? String ?: "",
                 ChannelDutyGrant.decode(data["channelGrants"]), ChannelPostingRule.decode(data["posting"]),
                 (data["channelMemberGenerations"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, value) ->
-                    if (key is String && value is Number) key to value.toLong() else null
+                    if (key is String) TeamsPointerParser.safeInteger(value)?.takeIf { it > 0 }?.let { key to it } else null
                 }.toMap(), (data["inviteRevision"] as? Number)?.toLong() ?: 0L, (data["applicationRevision"] as? Number)?.toLong() ?: 0L)
         }
     }
@@ -233,7 +233,7 @@ internal data class TeamMessageCache(val uid: String, val teamId: String, val ge
     companion object {
         fun parse(v: JSONObject): TeamMessageCache {
             require(v.getInt("version") == 1)
-            return TeamMessageCache(v.getString("uid"), v.getString("teamId"), v.getLong("generation"), outbox = v.getJSONArray("outbox").objects(), creation = v.optJSONObject("creation"), commands = v.optJSONArray("commands")?.objects() ?: emptyList())
+            return TeamMessageCache(v.getString("uid"), v.getString("teamId"), v.getLong("generation"), outbox = v.getJSONArray("outbox").objects(), creation = v.optJSONObject("creation"), commands = v.getJSONArray("commands").objects())
         }
     }
 }
@@ -253,8 +253,9 @@ internal class TeamCommandStorage(private val directory: File) {
                 val row = JSONObject(saved.readText())
                 if (row.optString("uid") != uid) return@mapNotNull null
                 val cache = TeamMessageCache.parse(row)
-                if (cache.generation > 0 && cache.hasPendingDelivery() && saved == file(uid, cache.teamId, cache.generation))
-                    PendingScope(cache.teamId, cache.generation) else null
+                if (cache.generation <= 0 || saved != file(uid, cache.teamId, cache.generation)) return@mapNotNull null
+                if (row.keys().asSequence().any { it !in journalFields }) write(saved, cache)
+                if (cache.hasPendingDelivery()) PendingScope(cache.teamId, cache.generation) else null
             } catch (_: org.json.JSONException) { null } catch (_: IllegalArgumentException) { null }
         }
     }
@@ -268,33 +269,52 @@ internal class TeamCommandStorage(private val directory: File) {
     fun load(uid: String, teamId: String, generation: Long): TeamMessageCache = synchronized(lock) {
         val file = file(uid, teamId, generation)
         val source = if (file.exists()) JSONObject(file.readText()) else null
-        var cleaned = false
-        if (source != null) {
-            for (key in listOf("answers", "settlements")) if (source.has(key)) { source.remove(key); cleaned = true }
-            if ((source.optJSONObject("creation")?.optJSONArray("botKeys")?.length() ?: 0) > 0) { source.remove("creation"); cleaned = true }
-            val outbox = source.getJSONArray("outbox").objects()
-            val retained = outbox.filter { intent -> intent.optJSONArray("targets")?.strings()?.any { it.startsWith("bot:") } != true }
-            if (retained.size != outbox.size) { source.put("outbox", JSONArray(retained)); cleaned = true }
-        }
         val value = source?.let(TeamMessageCache::parse) ?: TeamMessageCache(uid, teamId, generation)
         check(value.uid == uid && value.teamId == teamId && value.generation == generation)
-        if (cleaned) {
-            val scratch = File.createTempFile(file.nameWithoutExtension, ".tmp", directory)
-            try {
-                FileOutputStream(scratch).use { stream -> stream.write(requireNotNull(source).toString().toByteArray(Charsets.UTF_8)); stream.fd.sync() }
-                Files.move(scratch.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } finally { if (scratch.exists()) scratch.delete() }
-        }
+        if (source != null && source.keys().asSequence().any { it !in journalFields }) write(file, value)
         value
     }
-    fun update(uid: String, teamId: String, generation: Long, reduce: (TeamMessageCache) -> TeamMessageCache): TeamMessageCache = synchronized(lock) {
+    fun update(uid: String, teamId: String, generation: Long, conversation: String? = null,
+               originals: List<TeamDraftFile> = emptyList(), reduce: (TeamMessageCache) -> TeamMessageCache): TeamMessageCache = synchronized(lock) {
         val file = file(uid, teamId, generation)
         val old = load(uid, teamId, generation)
         val next = reduce(old)
         check(next.uid == uid && next.teamId == teamId && next.generation == generation)
         if (next === old || next == old) return@synchronized old
-        write(file, next)
+        // Install recovery bytes before publishing the journal. A crash between the two leaves only an orphan.
+        val installed = mutableListOf<File>()
+        try {
+            if (originals.isNotEmpty()) {
+                val key = "$uid:$teamId:$generation:${requireNotNull(conversation)}"
+                val ids = next.attachmentIds() - old.attachmentIds()
+                for (draft in originals) {
+                    require(draft.uploadId in ids)
+                    val bytes = draft.source?.read(key, draft.uploadId, draft.byteLength) ?: throw TeamMessageFailure("UPLOAD_EXPIRED")
+                    installed += saveDraftFile(uid, teamId, generation, draft.uploadId, bytes)
+                }
+            }
+            write(file, next)
+        } catch (error: Exception) {
+            installed.forEach { it.delete() }
+            throw error
+        }
         next
+    }
+
+    private fun TeamMessageCache.attachmentIds() = outbox.flatMap {
+        outboxPayload(it).optJSONArray("attachments")?.strings().orEmpty()
+    }.toSet()
+
+    /** App startup and journal changes share this lock. An unreadable journal cannot prove a file is orphaned. */
+    fun pruneDraftFiles() = synchronized(lock) {
+        for (scope in File(directory, "draft-files").listFiles().orEmpty()) {
+            if (!scope.isDirectory) continue
+            val journal = File(directory, "${scope.name}.json")
+            val refs = try {
+                if (journal.exists()) TeamMessageCache.parse(JSONObject(journal.readText())).attachmentIds() else emptySet()
+            } catch (_: Exception) { continue }
+            for (file in scope.listFiles().orEmpty()) if (file.isFile && file.name !in refs) file.delete()
+        }
     }
     private fun draftDirectory(uid: String, teamId: String, generation: Long) =
         File(File(directory, "draft-files"), file(uid, teamId, generation).nameWithoutExtension)
@@ -304,10 +324,10 @@ internal class TeamCommandStorage(private val directory: File) {
         return File(draftDirectory(uid, teamId, generation), uploadId)
     }
 
-    fun saveDraftFile(uid: String, teamId: String, generation: Long, uploadId: String, bytes: ByteArray) = synchronized(lock) {
+    private fun saveDraftFile(uid: String, teamId: String, generation: Long, uploadId: String, bytes: ByteArray): File {
         require(bytes.size in 1..TeamAttachments.FILE_BYTES)
         val target = draftFile(uid, teamId, generation, uploadId)
-        if (target.exists()) return@synchronized
+        check(!target.exists())
         val parent = requireNotNull(target.parentFile)
         check(parent.isDirectory || parent.mkdirs())
         val scratch = File.createTempFile(uploadId, ".tmp", parent)
@@ -315,6 +335,7 @@ internal class TeamCommandStorage(private val directory: File) {
             FileOutputStream(scratch).use { stream -> stream.write(bytes); stream.fd.sync() }
             Files.move(scratch.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
         } finally { scratch.delete() }
+        return target
     }
 
     fun loadDraftFile(uid: String, teamId: String, generation: Long, uploadId: String, byteLength: Int): ByteArray = synchronized(lock) {
@@ -332,16 +353,15 @@ internal class TeamCommandStorage(private val directory: File) {
     }
 
     private fun write(file: File, next: TeamMessageCache) {
-        val raw = if (file.exists()) JSONObject(file.readText()) else JSONObject()
-        val encoded = next.json()
-        for (key in listOf("version", "uid", "teamId", "generation", "outbox", "creation", "commands")) {
-            if (encoded.has(key)) raw.put(key, encoded.get(key)) else raw.remove(key)
-        }
+        val raw = next.json()
         val scratch = File.createTempFile(file.nameWithoutExtension, ".tmp", directory)
         try {
             FileOutputStream(scratch).use { stream -> stream.write(raw.toString().toByteArray(Charsets.UTF_8)); stream.fd.sync() }
             Files.move(scratch.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { if (scratch.exists()) scratch.delete() }
     }
-    companion object { private val lock = Any() }
+    companion object {
+        private val lock = Any()
+        private val journalFields = setOf("version", "uid", "teamId", "generation", "outbox", "creation", "commands")
+    }
 }

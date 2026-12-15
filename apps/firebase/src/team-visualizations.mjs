@@ -1,3 +1,6 @@
+import { sweepDatasetPages } from './dataset-page-storage.mjs';
+import { waitForWork } from './async-work.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { DATA_PROTOCOL_VERSION } from './dataset-resource.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
@@ -8,7 +11,7 @@ import { createDatasetChangeWaiter, initialWatchCheckMs, runDatasetWatchCheck } 
 import { activeChannelGeneration } from './team-duties.mjs';
 import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualizations, trackVisualization, visualizationPart, visualizationQuota } from './team-visualization-storage.mjs';
 import {
-  canonical, channelAudience, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
+  canonical, visualizationAudience, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
   maxPackageMiB, maxPackageParts, messageId, mode, packageBytes, packagePartBytes, partSize, projection, sameAudience, scope, threadAccess,
   versionId, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
 } from './team-visualization-contract.mjs';
@@ -73,8 +76,10 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
   const emptyState = { version: 0, modelContent: null, privateContent: null };
 
   const authorityRefs = (ref, input) => [rowRef(db, input.message, input.version), ref.collection('messages').doc(input.message)];
-  function authorized(input, user, [source, document]) {
+  function authorized(input, user, thread, [source, document]) {
     const row = source.data(), message = document.data();
+    if (thread.kind !== 'channel' && (!row?.taskId || row.bindings.length)
+        && !thread.participants.includes('user:' + user.uid)) return;
     if (row?.status === 'active' && Object.hasOwn(row.audience, user.uid) && row.audience[user.uid] === input.generation
         && row.destination.team === input.teamId && row.destination.conversation === input.conversationId
         && message && !message.recalled && message.visualization?.reference?.page === input.message
@@ -82,19 +87,19 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
   }
 
   async function authority(tx, input, user) {
-    const { ref } = await threadAccess(tx, db, input, user.uid);
-    const value = authorized(input, user, await tx.getAll(...authorityRefs(ref, input)));
+    const { ref, thread } = await threadAccess(tx, db, input, user.uid, { direct: true });
+    const value = authorized(input, user, thread, await tx.getAll(...authorityRefs(ref, input)));
     if (!value) fail(403, 'DATA_ACCESS_REQUIRED');
     return value;
   }
 
   async function checkBatch(tx, input, user) {
-    const { ref } = await threadAccess(tx, db, input, user.uid);
+    const { ref, thread } = await threadAccess(tx, db, input, user.uid, { direct: true });
     const paths = input.cards.map(card => authorityRefs(ref, card));
     const unique = new Map(paths.flat().map(doc => [doc.path, doc]));
     const snapshots = new Map((await tx.getAll(...unique.values())).map(doc => [doc.ref.path, doc]));
     return { active: input.cards.map((card, index) =>
-      Boolean(authorized({ ...input, ...card }, user, paths[index].map(doc => snapshots.get(doc.path))))) };
+      Boolean(authorized({ ...input, ...card }, user, thread, paths[index].map(doc => snapshots.get(doc.path))))) };
   }
 
   function viewerState(row) {
@@ -134,10 +139,16 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     return results;
   }
 
-  async function reserve(input, user, audience, prepared, page, version, intentDigest, task) {
+  // A host transfers a private Bot result on behalf of the participant who requested it.
+  const publicationAccess = (tx, input, user, requester) => requester
+    ? threadAccess(tx, db, { ...input, generation: requester.generation }, requester.uid, { write: true, direct: true })
+    : threadAccess(tx, db, input, user.uid, { direct: true });
+
+  async function reserve(input, user, audience, prepared, page, version, intentDigest, task, directRequester) {
+
     const ref = rowRef(db, page, version);
     return db.runTransaction(async tx => {
-      const { team, thread, ref: channel } = await threadAccess(tx, db, input, user.uid);
+      const { team, thread, ref: channel } = await publicationAccess(tx, input, user, directRequester);
       const operation = channel.collection('visualizationOperations').doc(page);
       const quota = visualizationQuota(team);
       const [previous, usage, receipt] = await tx.getAll(ref, quota, operation);
@@ -148,9 +159,11 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const size = packageBytes(input.package);
       checkVisualizationSize(thread, size);
       const channelAuthorUid = task ? task.requester.uid : user.uid;
-      const channelGeneration = activeChannelGeneration(thread, channelAuthorUid);
-      if (!channelGeneration) fail(403, 'DATA_ACCESS_REQUIRED');
-      if (!sameAudience(audience, await channelAudience(tx, team, thread))) fail(409, 'DATA_SHARE_CHANGED');
+      const channelGeneration = thread.kind === 'channel' ? activeChannelGeneration(thread, channelAuthorUid) : undefined;
+      if (thread.kind === 'channel' && !channelGeneration) fail(403, 'DATA_ACCESS_REQUIRED');
+      const publisher = directRequester ?? (thread.kind === 'channel' ? undefined : { uid: user.uid, generation: input.generation });
+      if (publisher && !thread.participants.includes('user:' + publisher.uid)) fail(403, 'DATA_ACCESS_REQUIRED');
+      if (!sameAudience(audience, await visualizationAudience(tx, team, thread, task, prepared))) fail(409, 'DATA_SHARE_CHANGED');
       if (existing && (existing.status !== 'pending' || !(existing.expiresAt > clock()))) {
         fail(409, 'DATA_SHARE_CHANGED');
       }
@@ -167,7 +180,8 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       if (!Number.isSafeInteger(consumed) || consumed < 0 || consumed + size > budget) fail(429, 'DATA_QUOTA');
       const value = { uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
         title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
-        channelAuthorUid, channelGeneration, channelMode: thread.posting?.mode ?? 'chat' };
+        ...(publisher ? { directRequester: publisher }
+          : { channelAuthorUid, channelGeneration, channelMode: thread.posting?.mode ?? 'chat' }) };
       tx.create(ref, value);
       trackVisualization(tx, team, artifact(page, version));
       tx.create(operation, { intentDigest });
@@ -180,10 +194,14 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
   async function putPart(input, user) {
     const ref = rowRef(db, input.message, input.version);
     const row = await db.runTransaction(async tx => {
-      const { team, thread } = await threadAccess(tx, db, input, user.uid);
       const row = (await tx.get(ref)).data();
       if (!row || row.uid !== user.uid || row.destination.team !== input.teamId || row.destination.conversation !== input.conversationId) {
         fail(403, 'DATA_ACCESS_REQUIRED');
+      }
+      const { team, thread } = await publicationAccess(tx, input, user, row.directRequester);
+      if (row.taskId && row.directRequester
+          && (await tx.get(team.collection('members').doc(user.uid))).data()?.generation !== input.generation) {
+        fail(409, 'STALE_MEMBERSHIP');
       }
       if (row.status === 'active' && row.uploaded?.includes(input.index)) return row;
       if (row.status !== 'pending' || !(row.expiresAt > clock())) fail(409, 'DATA_SHARE_CHANGED');
@@ -227,8 +245,8 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
   async function audienceFor(input, user) {
     if (!canPublish(input)) fail(404, 'VISUALIZATION_UNAVAILABLE');
     return db.runTransaction(async tx => {
-      const { team, thread } = await threadAccess(tx, db, input, user.uid, true);
-      const audience = await channelAudience(tx, team, thread);
+      const { team, thread } = await threadAccess(tx, db, input, user.uid, { write: true, direct: true });
+      const audience = await visualizationAudience(tx, team, thread, undefined, []);
       return { audience, audienceDigest: key([target(input), audience]) };
     });
   }
@@ -254,7 +272,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
   async function completeBot(user, input) {
     const command = input.completion;
     const bot = new SharedBotsStore(db, clock);
-    const { task, publish, replay } = await bot.inspectVisualizationCompletion(user, command);
+    const { task, publish, replay, conversationKind } = await bot.inspectVisualizationCompletion(user, command);
     if (task.taskId !== input.artifact.artifactId) fail(403, 'EXECUTION_PERMIT_REQUIRED');
     const location = { teamId: command.teamId, conversationId: task.conversationId, generation: command.generation };
     const contents = input.artifact.parts[0].data;
@@ -263,9 +281,10 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     const intent = key(input.artifact);
     const finish = async descriptor => ({ status: 'completed', result: await bot.execute(user, command, undefined, undefined, { intent, descriptor }) });
     if (replay || !publish || !canPublish(location)) return finish();
+    const directRequester = conversationKind === 'channel' ? undefined : task.requester;
     try {
       const { audience, prepared } = await db.runTransaction(async tx => {
-        const { team, thread, ref } = await threadAccess(tx, db, location, user.uid);
+        const { team, thread, ref } = await publicationAccess(tx, location, user, directRequester);
         const entries = contents.bindings;
         const snapshots = entries.length ? await tx.getAll(...entries.map(item => ref.collection('messages').doc(item.messageId))) : [];
         const prepared = entries.map((item, index) => {
@@ -278,9 +297,9 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
           return { alias: item.alias, reference: selected.reference, grant: selected.grant,
             mode: selected.reference.kind === 'dataset' ? 'live' : 'pinned' };
         });
-        return { audience: await channelAudience(tx, team, thread), prepared };
+        return { audience: await visualizationAudience(tx, team, thread, task, prepared), prepared };
       });
-      const row = await reserve({ ...location, ...contents }, user, audience, prepared, page, version, intent, task);
+      const row = await reserve({ ...location, ...contents }, user, audience, prepared, page, version, intent, task, directRequester);
       if (committed(row)) return finish();
       if (input.stage === 'prepare') return uploadPlan(location, page, version, row);
       if (!completeUpload(row)) fail(409, 'VISUALIZATION_UPLOAD_INCOMPLETE');
@@ -314,14 +333,14 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       }
       try {
         const audience = await db.runTransaction(async tx => {
-          const { team, thread } = await threadAccess(tx, db, input, user.uid);
+          const { team, thread } = await threadAccess(tx, db, input, user.uid, { direct: true });
           const row = (await tx.get(rowRef(db, page, version))).data();
           if (receipt(row)) return null;
           if (!canPublish(input)) fail(404, 'VISUALIZATION_UNAVAILABLE');
           if (!thread.participants.includes(`user:${user.uid}`)) fail(403, 'DATA_ACCESS_REQUIRED');
           if (row?.status === 'pending') checkVisualizationChannel(thread, row);
           checkVisualizationSize(thread, packageBytes(input.package));
-          return channelAudience(tx, team, thread);
+          return visualizationAudience(tx, team, thread, undefined, input.bindings);
         });
         if (!audience) return result;
         if (input.audienceDigest !== key([target(input), audience])) fail(409, 'DATA_SHARE_CHANGED');
@@ -334,12 +353,13 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
         const delivered = descriptor(row, page, version);
         await new TeamMessagesStore(db, clock).execute(user, { action: 'mutate', operation: 'create', teamId: input.teamId,
           generation: input.generation, conversationId: input.conversationId, changeId: page, messageId: page,
-          text: delivered.title, channelGeneration: row.channelGeneration, channelMode: row.channelMode }, undefined, delivered);
+          text: delivered.title, ...(row.directRequester ? {}
+            : { channelGeneration: row.channelGeneration, channelMode: row.channelMode }) }, undefined, delivered);
       } catch (error) {
         // Recover a committed delivery even if another attempt changed the audience
         // or recalled the message while this attempt was still sending.
         const published = await db.runTransaction(async tx => {
-          await threadAccess(tx, db, input, user.uid);
+          await threadAccess(tx, db, input, user.uid, { direct: true });
           return receipt((await tx.get(rowRef(db, page, version))).data());
         });
         if (!published) throw error;
@@ -395,7 +415,22 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
           return command({ ...changes, cursors, schemaVersion }, input.operation, check.signal);
         }, signal, changes.schemaVersion);
       }
-      return command(input.request, input.operation, input.request.action === 'read' ? signal : undefined);
+      if (input.request.action !== 'read') return command(input.request, input.operation);
+      const started = performance.now();
+      try {
+        return await command(input.request, input.operation, signal);
+      } catch (error) {
+        // A transient failure of the private Core hop can be recovered for a snapshot.
+        // Never replay mutations or extend the ordinary command deadline.
+        if (!(error instanceof LingxiDataError) || error.code !== 'DATA_UNAVAILABLE' ||
+          error.status !== 503 || signal?.aborted || performance.now() - started > 1000) throw error;
+        await sleep(150, undefined, { signal });
+        await checkAuthority(signal);
+        const remaining = Math.floor(30_000 - (performance.now() - started));
+        if (remaining <= 0) throw error;
+        const deadline = AbortSignal.timeout(remaining);
+        return command(input.request, input.operation, signal ? AbortSignal.any([signal, deadline]) : deadline);
+      }
     }
     const expected = row.package?.parts[input.index];
     if (!expected) fail(400, 'INVALID_DATA_REQUEST');
@@ -405,5 +440,5 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     return { data: bytes.toString('base64') };
   }
 
-  return { execute, sweep: async () => { if (bucket) await sweepVisualizations(db, bucket, clock()); } };
+  return { execute, sweep: async () => { if (bucket) await waitForWork([sweepVisualizations(db, bucket, clock()), sweepDatasetPages(db, bucket, clock())]); } };
 }

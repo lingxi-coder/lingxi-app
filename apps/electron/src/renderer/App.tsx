@@ -7,7 +7,6 @@ import { teamsText } from '../../../../packages/teams/i18n';
 import { DesktopIcon } from './components/DesktopIcon';
 import './components/DesktopNotifications.css';
 import { LocalApps, LocalAppsTopBar } from './components/LocalApps';
-import { LocalAppDatasets } from './components/LocalAppDatasets';
 import './components/LocalApps.css';
 import { Bots } from './components/Bots';
 import { BotProposalAction } from './components/BotProposalCard';
@@ -108,6 +107,7 @@ interface SessionPickerRequest {
 const TeamsMain = lazy(() => import('./components/TeamsMain').then(module => ({ default: module.TeamsMain })));
 // Likewise the Friends page; its sidebar and workspace are not lazy, so the rail can badge requests and unread chats from the start.
 const FriendsPage = lazy(() => import('./components/FriendsPage').then(module => ({ default: module.FriendsPage })));
+const LocalAppDatasets = lazy(() => import('./components/LocalAppDatasets').then(module => ({ default: module.LocalAppDatasets })));
 const noPairSubscription = () => () => {};
 const noPairSnapshot = () => undefined;
 
@@ -1162,8 +1162,10 @@ export function App() {
           {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget}
             addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
-          {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar} toolbarTarget={datasetsToolbar}
-            workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />}
+          {page === 'datasets' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{teamsText(locale)('tw_dsw_loading')}</p>}>
+            <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar} toolbarTarget={datasetsToolbar}
+              workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />
+          </Suspense>}
           {bots.available && botsApi && <Bots visible={page === 'bots'} bots={bots} api={botsApi} bridge={bridge}
               onAssist={openBotCreationChat}
               onOpenChat={showChat}

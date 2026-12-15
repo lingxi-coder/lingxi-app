@@ -5,14 +5,16 @@ import SwiftUI
 struct TeamLiveRecordsView: View {
     let table: LiveTable
     /// Sends one `queryLive` query and returns the reply.
-    let read: ([String: Any]) async throws -> [String: Any]
+    let onRevoked: () -> Void
+    let read: LivePages.Read
 
     @State private var query = LiveQuery()
     @State private var filterColumn: String?
     @State private var filterText = ""
-    @State private var records = LiveRecords()
-    @State private var loading = false
-    @State private var failure: LiveFailure?
+    @State private var pages = LivePages()
+    private var records: LiveRecords { pages.records }
+    private var loading: Bool { pages.loading }
+    private var failure: LiveFailure? { pages.failure }
     @State private var attempt = 0
 
     var body: some View {
@@ -39,14 +41,20 @@ struct TeamLiveRecordsView: View {
             if loading { ProgressView() }
             else if records.rows.isEmpty && failure == nil { Text("teams_live_no_rows").foregroundStyle(.secondary) }
             if records.hasMore && !loading {
-                Button("teams_live_load_more") { Task { await more() } }
+                Button("teams_live_load_more") { pages.load(table: table, query: query, more: true, read: read) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: Reload(query: query, attempt: attempt)) { await first() }
+        .task(id: Reload(table: table, query: query, attempt: attempt)) {
+            guard !Task.isCancelled else { return }
+            pages.load(table: table, query: query, read: read)
+        }
+        .onChange(of: failure) { _, value in if value == .access { onRevoked() } }
+        .onDisappear { pages.cancel() }
     }
 
     private struct Reload: Equatable {
+        let table: LiveTable
         let query: LiveQuery
         let attempt: Int
     }
@@ -91,29 +99,5 @@ struct TeamLiveRecordsView: View {
     private func applyFilter() {
         let next = draft
         if next.valid(in: table) { query = next }
-    }
-
-    private func first() async {
-        records = LiveRecords()
-        await page(after: nil)
-    }
-
-    private func more() async { await page(after: records.after) }
-
-    private func page(after: [Any]?) async {
-        loading = true
-        failure = nil
-        defer { if !Task.isCancelled { loading = false } }
-        do {
-            let reply = try await read(query.command(in: table, after: after))
-            try Task.checkCancellation()
-            var next = records
-            try next.append(reply, table: table)
-            records = next
-        } catch is CancellationError {
-            return
-        } catch {
-            if !Task.isCancelled { failure = LiveFailure(error) }
-        }
     }
 }

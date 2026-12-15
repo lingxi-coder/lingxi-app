@@ -1,5 +1,6 @@
 import { FieldPath } from 'firebase-admin/firestore';
-import { DAY, deny, digest, inboxRecoveryDelayMs, isPrivateChatRow, millis, searchTitle } from './inbox-model.mjs';
+import { DAY, deny, digest, inboxRecoveryDelayMs, isPrivateChatRow, millis, searchTitle, shard } from './inbox-model.mjs';
+import { pooled } from './async-work.mjs';
 
 const open = state => state === 'queued' || state === 'running';
 const expired = (snapshot, now) => now - snapshot.createTime.toMillis() > 55 * 60000;
@@ -37,6 +38,29 @@ export async function readBatchStatus(store, uid, id) {
   if (!doc.exists || millis(doc.data().expiresAt) <= store.clock()) deny(404, 'INBOX_JOB_MISSING');
   return view(doc, store.clock());
 }
+// Writes to the same inboxSignal must run in order, including repeated reads
+// of one key. On an unknown outcome stop issuing writes and drain active ones.
+export async function forEachRead(entries, apply) {
+  const groups = new Map();
+  entries.forEach(({ key }, index) => {
+    const id = shard(key);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(index);
+  });
+  let stopped = false;
+  await pooled([...groups.values()], async group => {
+    for (const index of group) {
+      if (stopped) return;
+      try {
+        await apply(entries[index], index);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }
+  }, 6);
+}
+
 export async function runReadBatch(store, uid, id, enqueue) {
   const job = jobRef(store.db, uid, id),
     snap = await job.get(),
@@ -69,29 +93,22 @@ export async function runReadBatch(store, uid, id, enqueue) {
         (v.scope.filter !== 'attention' || r.needsAttention) &&
         (!v.scope.prefix || r.titleSort.startsWith(v.scope.prefix))
     );
-  // Independent recipient rows, bounded parallelism. Replay is harmless after
-  // any partial failure because the frozen read and manual version never move.
-  let index = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(6, targets.length) }, async () => {
-      while (index < targets.length) {
-        const row = targets[index++];
-        try {
-          await store.mutate(uid, {
-            action: 'markRead',
-            key: row.key,
-            generation: row.ref.generation,
-            through: row.sourceCursor,
-            manualUnreadRevision: row.manualUnreadRevision,
-            observedPendingActionRevision: row.pendingActionRevision,
-            observedFailureRevision: row.failureRevision
-          });
-        } catch (e) {
-          if (![403, 404, 409, 410].includes(e.status)) throw e;
-        }
-      }
-    })
-  );
+  // Replay after a partial failure uses the same frozen cursor and manual revision.
+  await forEachRead(targets, async row => {
+    try {
+      await store.mutate(uid, {
+        action: 'markRead',
+        key: row.key,
+        generation: row.ref.generation,
+        through: row.sourceCursor,
+        manualUnreadRevision: row.manualUnreadRevision,
+        observedPendingActionRevision: row.pendingActionRevision,
+        observedFailureRevision: row.failureRevision
+      });
+    } catch (e) {
+      if (![403, 404, 409, 410].includes(e.status)) throw e;
+    }
+  });
   const more = page.size === 50;
   await store.db.runTransaction(async tx => {
     const cur = (await tx.get(job)).data();

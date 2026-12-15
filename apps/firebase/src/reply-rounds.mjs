@@ -41,8 +41,7 @@ const taskRef = (team, taskId) => team.collection('tasks').doc(taskId);
 /** The Bot's host is woken to look at its tasks again. */
 const wake = (tx, team, sharedBotId, now) => tx.set(team.collection('signals').doc(sharedBotId), { updatedAt: new Date(now) });
 /** A task that can still take a seat of its round: waiting, never started, not out of time. */
-const roundMessageId = round => round.messageId ?? round.roundId;
-const belongs = (task, round) => task?.roundId === round.roundId && task.conversationId === round.conversationId && task.messageId === roundMessageId(round);
+const belongs = (task, round) => task?.roundId === round.roundId && task.conversationId === round.conversationId && !!round.messageId && task.messageId === round.messageId;
 const standing = (task, round, now) => belongs(task, round) && task.state === 'queued' && task.epoch === 0 && !task.round && task.deadline > now;
 const tasksOf = async (tx, team, rounds) => {
   const refs = rounds.flatMap(round => round.candidates.map(({ taskId }) => taskRef(team, taskId)));
@@ -148,19 +147,15 @@ export const voidRounds = (tx, team, rounds, now) => { for (const open of rounds
  */
 export async function recalled(tx, team, conversationId, messageId, message) {
   const asked = message.taskIds ?? [];
-  const roundIds = [...new Set([replyRoundId(conversationId, messageId), messageId])];
-  const docs = await tx.getAll(...roundIds.map(id => roundRef(team, id)), ...asked.map(id => taskRef(team, id)));
-  const rounds = docs.slice(0, roundIds.length).flatMap((doc, i) => {
-    const round = doc.data();
-    return round?.roundId === roundIds[i] && round.conversationId === conversationId && roundMessageId(round) === messageId ? [round] : [];
-  });
-  const tasks = await tasksOf(tx, team, rounds);
+  const id = replyRoundId(conversationId, messageId);
+  const [snapshot, ...docs] = await tx.getAll(roundRef(team, id), ...asked.map(taskId => taskRef(team, taskId)));
+  const round = snapshot.data();
+  const matched = round?.roundId === id && round.conversationId === conversationId && round.messageId === messageId;
+  const tasks = matched && round.state !== 'voided' ? await tasksOf(tx, team, [round]) : undefined;
   return { write(now) {
     // A settled round is voided too, so that its winners' timer finds nothing to promote for a message that is gone.
-    for (const round of rounds) {
-      if (round.state !== 'voided') voidRound(tx, team, { round, tasks }, now);
-    }
-    for (const doc of docs.slice(roundIds.length)) {
+    if (tasks) voidRound(tx, team, { round, tasks }, now);
+    for (const doc of docs) {
       const task = doc.data();
       if (task?.state !== 'queued' || task.epoch !== 0 || task.conversationId !== conversationId
         || task.messageId !== messageId || task.messageSeq !== message.seq) continue;

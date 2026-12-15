@@ -104,7 +104,7 @@ internal fun TeamDetailsScreen(
     val manage = managing && canManage
     androidx.activity.compose.BackHandler(enabled = manage) { managing = false }
     var segment by rememberSaveable { mutableIntStateOf(0) }
-    var confirmation by remember { mutableStateOf<TeamConfirmation?>(null) }
+    var confirmation by remember(uid, current.id, current.generation) { mutableStateOf<TeamConfirmation?>(null) }
     // The shared list of one Bot of this team; a change of account, team or membership closes it.
     var listOf by remember(uid, team.id, current.generation) { mutableStateOf<TeamBotCard?>(null) }
     listOf?.let { bot -> TeamSharedListDialog(bot, workspace.messagingModel, detail?.members.orEmpty()) { listOf = null } }
@@ -223,6 +223,9 @@ internal fun TeamDetailsScreen(
 private fun androidx.compose.foundation.lazy.LazyListScope.membersSection(
     detail: TeamDetail?, team: TeamSummary, uid: String, busy: Boolean, friendUids: Set<String>, onAddFriend: (TeamMember) -> Unit, managing: Boolean, edit: (TeamMember) -> Unit, confirm: (TeamConfirmation) -> Unit,
 ) {
+    val ownerRevision = detail?.members?.singleOrNull {
+        it.uid == uid && it.generation == team.generation && it.role == "owner"
+    }?.dutyRevision
     items(detail?.members.orEmpty(), key = { "member-${it.uid}" }) { member ->
         val name = member.displayName.ifEmpty { stringResource(R.string.teams_member) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -249,7 +252,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.membersSection(
                         DropdownMenuItem(text = { Text(stringResource(R.string.teams_settings_edit_duties)) },
                             onClick = { menu = false; edit(member) })
                         // Owning the team is given on its own: Bots stay with their maintainers and chats with their readers.
-                        DropdownMenuItem(text = { Text(stringResource(R.string.teams_make_owner)) }, onClick = { menu = false; confirm(TeamConfirmations.makeOwner(team, member, name)) })
+                        if (ownerRevision != null) DropdownMenuItem(text = { Text(stringResource(R.string.teams_make_owner)) },
+                            onClick = { menu = false; confirm(TeamConfirmations.makeOwner(team, member, name, ownerRevision)) })
                         DropdownMenuItem(text = { Text(stringResource(R.string.teams_remove), color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirm(TeamConfirmations.remove(team, member, name)) })
                     }
                 } else TextButton(enabled = !busy, onClick = { confirm(TeamConfirmations.remove(team, member, name)) }) {

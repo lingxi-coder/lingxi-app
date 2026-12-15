@@ -61,14 +61,6 @@ function tabLabel(tab: BotTab): string {
   }
 }
 
-export function activityLabel(activity: BotActivity): string {
-  return activity === 'working' ? tr('bots_state_working') : activity === 'waiting' ? tr('bots_state_waiting') : tr('bots_state_idle');
-}
-
-export function BotStateChip({ activity }: { activity: BotActivity }) {
-  return <span className="bots-state bot-card-status" data-state={activity}>{activityLabel(activity)}</span>;
-}
-
 /** Where saving the draft stands, with the way out of a conflict. */
 export function BotSaveBar({ state, dirty, problems, onSave, onReload }: {
   state: Pick<BotEditorState, 'save'>;

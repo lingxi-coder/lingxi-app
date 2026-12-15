@@ -7,7 +7,7 @@ import type { TeamsApi } from '../../../packages/teams';
 import type { MessageCommand, TeamMessage } from '../../../packages/teams/messages';
 import { FakeTeams, botCard, conversation, memoryStorage, message, team, until } from './support/fakeTeams';
 import { loadTeamsModule } from './support/loadTeamsModule';
-import { classes, mount, scenario, textOf, withDom } from './support/workspacePage';
+import { classes, mount, scenario, textOf, withDom, withDraftStorage } from './support/workspacePage';
 const { BotDirectory } = loadTeamsModule<typeof import('../../../packages/teams/BotDirectory')>('BotDirectory');
 const { TeamConversationView } = loadTeamsModule<typeof import('../../../packages/teams/TeamConversationView')>('TeamConversationView');
 const { BotRun, usageText, tokenSplit, runLook, RUN_STATES } = loadTeamsModule<typeof import('../../../packages/teams/BotRunCards')>('BotRunCards');
@@ -391,7 +391,7 @@ const waitTask = (more: Record<string, unknown> = {}, recipient = { uid: 'alice'
 });
 /** A Bot DM with a Bot question in it and `tasks()` as the task list; `handle` answers every other command. The caller has set up the DOM once (`withDom`). */
 async function openChat(context: Parameters<Parameters<typeof scenario>[1]>[0], tasks: () => unknown[], handle: (command: MessageCommand) => unknown = () => ({}), maintainer = 'alice', locale = 'en',
-  thread: { second?: Partial<TeamMessage>; then?: TeamMessage[] } = {}) {
+  thread: { second?: Partial<TeamMessage>; then?: TeamMessage[]; channel?: boolean } = {}) {
   const fake = new FakeTeams('alice'); fake.teams = [team('team-test', { role: 'owner' })]; const sent: MessageCommand[] = [];
   const workspace = new TeamsWorkspace(fake.api, 'alice', { storage: memoryStorage, environment: new EventTarget() }); context.after(() => workspace.close());
   fake.bots = [botCard({ maintainer: { uid: maintainer, generation: 1 } })];
@@ -404,7 +404,7 @@ async function openChat(context: Parameters<Parameters<typeof scenario>[1]>[0], 
     return handle(command) as T;
   };
   const messages = [message(1, { text: 'Plan my trip', author: { kind: 'user', uid: 'alice' } }), message(2, { text: 'Which city?', author: botAuthor, waitId: 'wait-test', taskId: 'task-test', ...thread.second }), ...(thread.then ?? [])];
-  fake.conversations.set('team-test', [conversation('test-chat', { kind: 'bot_dm', participants: ['user:alice', 'shared_bot:assistant-fixture'], lastSeq: messages.length })]);
+  fake.conversations.set('team-test', [conversation('test-chat', { kind: thread.channel ? 'channel' : 'bot_dm', participants: ['user:alice', 'shared_bot:assistant-fixture'], lastSeq: messages.length })]);
   fake.threads.set('test-chat', messages);
   await workspace.refresh(); await workspace.refreshBots(); workspace.selectConversation('test-chat');
   await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat' && workspace.getSnapshot().messages.length === messages.length && workspace.getSnapshot().botsLoaded, 'the chat');
@@ -1015,4 +1015,49 @@ scenario('Auto-reply: a Chat whose Bots cannot answer on their own shows no swit
   fake.messages = async <T>(command: MessageCommand) => (command.action === 'listTasks' ? { tasks: [] } : { bots: fake.bots }) as T;
   const page = await mount(workspace, snapshot => createElement(TeamConversationView, { workspace, snapshot, locale: 'en' })); context.after(() => page.unmount());
   await until(() => /test-chat/.test(page.text()), 'the chat'); assert.equal(page.byLabel('Bots that answer on their own').length, 0);
+});
+
+scenario('a protected channel answer survives remount without becoming an ordinary draft or message', async context => {
+  withDom(context);
+  withDraftStorage(context);
+  let waiting = true;
+  const chat = await openChat(context, () => waiting ? [waitTask()] : [], () => ({}), 'alice', 'en',
+    { channel: true, second: { artifactId: 'artifact-question' } });
+  await chat.page.type(chat.box(), 'Ordinary draft');
+  await chat.page.click(chat.buttons('Reply')[0]);
+  await chat.page.type(chat.box(), 'Restricted answer');
+  assert.equal(chat.workspace.draft('test-chat'), 'Ordinary draft');
+  await chat.page.unmount();
+  const remount = () => mount(chat.workspace, snapshot => createElement(TeamConversationView,
+    { workspace: chat.workspace, snapshot, locale: 'en' }));
+  waiting = false;
+  const blocked = await remount();
+  assert.equal(blocked.editorText(), 'Restricted answer');
+  await blocked.submit();
+  await blocked.key(blocked.messageEditor(), 'Enter');
+  assert.equal(chat.sent.some(c => ['answerWait', 'submit', 'mutate'].includes(c.action)), false);
+  await blocked.unmount();
+  waiting = true;
+  const recovered = await remount();
+  context.after(() => recovered.unmount());
+  assert.equal(recovered.editorText(), 'Restricted answer');
+  await recovered.submit();
+  const sends = chat.sent.filter(c => ['answerWait', 'submit', 'mutate'].includes(c.action));
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0]?.action, 'answerWait');
+  if (sends[0]?.action === 'answerWait') assert.deepEqual([sends[0].payload.waitId, sends[0].payload.text], ['wait-test', 'Restricted answer']);
+  assert.equal(recovered.editorText(), 'Ordinary draft');
+});
+
+scenario('ArrowUp skips visualization and decision records when choosing a message to edit', async context => {
+  withDom(context);
+  const author = { kind: 'user' as const, uid: 'alice' };
+  const chat = await openChat(context, () => [], () => ({}), 'alice', 'en', { then: [
+    message(3, { author, decision: 'approve', waitId: 'wait-test', replyTo: 'message-2', text: 'Approved' }),
+    message(4, { author, kind: 'visualization', text: 'Chart', visualization: {
+      title: 'Chart', reference: { kind: 'pageVersion', page: 'message-4', version: 'a'.repeat(64) }, bindings: [],
+    } }),
+  ] });
+  await chat.page.key(chat.box(), 'ArrowUp');
+  assert.equal(chat.page.editorText(), 'Plan my trip');
 });

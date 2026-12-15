@@ -12,7 +12,7 @@ final class TeamHeldRepliesTests: XCTestCase {
 
     /// One held reply as the service writes it; `n` is its number, newer replies have the larger one.
     private func wire(_ n: Int = 1, unasked: Bool = false, extra: [String: Any] = [:]) -> [String: Any] {
-        var value: [String: Any] = ["taskId": String(format: "task-%04d", n), "conversationId": "chat_0001", "messageId": "message-\(n)", "requester": ["uid": "bob", "generation": 1],
+        var value: [String: Any] = ["sharedBotId": "sharedbot_01", "taskId": String(format: "task-%04d", n), "conversationId": "chat_0001", "messageId": "message-\(n)", "requester": ["uid": "bob", "generation": 1],
                                     "unasked": unasked, "heldAt": start + Double(n) * 1000, "expiresAt": start + Double(n) * 1000 + 10 * minute, "text": "Dinner at 7 works for me.",
                                     "conversationTitle": "Planning"]
         value.merge(extra) { _, new in new }
@@ -20,9 +20,7 @@ final class TeamHeldRepliesTests: XCTestCase {
     }
     private func decode<T: Decodable>(_ type: T.Type, _ value: Any) throws -> T { try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: value)) }
     private func reply(_ n: Int = 1, unasked: Bool = false, bot: String = "sharedbot_01", extra: [String: Any] = [:]) throws -> TeamHeldReply {
-        var value = try decode(TeamHeldReply.self, wire(n, unasked: unasked, extra: extra))
-        value.sharedBotId = bot
-        return value
+        try decode(TeamHeldReply.self, wire(n, unasked: unasked, extra: extra.merging(["sharedBotId": bot]) { _, new in new }))
     }
     private func card(_ id: String, maintainer: String = "alice", generation: Int = 1, daily: Int? = nil) throws -> TeamBotCard {
         var value: [String: Any] = ["sharedBotId": id, "name": id, "description": "", "maintainer": ["uid": maintainer, "generation": generation], "revision": 1, "state": "published",
@@ -45,8 +43,8 @@ final class TeamHeldRepliesTests: XCTestCase {
         let full = try decode(TeamHeldReply.self, wire(7, unasked: true, extra: ["document": ["title": "Dinner plan", "body": "1. Book a table"]]))
         XCTAssertEqual(full, TeamHeldReply(taskId: "task-0007", conversationId: "chat_0001", messageId: "message-7", requester: TeamMemberRef(uid: "bob", generation: 1), unasked: true,
                                            heldAt: start + 7000, expiresAt: start + 7000 + 10 * minute, text: "Dinner at 7 works for me.",
-                                           document: TeamHeldDocument(title: "Dinner plan", body: "1. Book a table"), conversationTitle: "Planning"))
-        XCTAssertEqual(full.sharedBotId, "", "the service does not say whose reply it is: the screen that asked tags it")
+                                           document: TeamHeldDocument(title: "Dinner plan", body: "1. Book a table"), conversationTitle: "Planning", sharedBotId: "sharedbot_01"))
+        XCTAssertThrowsError(try decode(TeamHeldReply.self, wire(extra: ["sharedBotId": ""])))
         var bare = wire(8); bare.removeValue(forKey: "conversationTitle")
         let plain = try decode(TeamHeldReply.self, bare)
         XCTAssertNil(plain.document); XCTAssertNil(plain.conversationTitle); XCTAssertFalse(plain.unasked)
@@ -109,12 +107,12 @@ final class TeamHeldRepliesTests: XCTestCase {
             ["schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": action, "payload": payload]
         }
         let bot = "sharedbot_01", task = "task-0001", chatId = "chat_0001"
-        XCTAssertEqual(TeamHeldRules.listPayload(sharedBotId: bot) as NSDictionary, ["sharedBotId": bot] as NSDictionary, "without a Chat, every Chat")
-        XCTAssertEqual(TeamHeldRules.listPayload(sharedBotId: bot, conversationId: chatId) as NSDictionary, ["sharedBotId": bot, "conversationId": chatId] as NSDictionary)
+        XCTAssertEqual(TeamHeldRules.listPayload(sharedBotIds: [bot]) as NSDictionary, ["sharedBotIds": [bot]] as NSDictionary, "without a Chat, every Chat")
+        XCTAssertEqual(TeamHeldRules.listPayload(sharedBotIds: [bot], conversationId: chatId) as NSDictionary, ["sharedBotIds": [bot], "conversationId": chatId] as NSDictionary)
         XCTAssertEqual(TeamHeldRules.approvePayload(taskId: task) as NSDictionary, ["taskId": task] as NSDictionary, "as the Bot made it: no text")
         XCTAssertEqual(TeamHeldRules.approvePayload(taskId: task, text: "Dinner at 8.") as NSDictionary, ["taskId": task, "text": "Dinner at 8."] as NSDictionary)
         XCTAssertEqual(TeamHeldRules.rejectPayload(taskId: task) as NSDictionary, ["taskId": task] as NSDictionary)
-        for payload in [TeamHeldRules.listPayload(sharedBotId: bot), TeamHeldRules.listPayload(sharedBotId: bot, conversationId: chatId)] { XCTAssertNoThrow(try TeamExecutionContract.validate(command("listHeldReplies", payload))) }
+        for payload in [TeamHeldRules.listPayload(sharedBotIds: [bot]), TeamHeldRules.listPayload(sharedBotIds: [bot], conversationId: chatId)] { XCTAssertNoThrow(try TeamExecutionContract.validate(command("listHeldReplies", payload))) }
         for payload in [TeamHeldRules.approvePayload(taskId: task), TeamHeldRules.approvePayload(taskId: task, text: "Dinner at 8."), TeamHeldRules.approvePayload(taskId: task, text: String(repeating: "€", count: 2730))] {
             XCTAssertNoThrow(try TeamExecutionContract.validate(command("approveReply", payload)))
         }
@@ -169,30 +167,31 @@ final class TeamHeldRepliesTests: XCTestCase {
     }
 
     func testTheRepliesOfSeveralBotsAreTaggedWithTheirBotNewestFirstAndABotThatIsNotTheirsAddsNothing() async throws {
-        let replies: [String: [TeamHeldReply]] = ["bot-a": [try reply(1), try reply(3)], "bot-b": [try reply(2)]]
-        let asked = Collected<String>()
-        let read = try await TeamHeldRules.read(["bot-a", "bot-b", "bot-c"]) { id in
-            asked.add(id)
-            if id == "bot-c" { throw TeamMessageFailure(code: "MAINTAINER_REQUIRED") }
-            return replies[id] ?? []
+        let replies = [try reply(1, bot: "bot-a"), try reply(3, bot: "bot-a"), try reply(2, bot: "bot-b")]
+        let asked = Collected<[String]>()
+        let read = try await TeamHeldRules.read(["bot-a", "bot-b", "bot-c", "bot-a"]) { ids in
+            asked.add(ids)
+            return replies
         }
-        XCTAssertEqual(read.map(\.taskId), ["task-0003", "task-0002", "task-0001"]); XCTAssertEqual(read.map(\.sharedBotId), ["bot-a", "bot-b", "bot-a"])
-        XCTAssertEqual(Set(asked.all), ["bot-a", "bot-b", "bot-c"])
-        for (bots, code) in [(["bot-c"], "MAINTAINER_REQUIRED"), ([], "MAINTAINER_REQUIRED"), (["bot-a", "bot-d"], "SERVICE_UNAVAILABLE")] as [([String], String)] {
+        XCTAssertEqual(read.map(\.taskId), ["task-0003", "task-0002", "task-0001"])
+        XCTAssertEqual(read.map(\.sharedBotId), ["bot-a", "bot-b", "bot-a"])
+        XCTAssertEqual(asked.all, [["bot-a", "bot-b", "bot-c"]])
+        let many = (0..<8).map { "unknown-\($0)" } + ["bot-a"]
+        let partial = try await TeamHeldRules.read(many) { ids in
+            if ids.count == 8 { throw TeamMessageFailure(code: "MAINTAINER_REQUIRED") }
+            return [replies[0]]
+        }
+        XCTAssertEqual(partial, [replies[0]])
+        for (bots, code) in [(["bot-c"], "MAINTAINER_REQUIRED"), ([], "MAINTAINER_REQUIRED"), (["bot-a", "bot-d"], "SERVICE_UNAVAILABLE"), (["foreign"], "INVALID_DATA")] {
             do {
-                _ = try await TeamHeldRules.read(bots) { id in
-                    if id == "bot-d" { throw TeamMessageFailure(code: "SERVICE_UNAVAILABLE") }
-                    if id == "bot-c" { throw TeamMessageFailure(code: "MAINTAINER_REQUIRED") }
-                    return []
+                _ = try await TeamHeldRules.read(bots) { ids in
+                    if ids.contains("bot-d") { throw TeamMessageFailure(code: "SERVICE_UNAVAILABLE") }
+                    if ids.contains("bot-c") { throw TeamMessageFailure(code: "MAINTAINER_REQUIRED") }
+                    return replies
                 }
                 XCTFail("\(bots) should not read")
-            } catch { XCTAssertEqual(TeamHeldRules.code(error), code, "\(bots): every Bot refusing is the person not being a maintainer, any other failure is the failure") }
+            } catch { XCTAssertEqual(TeamHeldRules.code(error), code) }
         }
-        let first = Collected<String>()
-        do {
-            _ = try await TeamHeldRules.read(["bot-x", "bot-y"]) { id in first.add(id); throw TeamMessageFailure(code: id == "bot-x" ? "INVALID_DATA" : "SERVICE_UNAVAILABLE") }
-            XCTFail("should not read")
-        } catch { XCTAssertEqual(TeamHeldRules.code(error), "INVALID_DATA", "of the Bots that failed, the first one's failure is told") }
         XCTAssertEqual(TeamHeldRules.code(URLError(.notConnectedToInternet)), "SERVICE_UNAVAILABLE", "an error that is not the service's is the service being unavailable")
     }
 

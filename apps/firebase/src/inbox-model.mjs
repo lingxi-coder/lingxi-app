@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
-export const messageUnreadJobID = 'privateChatUnread';
 export const inboxRecoveryDelayMs = 10 * 60_000;
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -65,7 +64,6 @@ const listScope = {
   category: z.enum(['team', 'friend', 'service', 'assistant', 'messages']).optional()
 };
 export const command = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('bootstrapMessageUnread') }).strict(),
   z.object({ action: z.literal('list'), ...page, ...listScope, includeSignals: z.boolean().optional(), includeVersions: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('inboxItems'), keys: z.array(key).min(1).max(50),
     known: z.record(key, rowVersion).refine(values => Object.keys(values).length <= 50).optional()
@@ -77,7 +75,7 @@ export const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
   z.object({ action: z.literal('notificationCandidates'), deviceId: id, ...page }).strict(),
   z.object({ action: z.literal('notificationItems'), ids: z.array(noticeId).min(1).max(50) }).strict(),
-  z.object({ action: z.literal('notificationCount'), includeSessions: z.union([z.literal(true), z.literal('summary'), z.literal('summaryWithReceipts')]).optional() }).strict(),
+  z.object({ action: z.literal('notificationCount'), includeSessions: z.literal('summaryWithReceipts').optional() }).strict(),
   z.object({ action: z.literal('notificationReceiptPage'), ...target,
     through: z.object({ lastActivityAt: cursor, key: noticeId }).strict(), after: noticeId.optional() }).strict(),
   z.object({ action: z.literal('notificationSeen'), ids: z.array(noticeId).min(1).max(50) }).strict(),
@@ -94,7 +92,7 @@ export const command = z.discriminatedUnion('action', [
       action: z.literal('markUnread'),
       ...target,
       operationId: id,
-      expectedManualUnreadRevision: cursor.optional()
+      expectedManualUnreadRevision: cursor
     })
     .strict(),
   z

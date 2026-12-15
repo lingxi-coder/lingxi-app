@@ -1,4 +1,16 @@
 import Foundation
+import Observation
+
+extension DatasetResourceRef {
+    static func pageURL(origin: URL?, page: String, version: String) -> URL? {
+        guard let origin, origin.scheme == "https", origin.host != nil, origin.user == nil, origin.password == nil,
+              origin.query == nil, origin.fragment == nil, origin.path.isEmpty || origin.path == "/",
+              var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return nil }
+        parts.path = "/chat"
+        parts.queryItems = [URLQueryItem(name: "datasetPage", value: page), URLQueryItem(name: "datasetVersion", value: version)]
+        return parts.url
+    }
+}
 
 // What a phone knows of a live dataset and of the account's data providers (Data API protocol 5): the plane a provider runs on, the
 // table a cloud live dataset reads, the `queryLive` request for one page of it, and the reply. Pure logic; the views are
@@ -210,6 +222,64 @@ struct LiveRecords {
     }
 }
 
+/// A filter change invalidates every outstanding page, including user-initiated pagination.
+@MainActor @Observable
+final class LivePages {
+    typealias Read = @MainActor ([String: Any]) async throws -> [String: Any]
+    private(set) var records = LiveRecords()
+    private(set) var loading = false
+    private(set) var failure: LiveFailure?
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var active: Task<Void, Never>?
+    @ObservationIgnored private var base: (LiveTable, LiveQuery)?
+
+    func cancel() {
+        revision &+= 1
+        active?.cancel()
+        active = nil
+        loading = false
+    }
+
+    @discardableResult
+    func load(table: LiveTable, query: LiveQuery, more: Bool = false, read: @escaping Read) -> Task<Void, Never>? {
+        if more {
+            guard !loading, records.hasMore, base?.0 == table, base?.1 == query else { return nil }
+        } else {
+            cancel()
+            records = LiveRecords()
+            base = (table, query)
+        }
+        revision &+= 1
+        let request = revision
+        let command = query.command(in: table, after: more ? records.after : nil)
+        loading = true
+        failure = nil
+        let work = Task { @MainActor [weak self] in
+            defer {
+                if self?.revision == request { self?.active = nil; self?.loading = false }
+            }
+            do {
+                try Task.checkCancellation()
+                let reply = try await read(command)
+                guard let self, self.revision == request, !Task.isCancelled else { return }
+                try self.records.append(reply, table: table)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.revision == request, !Task.isCancelled else { return }
+                let failure = LiveFailure(error)
+                if failure == .access {
+                    self.records = LiveRecords()
+                    self.base = nil
+                }
+                self.failure = failure
+            }
+        }
+        active = work
+        return work
+    }
+}
+
 /// What a failed read or removal tells a person. The service's codes are the contract's `providers.errors`, `live.errors` and `query.errors`.
 enum LiveFailure: Equatable, Sendable {
     /// `PROVIDER_BUSY`: at the provider's limit, so try again shortly.
@@ -236,7 +306,7 @@ enum LiveFailure: Equatable, Sendable {
         case "PROVIDER_BUSY": self = .busy
         case "PROVIDER_DISABLED": self = .disabled
         case "PROVIDER_CREDENTIAL": self = .credential
-        case "DATA_ACCESS_REQUIRED", "LIVE_GRANT_CHANGED": self = .access
+        case "DATA_ACCESS_REQUIRED", "LIVE_GRANT_CHANGED", "STALE_MEMBERSHIP", "STALE_CHANNEL_MEMBERSHIP", "MEMBERSHIP_REQUIRED", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED", "DATA_NOT_FOUND": self = .access
         case "PROVIDER_ADDRESS": self = .unreadable
         case "PROVIDER_IN_USE": self = .inUse
         case let code? where Self.queryCodes.contains(code): self = .unreadable

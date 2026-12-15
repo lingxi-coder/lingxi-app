@@ -663,15 +663,15 @@ function packagedAppBundleId(appPath) {
 }
 
 export async function waitForPackagedAppExit(child, requestQuit) {
-  const assertCleanExit = () => {
-    assert.equal(child.signalCode, null, 'packaged app must exit without a termination signal');
-    assert.equal(child.exitCode, 0, 'packaged app must exit successfully');
+  const assertCleanExit = ({ signalCode, exitCode } = child) => {
+    assert.equal(signalCode, null, 'packaged app must exit without a termination signal');
+    assert.equal(exitCode, 0, 'packaged app must exit successfully');
   };
   if (child.exitCode !== null || child.signalCode !== null) { assertCleanExit(); return; }
   let onExit;
   let timer;
   const exited = new Promise((resolvePromise) => {
-    onExit = resolvePromise;
+    onExit = (exitCode, signalCode) => resolvePromise({ exitCode, signalCode });
     child.once('exit', onExit);
   });
   try {
@@ -679,7 +679,7 @@ export async function waitForPackagedAppExit(child, requestQuit) {
     // the process has already exited. Listening afterwards loses that event.
     await requestQuit();
     if (child.exitCode !== null || child.signalCode !== null) { assertCleanExit(); return; }
-    await Promise.race([
+    const result = await Promise.race([
       exited,
       new Promise((_, rejectPromise) => {
         // macOS Chromium can finish its native profile fsync after `quit` and
@@ -688,7 +688,7 @@ export async function waitForPackagedAppExit(child, requestQuit) {
         timer = setTimeout(() => rejectPromise(new Error('packaged app did not exit after Browser.close within 30000ms')), 30_000);
       }),
     ]);
-    assertCleanExit();
+    assertCleanExit(result);
   } finally {
     clearTimeout(timer);
     child.removeListener('exit', onExit);

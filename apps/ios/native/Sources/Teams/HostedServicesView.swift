@@ -156,14 +156,13 @@ private struct HostedServiceSessionView: View {
     @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
     @Bindable var model: HostedServicesModel
     let topmost: Bool
-    @State private var text = ""
+    @State private var discarding: HostedServiceDraft.Pending?
     @State private var reporting = false
     @State private var leaving = false
     @State private var visibleMessages: Set<String> = []
     @State private var visibleTaskMarkers: Set<String> = []
     @State private var observedNotifications: Set<String> = []
     @State private var seen = InboxReadVisibility()
-    @State private var savedDraftKey: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -250,16 +249,11 @@ private struct HostedServiceSessionView: View {
                 let sequences = model.messages.filter { visibleMessages.contains($0.id) }.map(\.seq)
                 inbox.sawContent(row, through: seen.observe(sequences, after: row.readThrough))
             }
-            .onChange(of: inbox.storageAvailable ? ref : nil, initial: true) { _, value in
-                savedDraftKey = value.map { "\($0.generation):\($0.key)" }
-                if let key = savedDraftKey, let data = inbox.draft(for: key, uid: model.viewer) {
-                    text = String(decoding: data, as: UTF8.self)
-                } else { text = "" }
-            }
-            .onChange(of: text) { _, value in
-                if let key = savedDraftKey, key == ref.map({ "\($0.generation):\($0.key)" }) {
-                    inbox.saveDraft(value.isEmpty ? nil : Data(value.utf8), for: key, uid: model.viewer)
-                }
+            .confirmationDialog("teams_doc_unsaved", isPresented: Binding(
+                get: { discarding != nil }, set: { if !$0 { discarding = nil } }
+            ), presenting: discarding) { pending in
+                Button("teams_message_discard", role: .destructive) { Task { await model.discard(pending) } }
+                Button("common_cancel", role: .cancel) {}
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -378,29 +372,43 @@ private struct HostedServiceSessionView: View {
         }
     }
 
+    @ViewBuilder
     private func composer(_ service: HostedServiceView) -> some View {
-        ComposerInputSurface(focused: focused) {
-            TextField(text: $text, prompt: model.answering ? Text("services_answer_hint") : Text("services_ask_hint \(service.name)"), axis: .vertical) { Text("services_ask_hint \(service.name)") }
-                .lineLimit(1...6)
-                .focused($focused)
-                .padding(.horizontal, 6)
-                .frame(minHeight: 36)
-                .disabled(service.withdrawn)
-                .accessibilityIdentifier("services.composer")
-            HStack {
-                Spacer()
-                Button {
-                    let sent = text
-                    Task { if await model.send(sent), text == sent { text = "" } }
-                } label: { Image(systemName: "arrow.up.circle.fill").font(.title).minimumHitTarget() }
-                .disabled(model.busy || service.withdrawn || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          || TeamsComposeLogic.byteLength(text) > TeamsComposeLogic.messageBytes)
-                .accessibilityLabel(Text("teams_message_send"))
-                .accessibilityIdentifier("services.send")
+        if let scope = model.draftScope, let draft = model.draft(scope) {
+            let answering = draft.question != nil || (draft.text.isEmpty && scope.question(in: model.tasks) != nil)
+            ComposerInputSurface(focused: focused) {
+                TextField(text: Binding(get: { model.draft(scope)?.text ?? "" }, set: { model.edit($0, in: scope) }),
+                          prompt: answering ? Text("services_answer_hint") : Text("services_ask_hint \(service.name)"),
+                          axis: .vertical) { Text("services_ask_hint \(service.name)") }
+                    .lineLimit(1...6)
+                    .focused($focused)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 36)
+                    .disabled(service.withdrawn || !model.canType)
+                    .accessibilityIdentifier("services.composer")
+                HStack {
+                    if let pending = draft.pending {
+                        Text(verbatim: TeamsComposeLogic.snippet(pending.text)).lineLimit(1).font(.caption)
+                        Button("teams_message_discard", role: .destructive) { discarding = pending }.disabled(model.busy)
+                        Spacer()
+                        Button("common_retry") { Task { await model.send(draft) } }
+                            .disabled(model.busy || service.withdrawn)
+                            .accessibilityIdentifier("services.retry")
+                    } else {
+                        Spacer()
+                        Button { Task { await model.send(draft) } } label: {
+                            Image(systemName: "arrow.up.circle.fill").font(.title).minimumHitTarget()
+                        }
+                        .disabled(model.busy || !model.canType || service.withdrawn || !TeamsComposeLogic.canSendText(draft.text))
+                        .accessibilityLabel(Text("teams_message_send"))
+                        .accessibilityIdentifier("services.send")
+                    }
+                }
             }
+            .id(scope.key)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.bar)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.bar)
     }
 }
 

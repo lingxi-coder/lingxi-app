@@ -15,6 +15,8 @@ export function memoryStorage(): CommandStorage & { records: Map<string, Pending
 export const team = (id: string, more: Partial<TeamSummary> = {}): TeamSummary => ({ id, name: `Team ${id}`, memberCount: 3, role: 'member', generation: 1, ...more });
 export const members = (...names: string[]): TeamMember[] => names.map(name => ({ uid: name, displayName: name[0]!.toUpperCase() + name.slice(1), role: name === 'alice' ? 'owner' : 'member', generation: 1 }));
 export const conversation = (id: string, more: Partial<TeamConversation> = {}): TeamConversation => ({
+  ...((more.kind ?? 'channel') === 'channel' ? { channelMemberGenerations: Object.fromEntries(
+    (more.participants ?? ['user:alice', 'user:bob']).filter(id => id.startsWith('user:')).map(id => [id, 1])) } : {}),
   id, kind: 'channel', title: id, participants: ['user:alice', 'user:bob'], lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0, ...more,
 });
 export const message = (seq: number, more: Partial<TeamMessage> = {}): TeamMessage => ({

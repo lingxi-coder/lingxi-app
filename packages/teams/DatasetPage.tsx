@@ -13,7 +13,7 @@ type Frame = {
   accessibility: { id: string; role?: string; name: string; target?: number }[];
   selectedText?: string;
   moreActions?: boolean;
-  approvals: ({ id: string; alias: string } & (
+  approvals: ({ id: string; alias: string; expiresAt: number } & (
     | { mode: 'putRecord'; record: string; parameters: Record<string, unknown> }
     | { mode: 'startTask'; bot: string; prompt: string }
   ))[];
@@ -148,6 +148,15 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
     const timer = window.setTimeout(() => {
       if (session.current === frame.session && !document.hidden) void send({ action: 'refresh' });
     }, 200);
+    return () => window.clearTimeout(timer);
+  }, [frame]);
+
+  useEffect(() => {
+    if (!frame?.approvals.length) return;
+    const expiry = Math.min(...frame.approvals.map(item => item.expiresAt));
+    const timer = window.setTimeout(() => {
+      setFrame(current => current === frame ? { ...current, approvals: current.approvals.filter(item => item.expiresAt > Date.now()) } : current);
+    }, Math.max(1, expiry - Date.now()));
     return () => window.clearTimeout(timer);
   }, [frame]);
 

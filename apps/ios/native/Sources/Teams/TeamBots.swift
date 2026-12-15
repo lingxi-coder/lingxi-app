@@ -71,8 +71,7 @@ struct TeamBotCard: Decodable, Identifiable, Equatable, Sendable {
         return result
     }
     var memberStatusExpiry: Double? {
-        let value = statusExpiresAt ?? (ready ? onlineUntil : nil)
-        return value.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        statusExpiresAt.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
     func expiringStatus(at now: Double) -> Self {
         guard let expiry = memberStatusExpiry, expiry <= now else { return self }
@@ -448,7 +447,7 @@ enum TeamExecutionContract {
             if payload["limit"] != nil { guard let limit = integer(payload["limit"], minimum: 1), limit <= Double(triageLimit) else { try fail() } }
         case "listHeldReplies":
             // The maintainer's read of the replies of a Bot that wait for them, optionally of one Chat. Holding a reply is the Bot's host's command, which no member sends.
-            try shape(["sharedBotId"], ["conversationId"]); try id("sharedBotId")
+            try shape(["sharedBotIds"], ["conversationId"]); try ids("sharedBotIds")
             if payload["conversationId"] != nil { try id("conversationId") }
         case "approveReply":
             // The task, and the reply as the maintainer changed it to: trimmed, with something in it, and no longer than a Bot's own.
@@ -463,13 +462,13 @@ enum TeamExecutionContract {
         case "setConversationPolicy", "setConversationAutoReply":
             // The two settings of the Chat's auto-reply are left out by a caller that does not change them; present, each is whole and known.
             let autoReply = action == "setConversationAutoReply"
-            try shape(["conversationId", "expectedRevision", "targets"], autoReply ? ["maxReplies", "humanMentions"] : []); try id("conversationId"); try ids("targets", minimum: 0)
+            try shape(["conversationId", "expectedRevision", "targets"], autoReply ? ["maxReplies", "humanMentions", "channelGeneration"] : ["channelGeneration"]); try id("conversationId"); try ids("targets", minimum: 0)
             guard integer(payload["expectedRevision"], minimum: 0) != nil else { try fail() }
             if payload["maxReplies"] != nil { guard let most = integer(payload["maxReplies"], minimum: 1), most <= Double(maxRepliesLimit) else { try fail() } }
             if payload["humanMentions"] != nil { guard let mode = payload["humanMentions"] as? String, humanMentionModes.contains(mode) else { try fail() } }
         case "setConversationBotScope":
             // The scope is the whole narrowing or `null`; a key that is left out is not a lifted narrowing.
-            try shape(["conversationId", "sharedBotId", "expectedRevision", "scope"]); try id("conversationId"); try id("sharedBotId")
+            try shape(["conversationId", "sharedBotId", "expectedRevision", "scope"], ["channelGeneration"]); try id("conversationId"); try id("sharedBotId")
             guard integer(payload["expectedRevision"], minimum: 0) != nil, TeamBotScopeRules.validNarrowing(payload["scope"]) else { try fail() }
         case "listChatSchedules":
             try shape(["conversationId"], ["channelGeneration", "after", "summary", "scheduleId"]); try id("conversationId")
@@ -531,7 +530,7 @@ enum TeamExecutionContract {
         case "readAttachmentParts":
             try shape(["attachmentId", "index"]); try id("attachmentId")
             guard let index = integer(payload["index"], minimum: 0), index < Double(TeamAttachments.maxParts) else { try fail() }
-        case "revokeAttachment": try shape(["attachmentId", "changeId"]); try id("attachmentId"); try id("changeId")
+        case "revokeAttachment": try shape(["attachmentId", "changeId"], ["channelGeneration"]); try id("attachmentId"); try id("changeId")
         case "createConversation":
             try shape(["conversationId", "kind", "title", "participantUids", "sharedBotIds"]); try id("conversationId"); try ids("sharedBotIds")
             guard let kind = payload["kind"] as? String, ["bot_dm", "group", "channel"].contains(kind),

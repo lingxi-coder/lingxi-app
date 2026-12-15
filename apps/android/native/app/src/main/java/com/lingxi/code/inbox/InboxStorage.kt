@@ -38,7 +38,7 @@ internal class InboxStorage(context: Context) :
         "SELECT value FROM preferences WHERE owner = ? AND name = ?", arrayOf(owner, name),
     ).use { if (it.moveToFirst()) it.getString(0) else null }
 
-    fun consent(owner: String): AssistantConsent = AssistantConsent.load(value(owner, "assistantConsent"), value(owner, "assistantOptIn"))
+    fun consent(owner: String): AssistantConsent = AssistantConsent.load(value(owner, "assistantConsent"))
 
     fun changeConsent(owner: String, enabled: Boolean): AssistantConsent = write { db ->
         val updated = consent(owner).change(enabled)

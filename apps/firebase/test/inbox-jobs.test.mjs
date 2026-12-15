@@ -188,10 +188,8 @@ test('cutover requires the exact ready timestamp-first membership baseline compo
     baseline(index) ? { ...index, state: 'CREATING' } : index)), required);
 });
 
-test('public Inbox work, Messages backfill and maintenance use separate rate-limited queues', () => {
+test('public Inbox work and maintenance use separate rate-limited queues', () => {
   assert.equal(functions.inboxWork.__endpoint.taskQueueTrigger.rateLimits.maxConcurrentDispatches, 16);
-  assert.deepEqual(functions.inboxUnreadBackfill.__endpoint.taskQueueTrigger.rateLimits,
-    { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 });
   assert.deepEqual(functions.inboxMaintenance.__endpoint.taskQueueTrigger.rateLimits,
     { maxConcurrentDispatches: 4, maxDispatchesPerSecond: 4 });
   for (const type of ['fold', 'readBatch', 'notificationDeliver', 'replyRound', 'heldReply'])
@@ -199,7 +197,6 @@ test('public Inbox work, Messages backfill and maintenance use separate rate-lim
   for (const type of ['bootstrap', 'reconcile', 'inboxRecovery', 'notificationSweep', 'assistantConsentPrune',
     'invitationAuthoritySweep', 'conversationMemberRemoval'])
     assert.equal(inboxTaskQueue(type), 'inboxMaintenance', type);
-  assert.equal(inboxTaskQueue('messageUnreadBackfill'), 'inboxUnreadBackfill');
   assert.ok(inboxStageFunctions.every(name => functions[name]?.__endpoint));
   assert.equal(functions.pruneTeamUploads.__endpoint.scheduleTrigger.schedule, 'every 5 minutes');
   assert.equal(functions.sweepInboxWork.__endpoint.scheduleTrigger.schedule, '* * * * *');

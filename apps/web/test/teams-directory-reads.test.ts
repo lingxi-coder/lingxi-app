@@ -74,15 +74,66 @@ test('access loss hides omitted rows and a membership error prevents cached dire
   assert.equal(h.received.length, length);
 });
 
-test('an older server without readStates keeps its directory and stops retrying the unsupported action', async t => {
+test('a rejected read reports the error and waits for a fresh directory or shard signal', async t => {
   const h = setup(), stop = h.open();
   t.after(stop);
   h.directory();
   await until(() => h.calls.length === 1);
-  h.calls[0]!.reject(new Error('INVALID_INPUT'));
-  await Promise.resolve();
-  h.directory(); h.shard(2);
-  await new Promise(resolve => setTimeout(resolve, 1100));
+  h.calls[0]!.reject(Object.assign(new Error('INVALID_INPUT'), { status: 400 }));
+  await until(() => h.received.at(-1)?.kind === 'error');
+  await new Promise(resolve => setTimeout(resolve, 125));
   assert.equal(h.calls.length, 1);
   assert.equal(h.rows().length, 2);
+  h.directory([room]);
+  await until(() => h.calls.length === 2);
+  assert.deepEqual(h.calls[1]!.ids, [room]);
+  h.calls[1]!.reject(Object.assign(new Error('NOT_FOUND'), { status: 404 }));
+  await until(() => h.received.at(-1)?.kind === 'error');
+  h.shard(2);
+  await until(() => h.calls.length === 3);
+  h.calls[2]!.resolve({ states: [state(room, 5)] });
+  await until(() => h.rows()[0]?.unreadCount === 5);
+});
+
+test('a shard signal received during a rejected request is not lost', async t => {
+  const h = setup(), stop = h.open();
+  t.after(stop);
+  h.directory([room]);
+  await until(() => h.calls.length === 1);
+  h.shard(1);
+  h.calls[0]!.reject(new Error('INVALID_INPUT'));
+  await until(() => h.calls.length === 2);
+  h.calls[1]!.resolve({ states: [state(room, 2)] });
+  await until(() => h.rows()[0]?.unreadCount === 2);
+});
+
+test('an explicitly unsupported service retains its directory without retrying readStates', async t => {
+  const h = setup(), stop = h.open();
+  t.after(stop);
+  h.directory();
+  await until(() => h.calls.length === 1);
+  h.calls[0]!.reject(Object.assign(new Error('SERVICE_SCOPE_UNSUPPORTED'), { status: 403 }));
+  await Promise.resolve();
+  h.directory([room]); h.shard(2);
+  await new Promise(resolve => setTimeout(resolve, 125));
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.rows().map(row => row.id), [room]);
+  assert.ok(!h.received.some(event => event.kind === 'error'));
+});
+
+test('an expired login or generic access refusal never impersonates membership removal', async t => {
+  for (const [code, status, expected] of [
+    ['INVALID_SESSION', 401, 'INVALID_SESSION'], ['SOURCE_ACCESS_REQUIRED', 403, 'INVALID_SESSION'],
+    ['FORBIDDEN', 403, 'INVALID_SESSION'], ['SIGN_IN_REQUIRED', 401, 'SIGN_IN_REQUIRED'],
+    ['MEMBERSHIP_REQUIRED', 403, 'MEMBERSHIP_REQUIRED'], ['STALE_MEMBERSHIP', 403, 'STALE_MEMBERSHIP'],
+  ] as const) {
+    const h = setup();
+    t.after(h.open());
+    h.directory();
+    await until(() => h.calls.length === 1);
+    h.calls[0]!.reject(Object.assign(new Error(code), { status }));
+    await until(() => h.received.at(-1)?.kind === 'error');
+    const event = h.received.at(-1)!;
+    assert.equal(event.kind === 'error' && event.error, expected);
+  }
 });

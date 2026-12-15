@@ -1,6 +1,6 @@
 import { hasTeamDuty } from './team-duties.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { FieldPath, FieldValue, Filter } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { handleGramEntries, writeHandleGrams } from './friend-handle-index.mjs';
 import { FRIEND_COPY, sendFriendPush } from './push.mjs';
@@ -52,8 +52,7 @@ const sorted = (a, b) => (a < b ? [a, b] : [b, a]);
 export const FRIEND_LIMIT = 500;
 export const OUTGOING_LIMIT = 50;
 export const INCOMING_LIMIT = 500;
-const LEGACY_VERSION = 'legacy-v1';
-const versionMatches = (expectedVersion, version) => expectedVersion === undefined || expectedVersion === (version ?? LEGACY_VERSION);
+const versionMatches = (expected, version) => id.safeParse(version).success && (expected === undefined || expected === version);
 export const LOOKUP_LIMIT = 30;
 export const LOOKUP_WINDOW_MS = 10 * 60 * 1000;
 const HANDLE_SEARCH_LIMIT = 60;
@@ -63,16 +62,6 @@ const HANDLE_SUBSTRING_RESERVE = 8;
 const HANDLE_RESULT_LIMIT = 10;
 const HANDLE_BATCH_SIZE = 12;
 const handleIndexUnavailable = error => [4, 8, 9, 13, 14].includes(error?.code);
-
-// Handles are capped at 24 ASCII characters. At most 253 distinct substrings
-// make exact substring matching a single bounded Firestore index lookup.
-function handleParts(value) {
-  const parts = new Set();
-  for (let start = 0; start <= value.length - 3; start++) {
-    for (let end = start + 3; end <= value.length; end++) parts.add(value.slice(start, end));
-  }
-  return [...parts];
-}
 
 /** A team offer lives 7 days (the longest an invite link may), stays listed as expired for 7 more, and a friend holds at most 20 live ones. */
 export const OFFER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -102,9 +91,10 @@ function discoveryCard(owner, via, [profile, mine, theirs, relation], { handleLo
   const p = profile.data();
   if (mine.exists || theirs.exists || (part && (p?.findByHandlePart !== true || !p.handleLower?.includes(part)))) return null;
   const card = relation.data();
+  if (card?.state === 'incoming' && !id.safeParse(card.version).success) return null;
   return findable(via, p, { handleLower, shared })
     ? { uid: owner, ...cardOf(p, name), relation: card?.state ?? 'none',
-        ...(card?.state === 'incoming' ? { version: card.version ?? LEGACY_VERSION } : {}) } : null;
+        ...(card?.state === 'incoming' ? { version: card.version } : {}) } : null;
 }
 const view = (owner, p, value) => ({ uid: owner, displayName: p.displayName, ...(p.handle ? { handle: p.handle } : {}),
   ...(p.avatar ? { avatar: p.avatar } : {}), findByHandle: p.findByHandle, findByEmail: p.findByEmail, findByHandlePart: p.findByHandlePart === true, friendCode: value ? { code: value, link: friendLink(value) } : null });
@@ -113,8 +103,8 @@ const view = (owner, p, value) => ({ uid: owner, displayName: p.displayName, ...
  * so every transition that changes it commits the team, both `users/{uid}/friends` cards and `friendships/{pairKey}`
  * in one transaction. The friendship document serializes everything between two users. */
 export class FriendsStore {
-  constructor(db, clock = Date.now, { auth, notify, notificationsStartAt = 0, useHandleGrams = false } = {}) {
-    Object.assign(this, { db, clock, auth, notify, notificationsStartAt, useHandleGrams });
+  constructor(db, clock = Date.now, { auth, notify, notificationsStartAt = 0 } = {}) {
+    Object.assign(this, { db, clock, auth, notify, notificationsStartAt });
   }
   profileRef(owner) { return this.db.doc(`profiles/${owner}`); }
   friendRef(owner, peer) { return this.db.doc(`users/${owner}/friends/${peer}`); }
@@ -186,11 +176,8 @@ export class FriendsStore {
         next.findByHandlePart = patch.findByHandlePart === true && next.findByHandle !== false && !!next.handleLower;
       }
       if (next.findByHandlePart !== current?.findByHandlePart || (next.findByHandlePart && next.handleLower !== current?.handleLower)) {
-        const index = this.db.doc(`friendHandleSearch/${user.uid}`);
         writeHandleGrams(this.db, tx, user.uid, current?.findByHandlePart ? current.handleLower : undefined,
           next.findByHandlePart ? next.handleLower : undefined);
-        if (next.findByHandlePart) tx.set(index, { handleLower: next.handleLower, parts: handleParts(next.handleLower) });
-        else if (current?.findByHandlePart) tx.delete(index);
       }
       if (!current || Object.keys(next).some(key => next[key] !== current[key])) {
         if (claim) {
@@ -271,24 +258,11 @@ export class FriendsStore {
     await this.take(user.uid, 'handleSearch');
     const lower = query.toLowerCase();
     const upper = `${lower}\uf8ff`;
-    let ordered, substring;
-    if (this.useHandleGrams) {
-      ordered = handleGramEntries(this.db, lower.slice(0, 3)).orderBy(FieldPath.documentId()).select('uid');
-      // Postings contain only interior matches. This needs one array index scan,
-      // with no range disjunction over the handle.
-      substring = ordered.where('interiorParts', 'array-contains', lower);
-    } else {
-      // Until the backfill is complete, the global index still covers older profiles.
-      ordered = this.db.collection('friendHandleSearch').orderBy('handleLower').select('handleLower');
-      substring = ordered.where('parts', 'array-contains', lower).where(Filter.or(
-        Filter.where('handleLower', '<', lower),
-        Filter.where('handleLower', '>=', upper),
-      ));
-    }
+    const ordered = handleGramEntries(this.db, lower.slice(0, 3)).orderBy(FieldPath.documentId()).select('uid');
+    const substring = ordered.where('interiorParts', 'array-contains', lower);
     const prefix = ordered.startAt(lower).endBefore(upper);
     const prefixSize = HANDLE_BATCH_SIZE - 1;
     const settlePage = promise => promise.then(value => ({ value }), error => ({ error }));
-    const legacyPrefix = this.useHandleGrams ? undefined : settlePage(prefix.limit(prefixSize).get());
     const exactUid = (await this.handleRef(lower).get()).data()?.uid;
     const seen = new Set([user.uid, exactUid]);
     const results = [];
@@ -312,9 +286,7 @@ export class FriendsStore {
       }
     };
 
-    const candidateOf = doc => this.useHandleGrams
-      ? { uid: doc.get('uid'), handleLower: doc.id }
-      : { uid: doc.id, handleLower: doc.get('handleLower') };
+    const candidateOf = doc => ({ uid: doc.get('uid'), handleLower: doc.id });
     const addCandidates = (docs, candidates) => {
       for (const doc of docs) {
         const candidate = candidateOf(doc);
@@ -339,7 +311,7 @@ export class FriendsStore {
     };
 
     const exactCandidates = exactUid && exactUid !== user.uid ? [{ uid: exactUid, handleLower: lower, exact: true }] : [];
-    if (this.useHandleGrams && exactUid) {
+    if (exactUid) {
       // Full handles rarely have many other matches. One query can fetch the
       // complete ranked set when it fits on the first page.
       const page = await settlePage(ordered.where('parts', 'array-contains', lower).limit(HANDLE_RESULT_LIMIT + 1).get());
@@ -354,10 +326,10 @@ export class FriendsStore {
       }
     }
 
-    const prefixPage = legacyPrefix ?? settlePage(prefix.limit(prefixSize).get());
+    const prefixPage = settlePage(prefix.limit(prefixSize).get());
     // The short prefixes commonly fill the page by themselves. Larger queries
     // can overlap the two independent index reads without changing their rank.
-    const substringPage = this.useHandleGrams && lower.length > 3
+    const substringPage = lower.length > 3
       ? settlePage(substring.limit(HANDLE_BATCH_SIZE).get())
       : undefined;
     const prefixes = await prefixPage;
@@ -399,10 +371,11 @@ export class FriendsStore {
   /** Pair team, both cards and the friendship state change together; `actor` is the one whose action completes it. */
   befriend(tx, { actor, peer, mine, theirs, friendship, source, now }) {
     const epoch = (friendship?.epoch ?? 0) + 1, teamId = pairTeamId(actor, peer, epoch), pending = friendship?.state === 'pending';
+    if (pending && !id.safeParse(friendship.version).success) fail(409, 'STALE_REQUEST');
     createPairTeam(tx, this.db, { teamId, createdBy: actor, now,
       members: [{ uid: actor, displayName: mine.displayName }, { uid: peer, displayName: theirs.displayName }] });
     tx.set(this.pairRef(actor, peer), { uids: sorted(actor, peer), state: 'friends', requester: pending ? friendship.requester : actor,
-      epoch, teamId, source, ...(pending ? { acceptedVersion: friendship.version ?? LEGACY_VERSION } : {}), createdAt: pending ? friendship.createdAt : now, updatedAt: now });
+      epoch, teamId, source, ...(pending ? { acceptedVersion: friendship.version } : {}), createdAt: pending ? friendship.createdAt : now, updatedAt: now });
     tx.set(this.friendRef(actor, peer), { state: 'friends', ...theirs, teamId, generation: 1, since: now, updatedAt: now });
     tx.set(this.friendRef(peer, actor), { state: 'friends', ...mine, teamId, generation: 1, since: now, updatedAt: now });
     return teamId;
@@ -597,7 +570,8 @@ export class FriendsStore {
       const sameAuthority = live && previous.fromUid === me &&
         (previous.fromGeneration === undefined || previous.fromGeneration === self.data().generation) &&
         (previous.friendshipTeamId === undefined || previous.friendshipTeamId === c.friendship.teamId);
-      const version = sameAuthority ? previous.version ?? LEGACY_VERSION : newVersion;
+      if (sameAuthority && !id.safeParse(previous.version).success) fail(409, 'OFFER_UNAVAILABLE');
+      const version = sameAuthority ? previous.version : newVersion;
       const value = { teamId: input.teamId, teamName: teamDoc.data().name, fromUid: me, fromName: c.mine.displayName,
         fromGeneration: self.data().generation, friendshipTeamId: c.friendship.teamId, role: 'member', expiresAt, version };
       if (offer.data()?.version !== version || !live) {
@@ -650,7 +624,7 @@ export class FriendsStore {
       }
       const [teamDoc, epoch] = await tx.getAll(team, team.collection('membershipEpochs').doc(me));
       const generation = await admitMember(tx, this.db, { team: teamDoc, epoch, user, role: o.role, now, offer, offerAccepted: true });
-      tx.create(receiptRef, { teamId: o.teamId, offerId: input.offerId, generation, version: o.version ?? LEGACY_VERSION });
+      tx.create(receiptRef, { teamId: o.teamId, offerId: input.offerId, generation, version: o.version });
       return { teamId: o.teamId, generation, alreadyMember: false };
     }, { maxAttempts: 20 });
     // The deletion above must commit, so the refusal is raised after the transaction instead of inside it.

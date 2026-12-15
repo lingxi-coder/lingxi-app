@@ -139,8 +139,8 @@ internal data class AssistantConsent(val enabled: Boolean = false, val revision:
     fun json() = JSONObject().put("enabled", enabled).put("revision", revision)
 
     companion object {
-        fun load(saved: String?, legacy: String?): AssistantConsent {
-            if (saved == null) return AssistantConsent(legacy == "true")
+        fun load(saved: String?): AssistantConsent {
+            if (saved == null) return AssistantConsent()
             val json = JSONObject(saved)
             return AssistantConsent(json.getBoolean("enabled"), json.getLong("revision").also { require(it > 0) })
         }
@@ -198,7 +198,7 @@ internal data class AssistantConversationConsent(
         fun parse(raw: String): AssistantConversationConsent? = runCatching {
             val json = JSONObject(raw)
             val ref = InboxRef.fromKey(json.getString("key"), 0)?.takeIf { it.kind == "assistant" } ?: return null
-            AssistantConversationConsent(ref, AssistantConsent.load(json.getJSONObject("consent").toString(), null), json.getLong("sourceRevision"))
+            AssistantConversationConsent(ref, AssistantConsent.load(json.getJSONObject("consent").toString()), json.getLong("sourceRevision"))
         }.getOrNull()
     }
 }

@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { pooled } from './async-work.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { isResourceRef } from './dataset-resource.mjs';
 import { LingxiDataError } from './data-error.mjs';
+import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
 import { requireChannelGeneration } from './team-duties.mjs';
 import { cancelVisualizationCleanup, rowRef } from './team-visualization-storage.mjs';
 
@@ -76,12 +79,15 @@ export function conversationRef(db, location) {
   return db.doc(`teams/${location.teamId}/conversations/${location.conversationId}`);
 }
 
-export async function threadAccess(tx, db, location, uid, write = false) {
+export const supportsVisualization = kind => ['channel', 'dm', 'bot_dm'].includes(kind);
+
+export async function threadAccess(tx, db, location, uid, { write = false, direct = false } = {}) {
   const ref = conversationRef(db, location);
   const team = ref.parent.parent;
   const [t, c, m] = await tx.getAll(team, ref, team.collection('members').doc(uid));
   const thread = c.data();
-  if (t.data()?.state !== 'active' || !thread || thread.kind !== 'channel'
+  if (t.data()?.state !== 'active' || !thread || (direct ? !supportsVisualization(thread.kind) : thread.kind !== 'channel')
+      || (thread.kind === 'dm' && (t.data()?.kind !== 'pair' || ref.id !== PAIR_CONVERSATION_ID))
       || !thread.memberUids?.includes(uid) || !m.exists) fail(403, 'DATA_ACCESS_REQUIRED');
   const generation = m.data().generation;
   if (generation !== location.generation) fail(409, 'STALE_MEMBERSHIP');
@@ -95,6 +101,16 @@ export async function channelAudience(tx, team, thread) {
     fail(409, 'DATA_SHARE_CHANGED');
   }
   return Object.fromEntries(members.map(m => [m.id, m.data().generation]));
+}
+
+export function visualizationAudience(tx, team, thread, task, bindings) {
+  // A Bot DM may expose its conversation to a maintainer who is not a participant.
+  // Dataset grants and cards sent by a person use the actual direct participants.
+  const participantsOnly = thread.kind !== 'channel' && (!task || bindings.length > 0);
+  if (!participantsOnly) return channelAudience(tx, team, thread);
+  return channelAudience(tx, team, { ...thread,
+    memberUids: thread.memberUids.filter(uid => thread.participants.includes('user:' + uid)),
+  });
 }
 
 function validGeneration(member, grant, uid, thread) {
@@ -155,6 +171,7 @@ async function checkBinding(tx, channel, audience, owner, message, version, titl
   const dataset = db.collection('datasetV2').doc(item.reference.dataset);
   const [root, leaf] = await tx.getAll(dataset, dataset.collection('grants').doc(item.grant));
   const meta = root.data();
+  if (meta?.mode === 'live') fail(409, 'LIVE_DATASET');
   let grant = leaf.data(), grantId = item.grant;
   if (!meta || meta.deleted !== false || !grant || grant.destination?.team !== channel.parent.parent.id
       || grant.destination?.conversation !== channel.id || !dataRef.safeParse(grant.reference).success
@@ -190,11 +207,23 @@ async function checkBinding(tx, channel, audience, owner, message, version, titl
   fail(409, 'DATA_SHARE_CHANGED');
 }
 
-export async function confirmVisualizationBindings(tx, channel, audience, owner, message, version, title, items) {
-  for (const item of items) await checkBinding(tx, channel, audience, owner, message, version, title, item);
+function checkBindings(reader, channel, audience, owner, message, version, title, items) {
+  // Each chain follows its own parents. Independent chains share full documents at each step.
+  return pooled(items, item => checkBinding(reader, channel, audience, owner, message, version, title, item), 4);
+}
+
+export function confirmVisualizationBindings(tx, channel, audience, owner, message, version, title, items) {
+  return checkBindings(batchDocumentReads(tx), channel, audience, owner, message, version, title, items);
 }
 
 export function checkVisualizationChannel(thread, row) {
+  if (thread.kind !== 'channel' && !row.directRequester) fail(409, 'DATA_SHARE_CHANGED');
+  if (row.directRequester) {
+    if (thread.kind === 'channel' || !supportsVisualization(thread.kind)
+        || !thread.memberUids.includes(row.directRequester.uid)
+        || !thread.participants.includes('user:' + row.directRequester.uid)) fail(409, 'DATA_SHARE_CHANGED');
+    return;
+  }
   requireChannelGeneration(thread, row.channelAuthorUid, row.channelGeneration, fail);
   if (row.channelMode !== (thread.posting?.mode ?? 'chat')) fail(409, 'CHANNEL_MODE_CHANGED');
 }
@@ -204,17 +233,26 @@ export async function confirmVisualizationDelivery(tx, team, thread, input, uid,
   const spec = descriptor.parse(value);
   const ref = rowRef(team.firestore, spec.reference.page, spec.reference.version);
   const row = (await tx.get(ref)).data();
-  if (thread.kind !== 'channel' || !row || row.uid !== uid || row.message !== input.messageId
+  if (!supportsVisualization(thread.kind) || !row || row.uid !== uid || row.message !== input.messageId
       || row.destination.team !== input.teamId || row.destination.conversation !== input.conversationId
-      || row.version !== spec.reference.version || row.title !== spec.title || row.taskId !== task
+      || row.version !== spec.reference.version || row.title !== spec.title || row.taskId !== task?.taskId
       || row.status !== 'pending' || !(row.expiresAt > now) || !completeUpload(row)
       || key(row.bindings) !== key(spec.bindings)) {
     fail(409, 'DATA_SHARE_CHANGED');
   }
   checkVisualizationChannel(thread, row);
   checkVisualizationSize(thread, row.bytes);
-  if (!sameAudience(row.audience, await channelAudience(tx, team, thread))) fail(409, 'DATA_SHARE_CHANGED');
-  await confirmVisualizationBindings(tx, conversationRef(team.firestore, input), row.audience, uid, input.messageId,
+  const reader = batchDocumentReads(tx);
+  const audience = await visualizationAudience(reader, team, thread, task, spec.bindings);
+  if (thread.kind !== 'channel') {
+    const publisher = task?.requester ?? { uid, generation: input.generation };
+    if (row.directRequester.uid !== publisher.uid || row.directRequester.generation !== publisher.generation
+        || !Object.hasOwn(audience, publisher.uid) || audience[publisher.uid] !== publisher.generation) {
+      fail(409, 'DATA_SHARE_CHANGED');
+    }
+  }
+  if (!sameAudience(row.audience, audience)) fail(409, 'DATA_SHARE_CHANGED');
+  await checkBindings(reader, conversationRef(team.firestore, input), audience, uid, input.messageId,
     spec.reference.version, spec.title, spec.bindings);
   return () => {
     tx.update(ref, { status: 'active' });

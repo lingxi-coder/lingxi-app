@@ -34,7 +34,7 @@ import org.json.JSONObject
  * The columns are the ones the service returns for this reader. [read] sends one `queryLive` query and returns the reply.
  */
 @Composable
-internal fun TeamLiveRecords(table: LiveTable, read: suspend (JSONObject) -> JSONObject) {
+internal fun TeamLiveRecords(table: LiveTable, onReauthorize: () -> Unit, read: suspend (JSONObject) -> JSONObject) {
     var query by remember(table) { mutableStateOf(LiveQuery()) }
     var filterColumn by remember(table) { mutableStateOf<String?>(null) }
     var filterText by remember(table) { mutableStateOf("") }
@@ -60,7 +60,10 @@ internal fun TeamLiveRecords(table: LiveTable, read: suspend (JSONObject) -> JSO
             throw cancel
         } catch (error: Exception) {
             if (run != runs[0]) return
-            failure = LiveFailure.of(error)
+            val reason = LiveFailure.of(error)
+            records = records.afterFailure(reason)
+            if (reason == LiveFailure.Access) ++runs[0]
+            failure = reason
             loading = false
         }
     }
@@ -71,6 +74,11 @@ internal fun TeamLiveRecords(table: LiveTable, read: suspend (JSONObject) -> JSO
         page(LiveRecords(), null, ++runs[0])
     }
 
+    if (failure == LiveFailure.Access) {
+        Text(stringResource(LiveFailure.Access.message), color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = onReauthorize) { Text(stringResource(R.string.common_retry)) }
+        return
+    }
     val draft = query.copy(filterColumn = filterColumn, filterText = filterText)
     fun applyFilter() { if (draft.valid(table)) query = draft }
 

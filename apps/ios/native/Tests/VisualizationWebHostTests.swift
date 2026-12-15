@@ -177,14 +177,56 @@ private final class ShellHost: VisualizationHost, @unchecked Sendable {
 
 @MainActor
 final class TeamVisualizationTransferTests: XCTestCase {
-    private func package() throws -> (TeamVisualizationTransfer.Prepared, String) {
+    private func package() async throws -> (TeamVisualizationTransfer.Prepared, String) {
         let size = TeamVisualizationTransfer.partBytes
         let html = String(repeating: "a", count: size - 1) + "订" + String(repeating: "b", count: size)
-        return (try TeamVisualizationTransfer.prepare(["title": "Chart", "html": html, "assets": [:]]), html)
+        return (try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": html, "assets": [:]]), html)
+    }
+
+    func testUploadEncodesOnlyMissingPartsAndKeepsAssetByteOrder() async throws {
+        let html = String(repeating: "订", count: TeamVisualizationTransfer.partBytes / 3 + 1)
+        let prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": html, "assets": [
+            "z": ["mime": "image/png", "data": "last"], "a": ["mime": "image/png", "data": "first"]
+        ]])
+        XCTAssertEqual(prepared.payload, Data((html + "firstlast").utf8))
+        XCTAssertEqual(prepared.htmlBytes, html.utf8.count)
+        var indices: [Int] = []
+        try await TeamVisualizationTransfer.upload(prepared, plan: ["version": "v", "message": "m", "missing": [1]]) { command in
+            indices.append(try XCTUnwrap(command["index"] as? Int))
+            let encoded = try XCTUnwrap(command["data"] as? String)
+            XCTAssertEqual(Data(base64Encoded: encoded), prepared.payload[TeamVisualizationTransfer.partBytes...])
+            return [:]
+        }
+        XCTAssertEqual(indices, [1])
+    }
+
+    func testUploadBodyKeepsDestinationAndBase64() async throws {
+        let body = try await TeamVisualizationTransfer.uploadBody(teamID: "team", generation: 12,
+            conversationID: "chat", message: "m", version: "v", index: 3, data: "//8=")
+        let decoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(decoded["action"] as? String, "putPart")
+        XCTAssertEqual(decoded["teamId"] as? String, "team")
+        XCTAssertEqual(decoded["generation"] as? Int, 12)
+        XCTAssertEqual(decoded["conversationId"] as? String, "chat")
+        XCTAssertEqual(decoded["message"] as? String, "m")
+        XCTAssertEqual(decoded["version"] as? String, "v")
+        XCTAssertEqual(decoded["index"] as? Int, 3)
+        XCTAssertEqual(decoded["data"] as? String, "//8=")
+    }
+
+    func testCancelledPreparationNeverCreatesAPayload() async throws {
+        let work = Task { @MainActor in
+            try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "chart"])
+        }
+        work.cancel()
+        do {
+            _ = try await work.value
+            XCTFail("Cancelled preparation succeeded")
+        } catch is CancellationError {}
     }
 
     func testTwoPartWindowReassemblesOutOfOrderAcrossUnicodeBoundary() async throws {
-        let (prepared, html) = try package()
+        let (prepared, html) = try await package()
         let second = expectation(description: "second part returned")
         var completed: [Int] = []
         let result = try await TeamVisualizationTransfer.open { body in
@@ -203,7 +245,7 @@ final class TeamVisualizationTransferTests: XCTestCase {
     }
 
     func testFailedPartCancelsSiblingAndStopsBeforeNextWindow() async throws {
-        let (prepared, _) = try package()
+        let (prepared, _) = try await package()
         let first = expectation(description: "first part started")
         var started: [Int] = [], cancelled = false
         do {

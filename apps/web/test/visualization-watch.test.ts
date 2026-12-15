@@ -187,3 +187,12 @@ test('a new schema version on an unchanged page re-reads instead of retrying the
   }, noRetire);
   assert.deepEqual(requests.map(request => request.action), ['changes', 'read']);
 });
+
+test('a live provider table is permanently unsupported even with a live sharing grant', async () => {
+  let calls = 0;
+  await assert.rejects(readVisualizationWatch(async () => {
+    calls++;
+    throw new Error('LIVE_DATASET');
+  }, AbortSignal.timeout(1000)), /LIVE_DATASET/u);
+  assert.equal(calls, 1);
+});

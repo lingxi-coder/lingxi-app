@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import { join } from 'node:path';
 
 import {
-  BotConflictError, BotNotFoundError, BotStore, DEFAULT_WORKSPACE_ID, parseAutoReply, parseRecord, parseSandbox, parseScope, upgradeRecord, workspaceIdOf,
+  BotConflictError, BotNotFoundError, BotStore, DEFAULT_WORKSPACE_ID, parseAutoReply, parseRecord, parseSandbox, parseScope, workspaceIdOf,
 } from '../src/main/bots/store.js';
 import { projectDirName } from '../src/main/bots/projectDirName.js';
 import { BOT_CONFLICT_MESSAGE } from '../src/shared/bots.js';
@@ -466,82 +466,15 @@ test('the transcripts of a Bot are in the project folder of its workspace, and i
 
 // Version 2: folders with ids, sandbox, scope and automatic replies
 
-/** What `bot.json` looked like in version 1, the way the app wrote it. */
-function v1Record(botId: string, extra: Record<string, unknown> = {}): string {
-  return `${JSON.stringify({
-    v: 1, bot_id: botId, name: 'Old', description: 'From before', created_at: 1000, updated_at: 2500, revision: 4,
-    workspaces: [], audiences: [{ id: 'owner', kind: 'owner' }], ...extra,
-  }, null, 2)}\n`;
-}
-
-function putV1(f: ReturnType<typeof botFixture>, botId: string, extra: Record<string, unknown> = {}): void {
-  mkdirSync(join(f.store.root, botId, 'home'), { recursive: true });
-  mkdirSync(join(f.store.root, botId, 'workspace'), { recursive: true });
-  writeFileSync(join(f.store.root, botId, 'bot.json'), v1Record(botId, extra));
-}
-
-function reopen(f: ReturnType<typeof botFixture>, warn?: (message: string) => void): BotStore {
-  return new BotStore({ userData: f.userData, home: f.home, defaultConfigHome: f.defaultConfigHome, defaultWorkspaceRoot: f.defaultWorkspaceRoot, ...(warn ? { warn } : {}) });
-}
-
-test('a version 1 record becomes version 2 once, when the store opens, and keeps everything it had', (t) => {
+test('the store refuses obsolete records without rewriting their workspaces', (t) => {
   const f = botFixture(t);
-  const repo = f.folder('repo');
-  const docs = f.folder('docs');
-  putV1(f, ID, { model: 'a/b', permission_mode: 'plan', remote: true, workspaces: [{ path: repo, mode: 'write' }, { path: docs, mode: 'read' }] });
-  const store = reopen(f);
-  const bot = store.get(ID);
-  assert.equal(bot.v, 2);
-  assert.deepEqual([bot.name, bot.description, bot.created_at, bot.updated_at, bot.revision, bot.model, bot.permission_mode, bot.remote], ['Old', 'From before', 1000, 2500, 4, 'a/b', 'plan', true],
-    'nothing the Bot had is changed, not even its revision or time');
-  assert.deepEqual(bot.workspaces, [
-    { id: workspaceIdOf(repo), path: repo, mode: 'write', addedAt: 1000 },
-    { id: workspaceIdOf(docs), path: docs, mode: 'read', addedAt: 1000 },
-  ], 'the folders get their ids and the time the Bot was made');
-  assert.deepEqual(bot.sandbox, { enabled: true, allowedDomains: [] });
-  assert.deepEqual(bot.scope, { localApps: [], datasets: [] });
-  assert.deepEqual(bot.autoReply, { policy: '', keywords: [], cooldownSec: 0, thresholds: { decline: 0.3, run: 0.75 }, approval: 'never' });
-  assert.equal(JSON.parse(recordText(store, ID)).v, 2, 'it is on disk as version 2');
-  assert.deepEqual(readdirSync(join(store.root, ID)).sort(), ['bot.json', 'home', 'workspace'], 'no temporary file or backup is left');
-  const settled = recordText(store, ID);
-  assert.deepEqual(reopen(f).get(ID), bot, 'a second opening reads what the first one wrote');
-  assert.equal(recordText(store, ID), settled, 'and does not write it again');
-});
-
-test('every version 1 record is moved, one that cannot be is named and left alone, and the others are not touched', (t) => {
-  const f = botFixture(t);
-  const second = 'Bot0000000000000000002';
-  const third = 'Bot0000000000000000003';
-  const fourth = 'Bot0000000000000000004';
-  putV1(f, ID);
-  putV1(f, second, { workspaces: [{ path: '/not/absolute/enough', mode: 'admin' }] });
-  putV1(f, third, { surprise: true });
-  putV1(f, fourth);
-  writeFileSync(join(f.store.root, fourth, 'bot.json'), '{broken');
-  mkdirSync(join(f.store.root, 'not-a-bot'), { recursive: true });
-  const warned: string[] = [];
-  const store = reopen(f, (message) => warned.push(message));
-  assert.equal(JSON.parse(recordText(store, ID)).v, 2);
-  assert.equal(JSON.parse(recordText(store, second)).v, 1, 'a record that does not read stays as it is');
-  assert.equal(JSON.parse(recordText(store, third)).v, 1);
-  assert.equal(recordText(store, fourth), '{broken');
-  assert.equal(warned.length, 2, 'two could not be moved; a damaged record is for list() to name');
-  assert.match(warned.join('\n'), new RegExp(`Bot ${second}: bot.json could not be moved to version 2: invalid workspace mode|Bot ${second}: .*workspace`));
-  assert.match(warned.join('\n'), new RegExp(`Bot ${third}: .*unsupported fields`));
-  assert.throws(() => store.get(second), /unsupported version/, 'and it is not read as version 1 either');
-});
-
-test('version 1 is read by one function and nowhere else', (t) => {
-  const f = botFixture(t);
-  assert.throws(() => parseRecord(v1Record(ID), ID), /unsupported version/);
-  assert.equal(upgradeRecord(v1Record(ID), ID)?.v, 2);
-  const current = f.store.create({ name: 'Current' });
-  assert.equal(upgradeRecord(recordText(f.store, current.bot_id), current.bot_id), undefined, 'a version 2 record is not its business');
-  assert.equal(upgradeRecord('{broken', ID), undefined);
-  assert.equal(upgradeRecord('[]', ID), undefined);
-  assert.throws(() => upgradeRecord(v1Record(ID), 'Bot0000000000000000002'), /different Bot/);
-  assert.throws(() => upgradeRecord(v1Record(ID, { sandbox: {} }), ID), /unsupported fields/, 'a version 1 record has no version 2 fields');
-  assert.throws(() => upgradeRecord(v1Record(ID, { workspaces: [{ path: '/a', mode: 'read' }, { path: '/a', mode: 'write' }] }), ID), /invalid workspaces/);
+  const bot = f.store.create({ name: 'Test' });
+  const path = f.store.recordPath(bot.bot_id);
+  const bytes = JSON.stringify({ ...bot, v: 1 });
+  writeFileSync(path, bytes);
+  const store = new BotStore({ userData: f.userData, home: f.home, defaultConfigHome: f.defaultConfigHome, defaultWorkspaceRoot: f.defaultWorkspaceRoot });
+  assert.throws(() => store.get(bot.bot_id), /unsupported version/);
+  assert.equal(readFileSync(path, 'utf8'), bytes);
 });
 
 test('the id of a folder is the same whenever it is bound, and differs between folders', (t) => {

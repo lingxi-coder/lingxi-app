@@ -606,6 +606,112 @@ test('host schedule queries use live permit and requester authority without writ
   await assert.rejects(query(), { code: 'TASK_REVOKED' });
 });
 
+test('private Bot visualization uses the same artifact and follows the conversation readers', options, async () => {
+  const dm = conversationId;
+  const ref = db.doc(`teams/${teamId}/conversations/${dm}`);
+  const files = new Map();
+  const bucket = { file(key) { return {
+    async save(bytes) { files.set(key, Buffer.from(bytes)); },
+    async download() { return [files.get(key)]; },
+  }; } };
+  const service = createTeamVisualizations({ db, bucket, channels: `${teamId}/${dm}`, clock: () => now });
+  const receipt = await execute('submit', { ...submit(), conversationId: dm }, member);
+  const started = await execute('startTask', { ...host, taskId: receipt.tasks[0].taskId,
+    expectedLastChangeSeq: (await ref.get()).data().lastChangeSeq });
+  const sample = markupPackage('Private chart', '<p>Private visualization</p>');
+  const completion = command('completeTask', result(started, { document: undefined }));
+  delete completion.payload.document;
+  const input = { action: 'completeBot', completion, artifact: { artifactId: completion.payload.taskId, name: 'Private chart',
+    parts: [{ mediaType: 'application/json', data: { version: 2, package: sample.package, bindings: [] } }] } };
+  const publish = body => service.execute(owner, 'fixture', body);
+  const plan = await publish({ ...input, stage: 'prepare' });
+  assert.equal(plan.status, 'uploading');
+  await putFixtureParts(plan, sample.chunks, publish);
+  const { result: { replyId } } = await publish({ ...input, stage: 'commit' });
+  const stored = (await ref.collection('messages').doc(replyId).get()).data();
+  assert.equal(stored.kind, 'visualization');
+  const open = { action: 'open', teamId, conversationId: dm, generation: 1, message: replyId, version: plan.version };
+  assert.deepEqual((await service.execute(member, 'fixture', open)).package, sample.package);
+  assert.deepEqual((await publish(open)).package, sample.package);
+  await assert.rejects(service.execute(other, 'fixture', open), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(service.execute(member, 'fixture', { ...open, conversationId: 'different_chat' }), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(service.execute(member, 'fixture', { ...open, action: 'data', alias: 'orders', request: { action: 'read' } }),
+    { code: 'DATA_ACCESS_REQUIRED' });
+});
+
+test('Bot DM binds a participant-approved Dataset without sharing it with the Bot maintainer', options, async () => {
+  const dm = conversationId;
+  const scope = { teamId, conversationId: dm, generation: 1 };
+  const thread = db.doc(`teams/${teamId}/conversations/${dm}`);
+  const blobs = new Map();
+  const bucket = { file(key) { return { async save(bytes) { blobs.set(key, Buffer.from(bytes)); } }; } };
+  const reference = { kind: 'dataset', dataset: 'direct_review' };
+  const grant = 'review_grant';
+  const grantRef = db.doc(`datasetV2/direct_review/grants/${grant}`);
+  await grantRef.parent.parent.set({ deleted: false, owner: { kind: 'user', id: member.uid } });
+  const dataCalls = [];
+  const service = createTeamVisualizations({ db, bucket, channels: `${teamId}/${dm}`,
+    clock: () => now, core: async (token, body) => {
+      if (body.command.action === 'prepareShare') {
+        assert.equal(token, 'participant');
+        const share = body.command.share;
+        assert.equal(share.visualization.binding, 'review');
+        await grantRef.set({ status: 'pending', issuer: member.uid, message: share.visualization.message,
+          destination: share.destination, audience: { [member.uid]: 1 }, reference, mode: 'edit',
+          textDigest: share.textDigest, visualization: share.visualization });
+        return { messageId: share.visualization.message, reference, grant };
+      }
+      dataCalls.push({ token, command: body.command });
+      return { access: 'edit', data: { records: [] } };
+    } });
+  const act = (user, payload) => service.execute(user, user === member ? 'participant' : 'maintainer',
+    payload.action === 'completeBot' ? payload : { ...scope, ...payload });
+  await assert.rejects(act(owner, { action: 'audience' }), { code: 'DATA_ACCESS_REQUIRED' });
+  const approved = await act(member, { action: 'audience' });
+  assert.deepEqual(approved.audience, { [member.uid]: 1 });
+  const seed = markupPackage('Approved review', '<p>Review source</p>');
+  const publish = { action: 'publish', package: seed.package, operation: 'direct_source',
+    audienceDigest: approved.audienceDigest, bindings: [{ kind: 'share', mode: 'edit', alias: 'review', dataset: 'direct_review' }] };
+  const plan = await act(member, { ...publish, stage: 'prepare' });
+  await putFixtureParts(plan, seed.chunks, body => act(member, body));
+  const source = await act(member, { ...publish, stage: 'commit' });
+  assert.equal(source.status, 'published');
+
+  async function botCard(sourceId) {
+    const receipt = await execute('submit', { ...submit(randomUUID()), conversationId: dm }, member);
+    const started = await execute('startTask', { ...host, taskId: receipt.tasks[0].taskId,
+      expectedLastChangeSeq: (await thread.get()).data().lastChangeSeq });
+    const generated = markupPackage('Private review', '<p>Review output</p>');
+    const completion = command('completeTask', result(started, { document: undefined }));
+    delete completion.payload.document;
+    const input = { action: 'completeBot', completion, artifact: { artifactId: started.task.taskId, name: 'Private review',
+      parts: [{ mediaType: 'application/json', data: { version: 2, package: generated.package,
+        bindings: [{ alias: 'review', messageId: sourceId, sourceAlias: 'review' }] } }] } };
+    const reserved = await act(owner, { ...input, stage: 'prepare' });
+    if (reserved.status === 'completed') return { message: reserved.result.replyId, version: null };
+    await putFixtureParts(reserved, generated.chunks, body => act(owner, body));
+    const committed = await act(owner, { ...input, stage: 'commit' });
+    assert.equal(committed.result.replyId, reserved.message);
+    return { message: reserved.message, version: reserved.version };
+  }
+
+  const card = await botCard(source.messageId);
+  assert.ok(card.version);
+  assert.equal((await act(member, { action: 'open', ...card })).bindings[0].mode, 'live');
+  await assert.rejects(act(owner, { action: 'open', ...card }), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(act(other, { action: 'open', ...card }), { code: 'DATA_ACCESS_REQUIRED' });
+  const read = { action: 'data', ...card, alias: 'review', request: { action: 'read' } };
+  assert.equal((await act(member, read)).access, 'edit');
+  assert.deepEqual(dataCalls.map(call => call.token), ['participant']);
+  await assert.rejects(act(member, { ...read, alias: 'unpublished' }), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(act(owner, read), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(act(member, { ...read, generation: 2 }), { code: 'STALE_MEMBERSHIP' });
+  await grantRef.update({ status: 'revoked' });
+  const refused = await botCard(source.messageId);
+  assert.equal(refused.version, null);
+  assert.equal((await thread.collection('messages').doc(refused.message).get()).data().visualization, undefined);
+});
+
 test('channel visualization Bot publishes a typed artifact through its completion permit', options, async () => {
   const channel = 'viz_' + randomUUID();
   await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Bot charts',
@@ -688,7 +794,7 @@ test('channel visualization Bot publishes a typed artifact through its completio
   await assert.rejects(publish(changed), { code: 'COMMAND_ID_CONFLICT' });
 
   await publishAutoReply({ daily: 5 });
-  await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 0, targets: ['sharedbot_01'] }, member);
+  await execute('setConversationAutoReply', { conversationId: channel, channelGeneration: 1, expectedRevision: 0, targets: ['sharedbot_01'] }, member);
   const trigger = { teamId, generation: 1, conversationId: channel, messageId: 'optional_visualization' };
   const messages = new TeamMessagesStore(db, () => now);
   await messages.execute(member, { ...trigger, action: 'mutate', channelGeneration: 1, operation: 'create', changeId: 'optional_trigger', text: 'Any packing ideas?' });
@@ -698,7 +804,7 @@ test('channel visualization Bot publishes a typed artifact through its completio
   const optional = await execute('startTask', { ...host, taskId: admissionId(trigger.messageId, 'sharedbot_01', channel),
     expectedLastChangeSeq: (await channelRef.get()).data().lastChangeSeq });
   assert.equal(optional.task.optional, true);
-  await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 1, targets: [] }, member);
+  await execute('setConversationAutoReply', { conversationId: channel, channelGeneration: 1, expectedRevision: 1, targets: [] }, member);
   const revoked = output(optional);
   const settled = await publish(revoked);
   assert.equal(settled.state, 'declined');
@@ -1537,6 +1643,8 @@ for (const maintainerParticipates of [true, false]) test(`wait: protected answer
   assert.equal((await chat.collection('messages').doc(question.messageId).get()).get('restrictedReply'), true);
   await messages.execute(other, { action: 'channelSettings', teamId, generation: 1, request: { op: 'join',
     conversationId: channel, requestId: 'join_protected_question', channelGeneration: 0 } });
+  await assert.rejects(execute('submit', { ...submit(), conversationId: channel, channelGeneration: 1,
+    text: secret, replyTo: question.messageId }, member), { code: 'INVALID_INPUT' });
   const payload = answerPayload(undefined, { conversationId: channel, channelGeneration: 1, text: secret });
   const answered = await execute('answerWait', payload, member);
   assert.deepEqual(await execute('answerWait', payload, member), answered);
@@ -2632,4 +2740,40 @@ test('channel bots use their own posting permissions on proactive posts and on r
   const recalled = await execute('completeTask', result(running, { document: undefined }));
   assert.equal(recalled.replyId, null);
   assert.equal((await channelRef.collection('messages').doc(post.messageId).get()).data().postStats.replies, 1);
+});
+
+test('channel Bot settings require the current channel admission, other kinds reject it', options, async () => {
+  const channel = 'channel_settings', scope = { conversationId: channel, expectedRevision: 0 };
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Bot settings',
+    participantUids: [owner.uid, member.uid], sharedBotIds: ['sharedbot_01'] });
+  const ref = db.doc(`teams/${teamId}/conversations/${channel}`);
+  await ref.update({ ['channelMemberGenerations.user:' + owner.uid]: 2 });
+  for (const [action, fields] of [
+    ['setConversationAutoReply', { targets: [] }],
+    ['setConversationPolicy', { targets: ['sharedbot_01'] }],
+    ['setConversationBotScope', { sharedBotId: 'sharedbot_01', scope: null }],
+  ]) {
+    await assert.rejects(execute(action, { ...scope, ...fields }), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+    await assert.rejects(execute(action, { ...scope, ...fields, channelGeneration: 1 }), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+    assert.equal((await execute(action, { ...scope, ...fields, channelGeneration: 2 })).revision, 1);
+    await assert.rejects(execute(action, { ...scope, ...fields, conversationId, channelGeneration: 1 }, member), { code: 'INVALID_INPUT' });
+  }
+});
+
+test('a channel task cannot use missing task or membership generations as admission one', options, async () => {
+  const channel = 'channel_generations';
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Admissions',
+    participantUids: [owner.uid, member.uid], sharedBotIds: ['sharedbot_01'] }, member);
+  const payload = { ...submit(), conversationId: channel, channelGeneration: 1 };
+  const sent = await execute('submit', payload, member);
+  const taskId = sent.tasks[0].taskId, task = db.doc(`teams/${teamId}/tasks/${taskId}`);
+  const prepare = () => execute('prepareTask', { ...host, taskId });
+  assert.equal((await prepare()).task.state, 'queued');
+  await task.update({ channelGeneration: FieldValue.delete() });
+  await assert.rejects(prepare(), { code: 'TASK_REVOKED' });
+  await task.update({ channelGeneration: 1 });
+  await db.doc(`teams/${teamId}/conversations/${channel}`).update({ channelMemberGenerations: FieldValue.delete() });
+  await assert.rejects(prepare(), { code: 'TASK_REVOKED' });
+  await assert.rejects(execute('submit', { ...submit(), conversationId: channel, channelGeneration: 1 }, member),
+    { code: 'STALE_CHANNEL_MEMBERSHIP' });
 });

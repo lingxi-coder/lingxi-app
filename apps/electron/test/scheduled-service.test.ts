@@ -724,7 +724,7 @@ test('a routine of a Bot pauses rather than run without its dataset once the Bot
   const h = await harness(t);
   const opened: string[] = [];
   const service = h.createService({ datasetTasks: () => ({ async open(_program, logicalRun, _signal, checkDataset) {
-    checkDataset?.('orders');
+    checkDataset?.('orders', 'b'.repeat(64));
     opened.push(logicalRun);
     return undefined;
   } }) });
@@ -1261,6 +1261,82 @@ test('Dataset v2 normal scheduled occurrence writes its approved summary', { ski
   const h = await harness(t);
   const service = h.createService({ datasetTasks: () => staging.hooks });
   t.after(() => service.dispose());
-  await runClaim(service, h.source, 'orders-occurrence', task({ notificationPolicy: 'none' }));
+  await runClaim(service, h.source, staging.runId, task({ notificationPolicy: 'none' }));
   await staging.assertOutput('A completed summary');
+});
+
+test('notification receipts reject corrupt input and failed reservations never leak into later writes', async t => {
+  const h = await harness(t);
+  const path = join(h.directory, 'scheduled-notification-receipts.json');
+  const send = (key: string, service = h.service) => (service as any).notifyOnce(key, 'summary', key);
+  for (const malformed of ['{', '[1]', 'null']) {
+    await writeFile(path, malformed);
+    await send('corrupt');
+    assert.equal(await readFile(path, 'utf8'), malformed);
+  }
+  assert.equal(h.errors.length, 3);
+  await writeFile(path, '["old"]');
+  await send('old');
+  await rm(path);
+  await mkdir(path);
+  await send('A');
+  assert.equal(h.errors.length, 4);
+  assert.equal(h.notifications.length, 0);
+  await rm(path, { recursive: true });
+  await send('B');
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), ['old', 'B']);
+  await Promise.all([send('A'), send('A')]);
+  const restart = h.createService();
+  t.after(() => restart.dispose());
+  await send('A', restart);
+  assert.deepEqual(h.notifications.map(n => n.body), ['B', 'A']);
+  assert.deepEqual((await readdir(h.directory)).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('a refused notification with failed rollback is repaired before the next reservation', async t => {
+  const h = await harness(t);
+  const file = join(h.directory, 'scheduled-notification-receipts.json');
+  const { mkdirSync, unlinkSync } = await import('node:fs');
+  const seen: string[] = [];
+  const send = (key: string) => (h.service as any).notifyOnce(key, 'summary', key);
+  (h.service as any).notify = () => {
+    unlinkSync(file);
+    mkdirSync(file);
+    return false;
+  };
+  await send('refused');
+  assert.match(String(h.errors[0]), /rollback pending/);
+  await rm(file, { recursive: true });
+  (h.service as any).notify = (_title: string, body: string) => { seen.push(body); return true; };
+  await send('other');
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), ['other']);
+  await send('refused');
+  assert.deepEqual(seen, ['other', 'refused']);
+  assert.equal(h.turns.length, 0);
+});
+
+test('ten unchanged workspaces share a scope write and a failed write remains dirty', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 9; i++) h.projects.add(join(h.directory, 'extra-' + i));
+  for (const scope of h.projects) await writeCatalog(scope, [task()]);
+  h.setManageHook(() => [task()]);
+  const service = h.service as any;
+  const persist = service.persistCache.bind(service);
+  let writes = 0;
+  service.persistCache = () => { writes++; return persist(); };
+  await h.service.sync();
+  await h.service.sync();
+  assert.equal(writes, 1);
+  const file = join(h.directory, 'scheduled-scopes.json');
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).length, 10);
+  await rm(file);
+  await mkdir(file);
+  h.setManageHook(() => [{ ...task(), prompt: 'changed' }]);
+  await h.service.sync();
+  assert.equal(h.errors.length, 1);
+  await rm(file, { recursive: true });
+  await h.service.sync();
+  await h.service.sync();
+  assert.equal(writes, 3);
+  assert.ok(JSON.parse(await readFile(file, 'utf8')).every((s: any) => s.jobs[0].prompt === 'changed'));
 });

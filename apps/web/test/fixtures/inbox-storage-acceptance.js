@@ -8,43 +8,38 @@ async page => {
   };
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
   await ready(page);
-  const migrated = await page.evaluate(async () => {
-    const opened = indexedDB.open('lingxi-inbox-v1', 1);
-    const legacy = await new Promise((resolve, reject) => {
-      opened.onupgradeneeded = () => opened.result.createObjectStore('accounts');
-      opened.onsuccess = () => resolve(opened.result);
-      opened.onerror = () => reject(opened.error);
-    });
-    let upgraded = false;
-    legacy.onversionchange = () => { upgraded = true; legacy.close(); };
-    const frozen = key => ({ key, generation: 1, through: 5, manualUnreadRevision: 0, operationId: key });
-    const tx = legacy.transaction('accounts', 'readwrite');
-    const accounts = tx.objectStore('accounts');
-    accounts.put({
-      version: 1, cache: { page: { items: [] }, verifiedAt: 45 }, batch: { jobId: 'existing-batch', startedAt: 12 },
-      queue: [
-        { id: 'bulk', command: { action: 'markAllRead', entries: [frozen('first'), frozen('second')] },
-          lease: { owner: 'old-session', until: Date.now() - 1 } },
-        { id: 'legacy-tail', command: { action: 'markRead', ...frozen('third') } },
-      ],
-    }, 'alice');
-    accounts.put({ version: 1, exposure: { revision: 6, ranges: [[7, 9]] }, queue: [] }, 'exposure');
-    accounts.put({ version: 1, queue: [{ id: 'bob-read', command: { action: 'markRead', ...frozen('bob') } }] }, 'bob');
-    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+  const initial = await page.evaluate(async () => {
     const store = window.inboxStorage;
-    const head = await store.outbox.claim('alice', 'initial-tab');
-    return { upgraded, head, state: await store.read('alice', value => value), exposure: await store.read('exposure', value => value),
-      other: await store.outbox.count('bob') };
+    const frozen = key => ({ key, generation: 1, through: 5, manualUnreadRevision: 0, operationId: key });
+    const count = await store.outbox.count('alice');
+    await store.update('alice', value => {
+      value.cache = { page: { items: [] }, verifiedAt: 45 };
+      value.batch = { jobId: 'existing-batch', startedAt: 12 };
+    });
+    await store.update('exposure', value => { value.exposure = { revision: 6, ranges: [[7, 9]] }; });
+    await store.outbox.admit('alice', [
+      { id: 'bulk', command: { action: 'markAllRead', entries: [frozen('first'), frozen('second')] } },
+      { id: 'tail', command: { action: 'markRead', ...frozen('third') } },
+    ]);
+    await store.outbox.admit('bob', [{ id: 'bob-read', command: { action: 'markRead', ...frozen('bob') } }]);
+    return count;
   });
-  assert(migrated.upgraded && migrated.head.pending === 2 && migrated.head.intent.id === 'bulk', 'v1 upgrade preserves FIFO and releases an expired lease');
-  assert(migrated.state.cache.verifiedAt === 45 && migrated.state.batch.jobId === 'existing-batch' && !('queue' in migrated.state), 'cache and batch survive outside the outbox');
-  assert(migrated.exposure.exposure.ranges[0][1] === 9 && migrated.other === 1, 'exposure ranges and other accounts survive migration');
+  assert(initial === 0, 'a new outbox starts empty');
+  await ready(page);
+  const reopened = await page.evaluate(async () => {
+    const store = window.inboxStorage;
+    return { head: await store.outbox.claim('alice', 'initial-tab'), state: await store.read('alice', value => value),
+      exposure: await store.read('exposure', value => value), other: await store.outbox.count('bob') };
+  });
+  assert(reopened.head.pending === 2 && reopened.head.intent.id === 'bulk', 'reopening the current outbox preserves FIFO');
+  assert(reopened.state.cache.verifiedAt === 45 && reopened.state.batch.jobId === 'existing-batch' && !('queue' in reopened.state), 'cache and batch survive outside the outbox');
+  assert(reopened.exposure.exposure.ranges[0][1] === 9 && reopened.other === 1, 'other accounts keep their own metadata and queues');
 
   const second = await page.context().newPage();
   try {
     await ready(second);
     const busy = await second.evaluate(() => window.inboxStorage.outbox.claim('alice', 'second-tab'));
-    assert(!busy.intent && busy.busyUntil === migrated.head.intent.lease.until, 'another tab cannot send the leased intent');
+    assert(!busy.intent && busy.busyUntil === reopened.head.intent.lease.until, 'another tab cannot send the leased intent');
     const reclaimed = await second.evaluate(async () => {
       const clock = Date.now;
       const after = clock() + 31_000;
@@ -52,7 +47,7 @@ async page => {
       try { return await window.inboxStorage.outbox.claim('alice', 'second-tab'); } finally { Date.now = clock; }
     });
     const pending = await page.evaluate(claim =>
-      window.inboxStorage.outbox.finish('alice', claim, { action: 'acknowledge' }), migrated.head.intent);
+      window.inboxStorage.outbox.finish('alice', claim, { action: 'acknowledge' }), reopened.head.intent);
     assert(pending === 2 && reclaimed.intent.id === 'bulk', 'a late acknowledgement cannot remove a renewed lease');
     await second.evaluate(async claim => {
       const { outbox } = window.inboxStorage;
@@ -72,7 +67,7 @@ async page => {
         await outbox.finish('alice', intent, { action: 'acknowledge' });
       }
     });
-    assert(JSON.stringify(replay) === JSON.stringify([['split-first', 'first'], ['split-second', 'second'], ['legacy-tail', 'third'], ['new-tail', 'unread4']]),
+    assert(JSON.stringify(replay) === JSON.stringify([['split-first', 'first'], ['split-second', 'second'], ['tail', 'third'], ['new-tail', 'unread4']]),
       'reload preserves frozen operation identities and bulk retries retain their FIFO position');
   } finally { await second.close(); }
 
@@ -258,6 +253,6 @@ async page => {
     work.operations.filter(name => name === 'outbox.cursor.delete').length === 1 &&
     work.operations.every(name => !name.startsWith('accounts.') && !name.endsWith('.getAll')),
   'admission, lease and acknowledgement each touch one intent with no account-ledger read or rewrite');
-  return { migration: 'PASS', crossTabAndReload: 'PASS', offlineReplay: 'PASS', preferences: 'PASS', lostPreferenceAcknowledgement: 'PASS',
+  return { initializationAndReopen: 'PASS', crossTabAndReload: 'PASS', offlineReplay: 'PASS', preferences: 'PASS', lostPreferenceAcknowledgement: 'PASS',
     cachedPreferences: 'PASS', coalescing: 'PASS', limits: 'PASS', perIntent: work.operations };
 }

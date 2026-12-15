@@ -1,4 +1,5 @@
 import FirebaseAuth
+import FirebaseCore
 import FirebaseMessaging
 import FirebaseInstallations
 import Foundation
@@ -19,7 +20,7 @@ final class PushRegistration: NSObject, MessagingDelegate {
     private(set) var lastFailure: String?
     private var registeredFID: String?
     /// The same installation identifier registered with the push service.
-    var remoteInstallationId: String? { identity?.id }
+    var remoteInstallationId: String? { listener == nil ? nil : identity?.id }
 
     private override init() {
         identityURL = URL.applicationSupportDirectory.appendingPathComponent("push-installation.json")
@@ -35,8 +36,11 @@ final class PushRegistration: NSObject, MessagingDelegate {
         } catch { lastFailure = "installation_storage_unavailable" }
     }
 
+    // Only the production project has a deployed push installation service.
+    static func supportsPush(projectID: String?) -> Bool { projectID == "lingxi-5e4b2" }
+
     func start() {
-        guard listener == nil else { return }
+        guard Self.supportsPush(projectID: FirebaseApp.app()?.options.projectID), listener == nil else { return }
         Messaging.messaging().delegate = self
         listener = Auth.auth().addStateDidChangeListener { [weak self] _, _ in
             Task { @MainActor in
@@ -51,6 +55,7 @@ final class PushRegistration: NSObject, MessagingDelegate {
     }
 
     func signedOut() {
+        guard listener != nil else { return }
         UIApplication.shared.unregisterForRemoteNotifications()
         Messaging.messaging().apnsToken = nil
         Messaging.messaging().isAutoInitEnabled = false

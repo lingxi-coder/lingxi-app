@@ -46,10 +46,21 @@ class SharedDeepLinkFixtureTest {
         val root = generateSequence(java.io.File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
             .map { java.io.File(it, "packages/deep-links/fixtures.json") }.first { it.isFile }
         val corpus = org.json.JSONObject(root.readText())
+        val fixtureOrigin = "https://lingxios.net"
+        val configuredOrigin = com.lingxi.code.teams.TEAMS_API_ROOT.trimEnd('/')
         val valid = corpus.getJSONArray("valid")
         for (i in 0 until valid.length()) {
             val fixture = valid.getJSONObject(i)
-            val link = DeepLink.parse(fixture.getString("url"))
+            val url = fixture.getString("url")
+            val link = DeepLink.parse(url, inviteOrigin = fixtureOrigin)
+            if (url.startsWith("$fixtureOrigin/open/team/join")) {
+                val local = configuredOrigin + url.removePrefix(fixtureOrigin)
+                assertEquals(fixture.toString(), link, DeepLink.parse(local))
+                if (configuredOrigin != fixtureOrigin) {
+                    assertNull(DeepLink.parse(url))
+                    assertNull(DeepLink.parse(local, inviteOrigin = fixtureOrigin))
+                }
+            }
             assertNotNull(fixture.toString(), link)
             assertEquals(fixture.getString("route"), link!!.route)
             fixture.optJSONObject("params")?.let { expected ->
@@ -57,7 +68,11 @@ class SharedDeepLinkFixtureTest {
             }
         }
         val invalid = corpus.getJSONArray("invalid")
-        for (i in 0 until invalid.length()) assertNull(invalid.getString(i), DeepLink.parse(invalid.getString(i)))
+        for (i in 0 until invalid.length()) {
+            val url = invalid.getString(i)
+            assertNull(url, DeepLink.parse(url, inviteOrigin = fixtureOrigin))
+            assertNull(url, DeepLink.parse(url))
+        }
     }
     @Test fun rejectsCredentialBearingNestedImportsAndAllowsReviewData() {
         assertNull(DeepLink.parse("lingxi://import/mcp#payload=%7B%22config%22%3A%7B%22env%22%3A%7B%22KEY%22%3A%22secret%22%7D%7D%7D"))

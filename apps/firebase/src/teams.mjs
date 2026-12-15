@@ -34,7 +34,7 @@ const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('role'), ...teamId, uid, generation, role: z.enum(['admin', 'member']), duties: dutyList(teamDuties),
     expectedDutyRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) })
     .strict().refine(input => input.role === 'admin' || input.duties.length === 0),
-  z.object({ action: z.literal('handOver'), ...teamId, uid, generation }).strict(),
+  z.object({ action: z.literal('handOver'), ...teamId, uid, generation, requestId: id, expectedDutyRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1) }).strict(),
 
 ]);
 const TEAM_PROFILE_PATH = /^\/v1\/teams\/([A-Za-z0-9_-]{8,64})\/profile$/u;
@@ -179,6 +179,7 @@ export function createPairTeam(tx, db, { teamId, createdBy, members, now }) {
 
 /** Team deletion in the caller's transaction (after its reads): `members` are the membership document refs to remove. */
 export function endTeam(tx, ref, members, now) {
+  retireTeamVisualizations(tx, ref, now.getTime());
   // Keep the team/epochs as a tombstone. A concurrent join cannot resurrect it.
   tx.update(ref, { state: 'deleted', memberCount: 0, deletedAt: now, updatedAt: now });
   for (const member of members) tx.delete(member);
@@ -383,7 +384,6 @@ export class TeamsStore {
         const members = await tx.get(ref.collection('members').limit(TEAM_MEMBER_LIMIT));
         endTeam(tx, ref, members.docs.map(member => member.ref), now);
         tx.delete(teamProfileRef(ref));
-        retireTeamVisualizations(tx, ref, now.getTime());
         for (const member of members.docs) tx.delete(this.index(member.id, ref.id));
         return { ok: true };
       }
@@ -394,9 +394,18 @@ export class TeamsStore {
         // with its maintainer, every Chat with its readers, and nobody's model account or shared files change hands.
         if (targetUid === user.uid) fail(403, 'ROLE_REQUIRED');
         if (!target.exists || target.data().generation !== input.generation) fail(409, 'STALE_MEMBERSHIP');
-        // Asked again after a lost answer: that member already owns the team.
-        if (target.data().role === 'owner' && role === 'admin') return { ok: true };
+        const receipt = ref.collection('ownershipChanges').doc(input.requestId);
+        const saved = (await tx.get(receipt)).data();
+        const change = { from: user.uid, fromGeneration: self.get('generation'), to: targetUid,
+          generation: input.generation, expectedDutyRevision: input.expectedDutyRevision };
+        if (saved) {
+          if (Object.entries(change).some(([key, value]) => saved[key] !== value)) fail(409, 'OPERATION_CONFLICT');
+          return { ok: true };
+        }
         if (role !== 'owner') fail(403, 'OWNER_REQUIRED');
+        if ((self.get('dutyRevision') ?? 0) !== input.expectedDutyRevision ||
+            (target.get('dutyRevision') ?? 0) >= Number.MAX_SAFE_INTEGER) fail(409, 'DUTIES_CHANGED');
+        tx.create(receipt, change);
         const owner = { role: 'owner', duties: [], dutyRevision: (target.get('dutyRevision') ?? 0) + 1 };
         const admin = { role: 'admin', duties: [], dutyRevision: (self.get('dutyRevision') ?? 0) + 1 };
         tx.update(targetRef, owner); tx.update(this.index(targetUid, ref.id), owner);
@@ -524,7 +533,11 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       if (!bearer) fail(401, 'SIGN_IN_REQUIRED');
       async function identity() {
         let user;
-        try { user = await verifyToken(bearer[1]); } catch { fail(401, 'INVALID_SESSION'); }
+        try { user = await verifyToken(bearer[1]); }
+        catch (error) {
+          if (error instanceof LingxiDataError && error.status === 503) fail(503, 'SERVICE_UNAVAILABLE');
+          fail(401, 'INVALID_SESSION');
+        }
         if (!uid.safeParse(user?.uid).success) fail(401, 'INVALID_SESSION');
         return user;
       }

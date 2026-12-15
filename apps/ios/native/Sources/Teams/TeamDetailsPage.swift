@@ -67,6 +67,7 @@ struct TeamDetailsPage: View {
     @State private var invitePageError: String?
     @State private var confirmation: Confirmation?
     @State private var stopping: TeamBotCard?
+    @State private var handoverAttempt = TeamSubmissionAttempt()
     @State private var listOf: TeamBotCard?
     /// The Bot whose auto-reply log is open, and the Bots the service said this person does not maintain after all: their entry is not offered again.
     @State private var triageOf: TeamBotCard?
@@ -334,10 +335,17 @@ struct TeamDetailsPage: View {
                             if team.role == "owner" {
                                 Button("teams_settings_edit_duties") { editingDuties = member }
                                 // Owning the team is given on its own: Bots stay with their maintainers and chats with their readers.
-                                Button("teams_make_owner") {
-                                    confirmation = Confirmation(kind: .owner, subject: member.displayName, input: [
-                                        "action": "handOver", "teamId": team.id, "uid": member.uid, "generation": member.generation,
-                                    ])
+                                if let uid = workspace.uid, let owner = detail.members.first(where: {
+                                    $0.uidBytes == Data(uid.utf8) && $0.role == "owner" && $0.generation == team.generation
+                                }), let revision = owner.dutyRevision {
+                                    Button("teams_make_owner") {
+                                        let key = [team.id, String(owner.generation), String(revision), member.uid, String(member.generation)].joined(separator: "\0")
+                                        let requestId = handoverAttempt.identifier(uid: uid, value: key)
+                                        confirmation = Confirmation(kind: .owner, subject: member.displayName, input: [
+                                            "action": "handOver", "teamId": team.id, "uid": member.uid, "generation": member.generation,
+                                            "expectedDutyRevision": revision, "requestId": requestId,
+                                        ])
+                                    }
                                 }
                             }
                             Button("teams_remove", role: .destructive) {
@@ -656,6 +664,9 @@ struct TeamDetailsPage: View {
     private func confirmNow(_ pending: Confirmation) {
         Task {
             let applied = await workspace.execute(pending.input)
+            if pending.kind == .owner, let requestId = pending.input["requestId"] as? String {
+                handoverAttempt.completed(requestId, success: applied, error: workspace.error)
+            }
             if applied, pending.kind == .revoke { resetInvitePages() }
             if !applied, pending.kind == .leave, workspace.error == "TEAM_MEMBER_HAS_BOTS" { reviewOwnedBots = true }
             // The workspace moves on to another team once this one is left or deleted; the page was about the old one.

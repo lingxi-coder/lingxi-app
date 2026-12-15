@@ -1043,7 +1043,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       diagnostics: remoteDiagnostics,
     }),
     presence: gateway,
-    active: () => service.status().state === 'online' && policy.allows(),
+    active: () => teamEnvironment.accountConfig.projectId === 'lingxi-5e4b2' && service.status().state === 'online' && policy.allows(),
     clock: systemClock,
   });
   remoteUi = new RemoteControlUi({

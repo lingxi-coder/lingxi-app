@@ -102,6 +102,15 @@ class TeamBotsTest {
             .put("payload", JSONObject().put("conversationId", "chat_0001").put("expectedRevision", 2).put("targets", JSONArray(listOf("sharedbot_01"))).also { payload -> more.forEach { (key, value) -> payload.put(key, value) } })
         fun valid(more: Map<String, Any?>) = runCatching { TeamExecutionContract.validate(send(more)) }.isSuccess
         assertTrue("a caller that changes neither leaves them as they are", valid(emptyMap()))
+        assertTrue(valid(mapOf("channelGeneration" to 1)))
+        assertFalse(valid(mapOf("channelGeneration" to 0)))
+        val chat = TeamMessageConversation("chat_0001", "group", "", listOf("user:alice"), 0, 0, 0)
+        assertFalse(chat.botSettingsPayload("alice", 2).has("channelGeneration"))
+        val channel = chat.copy(kind = "channel")
+        assertEquals(0L, channel.channelGeneration("user:alice"))
+        assertTrue(runCatching { channel.botSettingsPayload("alice", 2) }.isFailure)
+        val joined = channel.copy(channelMemberGenerations = mapOf("user:alice" to 7L))
+        assertEquals(7L, joined.botSettingsPayload("alice", 2).getLong("channelGeneration"))
         for (most in 1..TeamExecutionContract.MAX_REPLIES_LIMIT) assertTrue("$most", valid(mapOf("maxReplies" to most)))
         for (mode in listOf("quiet", "judge")) assertTrue(mode, valid(mapOf("humanMentions" to mode)))
         assertTrue(valid(mapOf("maxReplies" to 3, "humanMentions" to "judge")))
@@ -235,7 +244,7 @@ class TeamBotsTest {
         assertEquals("sharedbot_01", TeamMessage.parse(v).sharedBotId)
         assertEquals("", TeamMessage.parse(v).authorUid)
     }
-    @Test fun retiredBotCommandCleanupPreservesHumanCommandsAndUnrelatedData() {
+    @Test fun journalDropsUnknownFieldsAndPreservesCurrentCommands() {
         val directory = Files.createTempDirectory("team-retired-bot-cleanup-").toFile()
         try {
             val human = JSONObject().put("changeId", "change_0001").put("text", "Human draft")
@@ -247,7 +256,7 @@ class TeamBotsTest {
             assertEquals(human.toString(), restored.outbox.single().toString())
             storage.update("member", "team_0001", 7) { it.copy(outbox = emptyList()) }
             val cleaned = JSONObject(file.readText())
-            assertFalse(cleaned.has("answers")); assertFalse(cleaned.has("settlements")); assertEquals("human history is preserved", cleaned.getString("businessSentinel"))
+            assertFalse(cleaned.has("answers")); assertFalse(cleaned.has("settlements")); assertFalse(cleaned.has("businessSentinel"))
         } finally { directory.deleteRecursively() }
     }
     @Test fun aDocumentEditIsValidOnlyAsTheServiceStoresIt() {

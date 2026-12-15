@@ -76,8 +76,6 @@ export class NotificationsController {
   private sequence = 0;
   private epoch = 0;
   private cloudCount = 0;
-  private legacyCount = false;
-  private pagedSessionReceipts = false;
   private localCount = 0;
   private localSessions?: NotificationCount['localSessions'];
   private cloudSessions?: NotificationCount['cloudSessions'];
@@ -144,9 +142,8 @@ export class NotificationsController {
       const sessions = this.localSessions && { ...this.localSessions };
       if (sessions) for (const [key, cloud] of Object.entries(this.cloudSessions ?? {})) {
         const local = sessions[key];
-        const unread = cloud.summaryUnread ?? cloud.unseen.some(({ key: id }) => !this.pending.has(seenKey(id)) && !this.confirming.has(id));
         sessions[key] = {
-          unread: !!local?.unread || unread,
+          unread: !!local?.unread || cloud.unread,
           pending: [...new Set([...(local?.pending ?? []), ...cloud.pending])],
         };
       }
@@ -175,7 +172,7 @@ export class NotificationsController {
     const epoch = this.epoch;
     return this.storage.cache(this.uid, { upsert, remove, metadata: {
       next: this.next, paged: this.paged,
-      pagedSessionReceipts: this.pagedSessionReceipts, legacyCount: this.legacyCount, cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
+      cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
       countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
       confirmingIds: this.confirming.size ? [...this.confirming.keys()] : undefined,
       invalidated: this.invalidated.size
@@ -242,9 +239,7 @@ export class NotificationsController {
         if (cache.countAt + cacheLease > Date.now()) {
           this.countAt = cache.countAt;
           this.cloudSessions = cache.cloudSessions;
-          this.legacyCount = !!cache.legacyCount;
-          this.pagedSessionReceipts = !!cache.pagedSessionReceipts;
-          this.cloudCount = !this.localPage || this.legacyCount || this.cloudSessions ? cache.cloudCount : 0;
+          this.cloudCount = !this.localPage || this.cloudSessions ? cache.cloudCount : 0;
         }
         this.localCount = cache.localCount;
         this.localSessions = cache.localSessions;
@@ -340,8 +335,6 @@ export class NotificationsController {
       this.projection = undefined;
       this.revisions = undefined;
       this.cloudCount = this.localCount = this.countAt = 0;
-      this.legacyCount = false;
-      this.pagedSessionReceipts = false;
       this.localSessions = this.cloudSessions = undefined;
       this.next = this.localNext = undefined;
       this.paged = false;
@@ -473,14 +466,10 @@ export class NotificationsController {
 
   private setCount(value: NotificationCount) {
     const local = value.localCount ?? 0;
-    if (value.legacyCount || value.cloudSessions) {
-      this.legacyCount = !!value.legacyCount;
-      this.pagedSessionReceipts = !!value.pagedSessionReceipts;
-    }
-    const sessions = this.legacyCount ? undefined : value.cloudSessions ?? this.cloudSessions;
-    const localSessions = this.legacyCount ? undefined : value.localSessions;
-    const cloud = sessions ? Object.values(sessions).filter(session => session.summaryUnread ?? session.unseen.length).length
-      : this.localPage && !this.legacyCount ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
+    const sessions = value.cloudSessions ?? this.cloudSessions;
+    const localSessions = value.localSessions;
+    const cloud = sessions ? Object.values(sessions).filter(session => session.unread).length
+      : this.localPage ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
     const changed = local !== this.localCount || cloud !== this.cloudCount ||
       localSessions !== this.localSessions || sessions !== this.cloudSessions;
     if (localSessions !== this.localSessions || sessions !== this.cloudSessions) this.projection = undefined;
@@ -664,46 +653,32 @@ export class NotificationsController {
     const ids = new Set<string>();
     if (item.seenAt === null || (this.rows.get(item.id)?.local && this.localSessions?.[item.key]?.unread))
       ids.add(item.id);
-    // Capture exact cloud receipts and a local receipt bounded by the selected row.
+    // Older cloud receipts are resolved by the scoped, paginated request.
     const through = (cursor: InboxCursor) => cursor.lastActivityAt < item.lastActivityAt ||
       (cursor.lastActivityAt === item.lastActivityAt && cursor.key >= item.id);
     const local = this.localSessions?.[item.key]?.latestUnread;
     if (local && (local.generation ?? this.rows.get(local.key)?.item.generation) === item.generation && through(local))
       ids.add(local.key);
-    for (const cursor of this.cloudSessions?.[item.key]?.unseen ?? [])
-      if (through(cursor)) ids.add(cursor.key);
     return [...ids].filter(id => !this.pending.has(seenKey(id)));
   }
 
   private async receiptPage(intent: ReceiptPageIntent) {
-    const { key, generation, through, after, legacyAfter } = intent;
+    const { key, generation, through, after } = intent;
     const validCursor = (cursor: InboxCursor | undefined) => cursor && Number.isSafeInteger(cursor.lastActivityAt) &&
       cursor.lastActivityAt >= 0 && typeof cursor.key === 'string' && /^[a-f0-9]{64}$/.test(cursor.key);
     if (typeof key !== 'string' || !/^(team|assistant|service):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/.test(key) ||
         !Number.isSafeInteger(generation) || generation < 1 || !validCursor(through) ||
-        (after !== undefined && (typeof after !== 'string' || !/^[a-f0-9]{64}$/.test(after))) ||
-        (legacyAfter !== undefined && (!validCursor(legacyAfter) || legacyAfter.lastActivityAt > through.lastActivityAt ||
-          (legacyAfter.lastActivityAt === through.lastActivityAt && legacyAfter.key <= through.key))))
+        (after !== undefined && (typeof after !== 'string' || !/^[a-f0-9]{64}$/.test(after))))
       throw new Error('NOTIFICATION_CURSOR_INVALID');
     const result = await this.send<NotificationReceiptPage>({
       action: 'notificationReceiptPage', key, generation,
       through: { key: through.key, lastActivityAt: through.lastActivityAt },
       ...(after ? { after } : {}),
-      ...(legacyAfter ? { legacyAfter: { key: legacyAfter.key, lastActivityAt: legacyAfter.lastActivityAt } } : {}),
     });
     if (!Array.isArray(result?.ids) || result.ids.length > INBOX_PAGE_SIZE ||
         !result.ids.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)) ||
         !(result.next === null || (typeof result.next === 'string' && /^[a-f0-9]{64}$/.test(result.next) &&
           (!intent.after || result.next > intent.after)))) throw new Error('NOTIFICATION_ACK_INVALID');
-    if (result.legacyNext) {
-      const cursor = result.legacyNext, previous = intent.legacyAfter ?? intent.through;
-      if (result.next !== null || !Number.isSafeInteger(cursor.lastActivityAt) || !/^[a-f0-9]{64}$/.test(cursor.key) ||
-          !(cursor.lastActivityAt < previous.lastActivityAt ||
-            (cursor.lastActivityAt === previous.lastActivityAt && cursor.key > previous.key)))
-        throw new Error('NOTIFICATION_ACK_INVALID');
-      return { ids: result.ids, next: { ...intent, legacyAfter: cursor,
-        id: `session/${intent.key}/${intent.generation}/${intent.through.lastActivityAt}/${intent.through.key}/legacy/${cursor.lastActivityAt}/${cursor.key}` } };
-    }
     const next: ReceiptPageIntent | undefined = result.next === null ? undefined : {
       ...intent, after: result.next, id: `session/${intent.key}/${intent.generation}/${intent.through.lastActivityAt}/${intent.through.key}/${result.next}`,
     };
@@ -745,7 +720,7 @@ export class NotificationsController {
       this.verifyOpen(id, epoch, isCurrent);
       if (!item) throw new Error('NOTICE_MISSING');
       const ids = this.readNoticeIds(item);
-      const range: ReceiptPageIntent | undefined = this.pagedSessionReceipts && !item.offerId ? {
+      const range: ReceiptPageIntent | undefined = this.cloudSessions && !item.offerId ? {
         id: `session/${item.key}/${item.generation}/${item.lastActivityAt}/${item.id}`, action: 'notificationReceiptPage',
         key: item.key, generation: item.generation, through: { lastActivityAt: item.lastActivityAt, key: item.id },
       } : undefined;
@@ -856,11 +831,7 @@ export class NotificationsController {
     return seen;
   }
   private applyReceipts(seen: ReadonlyMap<string, number>, expected: ReadonlySet<string>) {
-    if (this.cloudSessions && seen.size) {
-      this.badgeVersion++;
-      this.cloudSessions = Object.fromEntries(Object.entries(this.cloudSessions).map(([key, session]) =>
-        [key, { ...session, unseen: session.unseen.filter(cursor => !seen.has(cursor.key)) }]));
-    }
+    if (this.cloudSessions && seen.size) this.badgeVersion++;
     for (const id of expected) {
       const row = this.rows.get(id), seenAt = seen.get(id);
       if (seenAt === undefined) {

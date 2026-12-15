@@ -6,7 +6,7 @@ import { editableVisualizationChars, prepareVisualizationPackage, uploadVisualiz
 import { type VisualizationAudience, type VisualizationBundle, type VisualizationDataRef, type VisualizationMode,
   type VisualizationScope, type VisualizationSource, visualizationLabels, visualizationRequest } from './visualization.js';
 
-type Source = { reference: VisualizationDataRef; via?: string | null; access: VisualizationMode; canShare: boolean };
+type Source = { mode?: 'stored' | 'live'; reference: VisualizationDataRef; via?: string | null; access: VisualizationMode; canShare: boolean };
 type Location = 'mine' | 'team' | 'shared';
 const safeAlias = /^[A-Za-z0-9_-]{1,64}$/u;
 const list = (input: string) => [...new Set(input.split(',').map(value => value.trim()).filter(Boolean))];
@@ -79,7 +79,7 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
       const result = await api.datasets<{ resources: Source[]; cursor: string | null }>({ protocol: DATA_PROTOCOL_VERSION, dataset: '',
         command: { action: 'discover', scope: query, limit: 50, ...(after ? { after } : {}) } });
       if (current === sequence.current) {
-        const visible = result.resources.filter(item => next === 'shared' ? !!item.via : item.canShare);
+        const visible = result.resources.filter(item => item.mode !== 'live' && (next === 'shared' ? !!item.via : item.canShare));
         setSources(previous => after ? [...previous, ...visible] : visible);
         setCursor(result.cursor);
       }

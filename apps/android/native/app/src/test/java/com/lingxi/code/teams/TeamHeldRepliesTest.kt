@@ -30,7 +30,7 @@ class TeamHeldRepliesTest {
 
     /** One held reply as the service writes it; [n] is its number, newer replies have the larger one. */
     private fun wire(n: Int = 1, unasked: Boolean = false, extra: Map<String, Any?> = emptyMap()): JSONObject {
-        val value = JSONObject().put("taskId", "task-%04d".format(n)).put("conversationId", "chat_0001").put("messageId", "message-$n").put("requester", JSONObject().put("uid", "bob").put("generation", 1))
+        val value = JSONObject().put("sharedBotId", "sharedbot_01").put("taskId", "task-%04d".format(n)).put("conversationId", "chat_0001").put("messageId", "message-$n").put("requester", JSONObject().put("uid", "bob").put("generation", 1))
             .put("unasked", unasked).put("heldAt", start + n * 1000L).put("expiresAt", start + n * 1000L + 10 * minute).put("text", "Dinner at 7 works for me.").put("conversationTitle", "Planning")
         for ((key, replacement) in extra) value.put(key, replacement ?: JSONObject.NULL)
         return value
@@ -54,8 +54,8 @@ class TeamHeldRepliesTest {
     @Test fun aReplyIsReadAsTheServiceWroteIt() {
         val full = checkNotNull(TeamHeldReply.parse(wire(7, unasked = true, extra = mapOf("document" to JSONObject().put("title", "Dinner plan").put("body", "1. Book a table")))))
         assertEquals(TeamHeldReply("task-0007", "chat_0001", "message-7", TeamMemberRef("bob", 1), true, start + 7000, start + 7000 + 10 * minute, "Dinner at 7 works for me.",
-            TeamHeldDocument("Dinner plan", "1. Book a table"), "Planning"), full)
-        assertEquals("the service does not say whose reply it is: the screen that asked tags it", "", full.sharedBotId)
+            TeamHeldDocument("Dinner plan", "1. Book a table"), "Planning", "sharedbot_01"), full)
+        assertNull(TeamHeldReply.parse(wire(extra = mapOf("sharedBotId" to ""))))
         val plain = checkNotNull(TeamHeldReply.parse(wire(8).also { it.remove("conversationTitle") }))
         assertNull(plain.document); assertNull(plain.conversationTitle); assertFalse(plain.unasked)
         assertNull("an empty title is no title", TeamHeldReply.parse(wire(9, extra = mapOf("conversationTitle" to "")))?.conversationTitle)
@@ -121,12 +121,12 @@ class TeamHeldRepliesTest {
         fun command(action: String, payload: JSONObject) = JSONObject().put("schemaVersion", 1).put("commandId", "command_0001").put("teamId", "team_0001").put("generation", 1).put("action", action).put("payload", payload)
         val bot = "sharedbot_01"; val task = "task-0001"; val chatId = "chat_0001"
         fun JSONObject.fields(): Map<String, Any?> = keys().asSequence().associateWith { get(it) }
-        assertEquals("without a Chat, every Chat", mapOf("sharedBotId" to bot), TeamHeldRules.listPayload(bot).fields())
-        assertEquals(mapOf("sharedBotId" to bot, "conversationId" to chatId), TeamHeldRules.listPayload(bot, chatId).fields())
+        assertEquals(bot, TeamHeldRules.listPayload(listOf(bot)).getJSONArray("sharedBotIds").getString(0))
+        assertEquals(chatId, TeamHeldRules.listPayload(listOf(bot), chatId).getString("conversationId"))
         assertEquals("as the Bot made it: no text", mapOf("taskId" to task), TeamHeldRules.approvePayload(task).fields())
         assertEquals(mapOf("taskId" to task, "text" to "Dinner at 8."), TeamHeldRules.approvePayload(task, "Dinner at 8.").fields())
         assertEquals(mapOf("taskId" to task), TeamHeldRules.rejectPayload(task).fields())
-        for (payload in listOf(TeamHeldRules.listPayload(bot), TeamHeldRules.listPayload(bot, chatId))) TeamExecutionContract.validate(command("listHeldReplies", payload))
+        for (payload in listOf(TeamHeldRules.listPayload(listOf(bot)), TeamHeldRules.listPayload(listOf(bot), chatId))) TeamExecutionContract.validate(command("listHeldReplies", payload))
         for (payload in listOf(TeamHeldRules.approvePayload(task), TeamHeldRules.approvePayload(task, "Dinner at 8."), TeamHeldRules.approvePayload(task, "€".repeat(2730)))) TeamExecutionContract.validate(command("approveReply", payload))
         TeamExecutionContract.validate(command("rejectReply", TeamHeldRules.rejectPayload(task)))
         // What the service would refuse is refused before it is sent.
@@ -182,29 +182,31 @@ class TeamHeldRepliesTest {
     }
 
     @Test fun theRepliesOfSeveralBotsAreTaggedWithTheirBotNewestFirstAndABotThatIsNotTheirsAddsNothing() = runBlocking<Unit> {
-        val replies = mapOf("bot-a" to listOf(reply(1), reply(3)), "bot-b" to listOf(reply(2)))
-        val asked = mutableListOf<String>()
-        val read = TeamHeldRules.read(listOf("bot-a", "bot-b", "bot-c")) { id ->
-            asked += id
-            if (id == "bot-c") throw TeamMessageFailure("MAINTAINER_REQUIRED")
-            replies[id].orEmpty()
+        val replies = listOf(reply(1, bot = "bot-a"), reply(3, bot = "bot-a"), reply(2, bot = "bot-b"))
+        val asked = mutableListOf<List<String>>()
+        val read = TeamHeldRules.read(listOf("bot-a", "bot-b", "bot-c", "bot-a")) { ids ->
+            asked += ids
+            replies
         }
-        assertEquals(listOf("task-0003", "task-0002", "task-0001"), read.map { it.taskId }); assertEquals(listOf("bot-a", "bot-b", "bot-a"), read.map { it.sharedBotId })
-        assertEquals(setOf("bot-a", "bot-b", "bot-c"), asked.toSet())
-        for ((bots, code) in listOf(listOf("bot-c") to "MAINTAINER_REQUIRED", emptyList<String>() to "MAINTAINER_REQUIRED", listOf("bot-a", "bot-d") to "SERVICE_UNAVAILABLE")) {
+        assertEquals(listOf("task-0003", "task-0002", "task-0001"), read.map { it.taskId })
+        assertEquals(listOf("bot-a", "bot-b", "bot-a"), read.map { it.sharedBotId })
+        assertEquals(listOf(listOf("bot-a", "bot-b", "bot-c")), asked)
+        val partial = TeamHeldRules.read((0..7).map { "unknown-$it" } + "bot-a") { ids ->
+            if (ids.size == 8) throw TeamMessageFailure("MAINTAINER_REQUIRED")
+            listOf(replies.first())
+        }
+        assertEquals(listOf(replies.first()), partial)
+        for ((bots, code) in listOf(listOf("bot-c") to "MAINTAINER_REQUIRED", emptyList<String>() to "MAINTAINER_REQUIRED",
+            listOf("bot-a", "bot-d") to "SERVICE_UNAVAILABLE", listOf("foreign") to "INVALID_DATA")) {
             try {
-                TeamHeldRules.read(bots) { id ->
-                    if (id == "bot-d") throw TeamMessageFailure("SERVICE_UNAVAILABLE")
-                    if (id == "bot-c") throw TeamMessageFailure("MAINTAINER_REQUIRED")
-                    emptyList()
+                TeamHeldRules.read(bots) { ids ->
+                    if ("bot-d" in ids) throw TeamMessageFailure("SERVICE_UNAVAILABLE")
+                    if ("bot-c" in ids) throw TeamMessageFailure("MAINTAINER_REQUIRED")
+                    replies
                 }
                 fail("$bots should not read")
-            } catch (failure: TeamMessageFailure) { assertEquals("$bots: every Bot refusing is the person not being a maintainer, any other failure is the failure", code, failure.code) }
+            } catch (failure: TeamMessageFailure) { assertEquals(code, failure.code) }
         }
-        try {
-            TeamHeldRules.read(listOf("bot-x", "bot-y")) { id -> throw TeamMessageFailure(if (id == "bot-x") "INVALID_DATA" else "SERVICE_UNAVAILABLE") }
-            fail("should not read")
-        } catch (failure: TeamMessageFailure) { assertEquals("of the Bots that failed, the first one's failure is told", "INVALID_DATA", failure.code) }
         assertEquals("an error that is not the service's is the service being unavailable", "SERVICE_UNAVAILABLE", TeamHeldRules.code(java.io.IOException("offline")))
     }
 

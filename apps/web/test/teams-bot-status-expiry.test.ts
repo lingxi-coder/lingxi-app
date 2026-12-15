@@ -29,13 +29,15 @@ test('An expired ready projection becomes unverified during its reread and stays
   reject(new Error('SERVICE_UNAVAILABLE')); await flush(); assert.equal(workspace.getSnapshot().botsUnverified, true); assert.equal(workspace.getSnapshot().bots.length, 0);
 });
 
-test('A legacy ready card without statusExpiresAt retains its onlineUntil refresh deadline', async context => {
+test('the host lease is not a member status refresh deadline', async context => {
   const start = Date.UTC(2026, 10, 16); context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: start });
-  const fake = new FakeTeams(); fake.teams = [team('team-test')]; fake.bots = [botCard({ ready: true, onlineUntil: start + 90000 })];
-  const workspace = new TeamsWorkspace(fake.api, 'alice', { storage: memoryStorage, environment: new EventTarget() }); context.after(() => workspace.close()); await flush();
+  const fake = new FakeTeams(); fake.teams = [team('team-test')];
+  fake.bots = [botCard({ ready: true, onlineUntil: start + 90000, statusExpiresAt: undefined })];
+  const workspace = new TeamsWorkspace(fake.api, 'alice', { storage: memoryStorage, environment: new EventTarget() });
+  context.after(() => workspace.close()); await flush();
   const before = fake.commands.filter(command => command.action === 'listSharedBots').length;
-  fake.bots = [botCard({ ready: false, onlineUntil: start + 90000 })]; context.mock.timers.tick(90000); await flush();
-  assert.equal(fake.commands.filter(command => command.action === 'listSharedBots').length, before + 1); assert.equal(workspace.getSnapshot().bots[0]?.ready, false);
+  context.mock.timers.tick(90000); await flush();
+  assert.equal(fake.commands.filter(command => command.action === 'listSharedBots').length, before);
 });
 
 for (const code of ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP']) test(`${code} purges internal cards/examples and cancels their old expiry without disposing the workspace`, async context => {

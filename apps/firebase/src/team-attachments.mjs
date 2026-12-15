@@ -48,7 +48,7 @@ export async function createUpload(store, { tx, team, identity, command: { paylo
   const existing = (await tx.get(ref)).data();
   if (existing) {
     if (!sameMember(existing.uploader, identity) || JSON.stringify(facts(existing)) !== JSON.stringify(facts(p))) deny(409, 'UPLOAD_ID_CONFLICT');
-    if (uploadGeneration(existing, conversation.kind === 'channel') !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
+    if (existing.channelGeneration !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
     const state = view(existing, now);
     if (state.state !== 'uploading') return state;
     const parts = await tx.get(ref.collection('parts').select('index'));
@@ -75,13 +75,10 @@ async function own(tx, team, identity, uploadId) {
   return { ref, upload };
 }
 
-// A draft written before admission epochs can only be picked up in the first Channel admission.
-const uploadGeneration = (upload, inChannel) => upload.channelGeneration ?? (inChannel ? 1 : undefined);
-
 async function ownActiveUpload(store, tx, team, identity, uploadId) {
   const { ref, upload } = await own(tx, team, identity, uploadId);
   const { value } = await store.conversation(tx, team, upload.conversationId, identity, true);
-  requireChannelGeneration(value, identity.uid, uploadGeneration(upload, value.kind === 'channel'), deny);
+  requireChannelGeneration(value, identity.uid, upload.channelGeneration, deny);
   return { ref, upload };
 }
 
@@ -152,7 +149,7 @@ export async function attachable(tx, team, identity, conversationId, uploadIds, 
   const refs = uploadIds.map(id => team.collection('uploads').doc(id)), uploads = (await tx.getAll(...refs)).map(doc => doc.data());
   for (const upload of uploads) {
     if (!upload || !sameMember(upload.uploader, identity) || upload.conversationId !== conversationId || upload.state !== 'verified') deny(409, 'ATTACHMENT_REQUIRED');
-    if (uploadGeneration(upload, channelGeneration !== undefined) !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
+    if (upload.channelGeneration !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
     if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   }
   if (uploads.reduce((sum, upload) => sum + upload.byteLength, 0) > attachmentLimits.messageBytes) deny(413, 'ATTACHMENT_LIMIT');

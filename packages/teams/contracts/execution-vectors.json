@@ -2268,7 +2268,9 @@
         "generation": 1,
         "action": "listHeldReplies",
         "payload": {
-          "sharedBotId": "sharedbot_01"
+          "sharedBotIds": [
+            "sharedbot_01"
+          ]
         }
       }
     },
@@ -2282,7 +2284,10 @@
         "generation": 1,
         "action": "listHeldReplies",
         "payload": {
-          "sharedBotId": "sharedbot_01",
+          "sharedBotIds": [
+            "sharedbot_01",
+            "sharedbot_02"
+          ],
           "conversationId": "chat_0001"
         }
       }
@@ -2311,7 +2316,9 @@
         "generation": 1,
         "action": "listHeldReplies",
         "payload": {
-          "sharedBotId": "x"
+          "sharedBotIds": [
+            "x"
+          ]
         }
       }
     },
@@ -2325,7 +2332,9 @@
         "generation": 1,
         "action": "listHeldReplies",
         "payload": {
-          "sharedBotId": "sharedbot_01",
+          "sharedBotIds": [
+            "sharedbot_01"
+          ],
           "conversationId": "x"
         }
       }
@@ -2340,7 +2349,9 @@
         "generation": 1,
         "action": "listHeldReplies",
         "payload": {
-          "sharedBotId": "sharedbot_01",
+          "sharedBotIds": [
+            "sharedbot_01"
+          ],
           "cursor": "task_0001"
         }
       }
@@ -2355,7 +2366,9 @@
         "generation": 1,
         "action": "listHeldReplies",
         "payload": {
-          "sharedBotId": "sharedbot_01",
+          "sharedBotIds": [
+            "sharedbot_01"
+          ],
           "deploymentId": "deployment_01"
         }
       }

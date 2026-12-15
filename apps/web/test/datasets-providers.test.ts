@@ -75,7 +75,7 @@ function fake(options: Options = {}) {
   const cloudRows = [...(options.cloud ?? [])];
   const conversations = [{ id: 'room1', kind: 'dm', title: 'Sales room', participants: ['user:u1', 'user:u2'] }];
   const api = {
-    watchMessages: (_scope: unknown, _id: string, next: (snapshot: unknown) => void) => { next({ kind: 'directory', fromCache: false, conversations }); return () => {}; },
+    watchMessages: (scope: { generation: number; teamId: string }, _id: string, next: (snapshot: unknown) => void) => { next({ ...scope, uid: 'u1', kind: 'directory', fromCache: false, conversations }); return () => {}; },
     detail: async () => ({ members: [{ uid: 'u1', displayName: 'Me' }, { uid: 'u2', displayName: 'Dana' }] }),
     datasets: async (request: Req) => {
       asked.push(request);
@@ -151,6 +151,30 @@ scenario('LingXi Cloud comes first, then each provider with its kind, state and 
   assert.deepEqual(calls('discover'), ['p1']);
   const tables = page.oneByClass('tw-dp-tables');
   assert.deepEqual(tables.findAll((node: any) => node.type === 'button').map(textOf), ['orders']);
+});
+
+scenario('a provider reopened while loading keeps the newest table names and namespace labels', async context => {
+  withDom(context);
+  let finishFirst!: (value: unknown) => void;
+  const first = new Promise(resolve => { finishFirst = resolve; });
+  let loads = 0;
+  const { api } = fake({ providers: { discover: () => {
+    if (++loads === 1) return first;
+    if (loads === 2) return { namespaces: [{ name: 'old', tables: [orders] }, { name: 'main', tables: [orders] }] };
+    return { namespaces: [{ name: 'old', tables: [] }, { name: 'main', tables: [orders] }] };
+  } } });
+  const page = await mount(still, workspace(api));
+  const toggle = () => page.click(page.byClass('tw-dp-toggle')[1]);
+  const names = () => page.oneByClass('tw-dp-tables').findAll((node: any) => node.type === 'button').map(textOf);
+  await toggle();
+  await toggle();
+  await toggle();
+  assert.deepEqual(names(), ['old.orders', 'main.orders']);
+  await page.during(() => finishFirst({ namespaces: [] }));
+  assert.deepEqual(names(), ['old.orders', 'main.orders']);
+  await toggle();
+  await toggle();
+  assert.deepEqual(names(), ['orders']);
 });
 
 scenario('a host without the provider host (Web) lists live datasets under their provider; a provider on a Mac cannot be browsed there', async context => {
@@ -1138,4 +1162,22 @@ scenario('editing a provider on this Mac shows its saved CA certificate and keep
   await page.click(page.button('Remove certificate'));
   await page.submit(form);
   assert.equal(calls('update')[3].connection.ca, null);
+});
+
+for (const code of ['DATA_ACCESS_REQUIRED', 'LIVE_GRANT_CHANGED']) scenario('revoked shared query clears rows and paging for ' + code, async context => {
+  withDom(context);
+  let revoked = false;
+  const { api, calls } = fake({
+    datasets: request => request.command.action === 'describe' ? live({ canManage: false }) : undefined,
+    providers: { query: () => { if (revoked) throw Object.assign(new Error(code), { code }); return pages.first; } },
+  });
+  const page = await mount(still, card(api));
+  await page.click(page.button('Open latest data'));
+  assert.match(page.text(), /north/u);
+  revoked = true;
+  await page.click(page.button('Next page'));
+  assert.doesNotMatch(page.text(), /north|Next page|Previous page/u);
+  revoked = false;
+  await page.click(page.button('Refresh'));
+  assert.equal(calls('query').at(-1).query.after, undefined);
 });

@@ -37,6 +37,8 @@ export interface SavedGrantIntent {
  * Replaced in place as the task moves on: a new attempt, a question, an answer. */
 export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId: string; generation: number; taskId: string;
   grant?: SavedGrantIntent;
+  /** The task id is the logical Dataset run. The worker result is only input to this step. */
+  dataset?: { approvalId: string; phase: 'pending' | 'committed' | 'refused' };
   scheduleManagement?: ScheduleManagement;
   scheduleUnsupported?: true | 'unknown';
   scheduledOccurrence?: HostScheduledOccurrence;

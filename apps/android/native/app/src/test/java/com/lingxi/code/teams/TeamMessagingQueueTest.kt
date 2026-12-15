@@ -38,6 +38,42 @@ import org.junit.Test
 import org.mockito.Mockito.*
 
 class TeamMessagingQueueTest {
+    @Test fun finalChangeRetriesWithoutAnyFurtherDirectoryOrQueueActivity() = runBlocking {
+        Harness().use { h ->
+            h.start()
+            h.busy["sync"] = 1
+            withContext(h.dispatcher) { h.signalChange() }
+            eventually { h.model.state.value.cache?.threads?.get(CHAT)?.messages?.singleOrNull()?.text == "Updated" }
+            assertEquals(1, h.refused.count { it.optString("action") == "sync" })
+            assertEquals(1, h.asked.count { it.optString("action") == "sync" })
+            assertFalse(h.model.state.value.offline)
+        }
+    }
+
+    @Test fun leavingAChatCancelsItsIncrementalReadRetry() = runBlocking {
+        Harness(secondConversation = true).use { h ->
+            h.start()
+            h.busy["sync"] = 1
+            withContext(h.dispatcher) { h.signalChange() }
+            eventually { h.refused.any { it.optString("action") == "sync" } && h.model.state.value.offline }
+            withContext(h.dispatcher) { h.model.select(OTHER_CHAT) }
+            delay(1_200)
+            assertEquals(OTHER_CHAT, h.model.state.value.selected)
+            assertTrue(h.asked.none { it.optString("action") == "sync" })
+            assertFalse(h.model.state.value.cache!!.threads.containsKey(CHAT))
+        }
+    }
+
+    @Test fun changeGapRebuildsTheWindowFromTheServer() = runBlocking {
+        Harness().use { h ->
+            h.start()
+            h.fail["sync"] = "CHANGE_GAP"
+            withContext(h.dispatcher) { h.signalChange() }
+            eventually { h.model.state.value.cache?.threads?.get(CHAT)?.messages?.singleOrNull()?.text == "Authoritative" }
+            assertEquals(1, h.refused.count { it.optString("action") == "sync" })
+        }
+    }
+
     @Test fun freshProcessDrainsOrdinaryAndFriendJournalsWithoutOpeningEitherView() = runBlocking {
         Harness().use { h ->
             h.start()
@@ -281,7 +317,8 @@ class TeamMessagingQueueTest {
             assertEquals(7L, h.uploads.getValue(UPLOAD).getLong("channelGeneration"))
             h.fail["submit"] = "BOT_MAINTAINER_CHANGED"
             val file = TeamDraftFile(UPLOAD, "notes.txt", "text/plain", bytes.size, TeamDraftFile.State.Ready,
-                bytes.size, channelGeneration = 7L)
+                bytes.size, channelGeneration = 7L,
+                source = TeamRetryFiles(java.io.File(h.directory, "stage")).save("$MEMBER:$TEAM:$GENERATION:$CHAT", UPLOAD, bytes))
             withContext(h.dispatcher) {
                 h.model.queue("create", "Draft text", targets = listOf(BOT), files = listOf(file), conversationId = CHAT)
             }
@@ -298,10 +335,38 @@ class TeamMessagingQueueTest {
         }
     }
 
-    @Test fun anAnswerToABotQuestionIsSentAsAnswerWaitAndAsksNoBot() = runBlocking {
+    @Test fun aMissingTaskCannotSubmitAnAnswerThroughAnyTransport() = runBlocking {
         Harness(bot = true).use { h ->
+            h.conversationKind = "channel"
             h.start()
-            withContext(h.dispatcher) { h.model.queue("create", "Blue", replyTo = "question_0001", waitId = WAIT) }
+            withContext(h.dispatcher) { h.model.queue("create", "Private", replyTo = QUESTION, answer = answer().copy(channelGeneration = 7L)) }
+            eventually { !h.model.state.value.submitting }
+            assertTrue(h.sent.isEmpty())
+            assertTrue(h.storage.load(MEMBER, TEAM, GENERATION).outbox.isEmpty())
+            assertEquals("WAIT_CLOSED", h.model.state.value.error)
+        }
+    }
+
+    @Test fun channelAnswersUseTheOriginalAdmissionAndCannotSurviveARejoinAsANewMessage() = runBlocking {
+        Harness(bot = true, waiting = true).use { h ->
+            h.conversationKind = "channel"
+            h.start()
+            withContext(h.dispatcher) { h.model.queue("create", "Private", replyTo = QUESTION, answer = answer().copy(channelGeneration = 5L)) }
+            eventually { !h.model.state.value.submitting }
+            assertTrue(h.sent.isEmpty())
+            assertTrue(h.storage.load(MEMBER, TEAM, GENERATION).outbox.isEmpty())
+            withContext(h.dispatcher) { h.model.queue("create", "Private", replyTo = QUESTION, answer = answer().copy(channelGeneration = 7L)) }
+            h.awaitDelivery()
+            val sent = h.sent.single()
+            assertEquals("answerWait", sent.getString("action"))
+            assertEquals(7L, sent.getJSONObject("payload").getLong("channelGeneration"))
+        }
+    }
+
+    @Test fun anAnswerToABotQuestionIsSentAsAnswerWaitAndAsksNoBot() = runBlocking {
+        Harness(bot = true, waiting = true).use { h ->
+            h.start()
+            withContext(h.dispatcher) { h.model.queue("create", "Blue", replyTo = QUESTION, answer = answer()) }
             h.awaitDelivery()
             val sent = h.sent.single()
             TeamExecutionContract.validate(sent)
@@ -316,10 +381,10 @@ class TeamMessagingQueueTest {
     }
 
     @Test fun aClosedWaitKeepsTheAnswerAsAFailedDraftAndIsNotRetried() = runBlocking {
-        Harness(bot = true).use { h ->
+        Harness(bot = true, waiting = true).use { h ->
             h.start()
             h.fail["answerWait"] = "WAIT_CLOSED"
-            withContext(h.dispatcher) { h.model.queue("create", "Blue", replyTo = "question_0001", waitId = WAIT) }
+            withContext(h.dispatcher) { h.model.queue("create", "Blue", replyTo = QUESTION, answer = answer()) }
             eventually { h.storage.load(MEMBER, TEAM, GENERATION).outbox.singleOrNull()?.optString("error") == "WAIT_CLOSED" }
             val refused = h.refused.size
             withContext(h.dispatcher) { h.model.refresh() }
@@ -507,8 +572,8 @@ class TeamMessagingQueueTest {
             assertEquals("UPLOAD_DIGEST_MISMATCH", upload.code)
 
             val ready = TeamDraftFile(UPLOAD, "a.txt", "text/plain", 10, TeamDraftFile.State.Ready, 10)
-            suspend fun queued(files: List<TeamDraftFile>, conversation: String?, operation: String = "create", waitId: String? = null): Boolean {
-                withContext(h.dispatcher) { h.model.queue(operation, "hello", messageId = if (operation == "edit") "message_0001" else null, waitId = waitId, files = files, conversationId = conversation) }
+            suspend fun queued(files: List<TeamDraftFile>, conversation: String?, operation: String = "create", answer: TeamAnswerIntent? = null): Boolean {
+                withContext(h.dispatcher) { h.model.queue(operation, "hello", messageId = if (operation == "edit") "message_0001" else null, answer = answer, files = files, conversationId = conversation) }
                 eventually { !h.model.state.value.submitting }
                 delay(50)
                 return h.storage.load(MEMBER, TEAM, GENERATION).outbox.isNotEmpty() || h.sent.isNotEmpty()
@@ -518,7 +583,7 @@ class TeamMessagingQueueTest {
             assertFalse(queued(listOf(ready.copy(state = TeamDraftFile.State.Uploading)), CHAT))
             assertFalse(queued(List(6) { ready.copy(uploadId = "upload_000$it") }, CHAT))
             assertFalse(queued(listOf(ready), CHAT, operation = "edit"))
-            assertFalse(queued(listOf(ready), CHAT, waitId = WAIT))
+            assertFalse(queued(listOf(ready), CHAT, answer = answer()))
             assertTrue(h.sent.isEmpty())
             // Leaving the team ends an upload: nothing more is sent for it.
             withContext(h.dispatcher) { h.model.stop() }
@@ -560,11 +625,11 @@ class TeamMessagingQueueTest {
     }
 
     @Test fun retainedUnknownAdmissionBlockStillAllowsWaitRepliesEditsCancellationAndHumanOnlyMessages() = runBlocking {
-        Harness(bot = true).use { h ->
+        Harness(bot = true, waiting = true).use { h ->
             h.botProjection = botCard().put("availability", "quota_exhausted").put("statusExpiresAt", System.currentTimeMillis() - 1)
             h.start()
             assertTrue(h.model.state.value.bots.single().admissionBlockedPendingRefresh)
-            withContext(h.dispatcher) { h.model.queue("create", "Blue", waitId = WAIT) }
+            withContext(h.dispatcher) { h.model.queue("create", "Blue", replyTo = QUESTION, answer = answer()) }
             h.awaitDelivery()
             assertEquals("answerWait", h.sent.single().getString("action"))
             withContext(h.dispatcher) { h.model.queue("edit", "Revised message", messageId = "message_0001") }
@@ -587,7 +652,7 @@ class TeamMessagingQueueTest {
     }
 
     private class Harness(private val bot: Boolean = false, private val secondConversation: Boolean = false,
-                          private val teamId: String = TEAM) : AutoCloseable {
+                          private val teamId: String = TEAM, private val waiting: Boolean = false) : AutoCloseable {
         private val friendChat = !bot && teamId.startsWith("f_")
         private val primaryId = if (friendChat) FriendsLogic.CHAT_CONVERSATION_ID else CHAT
         val directory = Files.createTempDirectory("team-public-queue-").toFile()
@@ -601,6 +666,7 @@ class TeamMessagingQueueTest {
         lateinit var authListener: FirebaseAuth.AuthStateListener
         private lateinit var memberListener: EventListener<DocumentSnapshot>
         private lateinit var directoryListener: EventListener<QuerySnapshot>
+        lateinit var signalChange: () -> Unit
         var conversationKind: String? = null
         var knownLastSeq = 0L
         @Volatile var botProjection: JSONObject? = null
@@ -641,6 +707,13 @@ class TeamMessagingQueueTest {
             val emptyHistory = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
             doReturn(emptyList<DocumentSnapshot>()).`when`(emptyHistory).documents
             doReturn(Tasks.forResult(emptyHistory)).`when`(messages).get()
+            val updated = mock(DocumentSnapshot::class.java)
+            doReturn("message_01").`when`(updated).id
+            doReturn(mapOf("seq" to 1L, "author" to mapOf("kind" to "user", "uid" to MEMBER), "kind" to "text",
+                "text" to "Authoritative", "changeSeq" to 1L, "changeId" to "change_01")).`when`(updated).data
+            val authoritative = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
+            doReturn(listOf(updated)).`when`(authoritative).documents
+            doReturn(Tasks.forResult(authoritative)).`when`(messages).get(com.google.firebase.firestore.Source.SERVER)
             if (secondConversation) {
                 val otherHistory = root.collection("conversations").document(OTHER_CHAT).collection("messages")
                     .orderBy("seq", Query.Direction.DESCENDING).limit(50)
@@ -666,7 +739,16 @@ class TeamMessagingQueueTest {
                 if (refusal != null) refused += input
                 val result = if (refusal != null) JSONObject().put("error", JSONObject().put("code", refusal)) else when (input.getString("action")) {
                     "listSharedBots" -> JSONObject().put("bots", JSONArray().also { if (bot) it.put(botProjection ?: botCard()) })
-                    "listTasks" -> JSONObject().put("tasks", JSONArray()).put("next", JSONObject.NULL)
+                    "listTasks" -> JSONObject().put("tasks", JSONArray().apply {
+                        if (waiting) put(JSONObject("""{"taskId":"$TASK","conversationId":"$primaryId","sharedBotId":"$BOT","requester":{"uid":"$MEMBER","generation":$GENERATION},
+                            "state":"waiting","createdAt":1,"deadline":9000000000000,"wait":{"waitId":"$WAIT","messageId":"$QUESTION","kind":"human_input",
+                            "recipient":{"uid":"$MEMBER","generation":$GENERATION},"expiresAt":9000000000000}}"""))
+                    }).put("next", JSONObject.NULL)
+                    "sync" -> {
+                        asked += input
+                        JSONObject("""{"changes":[{"seq":1}],"messages":[{"id":"message_01","seq":1,"kind":"text","text":"Updated","changeSeq":1,
+                            "changeId":"change_01","author":{"kind":"user","uid":"$MEMBER"}}]}""")
+                    }
                     "listChatSchedules" -> {
                         asked += input
                         val p = input.getJSONObject("payload")
@@ -788,10 +870,16 @@ class TeamMessagingQueueTest {
                 doReturn(rows).`when`(snapshot).documents
                 doReturn(changes).`when`(snapshot).documentChanges
                 directoryListener.onEvent(snapshot, null)
+                signalChange = {
+                    val first = rows.first()
+                    val updated = first.data + mapOf("lastSeq" to 1L, "lastChangeSeq" to 1L)
+                    doReturn(updated).`when`(first).data
+                    directoryListener.onEvent(snapshot, null)
+                }
                 assertEquals("Live directory error: ${model.state.value.error}", ids, model.state.value.cache?.conversations?.map { it.id })
                 model.select(primaryId)
             }
-            eventually { model.state.value.botsLoaded && !model.state.value.loadingHistory }
+            eventually { model.state.value.botsLoaded && !model.state.value.loadingHistory && (!waiting || model.state.value.tasks.isNotEmpty()) }
         }
 
         suspend fun send(text: String) {
@@ -853,6 +941,8 @@ class TeamMessagingQueueTest {
         private const val GENERATION = 7L
         private const val TASK = "task_test01"
         private const val UPLOAD = "upload_test01"
+        private const val QUESTION = "question_0001"
+        private fun answer() = TeamAnswerIntent(QUESTION, TASK, BOT, WAIT, null, ComposerDraft())
         private const val WAIT = "wait_0123456789abcdef0123456789abcdef01234567"
         private suspend fun eventually(test: () -> Boolean) = withTimeout(5000) { while (!test()) delay(10) }
         private fun anyMetadata() = eq(MetadataChanges.INCLUDE) ?: MetadataChanges.INCLUDE

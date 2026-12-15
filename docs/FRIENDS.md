@@ -19,7 +19,6 @@ Rules grant no write anywhere below.
 | --- | --- | --- |
 | `profiles/{uid}` | `displayName`, optional `handle` (display case) and `handleLower`, `findByHandle`, `findByEmail` (both default true), `friendCodeId`, `updatedAt` | `get` by the owner and by a current friend; no `list` |
 | `handles/{handleLower}` | `{uid}` uniqueness lock, swapped with the profile in one transaction | none |
-| `friendHandleSearch/{uid}` | `{handleLower, parts}` for opted-in handles. Used for prefix and substring search during rollout. | none |
 | `friendHandleGrams/{gram}/postings_{gram}/{handleLower}` | `{uid, parts, interiorParts}` for one three-character fragment. `parts` contains all matching fragments. `interiorParts` excludes prefixes so the substring query can use a single index scan. | none |
 | `friendCodes/{sha256(code)}` | `{uid, code, createdAt, revoked}`; the raw `code` field is index-exempt | none |
 | `friendships/{pairKey}` | `{uids, state: pending\|friends\|ended, requester, epoch, teamId?, source, note?, createdAt, updatedAt, endedAt?}`; `pairKey = sha256(a\|b)` with `a < b` | none |
@@ -367,16 +366,9 @@ Deploying any of this requires explicit approval; F0 deploys nothing.
    the typed `FriendLink` in both) in the client step; the shared fixture corpus tests pass with them. Until the Friends
    screens are wired, a friend link or friend push reaches the existing "unavailable" path.
 
-### Username substring index rollout
+### Username substring index
 
-Deploy the version of `teamsApi` that writes both indexes. The posting queries use the document ID and the automatic array index. Keep
-`FRIEND_HANDLE_GRAMS_READY` unset while older writers are still serving traffic and during the backfill. Once all
-profile writes update both indexes, run `apps/firebase/scripts/friends-backfill-handle-grams.mjs` against the target
-project. Use its dry run first, then rerun with `--apply`. The backfill can be retried and reads each source row in the
-same transaction that writes its new entries.
-
-After the backfill succeeds, deploy `teamsApi` with `FRIEND_HANDLE_GRAMS_READY=true`. While both
-indexes are maintained, unsetting the flag switches prefix and substring reads back to the original index.
+Opted-in profiles write postings for each distinct three-character substring in the same transaction as the profile update. Prefix and substring searches read those postings and recheck profile visibility and blocks before returning any match.
 
 ## Validation
 

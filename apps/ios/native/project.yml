@@ -152,6 +152,7 @@ targets:
         CURRENT_PROJECT_VERSION: "8721"
         APS_ENVIRONMENT: development
         LINGXI_DEEP_LINK_SCHEME: lingxi
+        LINGXI_DATASET_BROWSER_ORIGIN: https://lingxios.net
         DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
         CRASHLYTICS_COLLECTION_ENABLED: "NO"
         OTHER_LDFLAGS: "$(inherited) -ObjC"
@@ -184,6 +185,7 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ""
           FIREBASE_REVERSED_CLIENT_ID: com.lingxi.code.datasetqa.firebase
           LINGXI_DEEP_LINK_SCHEME: lingxi-datasetqa
+          LINGXI_DATASET_BROWSER_ORIGIN: https://lx-release-qa-47a8573.web.app
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
     preBuildScripts:
       - name: Select Firebase application
@@ -205,6 +207,19 @@ targets:
               echo "error: DatasetDebug requires an independent Firebase project and Teams HTTPS origin."
               exit 1
             fi
+            if [ -z "${LINGXI_DATASET_BROWSER_ORIGIN:-}" ] || [ "${LINGXI_DATASET_BROWSER_ORIGIN%/}" = "https://lingxios.net" ]; then
+              echo "error: DatasetDebug requires an explicit non-production Dataset browser origin."
+              exit 1
+            fi
+            if [ "${CONFIG_PROJECT}" = "lxi-data-https-stg-261119-e3d7" ]; then
+              if [ "${LINGXI_DATASET_BROWSER_ORIGIN%/}" != "https://lx-release-qa-47a8573.web.app" ]; then
+                echo "error: Dataset browser origin does not match the Stage Firebase project."
+                exit 1
+              fi
+            elif [ "${LINGXI_DATASET_BROWSER_ORIGIN%/}" = "https://lx-release-qa-47a8573.web.app" ]; then
+              echo "error: The Stage Dataset browser origin requires the Stage Firebase project."
+              exit 1
+            fi
           else
             CONFIG_CALLBACK=$(/usr/libexec/PlistBuddy -c 'Print :REVERSED_CLIENT_ID' "${FIREBASE_CONFIG}")
             if [ "${CONFIG_CALLBACK}" != "${FIREBASE_REVERSED_CLIENT_ID}" ]; then
@@ -215,53 +230,18 @@ targets:
           mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
           cp "${FIREBASE_CONFIG}" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GoogleService-Info.plist"
       - name: Stage Alpine rootfs
+        # Optional files and nested patch entries can be added or removed between builds.
+        # Recheck the inventory, but only sync changed resources into the app.
         basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/scripts/stage-rootfs.py
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/alpine-rootfs-inventory.json
         script: |
           if [ "${PLATFORM_NAME}" != "iphoneos" ]; then
             exit 0
           fi
-          RUNTIME_STAGE_ROOT="${SRCROOT}/build/linux-runtime/openminis"
-          RUNTIME_RESOURCES="${SRCROOT}/build/linux-runtime/openminis/resources"
-          ROOTFS_ARCHIVE="${RUNTIME_RESOURCES}/alpine-rootfs.zip"
-          if [ ! -f "${ROOTFS_ARCHIVE}" ]; then
-            echo "error: Alpine rootfs is missing. Run apps/ios/native/scripts/build-linux-runtime.sh first."
-            exit 1
-          fi
-          DESTINATION="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
-          mkdir -p "${DESTINATION}"
-          cp "${ROOTFS_ARCHIVE}" "${DESTINATION}/alpine-rootfs.zip"
-          if [ -d "${RUNTIME_RESOURCES}/default_mount" ]; then
-            rm -rf "${DESTINATION}/default_mount"
-            cp -R "${RUNTIME_RESOURCES}/default_mount" "${DESTINATION}/default_mount"
-          fi
-          if [ -f "${RUNTIME_RESOURCES}/libvdso.so.elf" ]; then
-            cp "${RUNTIME_RESOURCES}/libvdso.so.elf" "${DESTINATION}/libvdso.so.elf"
-          fi
-          if [ -f "${RUNTIME_STAGE_ROOT}/manifest.json" ]; then
-            cp "${RUNTIME_STAGE_ROOT}/manifest.json" "${DESTINATION}/linux-runtime-manifest.json"
-          else
-            echo "error: Linux runtime manifest is missing; rebuild the Alpine runtime."
-            exit 1
-          fi
-          # iSH's FsApplyOverlay does
-          #   [NSBundle bundleWithURL:[mainBundle URLForResource:@"RootfsPatch" ...]]
-          # and only then checks the RESULT for nil — but URLForResource:
-          # returns nil when the bundle is absent, and +bundleWithURL: RAISES on
-          # a nil URL. Shipping this bundle is the supported configuration of
-          # the vendored component; without it the app aborts inside
-          # -[ISHKernel bootWithRootPath:] the first time a terminal opens.
-          # Fail the build rather than the device.
-          PATCH_BUNDLE="${RUNTIME_RESOURCES}/RootfsPatch.bundle"
-          if [ ! -d "${PATCH_BUNDLE}" ]; then
-            echo "error: RootfsPatch.bundle is missing; iSH FsApplyOverlay raises on a nil bundle URL and aborts the app at boot."
-            exit 1
-          fi
-          rm -rf "${DESTINATION}/RootfsPatch.bundle"
-          cp -R "${PATCH_BUNDLE}" "${DESTINATION}/RootfsPatch.bundle"
-          AUTH_MANIFEST="${SRCROOT}/../../../docs/mobile-linux/authorization/AUTHORIZATION_MANIFEST.json"
-          if [ -f "${AUTH_MANIFEST}" ]; then
-            cp "${AUTH_MANIFEST}" "${DESTINATION}/AUTHORIZATION_MANIFEST.json"
-          fi
+          python3 "${SRCROOT}/scripts/stage-rootfs.py" "${SCRIPT_OUTPUT_FILE_0}"
 
     postBuildScripts:
       - name: Upload Crashlytics symbols

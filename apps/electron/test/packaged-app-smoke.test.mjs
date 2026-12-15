@@ -303,6 +303,14 @@ test('packaged exit rejects a process that stays alive beyond the bounded deadli
   assert.equal(child.listenerCount('exit'), 0);
 });
 
+test('packaged quit rejects a failed exit sent during CDP teardown before process fields update', async () => {
+  for (const [code, signal] of [[1, null], [null, 'SIGTERM']]) {
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    await assert.rejects(waitForPackagedAppExit(child, async () => child.emit('exit', code, signal)), /must exit/);
+    assert.equal(child.listenerCount('exit'), 0);
+  }
+});
+
 test('packaged exit rejects crashes and signal termination instead of accepting process disappearance', async () => {
   for (const state of [{ exitCode: 1, signalCode: null }, { exitCode: null, signalCode: 'SIGTERM' }]) {
     const child = Object.assign(new EventEmitter(), state);

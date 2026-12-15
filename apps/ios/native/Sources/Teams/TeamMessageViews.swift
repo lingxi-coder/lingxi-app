@@ -272,11 +272,14 @@ struct TeamMessageCell: View {
                                           destinations: context.model.visualizationDestinations(), person: context.userName)
                 }
             }
-            if !recalled, case let .pageVersion(page, version)? = message.resourceRef,
-               let url = datasetPageURL(page, version: version) {
+            if !recalled, case let .pageVersion(page, version)? = message.resourceRef {
                 GridRow {
-                    Link("teams_dataset_open_page", destination: url)
-                        .accessibilityIdentifier("teams.message.page." + message.id)
+                    if let url = DatasetResourceRef.pageURL(origin: LocalAppDatasetAccess.origin, page: page, version: version) {
+                        Link("teams_dataset_open_page", destination: url)
+                            .accessibilityIdentifier("teams.message.page." + message.id)
+                    } else {
+                        Text("teams_data_unavailable").foregroundStyle(.secondary)
+                    }
                 }
             }
             if !recalled, let reference = message.resourceRef, message.resourceGrant != nil {
@@ -322,14 +325,6 @@ struct TeamMessageCell: View {
     private func datasetButton(_ title: LocalizedStringKey) -> some View {
         Button(title) { openedDataset = true }
             .accessibilityIdentifier("teams.message.dataset." + message.id)
-    }
-
-    private func datasetPageURL(_ page: String, version: String) -> URL? {
-        let origin = LocalAppDatasetAccess.origin ?? URL(string: "https://lingxios.net")!
-        guard let target = URL(string: "/chat", relativeTo: origin)?.absoluteURL,
-              var parts = URLComponents(url: target, resolvingAgainstBaseURL: false) else { return nil }
-        parts.queryItems = [URLQueryItem(name: "datasetPage", value: page), URLQueryItem(name: "datasetVersion", value: version)]
-        return parts.url
     }
 
     private func words(_ identity: TeamIdentity, name: String, clock: String) -> some View {

@@ -107,7 +107,7 @@ internal fun rememberTeamHeld(model: TeamMessagingModel, bots: List<String>, con
     val keeper = remember(model, bots, conversationId) {
         TeamHeldKeeper(scope, model::refreshTasks) { changed ->
             if (bots.isEmpty()) null else TeamHeldBoard(
-                scope, read = { TeamHeldRules.read(bots) { id -> model.listHeldReplies(id, conversationId) } },
+                scope, read = { TeamHeldRules.read(bots) { ids -> model.listHeldReplies(ids, conversationId) } },
                 decide = TeamHeldDecide(approve = model::approveReply, reject = model::rejectReply), changed = changed, online = { connected.value },
             )
         }

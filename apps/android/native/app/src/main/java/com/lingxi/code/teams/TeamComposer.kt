@@ -89,7 +89,7 @@ internal fun TeamComposer(
     readDraft: () -> ComposerDraft = { draft },
     onAddData: (() -> Unit)? = null,
     onAddVisualization: (() -> Unit)? = null,
-    focusRequest: Int = 0,
+    focusRequest: Int = 0, answerAvailable: Boolean = false,
 ) {
     val bots = messaging.bots
     val lock = TeamsComposeLogic.composerLock(uid, conversation.kind, conversation.participants, bots, messaging.botsLoaded, messaging.botsFailed, conversation.readers)
@@ -111,7 +111,7 @@ internal fun TeamComposer(
         }
         return
     }
-    val field = remember(conversation.id, editing?.id) {
+    val field = remember(voiceTarget, conversation.id, editing?.id, draft.answer) {
         TextFieldState(editing?.text ?: draft.text)
     }
     val text = field.text.toString()
@@ -123,7 +123,8 @@ internal fun TeamComposer(
     var trackedText by remember(field) { mutableStateOf(text) }
     val editEvents = remember(field) { Channel<TeamEditorEdit>(Channel.UNLIMITED) }
     val persistDraft by rememberUpdatedState<(String, Set<String>, List<TeamMentionEntity>, List<TeamMessageFormat>) -> Unit> { value, targets, mentions, styles ->
-        if (editing == null) onDraft(readDraft().copy(text = value, targets = targets, mentionEntities = mentions, formats = styles))
+        val latest = readDraft()
+        if (editing == null && latest.answer == draft.answer) onDraft(latest.copy(text = value, targets = targets, mentionEntities = mentions, formats = styles))
     }
     val readLatestDraft by rememberUpdatedState(readDraft)
 
@@ -178,8 +179,7 @@ internal fun TeamComposer(
         }
     }
     val askable = conversation.kind == "group" || conversation.kind == "channel"
-    val viewer = messaging.cache?.let { TeamMemberRef(uid, it.generation) }
-    val answeringWait = TeamTaskActions.answerableWait(replyTo, messaging.tasks, viewer, TeamTaskActions.pendingWaitIds(messaging.cache?.outbox.orEmpty())) != null
+    val answeringWait = draft.answer != null
     val canMention = askable && !answeringWait
     val roster = remember(members, conversation.participants, uid, askable) {
         val participants = conversation.participants.toSet()
@@ -209,7 +209,7 @@ internal fun TeamComposer(
     val allowMedia = onChooseFiles != null && TeamAttachments.supportsMedia(conversation.kind)
     var voiceBusy by remember(conversation.id) { mutableStateOf(false) }
     var preparingFiles by remember(voiceTarget, conversation.id) { mutableStateOf(false) }
-    val canSend = !voiceBusy && !preparingFiles && validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
+    val canSend = (!answeringWait || answerAvailable) && !voiceBusy && !preparingFiles && validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
     val hasAskableBots = askable && bots.any { it.selectable && "shared_bot:${it.sharedBotId}" in conversation.participants }
     fun update(value: String, caret: TextRange = TextRange(value.length), targets: Set<String> = draft.targets,
                mentions: List<TeamMentionEntity> = entities, replaced: TextRange? = null) {
@@ -290,7 +290,7 @@ internal fun TeamComposer(
             HorizontalDivider()
         }
         ComposerInputSurface(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            if (editing != null || replyTo != null) {
+            if (editing != null || replyTo != null || answeringWait) {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer).padding(start = 12.dp),
@@ -298,11 +298,13 @@ internal fun TeamComposer(
                 ) {
                     Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                         Text(
-                            if (editing != null) stringResource(R.string.teams_editing_message) else stringResource(R.string.teams_replying_to_fmt, replyAuthor),
+                            if (answeringWait && !answerAvailable) stringResource(R.string.teams_bot_avail_unverified)
+                            else if (editing != null) stringResource(R.string.teams_editing_message)
+                            else stringResource(R.string.teams_replying_to_fmt, replyAuthor),
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
                         )
-                        val quoted = editing ?: replyTo!!
-                        Text(if (quoted.recalled) stringResource(R.string.teams_message_recalled) else TeamsComposeLogic.snippet(quoted.text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val quoted = editing ?: replyTo
+                        if (quoted != null) Text(if (quoted.recalled) stringResource(R.string.teams_message_recalled) else TeamsComposeLogic.snippet(quoted.text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         // An edit never asks a Bot (rule 8): said while a message is edited where Bots can be.
                         if (editing != null && conversation.kind != "dm") Text(stringResource(R.string.teams_edit_no_notify_hint), Modifier.testTag("teams.composer.editnotify"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

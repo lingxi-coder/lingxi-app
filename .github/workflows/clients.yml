@@ -130,14 +130,14 @@ jobs:
   #    (cargo-ndk against an installed NDK), then runs the Gradle build/test
   #    targets. compileSdk 35 / minSdk 26 / JDK 17 per the app module.
   # ---------------------------------------------------------------------------
-  android:
+  android-store-native:
     runs-on: ubuntu-latest
     needs: [classify_clients, mobile-linux-policy]
     if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true') }}
     concurrency:
-      group: clients-${{ github.workflow }}-${{ github.ref }}-android-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
+      group: clients-${{ github.workflow }}-${{ github.ref }}-android-store-native
       cancel-in-progress: true
-    env:
+    env: &android-policy
       LINGXI_MOBILE_LINUX_ENABLED: ${{ vars.LINGXI_MOBILE_LINUX_ENABLED || '0' }}
       LINGXI_MOBILE_LINUX_AUTHORIZATION_SHA256: ${{ vars.LINGXI_MOBILE_LINUX_AUTHORIZATION_SHA256 || '' }}
     steps:
@@ -161,9 +161,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Create an ephemeral Android debug key
-        run: bash scripts/ci/create-android-debug-keystore.sh apps/android/native/.signing/lingxi-5e4b2-debug.keystore
 
       # Installs the Android SDK + command-line tools and exports
       # ANDROID_HOME / ANDROID_SDK_ROOT for later steps.
@@ -197,13 +194,120 @@ jobs:
           bash "$sdk_root/scripts/rootfs/check-rootfs-manifest.sh" "$evidence/rootfs-manifest.json"
           python3 "$sdk_root/scripts/rootfs/verify-evidence.py" --evidence-dir "$evidence"
 
-      - name: Build Store and Full native runtimes from source
+      - name: Build Store native runtime and shared SDK helpers
         run: |
-          bash apps/android/native/scripts/build-mobile-linux-native.sh --variant both
+          bash apps/android/native/scripts/build-mobile-linux-native.sh --variant play
+          python3 scripts/mobile-linux/fetch-sdk-rootfs.py --output "$RUNNER_TEMP/sdk-rootfs"
+
+      # Preserve native helper executable bits. Include only the generated
+      # inputs used by debug Gradle builds, never the ephemeral signing key.
+      - name: Package Store Gradle inputs
+        working-directory: apps/android/native
+        run: |
+          tar -cf "$RUNNER_TEMP/android-store.tar" \
+            app/src/play/jniLibs app/src/main/java/com/lingxi/code/bindings \
+            app/libs/sherpa-onnx-static-link-onnxruntime-*.aar \
+            app/build/mobileLinuxNative/play build/mobileLinuxSdk/maven \
+            -C "$RUNNER_TEMP" sdk-rootfs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-store
+          path: ${{ runner.temp }}/android-store.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+
+  # Compile the Direct FFI independently so emulator checks can start as soon
+  # as Store is ready. Both flavors use the same SDK helpers and Maven AARs.
+  android-direct-native:
+    runs-on: ubuntu-latest
+    needs: mobile-linux-policy
+    if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' }}
+    concurrency:
+      group: clients-${{ github.workflow }}-${{ github.ref }}-android-direct-native
+      cancel-in-progress: true
+    env: *android-policy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android NDK
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Install the pinned GStreamer Android SDK
+        run: python3 scripts/ci/gstreamer_sdk.py android --root "$RUNNER_TEMP/gstreamer-sdk/android"
+      - name: Build Direct JNI
+        working-directory: apps/android/native
+        run: |
+          bash scripts/build-jni.sh --variant direct
+          tar -cf "$RUNNER_TEMP/android-direct.tar" app/src/direct/jniLibs app/src/main/java/com/lingxi/code/bindings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-direct
+          path: ${{ runner.temp }}/android-direct.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+
+  android:
+    runs-on: ubuntu-latest
+    needs: [android-store-native, android-direct-native]
+    if: ${{ !cancelled() && needs['android-store-native'].result == 'success' && needs['android-direct-native'].result == 'success' }}
+    concurrency:
+      group: clients-${{ github.workflow }}-${{ github.ref }}-android
+      cancel-in-progress: true
+    env: *android-policy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Create an ephemeral Android debug key
+        run: bash scripts/ci/create-android-debug-keystore.sh apps/android/native/.signing/lingxi-5e4b2-debug.keystore
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - &download-store
+        uses: actions/download-artifact@v4
+        with:
+          name: android-store
+          path: ${{ runner.temp }}
+      - &restore-store
+        name: Restore Store Gradle inputs
+        working-directory: apps/android/native
+        run: |
+          tar -xf "$RUNNER_TEMP/android-store.tar" --exclude=sdk-rootfs
+          tar -xf "$RUNNER_TEMP/android-store.tar" -C "$RUNNER_TEMP" sdk-rootfs
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-direct
+          path: ${{ runner.temp }}
+      - name: Restore Direct Gradle inputs and verify shared helpers
+        working-directory: apps/android/native
+        run: |
+          tar -xf "$RUNNER_TEMP/android-direct.tar"
+          cp -R app/build/mobileLinuxNative/play app/build/mobileLinuxNative/direct
+          bash scripts/verify-mobile-linux-native.sh --variant direct
 
       - name: Stage verified SDK release rootfs assets
         run: |
-          python3 scripts/mobile-linux/fetch-sdk-rootfs.py --output "$RUNNER_TEMP/sdk-rootfs"
           sdk_root="$(python3 scripts/lib/mobile_linux_source.py --root)"
           runtime_root="$(python3 scripts/lib/runtime_source.py --root)"
           for variant in play direct; do
@@ -214,8 +318,7 @@ jobs:
               --native-root "apps/android/native/app/build/mobileLinuxNative/$variant/native-support"
           done
 
-      # Unit tests + debug APK + androidTest APK. The androidTest APK is what
-      # the emulator job (job 3) installs and runs.
+      # Validate both distributions, including their test APKs.
       - name: Gradle — Store/Full tests and APKs
         working-directory: apps/android/native
         run: |
@@ -227,21 +330,20 @@ jobs:
             :app:assemblePlayDebugAndroidTest :app:assembleDirectDebugAndroidTest
 
   # ---------------------------------------------------------------------------
-  # 3. android-emulator — the instrumented engine round-trip on an emulator.
-  #    Runs EngineRoundtripTest.kt on a booted AVD via the emulator-runner
-  #    action. emulator-runner jobs are FRESH (no artifacts from job 2), so this
-  #    job repeats the full rust + cargo-ndk + java + ndk setup AND re-runs
-  #    build-jni.sh so jniLibs exist before connectedDebugAndroidTest builds the
-  #    real on-device engine. KEYLESS: the round-trip asserts a terminal
-  #    Error/TurnEnded, the expected no-API-key outcome.
+  # 3. Independent emulator checks reuse the same verified Store build.
   # ---------------------------------------------------------------------------
   android-emulator:
     runs-on: ubuntu-latest
-    needs: [classify_clients, mobile-linux-policy]
-    if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true') }}
+    needs: android-store-native
+    if: ${{ !cancelled() && needs['android-store-native'].result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [goal, regressions]
     concurrency:
-      group: clients-${{ github.workflow }}-${{ github.ref }}-android-emulator-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
+      group: clients-${{ github.workflow }}-${{ github.ref }}-android-emulator-${{ matrix.suite }}
       cancel-in-progress: true
+    env: *android-policy
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v7
@@ -257,14 +359,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Same engine-build prerequisites as job 2 (fresh job → set up again).
+      # Staging resolves the locked SDK and runtime through cargo metadata.
       - uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
 
       - uses: actions/setup-java@v4
         with:
@@ -278,25 +374,12 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install Android NDK
-        run: |
-          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1"
-          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
-
-      - name: Install the pinned GStreamer Android SDK
-        run: python3 scripts/ci/gstreamer_sdk.py android --root "$RUNNER_TEMP/gstreamer-sdk/android"
-
       - uses: gradle/actions/setup-gradle@v4
-
-      # Rebuild jniLibs in THIS job — emulator-runner runs in the same job, but
-      # this job never ran job 2's build steps, so the artifacts must be made
-      # here too before the on-device test compiles the engine.
-      - name: Build Store native runtime from source
-        run: bash apps/android/native/scripts/build-mobile-linux-native.sh --variant play
+      - *download-store
+      - *restore-store
 
       - name: Stage verified SDK release rootfs assets
         run: |
-          python3 scripts/mobile-linux/fetch-sdk-rootfs.py --output "$RUNNER_TEMP/sdk-rootfs"
           python3 apps/android/native/scripts/stage-mobile-linux-assets.py \
             --input "$RUNNER_TEMP/sdk-rootfs" \
             --output apps/android/native/app/build/generated/mobileLinux/play/assets/mobile-linux \
@@ -307,8 +390,9 @@ jobs:
       # api-level 30 (>= minSdk 26), x86_64 + google_apis for KVM-accelerated
       # boot. force-avd-creation + the headless/no-window emulator options are
       # the recommended CI flags for a deterministic cold boot.
-      - name: Instrumented round-trip on emulator
+      - name: Android emulator ${{ matrix.suite }}
         uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: ${{ matrix.suite == 'goal' && 30 || 90 }}
         with:
           api-level: 30
           target: google_apis
@@ -316,7 +400,7 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" --include-regressions
+          script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" ${{ matrix.suite == 'regressions' && '--regressions-only' || '' }}
 
   # ---------------------------------------------------------------------------
   # 4. ios — XCFramework build + Xcode simulator engine round-trip (macOS).
@@ -327,13 +411,17 @@ jobs:
   #    simulators only exist there).
   # ---------------------------------------------------------------------------
   ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [goal, regressions]
     # RunLocalAppAgentIntent conforms to iOS 27 AppIntents protocols, which
     # require the iOS 27 SDK even when the deployment target remains older.
     runs-on: xcode-27
     needs: [classify_clients, mobile-linux-policy]
     if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true') }}
     concurrency:
-      group: clients-${{ github.workflow }}-${{ github.ref }}-ios-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
+      group: clients-${{ github.workflow }}-${{ github.ref }}-ios-${{ matrix.suite }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
       cancel-in-progress: true
     env:
       LINGXI_MOBILE_LINUX_ENABLED: ${{ vars.LINGXI_MOBILE_LINUX_ENABLED || '0' }}
@@ -378,11 +466,14 @@ jobs:
       # LingxiCodeFFI.xcframework that the Xcode project links against.
       - name: Build XCFramework + Swift bindings
         env:
+          LINGXI_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
           LINGXI_REUSE_STAGED_LINUX_RUNTIME: "1"
           CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash apps/ios/native/scripts/build-xcframework.sh
 
       - name: Reclaim completed iOS build intermediates
+        env:
+          LINGXI_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
         run: python3 scripts/ci/reclaim_ios_ci_build_space.py
 
       - name: Generate Xcode project
@@ -407,9 +498,10 @@ jobs:
           echo "Using simulator: $device"
           echo "id=$(jq -r '.udid' <<< "$device")" >> "$GITHUB_OUTPUT"
 
-      - name: Test iOS simulator round-trip and full Goal lifecycle
+      - name: Test iOS simulator ${{ matrix.suite }}
+        timeout-minutes: ${{ matrix.suite == 'goal' && 60 || 180 }}
         env:
           GOAL_SIMULATOR: ${{ steps.sim.outputs.id }}
         run: |
           xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
-          python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" --include-regressions
+          python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" ${{ matrix.suite == 'regressions' && '--regressions-only' || '' }}

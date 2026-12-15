@@ -67,6 +67,14 @@ import XCTest
             return _events
         }
 
+        /// Transfer the current batch to a single consumer. Later arrivals stay queued.
+        func drainEvents() -> [ClientEvent] {
+            lock.withLock {
+                defer { _events = [] }
+                return _events
+            }
+        }
+
         func onEvent(event: ClientEvent) async {
             lock.lock()
             _events.append(event)

@@ -1,7 +1,7 @@
 import { withDesktopLocale } from './support/language';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { composerGoalState, goalMessageObjective } from '../src/renderer/components/goalPresentation';
+import { composerGoalState, goalMessageObjective, goalRowObjective } from '../src/renderer/components/goalPresentation';
 import { appendPendingUserPrompt, appendUserPrompt, acknowledgePromptDispatch, emptyConversation, reduceEvent } from '../src/renderer/bridge/conversation';
 import type { RunItem } from '../src/renderer/model/runItem';
 const user = (text: string, delivery?: 'pending' | 'failed'): RunItem => ({ type: 'narration', id: 'user', role: 'user', text, delivery });
@@ -9,6 +9,16 @@ const result = (output: string, isError = false): RunItem => ({ type: 'command',
 test('goal presentation preserves multiline objectives and leaves control commands alone', () => {
   assert.equal(goalMessageObjective('/goal ship it\nwith tests'), 'ship it\nwith tests');
   for (const value of ['/goal', '/goal CLEAR', '/goal stop', '/review ship it']) assert.equal(goalMessageObjective(value), null);
+});
+test('Goal captions reuse parsed rows and distinguish display text from the original', () => {
+  for (const [text, expected] of [['/goal ship', 'ship'], ['ordinary prompt', null]] as const) {
+    let reads = 0;
+    const row = { type: 'narration', id: 'user', role: 'user', get text() { reads++; return text; } } as const;
+    assert.equal(goalRowObjective(row), expected);
+    assert.equal(goalRowObjective(row), expected);
+    assert.equal(reads, 1);
+    assert.equal(goalRowObjective({ ...row, text: '/goal revised' }), 'revised');
+  }
 });
 test('goal state follows delivery, rejection, replacement, and clearing', () => {
   assert.equal(composerGoalState([user('/goal ship', 'pending')]).active, false);

@@ -73,11 +73,14 @@ def find_ffi_framework(frameworks: Path) -> Path:
     return candidates[0]
 
 
-def validate_framework(framework: Path) -> tuple:
-    """Check the assembled device and both simulator architectures for Xcode."""
+def validate_framework(framework: Path, *, simulator_only: bool = False) -> tuple:
+    """Validate the slices requested by the current CI build."""
     libraries = _read_framework_metadata(framework)["AvailableLibraries"]
     fingerprints = []
-    for variant, required in ((None, {"arm64"}), ("simulator", {"arm64", "x86_64"})):
+    slices = (("simulator", {"arm64"}),) if simulator_only else (
+        (None, {"arm64"}), ("simulator", {"arm64", "x86_64"}),
+    )
+    for variant, required in slices:
         matches = [entry for entry in libraries if entry.get("SupportedPlatform") == "ios"
                    and entry.get("SupportedPlatformVariant") == variant]
         if len(matches) != 1:
@@ -125,7 +128,8 @@ def reclaim(repo: Path, runner_temp: Path, run_id: str, run_attempt: str) -> Non
     for output in (frameworks, generated):
         _check_links(output)
     framework = find_ffi_framework(frameworks)
-    before = validate_framework(framework)
+    simulator_only = os.environ.get("LINGXI_SIM_ARM64_ONLY") == "1"
+    before = validate_framework(framework, simulator_only=simulator_only)
 
     print("Disk usage before reclaiming completed iOS intermediates:", flush=True)
     subprocess.run(["df", "-h", str(repo)], check=True)
@@ -137,7 +141,8 @@ def reclaim(repo: Path, runner_temp: Path, run_id: str, run_attempt: str) -> Non
 
     for output in (frameworks, generated):
         _check_links(output)
-    if find_ffi_framework(frameworks) != framework or validate_framework(framework) != before:
+    if (find_ffi_framework(frameworks) != framework
+            or validate_framework(framework, simulator_only=simulator_only) != before):
         raise CleanupError("XCFramework changed after reclaiming intermediates")
     print("Disk usage after reclaiming completed iOS intermediates:", flush=True)
     subprocess.run(["df", "-h", str(repo)], check=True)

@@ -1,4 +1,4 @@
-import type { RunItem } from '../model/runItem';
+import type { NarrationRunItem, RunItem } from '../model/runItem';
 
 const GOAL_CLEAR_TOKENS = new Set(['clear', 'stop', 'off', 'reset', 'none', 'cancel']);
 
@@ -6,12 +6,14 @@ type GoalState = { active: boolean; objective: string };
 
 const emptyGoal: GoalState = { active: false, objective: '' };
 const goalByItems = new WeakMap<readonly RunItem[], GoalState>();
+const objectiveByItem = new WeakMap<NarrationRunItem, string | null>();
 const GOAL_ERROR = 'Goal cleared after an unrecoverable error';
 const GOAL_TERMINAL_PREFIXES = ['✔ Goal achieved (', "✘ Goal couldn't be achieved ("];
 
-function foldGoal(items: readonly RunItem[], initial: GoalState): GoalState {
+function foldGoal(items: readonly RunItem[], initial: GoalState, start = 0): GoalState {
   let { active, objective } = initial;
-  for (const item of items) {
+  for (let index = start; index < items.length; index++) {
+    const item = items[index]!;
     if (item.type === 'narration' && item.role === 'user') {
       const match = /^\s*\/goal(?:\s+([\s\S]*))?\s*$/i.exec(item.text);
       const args = match?.[1]?.trim();
@@ -60,7 +62,7 @@ export function composerGoalState(items: readonly RunItem[]): GoalState {
 /** Carry Goal state across a reducer change that preserves existing Goal rows. */
 export function extendComposerGoalState(previous: readonly RunItem[], items: readonly RunItem[]): void {
   const goal = composerGoalState(previous);
-  goalByItems.set(items, foldGoal(items.slice(previous.length), goal));
+  goalByItems.set(items, items.length === previous.length ? goal : foldGoal(items, goal, previous.length));
 }
 
 /** Streaming can only introduce a completion marker at the prefix or across the new chunk. */
@@ -74,4 +76,13 @@ export function goalMessageObjective(text: string): string | null {
   const match = /^\s*\/goal\s+([\s\S]+?)\s*$/i.exec(text);
   const objective = match?.[1];
   return objective && !GOAL_CLEAR_TOKENS.has(objective.toLowerCase()) ? objective : null;
+}
+
+/** The bubble and its caption share the same immutable row unless the display text differs. */
+export function goalRowObjective(item: NarrationRunItem): string | null {
+  const cached = objectiveByItem.get(item);
+  if (cached !== undefined) return cached;
+  const objective = goalMessageObjective(item.text);
+  objectiveByItem.set(item, objective);
+  return objective;
 }

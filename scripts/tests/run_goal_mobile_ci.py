@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import tempfile
 import threading
@@ -22,28 +23,48 @@ IOS = ROOT / "apps/ios/native"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
 
-def android(address, port, rootfs_evidence, variant, include_regressions):
-    socket = f"tcp:{port}"
+def run_goal(command, *, cwd, timeout):
+    # The test's own event deadlines start only after the native host connects.
+    with subprocess.Popen(command, cwd=cwd, start_new_session=True) as process:
+        try:
+            return subprocess.CompletedProcess(command, process.wait(timeout=timeout))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+
+
+def android(address, port, rootfs_evidence, variant, include_regressions, regressions_only=False):
     command = [
         "./gradlew", "--no-parallel", "--max-workers=1",
         "-Pkotlin.daemon.jvmargs=-Xmx3072m",
         f"-PlingxiRootfsEvidenceDir={rootfs_evidence}",
         f":app:connected{variant.capitalize()}DebugAndroidTest",
     ]
-    if include_regressions:
+    results = ANDROID / "app/build/outputs/androidTest-results/connected"
+    if include_regressions or regressions_only:
         assets = ANDROID / "app/build/generated/localAppTestAssets/UnifiedAppFixtures"
         assets.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["python3", ROOT / "apps/ios/native/scripts/stage-local-app-fixtures.py", assets], check=True)
+    if not regressions_only:
+        android_goal(command, results, address, port)
+    if include_regressions or regressions_only:
+        android_regressions(command, results)
+
+
+def android_goal(command, results, address, port):
+    socket = f"tcp:{port}"
     test_class = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
-    subprocess.run(["adb", "reverse", socket, socket], check=True)
+    subprocess.run(["adb", "reverse", socket, socket], check=True, timeout=30)
     try:
         started = time.time()
-        execution = subprocess.run([
+        execution = run_goal([
             *command,
             f"-Pandroid.testInstrumentationRunnerArguments.goalOracle={address}",
             f"-Pandroid.testInstrumentationRunnerArguments.class={test_class}",
-        ], cwd=ANDROID, check=False)
-        results = ANDROID / "app/build/outputs/androidTest-results/connected"
+        ], cwd=ANDROID, timeout=30 * 60)
         cases = []
         for report in results.rglob("TEST-*.xml"):
             if report.stat().st_mtime < started:
@@ -59,23 +80,25 @@ def android(address, port, rootfs_evidence, variant, include_regressions):
             raise RuntimeError("Android Goal lifecycle test did not pass")
         print("Android Goal workspaceTrustAndGoalLifecycle passed", flush=True)
     finally:
-        subprocess.run(["adb", "reverse", "--remove", socket], check=True)
-    if include_regressions:
-        started = time.time()
-        regression = subprocess.run(command, cwd=ANDROID, check=False)
-        if regression.returncode:
-            for report in results.rglob("TEST-*.xml"):
-                if report.stat().st_mtime < started:
-                    continue
-                for case in ET.parse(report).iter("testcase"):
-                    for detail in case:
-                        if detail.tag in {"failure", "error"}:
-                            print(f"Failed {case.get('classname')}.{case.get('name')} "
-                                  f"({detail.get('type')})", flush=True)
-            regression.check_returncode()
+        subprocess.run(["adb", "reverse", "--remove", socket], check=True, timeout=30)
 
 
-def ios(address, simulator, include_regressions):
+def android_regressions(command, results):
+    started = time.time()
+    regression = subprocess.run(command, cwd=ANDROID, check=False)
+    if regression.returncode:
+        for report in results.rglob("TEST-*.xml"):
+            if report.stat().st_mtime < started:
+                continue
+            for case in ET.parse(report).iter("testcase"):
+                for detail in case:
+                    if detail.tag in {"failure", "error"}:
+                        print(f"Failed {case.get('classname')}.{case.get('name')} "
+                              f"({detail.get('type')})", flush=True)
+        regression.check_returncode()
+
+
+def ios(address, simulator, include_regressions, regressions_only=False):
     destination = ["-destination", f"platform=iOS Simulator,id={simulator}"]
     with tempfile.TemporaryDirectory(prefix="goal-ios-", dir=os.environ.get("RUNNER_TEMP")) as tmp:
         derived = Path(tmp) / "build"
@@ -83,8 +106,16 @@ def ios(address, simulator, include_regressions):
         subprocess.run([
             "xcodebuild", "build-for-testing", "-scheme", "LingxiCode",
             "-derivedDataPath", str(derived), *destination,
-        ], cwd=IOS, check=True)
+        ], cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")
+        command = ["xcodebuild", "test-without-building", *destination]
+        regressions = [
+            *command, "-xctestrun", str(run_file), f"-skip-testing:{IOS_GOAL_TEST}",
+            "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
+        ]
+        if regressions_only:
+            subprocess.run(regressions, cwd=IOS, check=True)
+            return
         with run_file.open("rb") as source:
             test_run = plistlib.load(source)
         if "TestConfigurations" in test_run:
@@ -104,24 +135,18 @@ def ios(address, simulator, include_regressions):
         goal_run_file = run_file.with_name("Goal.xctestrun")
         with goal_run_file.open("wb") as output:
             plistlib.dump(test_run, output)
-        command = [
-            "xcodebuild", "test-without-building", *destination,
-        ]
-        goal = subprocess.run([
+        goal = run_goal([
             *command, "-xctestrun", str(goal_run_file),
             "-parallel-testing-enabled", "NO", f"-only-testing:{IOS_GOAL_TEST}",
             "-resultBundlePath", str(result),
-        ], cwd=IOS, check=False)
+        ], cwd=IOS, timeout=12 * 60)
         try:
             verify_ios_goal(result, goal)
         finally:
             if include_regressions:
-                regressions = subprocess.run([
-                    *command, "-xctestrun", str(run_file), f"-skip-testing:{IOS_GOAL_TEST}",
-                    "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
-                ], cwd=IOS, check=False)
+                regression_result = subprocess.run(regressions, cwd=IOS, check=False)
         if include_regressions:
-            regressions.check_returncode()
+            regression_result.check_returncode()
 
 
 def verify_ios_goal(result, execution):
@@ -152,10 +177,12 @@ def main():
     android_parser = subcommands.add_parser("android")
     android_parser.add_argument("--rootfs-evidence", required=True)
     android_parser.add_argument("--variant", choices=("play", "direct"), default="play")
-    android_parser.add_argument("--include-regressions", action="store_true")
     ios_parser = subcommands.add_parser("ios")
     ios_parser.add_argument("--simulator", required=True)
-    ios_parser.add_argument("--include-regressions", action="store_true")
+    for platform in (android_parser, ios_parser):
+        mode = platform.add_mutually_exclusive_group()
+        mode.add_argument("--include-regressions", action="store_true")
+        mode.add_argument("--regressions-only", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), GoalOracle) as server:
         worker = threading.Thread(target=server.serve_forever)
@@ -164,9 +191,10 @@ def main():
             port = server.server_port
             address = f"http://127.0.0.1:{port}"
             if args.platform == "android":
-                android(address, port, args.rootfs_evidence, args.variant, args.include_regressions)
+                android(address, port, args.rootfs_evidence, args.variant,
+                        args.include_regressions, args.regressions_only)
             else:
-                ios(address, args.simulator, args.include_regressions)
+                ios(address, args.simulator, args.include_regressions, args.regressions_only)
         finally:
             server.shutdown()
             worker.join()

@@ -1,7 +1,7 @@
 import { tr } from '../i18n/locale';
 import { EMPTY_TRANSCRIPT_HISTORY, type TranscriptHistoryState } from '../../shared/sessionHistory';
 import { crossSessionMessage } from './messageOrigin';
-import { goalMessageObjective } from './goalPresentation';
+import { goalRowObjective } from './goalPresentation';
 import { readingTextAnchor } from './transcriptReadingAnchor';
 import type { AssistantReadingPosition } from '../bridge/inboxAssistantReading';
 import { transcriptRowGap, useTranscriptWindow } from './useTranscriptWindow';
@@ -63,7 +63,7 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
   const collapsible = narrationShouldCollapse(item);
   const expanded = !collapsible || open;
   const contentId = `narration-content-${item.id}`;
-  const goalObjective = user ? goalMessageObjective(item.text) : null;
+  const goalObjective = user ? goalRowObjective(item) : null;
   const slashCommand = user ? parseSlashCommandMessage(item.text) : null;
   return (
     // `data-tone` is what lets the stylesheet reach INSIDE the markdown body:
@@ -971,7 +971,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
                   state — for a message nobody copied. Remounting on the session
                   key drops that state and clears its reset timer.
                 */}
-                {user && goalMessageObjective(item.text) && !item.delivery && <div className="goal-message-caption" style={{ color: t.text3 }}><Icon name="goal" size={14} /><span>{tr('desktop_stage_sent_goal')}</span></div>}
+                {user && !item.delivery && goalRowObjective(item) && <div className="goal-message-caption" style={{ color: t.text3 }}><Icon name="goal" size={14} /><span>{tr('desktop_stage_sent_goal')}</span></div>}
                 {user && <UserMessageActions key={sessionKey} text={item.text} sentAt={item.sentAt} />}
               </div>
             );

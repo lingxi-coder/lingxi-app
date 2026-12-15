@@ -739,11 +739,30 @@ class GStreamerSDKTests(unittest.TestCase):
         self.assertLess(lint.index("Install GStreamer development libraries"), lint.index("cargo clippy --locked --workspace"))
 
         clients = ROOT / ".github/workflows/clients.yml"
-        for job_name, gate in (("android", "Build Store and Full native runtimes"), ("android-emulator", "Build Store native runtime"), ("ios", "Build XCFramework + Swift bindings")):
+        for job_name, gate in (
+            ("android-store-native", "Build Store native runtime"),
+            ("android-direct-native", "Build Direct JNI"),
+            ("ios", "Build XCFramework + Swift bindings"),
+        ):
             block = job_block(clients, job_name)
             platform = "ios" if job_name == "ios" else "android"
             self.assertIn(f"scripts/ci/gstreamer_sdk.py {platform}", block)
             self.assertLess(block.index(f"scripts/ci/gstreamer_sdk.py {platform}"), block.index(gate))
+
+        store = job_block(clients, "android-store-native")
+        self.assertLess(store.index("--variant play"), store.index("actions/upload-artifact"))
+        for required_input in (
+            "app/src/play/jniLibs", "app/src/main/java/com/lingxi/code/bindings",
+            "app/libs/sherpa-onnx", "app/build/mobileLinuxNative/play",
+            "build/mobileLinuxSdk/maven", "sdk-rootfs",
+        ):
+            self.assertIn(required_input, store.split("Package Store Gradle inputs", 1)[1])
+        for job_name in ("android", "android-emulator"):
+            consumer = job_block(clients, job_name)
+            self.assertIn("android-store-native", consumer)
+            self.assertNotIn("build-mobile-linux-native.sh", consumer)
+            self.assertLess(consumer.index("download-store"), consumer.index("restore-store"))
+            self.assertLess(consumer.index("restore-store"), consumer.index("Stage verified SDK release rootfs assets"))
 
         ios = job_block(clients, "ios")
         host_sdk = 'scripts/ci/gstreamer_sdk.py macos --root "$RUNNER_TEMP/gstreamer-sdk/macos"'

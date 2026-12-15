@@ -26,7 +26,7 @@ final class GoalNativeLifecycleTests: XCTestCase {
             audioConfigurationJSON: try XCTUnwrap(AudioConfigurationStore.shared.mediaRuntimeConfigurationJSON)
         ).nativeHost
         var engine: MobileEngineHandle?
-        var cursor = 0
+        var pending: [ClientEvent] = []
 
         func open(sessionID: String? = nil, transcript: String? = nil) throws {
             let config = try fixture.launchConfiguration(
@@ -46,10 +46,12 @@ final class GoalNativeLifecycleTests: XCTestCase {
         func next(_ expected: String, _ match: (ClientEvent) -> Bool) async throws -> ClientEvent {
             let deadline = ContinuousClock.now + .seconds(60)
             while ContinuousClock.now < deadline {
-                let events = listener.events
-                while cursor < events.count {
-                    let event = events[cursor]
-                    cursor += 1
+                if pending.isEmpty {
+                    pending = listener.drainEvents()
+                    // Pop in arrival order, retaining only unread events across matches.
+                    pending.reverse()
+                }
+                while let event = pending.popLast() {
                     if match(event) { return event }
                     switch event {
                     case let .error(_, message):

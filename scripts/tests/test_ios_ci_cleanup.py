@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -173,6 +174,17 @@ class CleanupTests(unittest.TestCase):
         with self.assertRaisesRegex(cleanup.CleanupError, "decimal numbers"):
             self.reclaim("../elsewhere")
         self.assert_intermediates_preserved()
+
+    def test_simulator_only_requires_explicit_opt_in(self):
+        self.libraries = [self.libraries[1]]
+        self.libraries[0]["SupportedArchitectures"] = ["arm64"]
+        self.write_plist()
+        with self.assertRaises(cleanup.CleanupError):
+            self.reclaim()
+        self.assert_intermediates_preserved()
+        with patch.dict(os.environ, {"LINGXI_SIM_ARM64_ONLY": "1"}):
+            self.reclaim()
+        self.assertFalse(self.target.exists())
 
     def test_workflow_keeps_full_build_then_cleans_before_xcode_test(self):
         workflow = (ROOT / ".github/workflows/clients.yml").read_text()

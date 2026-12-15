@@ -134,7 +134,8 @@ fn skill_name(name: &str) -> bool {
 }
 
 fn file_path(path: &str) -> bool {
-    matches!(path, RECORD | "market-package.json" | "home/LINGXI.md")
+    matches!(path, RECORD | "market-package.json")
+        || path.strip_prefix("home/") == Some(branding::MEMORY_FILE)
         || matches!(path.split('/').collect::<Vec<_>>().as_slice(),
             ["home", "skills", name, "SKILL.md"] if skill_name(name))
 }
@@ -576,7 +577,7 @@ mod tests {
         let (bot, _lock) = open_bot(&root, BOT)?;
         let edits = vec![
             Edit {
-                path: "home/LINGXI.md".into(),
+                path: format!("home/{}", branding::MEMORY_FILE),
                 before: Some("old role".into()),
                 after: Some("new role".into()),
             },
@@ -626,7 +627,7 @@ mod tests {
         replace(&bot, "market-package.json", Some("new manifest"))?;
         assert!(!recover(&bot)?);
         assert_eq!(
-            read(&bot, "home/LINGXI.md", MAX_TEXT)?.as_deref(),
+            read(&bot, &format!("home/{}", branding::MEMORY_FILE), MAX_TEXT)?.as_deref(),
             Some("old role")
         );
         assert_eq!(

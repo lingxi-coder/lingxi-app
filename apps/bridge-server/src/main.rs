@@ -66,20 +66,26 @@ fn main() -> anyhow::Result<()> {
 
 async fn async_main(started_at: Instant) -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    if let Some(action @ ("--engine-usage-directory" | "--engine-account-limits")) = args.next().as_deref() {
+    if let Some(action @ ("--engine-usage-directory" | "--engine-account-limits")) =
+        args.next().as_deref()
+    {
         let packaged = match args.next().as_deref() {
             None => false,
             Some("--packaged-credential-stdin-only") if args.next().is_none() => true,
             _ => anyhow::bail!("Invalid account reporting arguments"),
         };
-        let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("Account directory unavailable"))?;
+        let home =
+            boot::brand_home().ok_or_else(|| anyhow::anyhow!("Account directory unavailable"))?;
         let report = engine_usage::run(&home, action == "--engine-account-limits", packaged)
-            .await.map_err(anyhow::Error::msg)?;
+            .await
+            .map_err(anyhow::Error::msg)?;
         println!("{report}");
         return Ok(());
     }
     if std::env::args().skip(1).eq(["--provider-limits"]) {
-        return provider_usage::codex::run().await.map_err(anyhow::Error::msg);
+        return provider_usage::codex::run()
+            .await
+            .map_err(anyhow::Error::msg);
     }
     if std::env::args().skip(1).eq(["--provider-usage"]) {
         return provider_usage::run().await.map_err(anyhow::Error::msg);
@@ -112,7 +118,8 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--project-settings-command") {
-        let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("settings home unavailable"))?;
+        let home =
+            boot::brand_home().ok_or_else(|| anyhow::anyhow!("settings home unavailable"))?;
         let events = bridge_server::project_settings::run(
             home,
             std::env::current_dir()?,
@@ -124,7 +131,8 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--default-marketplace-seed") {
-        let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("settings home unavailable"))?;
+        let home =
+            boot::brand_home().ok_or_else(|| anyhow::anyhow!("settings home unavailable"))?;
         return default_marketplace_seed::run(&home).await;
     }
     if std::env::args().nth(1).as_deref() == Some("--provider-settings-command") {
@@ -400,7 +408,9 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         tracing::info!(
             phase = "lockfile_publication",
             duration_us = publish_started_at.elapsed().as_micros() as u64,
-            socket_bind_us = publish_started_at.duration_since(bind_started_at).as_micros() as u64,
+            socket_bind_us = publish_started_at
+                .duration_since(bind_started_at)
+                .as_micros() as u64,
             process_elapsed_ms = started_at.elapsed().as_millis() as u64,
             "bridge boot phase"
         );

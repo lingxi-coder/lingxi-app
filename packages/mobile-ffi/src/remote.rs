@@ -2657,9 +2657,16 @@ impl RemoteControlCore {
         thumbnail: bool,
     ) -> Result<RemoteImageFfi, RemoteFfiError> {
         use remote_control_client::messages::SessionImageSize;
-        let size = if thumbnail { SessionImageSize::Thumbnail } else { SessionImageSize::Original };
-        let url = self.controller(&session_id)?.fetch_image_with_size(&image_ref, Some(size))
-            .await.map_err(rpc_error)?;
+        let size = if thumbnail {
+            SessionImageSize::Thumbnail
+        } else {
+            SessionImageSize::Original
+        };
+        let url = self
+            .controller(&session_id)?
+            .fetch_image_with_size(&image_ref, Some(size))
+            .await
+            .map_err(rpc_error)?;
         image_from_data_url(&url)
     }
 

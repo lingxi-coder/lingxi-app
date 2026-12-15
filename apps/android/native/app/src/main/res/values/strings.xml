@@ -3370,7 +3370,7 @@
     <string name="notifications_kind_reply">回复了你</string>
     <string name="notifications_mention">提到了你</string>
     <string name="notifications_message">频道消息</string>
-    <string name="notifications_message_count">%1$d 条消息</string>
+    <string name="notifications_messages_fmt">%1$d 条消息</string>
     <string name="notifications_more">加载更多</string>
     <string name="notifications_processed">已处理</string>
     <string name="notifications_reply">回复了你</string>
@@ -3629,7 +3629,7 @@
     <string name="teams_dataset_open_page">打开交互页</string>
     <string name="desktop_dataset_task_bind">绑定 Dataset</string>
     <string name="desktop_dataset_task_approved">数据任务已获批准。</string>
-    <string name="desktop_dataset_task_id">Dataset ID</string>
+    <string name="desktop_dataset_task_id">数据集 ID</string>
     <string name="desktop_dataset_task_plan">任务方案（JSON）</string>
     <string name="desktop_dataset_task_review">审核方案</string>
     <string name="desktop_dataset_task_invalid_plan">请输入 JSON 对象格式的任务方案。</string>

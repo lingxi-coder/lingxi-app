@@ -4040,7 +4040,7 @@
   "notifications_kind_reply": "Replied to you",
   "notifications_mention": "Mentioned you",
   "notifications_message": "Channel message",
-  "notifications_message_count": "%1$d messages",
+  "notifications_messages_fmt": "%1$d messages",
   "notifications_messages %lld": "%lld messages",
   "notifications_more": "Load more",
   "notifications_processed": "Resolved",

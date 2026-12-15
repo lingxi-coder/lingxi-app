@@ -62,7 +62,7 @@ internal fun NotificationsScreen(
                         item(key = "group:$key") {
                             ListItem(
                                 headlineContent = { Text(group.first().title) },
-                                supportingContent = { Text(stringResource(R.string.notifications_message_count, group.size)) },
+                                supportingContent = { Text(stringResource(R.string.notifications_messages_fmt, group.size)) },
                                 trailingContent = { Text(if (open) "−" else "+") },
                                 modifier = Modifier.clickable {
                                     expanded = if (open) expanded - key else expanded + key

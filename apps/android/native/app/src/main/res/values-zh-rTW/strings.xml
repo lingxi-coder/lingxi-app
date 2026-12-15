@@ -3370,7 +3370,7 @@
     <string name="notifications_kind_reply">回覆了你</string>
     <string name="notifications_mention">提及你</string>
     <string name="notifications_message">頻道訊息</string>
-    <string name="notifications_message_count">%1$d 則訊息</string>
+    <string name="notifications_messages_fmt">%1$d 則訊息</string>
     <string name="notifications_more">載入更多</string>
     <string name="notifications_processed">已處理</string>
     <string name="notifications_reply">回覆了你</string>

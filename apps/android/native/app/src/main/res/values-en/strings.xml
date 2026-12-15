@@ -3370,7 +3370,7 @@
     <string name="notifications_kind_reply">Replied to you</string>
     <string name="notifications_mention">Mentioned you</string>
     <string name="notifications_message">Channel message</string>
-    <string name="notifications_message_count">%1$d messages</string>
+    <string name="notifications_messages_fmt">%1$d messages</string>
     <string name="notifications_more">Load more</string>
     <string name="notifications_processed">Resolved</string>
     <string name="notifications_reply">Replied to you</string>

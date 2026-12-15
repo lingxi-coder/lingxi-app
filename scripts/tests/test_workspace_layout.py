@@ -21,6 +21,7 @@ class WorkspaceLayoutTests(unittest.TestCase):
             "tools/ios-use": "tool-ios-use",
             "tools/native-bindgen": "native-bindgen",
             "packages/config-requirements": "config-requirements",
+            "packages/provider-usage": "provider-usage",
             "packages/host-identity": "host-identity",
             "packages/remote-control-client": "remote-control-client",
             "apps/ios/ffi": "ios-framework",
@@ -50,12 +51,14 @@ class WorkspaceLayoutTests(unittest.TestCase):
             "apps/bridge-server": {
                 "audio-provider": "../audio-provider",
                 "remote-control-client": "../../packages/remote-control-client",
+                "provider-usage": "../../packages/provider-usage",
                 "host-identity": "../../packages/host-identity",
                 "tui-core": "../cli/tui-core",
             },
             "apps/cli/host": {
                 "lingxi-deep-links": "../../../packages/deep-links-rs",
                 "host-identity": "../../../packages/host-identity",
+                "provider-usage": "../../../packages/provider-usage",
                 "tui": "../tui",
                 "tui-core": "../tui-core",
             },

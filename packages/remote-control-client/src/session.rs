@@ -33,10 +33,11 @@ use tokio::task::JoinHandle;
 use crate::connection::{ConnectionListener, ConnectionPhase, ConnectionState, ViewerConnection};
 use crate::encoding::random_id;
 use crate::messages::{
-    methods, ImageGetParams, ImageGetResult, ModelsListResult, PermissionModeId, PromptSendResult, RemoteCursor,
-    RemotePending, RemotePromptOrigin, RemoteRecord, RemoteSeqRecord, RemoteSessionSummary,
-    RemoteTurnState, SessionAttachResult, SessionHistoryResult, SessionImageSize, SessionPreviewParams,
-    SessionSnapshotParams, SessionsChangedParams, SessionsListResult,
+    methods, ImageGetParams, ImageGetResult, ModelsListResult, PermissionModeId, PromptSendResult,
+    RemoteCursor, RemotePending, RemotePromptOrigin, RemoteRecord, RemoteSeqRecord,
+    RemoteSessionSummary, RemoteTurnState, SessionAttachResult, SessionHistoryResult,
+    SessionImageSize, SessionPreviewParams, SessionSnapshotParams, SessionsChangedParams,
+    SessionsListResult,
 };
 use crate::rpc::{RemoteErrorCode, RpcError};
 use crate::text::display_text;
@@ -522,7 +523,10 @@ impl SessionController {
             || core.assembly.is_some()
             || core.state.preview.is_some()
             || core.state.status != SessionStatus::Loading
-            || core.state.session_mode.is_some_and(|mode| mode != preview.session_mode)
+            || core
+                .state
+                .session_mode
+                .is_some_and(|mode| mode != preview.session_mode)
             || preview.messages.is_empty()
             || preview.messages.len() > 200
         {
@@ -1209,35 +1213,58 @@ impl SessionController {
             }
             core.cursor.as_ref().map(|c| c.0.epoch.clone())
         };
-        let mut request = ImageGetParams { image_ref: image_ref.into(), size, offset: None };
+        let mut request = ImageGetParams {
+            image_ref: image_ref.into(),
+            size,
+            offset: None,
+        };
         let mut data = String::new();
         let mut media_type = None::<String>;
         loop {
-            let result: ImageGetResult = parse(self.inner.io
-                .request(methods::IMAGE_GET, Some(json!(&request)), None).await?)?;
+            let result: ImageGetResult = parse(
+                self.inner
+                    .io
+                    .request(methods::IMAGE_GET, Some(json!(&request)), None)
+                    .await?,
+            )?;
             let core = self.inner.core.lock().expect("core");
             if require_writable(&core, self.inner.io.connected()).is_err()
                 || core.cursor.as_ref().map(|c| c.0.epoch.as_str()) != epoch.as_deref()
             {
-                return Err(RpcError::new(RemoteErrorCode::Closed, "session changed while fetching image"));
+                return Err(RpcError::new(
+                    RemoteErrorCode::Closed,
+                    "session changed while fetching image",
+                ));
             }
             let unpadded = result.base64.trim_end_matches('=');
             let length = data.len() + result.base64.len();
             if !is_supported_image_media_type(&result.media_type)
-                || media_type.as_ref().is_some_and(|mime| mime != &result.media_type)
+                || media_type
+                    .as_ref()
+                    .is_some_and(|mime| mime != &result.media_type)
                 || unpadded.is_empty()
-                || !unpadded.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+                || !unpadded
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
                 || result.base64.len() - unpadded.len() > 2
                 || length > MAX_BASE64
             {
-                return Err(RpcError::new(RemoteErrorCode::Internal, "unsupported image"));
+                return Err(RpcError::new(
+                    RemoteErrorCode::Internal,
+                    "unsupported image",
+                ));
             }
             data.push_str(&result.base64);
             if let Some(next) = result.next_offset {
-                if size != Some(SessionImageSize::Original) || next != length
-                    || result.base64.len() != MAX_CHUNK || unpadded.len() != MAX_CHUNK
+                if size != Some(SessionImageSize::Original)
+                    || next != length
+                    || result.base64.len() != MAX_CHUNK
+                    || unpadded.len() != MAX_CHUNK
                 {
-                    return Err(RpcError::new(RemoteErrorCode::Internal, "invalid image range"));
+                    return Err(RpcError::new(
+                        RemoteErrorCode::Internal,
+                        "invalid image range",
+                    ));
                 }
                 request.offset = Some(next);
                 media_type = Some(result.media_type);
@@ -1245,7 +1272,11 @@ impl SessionController {
             }
             let url = format!("data:{};base64,{data}", result.media_type);
             if size.is_none() && data.len() <= MAX_CHUNK {
-                self.inner.images.lock().expect("images").put(image_ref.to_owned(), url.clone());
+                self.inner
+                    .images
+                    .lock()
+                    .expect("images")
+                    .put(image_ref.to_owned(), url.clone());
             }
             return Ok(url);
         }

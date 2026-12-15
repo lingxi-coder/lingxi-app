@@ -3370,7 +3370,7 @@
     <string name="notifications_kind_reply">내 메시지에 답장함</string>
     <string name="notifications_mention">나를 멘션함</string>
     <string name="notifications_message">채널 메시지</string>
-    <string name="notifications_message_count">메시지 %1$d개</string>
+    <string name="notifications_messages_fmt">메시지 %1$d개</string>
     <string name="notifications_more">더 보기</string>
     <string name="notifications_processed">처리됨</string>
     <string name="notifications_reply">내 메시지에 답장함</string>

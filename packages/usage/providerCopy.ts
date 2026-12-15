@@ -42,7 +42,7 @@ const zh: Copy = {
   organization: '组织',
   project: '项目',
   api_key: 'API Key',
-  privateNote: '凭据仅用于本次查询。灵犀只保存用量报告。',
+  privateNote: '凭据仅用于本次查询。只保存用量报告。',
   noKeys: '在模型服务商设置中添加 API Key 后，即可查看该服务商的报告选项。',
 };
 const tw: Copy = {
@@ -65,7 +65,7 @@ const tw: Copy = {
   organization: '組織',
   project: '專案',
   api_key: 'API Key',
-  privateNote: '憑證僅用於本次查詢。靈犀只儲存用量報告。',
+  privateNote: '憑證僅用於本次查詢。只儲存用量報告。',
   noKeys: '在模型服務商設定中新增 API Key 後，即可查看報告選項。',
 };
 const ja: Copy = {

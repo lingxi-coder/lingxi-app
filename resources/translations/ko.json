@@ -4025,7 +4025,7 @@
   "notifications_kind_reply": "내 메시지에 답장함",
   "notifications_mention": "나를 멘션함",
   "notifications_message": "채널 메시지",
-  "notifications_message_count": "메시지 %1$d개",
+  "notifications_messages_fmt": "메시지 %1$d개",
   "notifications_messages %lld": "메시지 %lld개",
   "notifications_more": "더 보기",
   "notifications_processed": "처리됨",

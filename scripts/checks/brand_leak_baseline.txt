@@ -197,6 +197,7 @@ G1	apps/ios/ffi/uniffi.toml	Lingxi
 G1	apps/ios/native/Sources/App/RootView.swift	LINGXI_
 G1	apps/ios/native/Sources/Conversation/ConversationSourceFactory.swift	LINGXI_
 G1	apps/ios/native/Sources/Conversation/EngineConversationConfiguration.swift	LINGXI_
+G1	apps/ios/native/Sources/Conversation/MockConversationSource.swift	LINGXI_
 G1	apps/ios/native/Sources/Inbox/InboxStore.swift	LINGXI_
 G1	apps/ios/native/Sources/RuntimeIntegration/LXISHRuntimeBundleManifest.swift	LINGXI_
 G1	apps/ios/native/Sources/RuntimeIntegration/LXISHRuntimeResourceBootstrap.swift	LINGXI_
@@ -210,6 +211,7 @@ G1	apps/ios/native/Tests/PluginCatalogTests.swift	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/ios/native/UITests/DesktopSettingsUITests.swift	LINGXI_
 G1	apps/ios/native/UITests/LingxiCodeUITests.swift	LINGXI_
 G1	apps/ios/native/UITests/NativeStyleUITests.swift	LINGXI_
+G1	apps/ios/native/UITests/TabNavigationUITests.swift	LINGXI_
 G1	apps/ios/native/project.yml	LINGXI_
 G1	apps/ios/native/scripts/build-linux-runtime.sh	LINGXI_
 G1	apps/ios/native/scripts/build-xcframework.sh	LINGXI_
@@ -243,6 +245,9 @@ G1	scripts/tests/parity_behaviour.py	LingXi
 G1	scripts/tests/parity_behaviour.py	\.claude(?![A-Za-z0-9_.\-])
 G1	scripts/tests/parity_behaviour.py	\.claude\.json
 G1	scripts/tests/parity_behaviour.py	\.lingxi
+G1	scripts/tests/run_goal_mobile_ci.py	LINGXI
+G1	scripts/tests/run_goal_mobile_ci.py	Lingxi
+G1	scripts/tests/run_goal_mobile_ci.py	\.lingxi
 G1	scripts/tests/teammate_worker_smoke.py	LINGXI
 G1	scripts/tests/test_android_jni_promotion.py	LINGXI
 G2	apps/cli/host/src/argv.rs	CLAUDE_CODE_FORWARD_SUBAGENT_TEXT
@@ -268,6 +273,7 @@ G3	apps/android/native/app/src/main/java/com/lingxi/code/settings/PermissionMode
 G3	apps/android/native/app/src/test/java/com/lingxi/code/plugins/PluginCatalogTest.kt	.lingxi
 G3	apps/android/native/app/src/test/java/com/lingxi/code/plugins/PluginDetailsTest.kt	.lingxi-plugin
 G3	apps/android/native/app/src/test/java/com/lingxi/code/settings/DesktopSettingsContractTest.kt	.lingxi
+G3	apps/android/native/app/src/test/java/com/lingxi/code/settings/LinuxRuntimeBridgeRootfsInstallerTest.kt	.lingxi-*
 G3	apps/android/native/settings.gradle.kts	.lingxi-*
 G3	apps/bridge-server/src/boot.rs	.lingxi
 G3	apps/bridge-server/src/router/configuration.rs	.lingxi

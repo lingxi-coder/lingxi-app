@@ -4025,7 +4025,7 @@
   "notifications_kind_reply": "回覆了你",
   "notifications_mention": "提及你",
   "notifications_message": "頻道訊息",
-  "notifications_message_count": "%1$d 則訊息",
+  "notifications_messages_fmt": "%1$d 則訊息",
   "notifications_messages %lld": "%lld 則訊息",
   "notifications_more": "載入更多",
   "notifications_processed": "已處理",

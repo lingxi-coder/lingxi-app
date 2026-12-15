@@ -29123,7 +29123,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dataset ID"
+            "value": "数据集 ID"
           }
         },
         "zh-Hant": {
@@ -52238,40 +52238,6 @@
         }
       }
     },
-    "notifications_message_count": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$d 条消息"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$d 則訊息"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$d messages"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メッセージ %1$d 件"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "메시지 %1$d개"
-          }
-        }
-      }
-    },
     "notifications_messages %lld": {
       "localizations": {
         "zh-Hans": {
@@ -52302,6 +52268,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "메시지 %lld개"
+          }
+        }
+      }
+    },
+    "notifications_messages_fmt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$d 条消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$d 則訊息"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$d messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ %1$d 件"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 %1$d개"
           }
         }
       }

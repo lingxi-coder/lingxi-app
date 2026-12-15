@@ -3370,7 +3370,7 @@
     <string name="notifications_kind_reply">あなたへの返信</string>
     <string name="notifications_mention">あなたへのメンション</string>
     <string name="notifications_message">チャンネルメッセージ</string>
-    <string name="notifications_message_count">メッセージ %1$d 件</string>
+    <string name="notifications_messages_fmt">メッセージ %1$d 件</string>
     <string name="notifications_more">さらに表示</string>
     <string name="notifications_processed">処理済み</string>
     <string name="notifications_reply">あなたへの返信</string>

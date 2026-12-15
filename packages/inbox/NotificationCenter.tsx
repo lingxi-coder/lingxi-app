@@ -68,7 +68,7 @@ function NotificationGroup({ items, locale, row }: {
   return (
     <li>
       <details className="lx-notification-group" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
-        <summary><strong>{first.title}</strong> <span>{t('notifications_message_count', items.length)}</span></summary>
+        <summary><strong>{first.title}</strong> <span>{t('notifications_messages_fmt', items.length)}</span></summary>
         {expanded ? <ul className="lx-notification-list">{items.map(row)}</ul> : null}
       </details>
     </li>

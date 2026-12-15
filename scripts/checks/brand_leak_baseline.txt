@@ -30,8 +30,6 @@ G1	apps/android/ffi/src/lib/tests/tests.rs	\.lingxi
 G1	apps/android/ffi/uniffi.toml	\.lingxi
 G1	apps/android/native/app/build.gradle.kts	LINGXI_
 G1	apps/android/native/app/src/androidTest/java/com/lingxi/code/NativeSettingsEngineRoundtripTest.kt	\.lingxi(?![A-Za-z0-9_.\-])
-G1	apps/android/native/app/src/androidTest/java/com/lingxi/code/conversation/VisualizationCardUiTest.kt	\.lingxi(?![A-Za-z0-9_.\-])
-G1	apps/android/native/app/src/androidTest/java/com/lingxi/code/cron/CronNativeRoundtripTest.kt	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/android/native/app/src/main/java/com/lingxi/code/runtimeintegration/EngineEnvironmentOverrides.kt	LINGXI_
 G1	apps/android/native/app/src/main/java/com/lingxi/code/settings/GeneralSettingsPage.kt	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/android/native/app/src/main/java/com/lingxi/code/settings/PermissionModeSettingsRepository.kt	\.lingxi(?![A-Za-z0-9_.\-])
@@ -263,8 +261,6 @@ G3	.gitignore	.lingxi-*
 G3	apps/android/ffi/src/lib/tests/tests.rs	.lingxi
 G3	apps/android/native/app/build.gradle.kts	.lingxi-*
 G3	apps/android/native/app/src/androidTest/java/com/lingxi/code/NativeSettingsEngineRoundtripTest.kt	.lingxi
-G3	apps/android/native/app/src/androidTest/java/com/lingxi/code/conversation/VisualizationCardUiTest.kt	.lingxi
-G3	apps/android/native/app/src/androidTest/java/com/lingxi/code/cron/CronNativeRoundtripTest.kt	.lingxi
 G3	apps/android/native/app/src/androidTest/java/com/lingxi/code/runtime/MobileLinuxProductAcceptanceTest.kt	.lingxi-*
 G3	apps/android/native/app/src/main/java/com/lingxi/code/plugins/PluginDetails.kt	.lingxi-plugin
 G3	apps/android/native/app/src/main/java/com/lingxi/code/project/SafProjectSynchronizer.kt	.lingxi

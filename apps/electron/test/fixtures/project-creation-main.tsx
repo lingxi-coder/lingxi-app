@@ -58,6 +58,7 @@ function snapshot() {
     fixture.requestEdit = listener;
     return () => { if (fixture.requestEdit === listener) fixture.requestEdit = undefined; };
   },
+  updateSettings: async (changes: object) => ({ ...snapshot().settings, ...changes }),
   bootstrap: async () => {
     if (fixture.bootstrapErrorOnce) { fixture.bootstrapErrorOnce = false; throw new Error('Fixture metadata refresh failed'); }
     return snapshot();

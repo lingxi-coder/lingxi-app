@@ -39,8 +39,10 @@ class CronNativeRoundtripTest {
                 assertEquals("provider/model", CronAutomation.from(task).model)
                 store.updateAutomation(task.id, config.change("status", "paused").json)
             } finally { store.destroy() }
-            assertTrue(File(root, "runtime/persistent/lingxi/lingxi/scheduled/.lingxi/scheduled_tasks.json").isFile)
-            assertFalse(File(root, ".lingxi/scheduled_tasks.json").exists())
+            val paths = com.lingxi.code.bindings.runtime.mobileUserDirectories(File(root, "runtime").path)
+            val tasks = "${paths.configDirName}/scheduled_tasks.json"
+            assertTrue(File(paths.scheduledCwd, tasks).isFile)
+            assertFalse(File(root, tasks).exists())
             val rebuilt = buildAndroidCronStore(root.path, File(root, "runtime").path, null)
             try {
                 val task = rebuilt.list().single()

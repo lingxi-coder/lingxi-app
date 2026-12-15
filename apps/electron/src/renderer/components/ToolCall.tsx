@@ -147,7 +147,8 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
   const permissionRequest = /permission/i.test(`${item.tool} ${view.label} ${view.title}`);
   const isLocalApp = item.tool === 'LocalApp';
   const skillInstructions = item.view.verb.toLowerCase() === 'skill';
-  const expandable = Boolean(denial) || toolHasBody(item);
+  const requiresCode = localAppToolRequiresCode(item.tool, item.status, result?.headline, result?.body);
+  const expandable = requiresCode || Boolean(denial) || toolHasBody(item);
   const isOpen = open ?? false;
 
   // Compose from the parts so the argument can be truncated on its own; fall
@@ -174,7 +175,6 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
     )
     : <span>{view.title}</span>;
 
-  const requiresCode = localAppToolRequiresCode(item.tool, item.status, result?.headline, result?.body);
   const headline = requiresCode ? tr('local_app_development_requires_code') : result?.headline;
   const body = requiresCode ? tr('local_app_development_requires_code') : result?.body;
   const jsonBody = body === undefined ? undefined : standaloneJsonForDisplay(body);

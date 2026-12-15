@@ -111,7 +111,7 @@ impl Drop for LocalMessagesStub {
     }
 }
 
-pub(crate) fn assert_unknown_fallback_request(requests: &[Vec<u8>], prompt: &str) {
+pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) {
     assert_eq!(
         requests.len(),
         1,
@@ -141,13 +141,14 @@ pub(crate) fn assert_unknown_fallback_request(requests: &[Vec<u8>], prompt: &str
         .collect::<Vec<_>>();
     assert!(
         user_texts.contains(&prompt),
-        "request must preserve the exact unknown slash prompt: {user_texts:?}"
+        "request must preserve the exact user prompt: {user_texts:?}"
     );
-    assert!(
+    assert_eq!(
         user_texts
             .iter()
             .any(|text| text.contains("The user's message starts with the slash command")),
-        "request must include Native's unknown-command fallback reminder: {user_texts:?}"
+        prompt.starts_with('/'),
+        "only an unknown slash prompt carries the fallback reminder: {user_texts:?}"
     );
 }
 

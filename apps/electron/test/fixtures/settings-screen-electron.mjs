@@ -1109,7 +1109,9 @@ async function runMacosControls(window, webContents) {
   await webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
   await webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
   await waitFor(webContents, 'document.activeElement.matches(\'[aria-label="搜索设置"]\')');
-  const searchFocus = await run(`document.activeElement.matches('[aria-label="搜索设置"]') && getComputedStyle(document.querySelector('.settings-search')).outlineStyle === 'solid'`);
+  const focusedSearch = await run(`getComputedStyle(document.querySelector('.settings-search')).backgroundColor`);
+  await run(`document.activeElement.blur()`);
+  const searchFocus = await run(`getComputedStyle(document.querySelector('.settings-search')).backgroundColor`) !== focusedSearch;
   await run('window.__settingsScreenTest.selectPage("tools-agent")');
   await delay(50);
   await run('window.__settingsScreenTest.holdSettingsWrite()');

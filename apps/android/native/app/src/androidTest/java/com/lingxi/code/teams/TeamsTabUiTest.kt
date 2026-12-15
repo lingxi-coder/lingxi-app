@@ -121,6 +121,8 @@ class TeamsTabUiTest {
 
     private fun top(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top
     private fun text(id: Int) = rule.activity.getString(id)
+    private fun unreadCount(count: Int) =
+        hasContentDescription(rule.activity.getString(R.string.tabs_badge_unread_fmt, count))
 
     // --- The list --------------------------------------------------------------------------------------------------
 
@@ -193,14 +195,15 @@ class TeamsTabUiTest {
 
     @Test fun unreadCountsShowOnTheirRowsAndStopAtNinetyNinePlus() {
         showList(messaging(standard + conversation("busy", "channel", "busy", emptyList(), 250, 0, base + 20_000_000)))
-        rule.onNodeWithTag(TeamsTags.row("b")).assert(hasText("9"))
-        rule.onNodeWithTag(TeamsTags.row("busy")).assert(hasText("99+"))
-        rule.onNodeWithTag(TeamsTags.row("a")).assert(hasText("9").not())
+        rule.onNodeWithTag(TeamsTags.row("b")).assert(unreadCount(9))
+        assertEquals("99+", com.lingxi.code.tabs.TabLogic.tabBadgeText(250))
+        rule.onNodeWithTag(TeamsTags.row("busy")).assert(unreadCount(250))
+        rule.onNodeWithTag(TeamsTags.row("a")).assert(unreadCount(9).not())
     }
 
     @Test fun nothingIsMarkedUnreadUntilEveryReadMarkerHasArrived() {
         showList(messaging(readsReady = false))
-        rule.onNodeWithTag(TeamsTags.row("b")).assert(hasText("9").not())
+        rule.onNodeWithTag(TeamsTags.row("b")).assert(unreadCount(9).not())
     }
 
     @Test fun aRowOpensItsConversation() {
@@ -213,7 +216,7 @@ class TeamsTabUiTest {
         showList(collapsed = setOf(TeamsWorkspace.SECTION_CHANNELS))
         rule.onNodeWithTag(TeamsTags.row("b")).assertDoesNotExist()
         rule.onNodeWithTag(TeamsTags.row("grp")).assertIsDisplayed()
-        rule.onNodeWithTag(TeamsTags.section(TeamsWorkspace.SECTION_CHANNELS)).assert(hasText("9"))
+        rule.onNodeWithTag(TeamsTags.section(TeamsWorkspace.SECTION_CHANNELS)).assert(unreadCount(9))
         rule.onNodeWithTag(TeamsTags.section(TeamsWorkspace.SECTION_CHANNELS)).performClick()
         assertEquals(listOf("toggle:${TeamsWorkspace.SECTION_CHANNELS}"), events)
     }

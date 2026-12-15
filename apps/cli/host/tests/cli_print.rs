@@ -88,7 +88,7 @@ fn unknown_slash_command_runs_fallback_through_loopback_provider() {
         "the local model response should reach CLI output: {}",
         String::from_utf8_lossy(&output.stdout)
     );
-    native_fallback::assert_unknown_fallback_request(&requests, PROMPT);
+    native_fallback::assert_loopback_request(&requests, PROMPT);
 }
 
 #[test]

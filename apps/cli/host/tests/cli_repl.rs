@@ -104,7 +104,7 @@ fn unknown_slash_command_runs_fallback_then_repl_exit_works() {
         stdout.contains("Exiting."),
         "REPL should process /exit: {stdout}"
     );
-    native_fallback::assert_unknown_fallback_request(&requests, PROMPT);
+    native_fallback::assert_loopback_request(&requests, PROMPT);
 }
 
 #[test]

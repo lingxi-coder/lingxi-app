@@ -228,9 +228,10 @@ class FriendsScreensUiTest {
                 friend("c", "Cy", at = base - 2, lastSeq = 3, readSeq = 3, preview = "read"),
             ),
         )
-        rule.onNodeWithTag(FriendsTags.row("a")).assert(hasText("Ann") and hasText("see you") and hasText("5"))
-        rule.onNodeWithTag(FriendsTags.row("b")).assert(hasText("99+"))
-        rule.onNodeWithTag(FriendsTags.row("c")).assert(hasText("read") and hasText("3").not())
+        rule.onNodeWithTag(FriendsTags.row("a")).assert(hasText("Ann") and hasText("see you") and hasContentDescription(text(R.string.tabs_badge_unread_fmt, 5)))
+        assertEquals("99+", com.lingxi.code.tabs.TabLogic.tabBadgeText(250))
+        rule.onNodeWithTag(FriendsTags.row("b")).assert(hasContentDescription(text(R.string.tabs_badge_unread_fmt, 250)))
+        rule.onNodeWithTag(FriendsTags.row("c")).assert(hasText("read") and hasContentDescription(text(R.string.tabs_badge_unread_fmt, 3)).not())
     }
 
     @Test fun theLinePreviewIsTheTeamsPreviewAndAFriendWithoutMessagesSaysSo() {
@@ -253,8 +254,8 @@ class FriendsScreensUiTest {
             loaded(friend("a", "Ann", at = base, lastSeq = 9, readSeq = 4), friend("b", "Bob", at = base - 1, lastSeq = 7, readSeq = 4)).copy(openChatUid = "a"),
             open = "a",
         )
-        rule.onNodeWithTag(FriendsTags.row("a")).assert(hasText("5").not())
-        rule.onNodeWithTag(FriendsTags.row("b")).assert(hasText("3"))
+        rule.onNodeWithTag(FriendsTags.row("a")).assert(hasContentDescription(text(R.string.tabs_badge_unread_fmt, 5)).not())
+        rule.onNodeWithTag(FriendsTags.row("b")).assert(hasContentDescription(text(R.string.tabs_badge_unread_fmt, 3)))
     }
 
     @Test fun tappingARowOpensThatFriendsChat() {
@@ -558,7 +559,8 @@ class FriendsScreensUiTest {
 
     @Test fun textThatIsNoneOfTheThreeKindsShowsTheHintAndCannotBeLookedUp() {
         showAdd()
-        rule.onNodeWithText(text(R.string.friends_search_hint)).assertDoesNotExist()
+        rule.onNodeWithText(text(R.string.friends_search_hint)).assertIsDisplayed()
+        rule.onNodeWithTag(FriendsTags.SEARCH_ACTION).assertIsNotEnabled()
         rule.onNodeWithTag(FriendsTags.SEARCH_INPUT).performTextInput("not a person!")
         rule.waitForIdle()
         rule.onNodeWithText(text(R.string.friends_search_hint)).assertIsDisplayed()
@@ -724,7 +726,7 @@ class FriendsScreensUiTest {
         rule.onNodeWithTag(FriendsTags.PROFILE_NAME).performTextReplacement("Mia")
         rule.onNodeWithTag(FriendsTags.PROFILE_SAVE).assertIsEnabled().performClick()
         val form = forms.single()
-        assertEquals(ProfileForm("Mia", "me_1", true, true), form)
+        assertEquals(ProfileForm("Mia", "me_1", true, true, editedFields = setOf("displayName")), form)
         assertEquals(mapOf<String, Any>("displayName" to "Mia"), form.changes(current))
     }
 
@@ -749,13 +751,14 @@ class FriendsScreensUiTest {
         rule.onNodeWithTag(FriendsTags.PROFILE_SAVE).assertIsNotEnabled()
     }
 
-    @Test fun theTwoSwitchesChangeWhoCanFindMe() {
-        val current = profile()
+    @Test fun disablingHandleLookupAlsoDisablesPartialMatching() {
+        val current = profile().copy(findByHandlePart = true)
         showProfile(loaded(profile = current))
-        rule.onAllNodes(isToggleable()).assertCountEquals(2)
+        rule.onAllNodes(isToggleable()).assertCountEquals(3)
         rule.onAllNodes(isToggleable())[0].performClick()
+        rule.onAllNodes(isToggleable())[1].assertIsNotEnabled()
         rule.onNodeWithTag(FriendsTags.PROFILE_SAVE).assertIsEnabled().performClick()
-        assertEquals(mapOf<String, Any>("findByHandle" to false), forms.single().changes(current))
+        assertEquals(mapOf<String, Any>("findByHandle" to false, "findByHandlePart" to false), forms.single().changes(current))
     }
 
     @Test fun aTakenUsernameIsShownUnderTheFieldInsteadOfTheHint() {
@@ -1084,6 +1087,7 @@ class FriendsScreensUiTest {
         rule.onNodeWithTag(TeamsTags.OFFLINE).assertIsDisplayed()
         rule.onNodeWithTag(FriendsTags.botMessage(friendBot.sharedBotId)).assertIsNotEnabled()
         rule.onNodeWithTag(FriendsTags.botStop(ownBot.sharedBotId)).assertIsNotEnabled()
+        rule.onNodeWithTag(TeamsTags.OFFLINE).performClick()
         rule.onNodeWithText(text(R.string.teams_reconnect)).performClick()
         assertEquals(listOf("reconnect"), events)
     }

@@ -128,7 +128,7 @@ def reclaim(repo: Path, runner_temp: Path, run_id: str, run_attempt: str) -> Non
     for output in (frameworks, generated):
         _check_links(output)
     framework = find_ffi_framework(frameworks)
-    simulator_only = os.environ.get("LINGXI_SIM_ARM64_ONLY") == "1"
+    simulator_only = os.environ.get("IOS_SIM_ARM64_ONLY") == "1"
     before = validate_framework(framework, simulator_only=simulator_only)
 
     print("Disk usage before reclaiming completed iOS intermediates:", flush=True)

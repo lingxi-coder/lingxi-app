@@ -473,7 +473,7 @@ jobs:
 
       - name: Reclaim completed iOS build intermediates
         env:
-          LINGXI_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
+          IOS_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
         run: python3 scripts/ci/reclaim_ios_ci_build_space.py
 
       - name: Generate Xcode project

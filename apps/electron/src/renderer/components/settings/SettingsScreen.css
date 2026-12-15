@@ -78,6 +78,7 @@
 
 .settings-search:focus-within {
   outline: none;
+  background-color: color-mix(in srgb, currentColor 10%, transparent) !important;
 }
 
 .settings-search input:focus-visible { outline: none !important; }

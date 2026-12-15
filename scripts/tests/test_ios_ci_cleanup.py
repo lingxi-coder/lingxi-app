@@ -182,7 +182,7 @@ class CleanupTests(unittest.TestCase):
         with self.assertRaises(cleanup.CleanupError):
             self.reclaim()
         self.assert_intermediates_preserved()
-        with patch.dict(os.environ, {"LINGXI_SIM_ARM64_ONLY": "1"}):
+        with patch.dict(os.environ, {"IOS_SIM_ARM64_ONLY": "1"}):
             self.reclaim()
         self.assertFalse(self.target.exists())
 

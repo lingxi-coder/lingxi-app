@@ -194,7 +194,8 @@ class VisualizationCardUiTest {
     @Test fun storedWidgetRendersThroughTheRealNativeHost() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val sessionId = UUID.randomUUID().toString()
-        val store = File(context.filesDir, ".lingxi/visualizations/$sessionId").apply { mkdirs() }
+        val config = com.lingxi.code.project.MobileUserStorage.directories(context).configHome
+        val store = File(config, "visualizations/$sessionId").apply { mkdirs() }
         val fragment = "<div style='height:240px;background:#20b874'>Native visualization</div>"
         File(store, "revisions/chart/1.html").apply { parentFile!!.mkdirs(); writeText(fragment) }
         File(store, "index.json").writeText(

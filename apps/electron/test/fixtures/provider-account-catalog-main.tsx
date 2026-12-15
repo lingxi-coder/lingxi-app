@@ -53,9 +53,10 @@ const until = async (ready: () => boolean) => {
     const healthy = bridge.bootstrap!.providerAccountSnapshot!.health.every(row => row.status === 'ready');
     const oldAccountCommand = bridge.providerAccounts!.command({ action: 'test', expectedRevision: 1,
       accountId: bridge.bootstrap!.providerAccountSnapshot!.accounts[0]!.accountId });
+    const readsBeforeRefresh = reads;
     const manual = bridge.refreshModelPicker('manual');
     await until(() => dispatches === 1);
-    const noPrePublicationRead = dispatches === 1 && reads === 0;
+    const noPrePublicationRead = dispatches === 1 && reads === readsBeforeRefresh;
     published = true; holdSnapshot = true;
     for (const event of [{ type: 'provider_model_catalog', providers: [] },
       { type: 'model_list', models: [reference], current: 'openai-chatgpt/fixture-model' }]) {

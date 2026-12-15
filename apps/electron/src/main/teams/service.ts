@@ -93,6 +93,7 @@ export class TeamsService {
   private indexRetry?: ReturnType<typeof setTimeout>;
   private indexDelay = indexRetryMinMs;
   private dataSession?: import('./messageWindow.js').TeamsMessageSession;
+  private memoryOnlyMessages = false;
   /** Sessions of hosted Bot services this account's host follows; a new account starts with none. */
   private serviceChat?: { epoch: number; reader: ReturnType<typeof createServiceChatReader> };
   private dataOperation: Promise<void> = Promise.resolve();
@@ -139,6 +140,7 @@ export class TeamsService {
     this.failed.clear(); this.hostSignalKeys.clear(); this.hostSignalRetries.clear(); this.messageLeases.clear();
     const previousData = this.dataSession;
     this.dataSession = undefined; this.dataOpening = undefined;
+    this.memoryOnlyMessages = false;
     this.dataOperation = this.dataOperation.then(async () => { await previousData?.close(clearAuthentication); }).catch(() => undefined);
     const previous = this.session; this.session = undefined; this.opening = undefined;
     void previous?.close().catch(() => undefined);
@@ -235,7 +237,7 @@ export class TeamsService {
       this.syncAccount();
       if (epoch !== this.epoch || uid !== this.uid) throw new Error('INVALID_SESSION');
       const { openTeamsMessageSession } = await import('./messageWindow.js');
-      const session = await openTeamsMessageSession({ config: this.config, uid, customToken, emulator: this.emulator }, () => {
+      const session = await openTeamsMessageSession({ config: this.config, uid, customToken, emulator: this.emulator, memoryOnly: this.memoryOnlyMessages }, () => {
         if (epoch !== this.epoch) return;
         this.dataSession = undefined;
         for (const [key, stop] of this.stops) if (key.startsWith('ui:')) { stop(); this.stops.delete(key); }
@@ -364,15 +366,59 @@ export class TeamsService {
     this.syncMessageWatches();
   }
   private syncMessageWatches(): void {
-    if (!this.dataSession) return;
+    const data = this.dataSession;
+    if (!data) return;
     const wanted = new Map([...this.messageLeases].filter(([, lease]) => lease.uid === this.uid).map(([id, lease]) => [`ui:${id}`, lease]));
     for (const [key, stop] of this.stops) if (key.startsWith('ui:') && !wanted.has(key)) { stop(); this.stops.delete(key); }
     const epoch = this.epoch;
-    for (const [key, lease] of wanted) if (!this.stops.has(key)) this.stops.set(key, this.dataSession.watch(key, lease, lease.conversationId, snapshot => {
-      if (epoch !== this.epoch || !this.messageLeases.has(key.slice(3))) return;
-      this.events.emit('snapshot', { leaseId: key.slice(3), snapshot });
+    for (const [key, lease] of wanted) if (!this.stops.has(key)) this.stops.set(key, data.watch(key, lease, lease.conversationId, snapshot => {
+      const leaseId = key.slice(3);
+      if (epoch !== this.epoch || this.dataSession !== data || this.messageLeases.get(leaseId) !== lease) return;
+      if (snapshot.kind === 'error' && snapshot.error === 'STALE_MEMBERSHIP' && snapshot.initialMemberMissing && !snapshot.fromCache) {
+        void this.verifyMissingMember(leaseId, snapshot);
+        return;
+      }
+      this.events.emit('snapshot', { leaseId, snapshot });
       if (snapshot.kind === 'signal' || snapshot.kind === 'error') this.events.emit('messages', snapshot.kind === 'signal' ? snapshot.signal : undefined);
     }, lease.prefetch, lease.postId));
+  }
+  /** A persisted Firestore no-document can mask an older, still-valid membership even on a server snapshot.
+   * Check it in main's independent memory cache before a stale verdict can discard the UI's pending sends. */
+  private async verifyMissingMember(leaseId: string, snapshot: Extract<MessageSnapshot, { kind: 'error' }>): Promise<void> {
+    const data = this.dataSession, lease = this.messageLeases.get(leaseId), epoch = this.epoch;
+    if (!data || !lease) return;
+    const current = () => this.epoch === epoch && this.dataSession === data && this.messageLeases.get(leaseId) === lease;
+    const reject = (error: string, retryable = false) => {
+      if (current()) this.events.emit('snapshot', { leaseId, snapshot: { ...snapshot, error, retryable } });
+    };
+    try {
+      const { db, sdk } = await this.firestore(lease.uid);
+      if (!current()) return;
+      const member = await sdk.getDoc(sdk.doc(db, 'teams', lease.teamId, 'members', lease.uid));
+      this.syncAccount();
+      if (!current()) return;
+      if (member.metadata.fromCache) return reject('MESSAGE_LISTENER_FAILED', true);
+      if (member.data()?.generation !== lease.generation) return reject('STALE_MEMBERSHIP');
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'permission-denied') return reject('MEMBERSHIP_REQUIRED');
+      return reject('MESSAGE_LISTENER_FAILED', true);
+    }
+    if (this.memoryOnlyMessages) return reject('MESSAGE_LISTENER_FAILED');
+    // Keep disk data intact. Reopen once per account session and subscribe again under the same UID.
+    this.memoryOnlyMessages = true;
+    this.dataSession = undefined;
+    for (const [key, stop] of this.stops) if (key.startsWith('ui:')) { stop(); this.stops.delete(key); }
+    this.dataOperation = this.dataOperation.then(() => data.close()).catch(() => undefined);
+    try {
+      await this.connectMessages(lease.uid);
+      if (epoch === this.epoch) this.syncMessageWatches();
+    } catch {
+      if (epoch !== this.epoch) return;
+      for (const [id, pending] of this.messageLeases) this.events.emit('snapshot', { leaseId: id, snapshot: {
+        uid: pending.uid, teamId: pending.teamId, generation: pending.generation,
+        kind: 'error', fromCache: true, error: 'MESSAGE_LISTENER_FAILED', retryable: true,
+      } });
+    }
   }
   onMessageSnapshot(callback: (event: { leaseId: string; snapshot: MessageSnapshot }) => void): () => void {
     this.events.on('snapshot', callback); return () => { this.events.off('snapshot', callback); };

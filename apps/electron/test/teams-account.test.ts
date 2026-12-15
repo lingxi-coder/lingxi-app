@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TeamsService } from '../src/main/teams/service';
+import type { MessageSnapshot } from '../../../packages/teams/messages';
+import type { TeamsMessageSession } from '../src/main/teams/messageWindow';
 
 test('Teams mutation is bound to the panel account across a token refresh', async context => {
   let uid = 'alice', changed: (() => void) | undefined, release!: (value: string) => void, calls = 0;
@@ -67,4 +69,90 @@ test('Desktop restores an index listener on the cached SDK session and cancels r
   context.mock.timers.tick(60_000);
   assert.equal(watches.length, 2);
   assert.deepEqual(events, [true, false, false, true, true]);
+});
+
+const scope = { teamId: 'team_001', generation: 1 };
+const missing: MessageSnapshot = { ...scope, uid: 'alice', kind: 'error', fromCache: false, error: 'STALE_MEMBERSHIP', initialMemberMissing: true };
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+function recoveryHarness(read: () => Promise<{ generation: number; cached?: boolean } | undefined>) {
+  let uid = 'alice', changed = () => {};
+  const service = new TeamsService({ snapshot: () => ({ user: { uid } }), getIdToken: async () => 'synthetic',
+    onChanged(callback) { changed = callback; return () => {}; } }, {});
+  const calls: string[] = [], received: MessageSnapshot[] = [];
+  const listeners: Array<(snapshot: MessageSnapshot) => void> = [];
+  const session = (name: string): Pick<TeamsMessageSession, 'watch' | 'close'> => ({
+    watch(id, _scope, _conversation, next) {
+      listeners.push(next); calls.push(name + ':' + id);
+      return () => calls.push('stop:' + id);
+    },
+    close: async (...args) => { calls.push('close:' + name + ':' + args.length); },
+  });
+  const state = service as unknown as { dataSession?: ReturnType<typeof session>; dataOperation: Promise<void>; memoryOnlyMessages: boolean };
+  state.dataSession = session('disk');
+  Object.assign(service, {
+    firestore: async () => ({ db: {}, sdk: {
+      doc: (_: unknown, ...path: string[]) => path,
+      getDoc: async (path: string[]) => {
+        assert.deepEqual(path, ['teams', scope.teamId, 'members', 'alice']);
+        const row = await read();
+        return { data: () => row, metadata: { fromCache: !!row?.cached } };
+      },
+    } }),
+    connectMessages: async () => {
+      await state.dataOperation;
+      return state.dataSession ??= session(state.memoryOnlyMessages ? 'memory' : 'disk');
+    },
+  });
+  service.onMessageSnapshot(({ snapshot }) => received.push(snapshot));
+  return { service, received, listeners, calls, change: () => { uid = 'bob'; changed(); },
+    watch: (id: string) => service.watchMessages(id, uid, scope, '') };
+}
+
+test('a false missing membership reopens once in memory and reattaches live watches without clearing storage', async t => {
+  const h = recoveryHarness(async () => ({ generation: 1 }));
+  t.after(() => h.service.close());
+  await h.watch('first'); await h.watch('second');
+  h.listeners[0]!(missing); h.listeners[1]!(missing);
+  await flush();
+  assert.deepEqual(h.calls, ['disk:ui:first', 'disk:ui:second', 'stop:ui:first', 'stop:ui:second',
+    'close:disk:0', 'memory:ui:first', 'memory:ui:second']);
+  h.listeners[0]!(missing);
+  assert.equal(h.received.length, 0);
+  h.listeners[2]!({ ...scope, uid: 'alice', kind: 'directory', fromCache: false, conversations: [] });
+  assert.equal(h.received[0]?.kind, 'directory');
+  h.listeners[3]!(missing);
+  await flush();
+  assert.equal(h.listeners.length, 4);
+  const failure = h.received.at(-1);
+  assert.ok(failure?.kind === 'error' && failure.error === 'MESSAGE_LISTENER_FAILED' && !failure.retryable);
+});
+
+test('only matching live membership can trigger recovery and a network failure does not revoke membership', async t => {
+  for (const [row, expected] of [
+    [undefined, 'STALE_MEMBERSHIP'], [{ generation: 2 }, 'STALE_MEMBERSHIP'],
+    [{ generation: 1, cached: true }, 'MESSAGE_LISTENER_FAILED'], ['unavailable', 'MESSAGE_LISTENER_FAILED'],
+    ['permission-denied', 'MEMBERSHIP_REQUIRED'],
+  ] as const) {
+    const h = recoveryHarness(async () => { if (typeof row === 'string') throw { code: row }; return row; });
+    t.after(() => h.service.close());
+    await h.watch('one'); h.listeners[0]!(missing); await flush();
+    assert.deepEqual(h.calls, ['disk:ui:one']);
+    const verdict = h.received.at(-1);
+    assert.ok(verdict?.kind === 'error' && verdict.error === expected);
+    assert.equal(verdict.retryable, expected === 'MESSAGE_LISTENER_FAILED');
+  }
+});
+
+test('a released listener or account change invalidates an in-flight membership check', async t => {
+  for (const changeAccount of [true, false]) {
+    let confirm!: (value: { generation: number }) => void;
+    const h = recoveryHarness(() => new Promise(resolve => { confirm = resolve; }));
+    t.after(() => h.service.close());
+    await h.watch('one'); h.listeners[0]!(missing); await flush();
+    if (changeAccount) h.change(); else h.service.releaseMessageWatches('one');
+    confirm({ generation: 1 }); await flush();
+    assert.equal(h.listeners.length, 1);
+    assert.deepEqual(h.received.map(row => row.kind === 'error' ? row.error : row.kind), changeAccount ? ['INVALID_SESSION'] : []);
+  }
 });

@@ -13,7 +13,7 @@ export interface TeamsMessageSession {
 }
 
 /** A UID-private, bundled data page owns the SDK cache/session; UI pages receive DTOs only. */
-export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string }, onGone: () => void = () => {}): Promise<TeamsMessageSession> {
+export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string; memoryOnly?: boolean }, onGone: () => void = () => {}): Promise<TeamsMessageSession> {
   const identity = createHash('sha256').update(JSON.stringify([options.config.projectId, options.uid])).digest('hex');
   // This module is emitted into out/main/chunks; assets belong to the app root.
   const outputRoot = join(app.getAppPath(), 'out');

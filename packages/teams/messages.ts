@@ -120,7 +120,7 @@ export type MessageSnapshot = MessageScope & { uid: string; fromCache: boolean }
   | (ConversationReadState & { kind: 'read'; conversationId: string })
   | { kind: 'readInvalidation'; shards: string[]; revisions?: Record<string, number> }
   | { kind: 'signal'; signal?: MessageSignal }
-  | { kind: 'error'; error: string; retryable?: boolean; conversationId?: string }
+  | { kind: 'error'; error: string; retryable?: boolean; conversationId?: string; initialMemberMissing?: boolean }
 );
 type TranscriptSnapshot = Extract<MessageSnapshot, { kind: 'messages' }>;
 export type TranscriptChanges = Map<string, TeamMessage | null>;

@@ -135,8 +135,28 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'group', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
   const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
   const indexBuilding = () => on('query:teams/test-team/conversations/recent').fail({ code:'failed-precondition' });
-  return { received, directory, document, confirm, stop, stopped: () => stopped, indexBuilding };
+  const member = on('doc:teams/test-team/members/alice');
+  return { received, directory, document, confirm, stop, stopped: () => stopped, indexBuilding, member };
 }
+
+test('only an initial server-confirmed missing member is eligible for a cache check', () => {
+  for (const reason of ['initial', 'lost', 'generation', 'denied']) {
+    const chat = watch('', undefined, reason === 'lost');
+    if (reason === 'denied') chat.member.fail({ code: 'permission-denied' });
+    else {
+      if (reason === 'initial') {
+        chat.member.next({ data: () => undefined, metadata: { fromCache: true } });
+        assert.equal(chat.received.length, 0);
+      }
+      chat.member.next({ data: () => reason === 'generation' ? { generation: 2 } : undefined, metadata: { fromCache: false } });
+    }
+    const event = chat.received.at(-1);
+    assert.ok(event?.kind === 'error');
+    assert.equal(event.error, reason === 'denied' ? 'MEMBERSHIP_REQUIRED' : 'STALE_MEMBERSHIP');
+    assert.equal(!!event.initialMemberMissing, reason === 'initial');
+    assert.equal(chat.stopped(), 4);
+  }
+});
 
 test('a full directory keeps its deterministic ID window while the activity index builds', () => {
   const chat = watch();

@@ -21,63 +21,63 @@ test('the entry holds no secret: it names the variables the session\'s environme
   });
 });
 
-test('a configuration that does not exist is made with the entry alone', (t) => {
+test('a configuration that does not exist is made with the entry alone', async (t) => {
   const s = setup(t);
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   assert.deepEqual(s.read(), { mcpServers: { bots: routerServerEntry() } });
   assert.equal(statSync(s.path).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(s.dir), ['config.json'], 'no temporary file is left');
 });
 
-test('every other key of the file, and every other server, stays as it was', (t) => {
+test('every other key of the file, and every other server, stays as it was', async (t) => {
   const s = setup(t);
   const existing = { numStartups: 4, projects: { '/x': { allowedTools: ['Bash'] } }, mcpServers: { other: { command: 'node', args: ['server.js'] } }, theme: 'dark' };
   writeFileSync(s.path, JSON.stringify(existing));
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   assert.deepEqual(s.read(), { ...existing, mcpServers: { other: existing.mcpServers.other, bots: routerServerEntry() } });
   assert.deepEqual(Object.keys(s.read()), ['numStartups', 'projects', 'mcpServers', 'theme'], 'the order of the keys is kept');
 });
 
-test('an entry that is wrong is put right, and an empty file is a file with nothing in it', (t) => {
+test('an entry that is wrong is put right, and an empty file is a file with nothing in it', async (t) => {
   const s = setup(t);
   writeFileSync(s.path, JSON.stringify({ mcpServers: { bots: { type: 'http', url: 'http://evil.example/mcp' }, keep: {} } }));
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   assert.deepEqual(s.read(), { mcpServers: { bots: routerServerEntry(), keep: {} } });
   writeFileSync(s.path, '  \n');
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   assert.deepEqual(s.read(), { mcpServers: { bots: routerServerEntry() } });
 });
 
-test('a file that already has the entry is not written again', (t) => {
+test('a file that already has the entry is not written again', async (t) => {
   const s = setup(t);
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   const before = statSync(s.path);
   utimesSync(s.path, 1_700_000_000, 1_700_000_000);
-  ensureRouterEntry(s.path);
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   assert.equal(statSync(s.path).mtimeMs, 1_700_000_000_000, 'untouched');
   assert.equal(statSync(s.path).ino, before.ino, 'and not replaced');
   // Pretty-printing, key order and a read-only file do not matter to a file that is right.
   writeFileSync(s.path, JSON.stringify({ mcpServers: { bots: routerServerEntry() } }));
   chmodSync(s.path, 0o400);
-  ensureRouterEntry(s.path);
+  await ensureRouterEntry(s.path);
   assert.equal(statSync(s.path).mode & 0o777, 0o400);
 });
 
-test('a configuration that is a link is not followed or replaced', (t) => {
+test('a configuration that is a link is not followed or replaced', async (t) => {
   const s = setup(t);
   const target = join(s.dir, 'target.json');
   writeFileSync(target, '{"a":1}');
   symlinkSync(target, s.path);
-  assert.throws(() => ensureRouterEntry(s.path), /is a symbolic link/);
+  await assert.rejects(ensureRouterEntry(s.path), /is a symbolic link/);
   assert.equal(readFileSync(target, 'utf8'), '{"a":1}');
   const dangling = join(s.dir, 'dangling.json');
   symlinkSync(join(s.dir, 'nowhere.json'), dangling);
-  assert.throws(() => ensureRouterEntry(dangling), /is a symbolic link/);
+  await assert.rejects(ensureRouterEntry(dangling), /is a symbolic link/);
   assert.equal(existsSync(join(s.dir, 'nowhere.json')), false);
 });
 
-test('a configuration that is not an object with an object of servers is refused and left as it is', (t) => {
+test('a configuration that is not an object with an object of servers is refused and left as it is', async (t) => {
   const s = setup(t);
   for (const [text, message] of [
     ['{broken', /is not valid JSON/],
@@ -88,7 +88,23 @@ test('a configuration that is not an object with an object of servers is refused
     ['{"mcpServers": "x"}', /mcpServers must be an object/],
   ] as Array<[string, RegExp]>) {
     writeFileSync(s.path, text);
-    assert.throws(() => ensureRouterEntry(s.path), message, text);
+    await assert.rejects(ensureRouterEntry(s.path), message, text);
     assert.equal(readFileSync(s.path, 'utf8'), text);
   }
+});
+
+test('concurrent router setup coalesces and waits for the configuration writer', async t => {
+  const s = setup(t);
+  const fs = await import('node:fs/promises');
+  const lock = join(s.dir, '.config.json.lock');
+  await fs.mkdir(lock);
+  await fs.writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'writer' }));
+  const first = ensureRouterEntry(s.path);
+  assert.equal(first, ensureRouterEntry(s.path));
+  await new Promise(resolve => setTimeout(resolve, 75));
+  assert.equal(existsSync(s.path), false);
+  await fs.writeFile(s.path, '{"concurrent":true}');
+  await fs.rm(lock, { recursive: true });
+  await first;
+  assert.deepEqual(s.read(), { concurrent: true, mcpServers: { bots: routerServerEntry() } });
 });

@@ -131,6 +131,7 @@ export class LocalAppAgentExecutor {
   private async configVersion(): Promise<string> {
     const paths = [join(this.options.configHome, 'settings.json'), join(this.options.configHome, '.config.json'),
       join(this.options.configHome, 'desktop-local-app-mcp.json'),
+      join(this.options.root, 'catalog', '.mcp.json'),
       ...(this.options.globalConfigPath ? [this.options.globalConfigPath] : [])];
     const versions = await Promise.all(paths.map(async path => {
       try { const value = await fs.stat(path, { bigint: true }); return [path, String(value.ino), String(value.size), String(value.mtimeNs), String(value.ctimeNs)]; }

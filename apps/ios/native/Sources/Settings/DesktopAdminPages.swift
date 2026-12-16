@@ -147,6 +147,28 @@ private enum PendingPublicMCPAction {
     case removeExisting(name: String, scope: String, revision: String, generation: Int)
 }
 
+@MainActor
+private final class MCPCatalogCache {
+    struct Catalog {
+        let snapshot: [String: Any]
+        let row: [String: Any]
+        let servers: [String: Any]
+        let names: [String]
+    }
+    private var last: (Int, String?, String, Catalog)?
+
+    func read(generation: Int, document: String?, scope: String) -> Catalog {
+        if let last, last.0 == generation, last.1 == document, last.2 == scope { return last.3 }
+        let snapshot = DesktopSettingsRepository.object(document ?? "{}") ?? [:]
+        let row = (snapshot["scopes"] as? [[String: Any]] ?? []).first { $0["scope"] as? String == scope } ?? [:]
+        let root = DesktopSettingsRepository.object(row["raw_json"] as? String ?? "{}") ?? [:]
+        let servers = root["mcpServers"] as? [String: Any] ?? root
+        let value = Catalog(snapshot: snapshot, row: row, servers: servers, names: servers.keys.sorted())
+        last = (generation, document, scope, value)
+        return value
+    }
+}
+
 struct DesktopMCPAdminPage: View {
     let host: SettingsHost
     @Environment(\.openURL) private var openURL
@@ -167,14 +189,13 @@ struct DesktopMCPAdminPage: View {
     @State private var confirmsTemplateReplacement = false
     @State private var directoryConfirmationTitle = ""
     @State private var directoryConfirmationMessage = ""
-    private var snapshot: [String: Any] { DesktopSettingsRepository.object(repository.catalogs["mcp"] ?? "{}") ?? [:] }
-    private var scopeRow: [String: Any] {
-        (snapshot["scopes"] as? [[String: Any]] ?? []).first { $0["scope"] as? String == scope } ?? [:]
+    @State private var catalogCache = MCPCatalogCache()
+    private var catalog: MCPCatalogCache.Catalog {
+        catalogCache.read(generation: repository.sourceGeneration, document: repository.catalogs["mcp"], scope: scope)
     }
-    private var servers: [String: Any] {
-        let root = DesktopSettingsRepository.object(scopeRow["raw_json"] as? String ?? "{}") ?? [:]
-        return root["mcpServers"] as? [String: Any] ?? root
-    }
+    private var snapshot: [String: Any] { catalog.snapshot }
+    private var scopeRow: [String: Any] { catalog.row }
+    private var servers: [String: Any] { catalog.servers }
     /// 当前作用域的落盘位置。具体路径不写死在文案里 —— 引擎在 `scopeRow["path"]`
     /// 上回传真实路径，就在下面一行显示；这里只讲含义与影响范围。
     private var mcpScopeDescription: String {
@@ -271,7 +292,7 @@ struct DesktopMCPAdminPage: View {
                         }.padding(.vertical, 4)
                     }
                 }
-                ForEach(servers.keys.sorted(), id: \.self) { serverName in
+                ForEach(catalog.names, id: \.self) { serverName in
                     Button(serverName) { select(serverName) }
                 }
                 HStack {

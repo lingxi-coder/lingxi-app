@@ -1289,7 +1289,7 @@ fn credential_accounts_for_server(accounts: Vec<String>, server_name: &str) -> V
 
 /// Implement `mcp add-from-claude-desktop`. Reads Claude Desktop's
 /// `claude_desktop_config.json`, imports entries into the selected scope, and
-/// reuses `write_server` to preserve the existing policy and name validation.
+/// validates each entry before publishing accepted servers in a single edit.
 async fn run_add_from_claude_desktop(
     a: &AddFromClaudeDesktopArgs,
     analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
@@ -1328,6 +1328,8 @@ async fn run_add_from_claude_desktop(
         load_all_servers().into_iter().map(|cfg| cfg.name).collect();
     let mut failures = 0usize;
     let mut added = 0usize;
+    let mut pending = Vec::new();
+    let policy = std::cell::OnceCell::new();
     for cfg in imported {
         if existing.contains(&cfg.name) {
             eprintln!(
@@ -1342,28 +1344,48 @@ async fn run_add_from_claude_desktop(
             failures += 1;
             continue;
         };
-        match write_server(&cfg.name, &entry, WritableScope::from(a.scope)) {
-            Ok(WriteOutcome::Added(path)) => {
-                println!(
-                    "Added MCP server {} to {} config.",
-                    cfg.name,
-                    scope_label(WritableScope::from(a.scope))
-                );
-                print_file_modified(WritableScope::from(a.scope), &path);
-                existing.insert(cfg.name.clone());
-                added += 1;
+        if let Err(error) = validate_server_write(&cfg.name, &entry, &policy) {
+            eprintln!("Failed to import MCP server {}: {error}", cfg.name);
+            failures += 1;
+            continue;
+        }
+        existing.insert(cfg.name.clone());
+        pending.push((cfg.name, entry));
+    }
+    if !pending.is_empty() {
+        let scope = WritableScope::from(a.scope);
+        let (names, values): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+        let edits = names
+            .iter()
+            .zip(values)
+            .map(|(name, entry)| {
+                (
+                    name.as_str(),
+                    configuration_admin::mcp_bridge::ServerEdit::Add(entry),
+                )
+            })
+            .collect();
+        match edit_servers(scope, edits) {
+            Ok((path, results)) => {
+                for (name, inserted) in names.iter().zip(results) {
+                    if inserted {
+                        println!("Added MCP server {name} to {} config.", scope_label(scope));
+                        print_file_modified(scope, &path);
+                        added += 1;
+                    } else {
+                        eprintln!(
+                            "MCP server {name} already exists in {}.",
+                            scope_exists_suffix(scope)
+                        );
+                        failures += 1;
+                    }
+                }
             }
-            Ok(WriteOutcome::AlreadyExists) => {
-                eprintln!(
-                    "MCP server {} already exists in {}.",
-                    cfg.name,
-                    scope_exists_suffix(WritableScope::from(a.scope))
-                );
-                failures += 1;
-            }
-            Err(e) => {
-                eprintln!("Failed to import MCP server {}: {e}", cfg.name);
-                failures += 1;
+            Err(error) => {
+                for name in names {
+                    eprintln!("Failed to import MCP server {name}: {error}");
+                    failures += 1;
+                }
             }
         }
     }
@@ -1996,11 +2018,11 @@ fn validate_mcp_server_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_server(
+fn validate_server_write(
     name: &str,
     entry: &serde_json::Value,
-    scope: WritableScope,
-) -> Result<WriteOutcome, String> {
+    policy: &std::cell::OnceCell<Option<mcp::enterprise_policy::McpPolicy>>,
+) -> Result<(), String> {
     // TS `addMcpServer` (`TPe`) runs these gates BEFORE any scope write, in this
     // order; both `mcp add` and `mcp add-json` route through here.
     // 1. name char + reserved-name validation.
@@ -2008,24 +2030,35 @@ fn write_server(
     // 2. `D1()` — when a managed MCP configuration is active it has exclusive
     //    control and every add is refused (this fires before the allow/deny
     //    matchers, so those never run while it holds).
-    if mcp::enterprise_policy::enterprise_mcp_active() {
-        return Err(mcp::enterprise_policy::ENTERPRISE_EXCLUSIVE_CONTROL_MESSAGE.to_string());
-    }
-    // 3. `bPe`/`gPe` — enterprise allow/deny policy (from the managed settings
-    //    tiers). Inert when no policy is configured (nothing denied, all
-    //    allowed).
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let policy = mcp::enterprise_policy::read_effective_mcp_policy(
-        &crate::run::lingxi_home_dir(),
-        &cwd,
-        mcp::enterprise_policy::flag_settings_policy(),
-    );
-    if mcp::enterprise_policy::is_denied(name, entry, &policy) {
+    let policy = policy
+        .get_or_init(|| {
+            if mcp::enterprise_policy::enterprise_mcp_active() {
+                return None;
+            }
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            Some(mcp::enterprise_policy::read_effective_mcp_policy(
+                &crate::run::lingxi_home_dir(),
+                &cwd,
+                mcp::enterprise_policy::flag_settings_policy(),
+            ))
+        })
+        .as_ref()
+        .ok_or_else(|| mcp::enterprise_policy::ENTERPRISE_EXCLUSIVE_CONTROL_MESSAGE.to_string())?;
+    if mcp::enterprise_policy::is_denied(name, entry, policy) {
         return Err(mcp::enterprise_policy::denied_message(name));
     }
-    if !mcp::enterprise_policy::is_allowed(name, entry, &policy) {
+    if !mcp::enterprise_policy::is_allowed(name, entry, policy) {
         return Err(mcp::enterprise_policy::not_allowed_message(name));
     }
+    Ok(())
+}
+
+fn write_server(
+    name: &str,
+    entry: &serde_json::Value,
+    scope: WritableScope,
+) -> Result<WriteOutcome, String> {
+    validate_server_write(name, entry, &std::cell::OnceCell::new())?;
     use configuration_admin::mcp_bridge::ServerEdit;
     Ok(
         match edit_server(name, scope, ServerEdit::Add(entry.clone()))? {
@@ -2040,6 +2073,14 @@ fn edit_server(
     scope: WritableScope,
     edit: configuration_admin::mcp_bridge::ServerEdit,
 ) -> Result<Option<PathBuf>, String> {
+    let (path, results) = edit_servers(scope, vec![(name, edit)])?;
+    Ok(results[0].then_some(path))
+}
+
+fn edit_servers(
+    scope: WritableScope,
+    edits: Vec<(&str, configuration_admin::mcp_bridge::ServerEdit)>,
+) -> Result<(PathBuf, Vec<bool>), String> {
     use client::protocol::commands::WritableScopeDto;
     use configuration_admin::mcp_bridge::{self, McpPaths};
     let scope = match scope {
@@ -2063,7 +2104,7 @@ fn edit_server(
     } else {
         paths.global_config_path.clone()
     };
-    Ok(mcp_bridge::edit_server(&paths, scope, name, edit, None)?.then_some(path))
+    Ok((path, mcp_bridge::edit_servers(&paths, scope, edits, None)?))
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -2346,31 +2387,38 @@ async fn run_list(analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
         std::sync::Arc::new(platform_posix::PosixMcpTransport::new());
     let registry = mcp::McpRegistry::new(transport);
 
-    for cfg in &servers {
-        let summary = transport_summary(&cfg.spec);
-        if is_pending_project_server(cfg, &approval.pending) {
-            // Unapproved project server: never spawned, so never health-checked
-            // — 1:1 with the binary, whose pending branch skips `ySc`. The
-            // transport summary still prints: hiding the URL makes it
-            // impossible to see WHAT you are being asked to approve.
-            println!("{}: {summary} - {PENDING_APPROVAL}", cfg.name);
-            continue;
-        }
-        if let Some((status, issue)) = unconnectable_status(cfg) {
-            // The config alone decides the outcome; nothing is dialed. `fEp`
-            // joins an issue onto the status with an em dash.
-            let status = match issue {
-                Some(issue) => format!("{status} \u{2014} {issue}"),
-                None => status.to_string(),
-            };
-            println!("{}: {summary} - {status}", cfg.name);
-            continue;
-        }
-        let (status, issue) = probe_server_health(&registry, cfg).await;
-        let status = issue
-            .map(|issue| format!("{status} \u{2014} {issue}"))
-            .unwrap_or(status);
-        println!("{}: {summary} - {status}", cfg.name);
+    use futures::StreamExt;
+    let registry = &registry;
+    let pending = &approval.pending;
+    // Limit in-flight dials while preserving discovery order and approval gates.
+    let mut rows = futures::stream::iter(servers.iter())
+        .map(|cfg| async move {
+            let summary = transport_summary(&cfg.spec);
+            if is_pending_project_server(cfg, pending) {
+                // Unapproved project server: never spawned, so never health-checked
+                // — 1:1 with the binary, whose pending branch skips `ySc`. The
+                // transport summary still prints: hiding the URL makes it
+                // impossible to see WHAT you are being asked to approve.
+                return format!("{}: {summary} - {PENDING_APPROVAL}", cfg.name);
+            }
+            if let Some((status, issue)) = unconnectable_status(cfg) {
+                // The config alone decides the outcome; nothing is dialed. `fEp`
+                // joins an issue onto the status with an em dash.
+                let status = match issue {
+                    Some(issue) => format!("{status} \u{2014} {issue}"),
+                    None => status.to_string(),
+                };
+                return format!("{}: {summary} - {status}", cfg.name);
+            }
+            let (status, issue) = probe_server_health(registry, cfg).await;
+            let status = issue
+                .map(|issue| format!("{status} \u{2014} {issue}"))
+                .unwrap_or(status);
+            return format!("{}: {summary} - {status}", cfg.name);
+        })
+        .buffered(4);
+    while let Some(row) = rows.next().await {
+        println!("{row}");
     }
     // Config diagnostics footer — the oracle's `vgn` panel rendered under the
     // rows (missing env vars, whitespace, skipped entries, `servers` typo).

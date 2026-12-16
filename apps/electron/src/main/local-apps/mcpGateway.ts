@@ -45,6 +45,8 @@ export class LocalAppMcpGateway {
   private port?: number;
   private readonly owner = newAudience();
   private readonly botAudiences = new Map<string, Audience>();
+  private posts = 0;
+  private readonly audiencePosts = new Map<Audience, number>();
   private readonly sessions = new Map<string, Session>();
   private readonly pending = new Set<Session>();
   /** Changes to the Bots' credentials are made one at a time, in the order they were asked for. */
@@ -136,11 +138,32 @@ export class LocalAppMcpGateway {
       response.writeHead(403).end(); return;
     }
     if (!['GET', 'POST', 'DELETE'].includes(request.method ?? '')) { response.writeHead(405).end(); return; }
+    if (request.method !== 'POST') return this.serve(request, response, audience);
+    const active = this.audiencePosts.get(audience) ?? 0;
+    // Allow a few small control frames while regular requests are saturated.
+    // GET and DELETE never consume POST capacity.
+    const reserved = active >= 8 || this.posts >= 32;
+    if (active >= 10 || this.posts >= 36 || (reserved && Number(request.headers['content-length']) > 4096)) {
+      response.writeHead(429).end(); return;
+    }
+    this.posts++;
+    this.audiencePosts.set(audience, active + 1);
+    try { await this.serve(request, response, audience, reserved); }
+    finally {
+      this.posts--;
+      const left = (this.audiencePosts.get(audience) ?? 1) - 1;
+      if (left) this.audiencePosts.set(audience, left); else this.audiencePosts.delete(audience);
+    }
+  }
+  private async serve(request: IncomingMessage, response: ServerResponse, audience: Audience, reserved = false): Promise<void> {
     let body: unknown;
     if (request.method === 'POST') {
       const chunks: Buffer[] = []; let size = 0;
-      for await (const chunk of request) { size += chunk.length; if (size > 1024 * 1024) { response.writeHead(413).end(); return; } chunks.push(Buffer.from(chunk)); }
+      for await (const chunk of request) { size += chunk.length; if (size > (reserved ? 4096 : 1024 * 1024)) { response.writeHead(reserved ? 429 : 413).end(); return; } chunks.push(Buffer.from(chunk)); }
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { response.writeHead(400).end(); return; }
+    }
+    if (reserved && (body as { method?: unknown } | null)?.method !== 'notifications/cancelled') {
+      response.writeHead(429).end(); return;
     }
     const id = request.headers['mcp-session-id'];
     let session = typeof id === 'string' ? this.sessions.get(id) : undefined;

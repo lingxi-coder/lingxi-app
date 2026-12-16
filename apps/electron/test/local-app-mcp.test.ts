@@ -221,3 +221,58 @@ test('reconnect waits for failed child cleanup instead of spawning a duplicate s
   assert.equal(spawns, 2);
   assert.equal(await fs.readFile(join(f.store.dataPath(row.id), 'mcp-count'), 'utf8'), '1');
 });
+
+test('a catalog cannot keep paging through distinct empty cursors', async () => {
+  const manager = new LocalAppMcpManager({ timeoutMs: 2000 });
+  let pages = 0;
+  const channel = { client: {
+    getServerCapabilities: () => ({ tools: {} }),
+    listTools: async () => ({ tools: [], nextCursor: String(++pages) }),
+  } };
+  const owner = { controller: new AbortController(), run: { appId: 'app', runId: 'run', signal: new AbortController().signal } };
+  const server = { owner, channel, catalogGeneration: 0 };
+  const internal = manager as unknown as { runs: Map<string, unknown>; refresh(s: unknown, c: unknown): Promise<void> };
+  internal.runs.set('app/run', owner);
+  await assert.rejects(internal.refresh(server, channel), /catalog exceeds limits/);
+  assert.equal(pages, 256);
+});
+
+test('overlapping tool notifications coalesce and a stale failure cannot retire the channel', async () => {
+  const manager = new LocalAppMcpManager();
+  const first = Promise.withResolvers<never>();
+  let calls = 0;
+  const channel = { client: {
+    getServerCapabilities: () => ({ tools: {} }),
+    listTools: async () => ++calls === 1 ? first.promise : { tools: [{ name: 'fresh' }] },
+  } };
+  const owner = { controller: new AbortController(), run: { appId: 'app', runId: 'run', signal: new AbortController().signal } };
+  const server = { owner, channel, catalogGeneration: 0, phase: 'connected', tools: [] as { name: string }[] };
+  const internal = manager as unknown as { runs: Map<string, unknown>; refresh(s: unknown, c: unknown): Promise<void> };
+  internal.runs.set('app/run', owner);
+  const pending = Array.from({ length: 20 }, () => internal.refresh(server, channel));
+  first.reject(new Error('superseded'));
+  await Promise.all(pending);
+  await until(async () => server.tools.length, n => n === 1);
+  assert.equal(server.tools[0]?.name, 'fresh');
+  assert.equal(calls, 2);
+  assert.equal(server.channel, channel);
+});
+
+test('gateway limits concurrent body buffers and recovers after aborted posts', async t => {
+  const f = await setup(t);
+  const headers = { Authorization: `Bearer ${f.descriptor.token}` };
+  const pending = Array.from({ length: 8 }, () => {
+    const req = httpRequest(f.url, { method: 'POST', headers });
+    req.on('error', () => {});
+    req.write('{');
+    return req;
+  });
+  const posts = async () => (f.gateway as unknown as { posts: number }).posts;
+  try {
+    await until(posts, n => n === 8);
+    assert.equal((await fetch(f.url, { method: 'POST', headers, body: '{}' })).status, 429);
+    const control = await fetch(f.url, { method: 'POST', headers, body: JSON.stringify({ method: 'notifications/cancelled' }) });
+    assert.notEqual(control.status, 429);
+  } finally { for (const req of pending) req.destroy(); }
+  await until(posts, n => n === 0);
+});

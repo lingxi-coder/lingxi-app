@@ -7,9 +7,11 @@
  * Electron.
  */
 
-import { lstatSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { writeFileAtomic } from './files.js';
 import { ROUTER_SERVER_NAME, ROUTER_TOKEN_ENV, ROUTER_URL_ENV } from './routerTools.js';
 
 /** The entry as the engine reads it. */
@@ -32,11 +34,70 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
  * left alone and refused: what a Bot's configuration points at is not something
  * to follow or to guess.
  */
-export function ensureRouterEntry(configPath: string): void {
+export function ensureRouterEntry(configPath: string): Promise<void> {
+  const active = pending.get(configPath);
+  if (active) return active;
+  const update = updateRouter(configPath).finally(() => pending.delete(configPath));
+  pending.set(configPath, update);
+  return update;
+}
+
+const pending = new Map<string, Promise<void>>();
+const verified = new Map<string, string>();
+async function version(path: string): Promise<string | undefined> {
+  const stat = await fs.lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (stat?.isSymbolicLink()) throw new Error(`${path} is a symbolic link`);
+  return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join('/');
+}
+
+async function updateRouter(configPath: string): Promise<void> {
+  const current = await version(configPath);
+  if (current && verified.get(configPath) === current) return;
+  const directory = dirname(configPath);
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  // Match migrations::global_config. Publish a populated lock directory
+  // atomically, so another writer never sees a partially written owner.
+  const lock = join(directory, `.${basename(configPath)}.lock`);
+  const token = randomUUID();
+  const staging = `${lock}.${token}`;
+  await fs.mkdir(staging, { mode: 0o700 });
+  try {
+    await fs.writeFile(join(staging, 'owner.json'), JSON.stringify({ pid: process.pid, token, procStart: null }), { mode: 0o600, flag: 'wx' });
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      try { await fs.rename(staging, lock); break; }
+      catch (error) {
+        if (!['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '') || performance.now() >= deadline) throw error;
+        await delay(25);
+      }
+    }
+  } catch (error) {
+    await fs.rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+  try {
+    await writeRouterEntry(configPath);
+    const stamp = await version(configPath);
+    if (stamp) {
+      if (verified.size >= 256) verified.clear();
+      verified.set(configPath, stamp);
+    }
+  }
+  finally {
+    // Move our directory away before unlinking its owner record.
+    await fs.rename(lock, staging);
+    await fs.rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function writeRouterEntry(configPath: string): Promise<void> {
   let text: string | undefined;
   try {
-    if (lstatSync(configPath).isSymbolicLink()) throw new Error(`${configPath} is a symbolic link`);
-    text = readFileSync(configPath, 'utf8');
+    if ((await fs.lstat(configPath)).isSymbolicLink()) throw new Error(`${configPath} is a symbolic link`);
+    text = await fs.readFile(configPath, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
@@ -52,5 +113,11 @@ export function ensureRouterEntry(configPath: string): void {
   if (servers === undefined) throw new Error(`${configPath}: mcpServers must be an object`);
   const entry = routerServerEntry();
   if (JSON.stringify(servers[ROUTER_SERVER_NAME]) === JSON.stringify(entry)) return;
-  writeFileAtomic(configPath, `${JSON.stringify({ ...config, mcpServers: { ...servers, [ROUTER_SERVER_NAME]: entry } }, null, 2)}\n`);
+  const temporary = `${configPath}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, `${JSON.stringify({ ...config, mcpServers: { ...servers, [ROUTER_SERVER_NAME]: entry } }, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    await fs.rename(temporary, configPath);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
 }

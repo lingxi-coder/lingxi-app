@@ -1068,7 +1068,7 @@ export class BotService {
     if (router === undefined || sessionId === undefined) return {};
     try {
       const url = await router.ready();
-      ensureRouterEntry(globalConfigPath);
+      await ensureRouterEntry(globalConfigPath);
       return { [ROUTER_URL_ENV]: url, [ROUTER_TOKEN_ENV]: router.issue(botId, sessionId) };
     } catch (error) {
       this.warn(`Bot ${botId}: the session cannot reach the other Bots: ${error instanceof Error ? error.message : String(error)}`);

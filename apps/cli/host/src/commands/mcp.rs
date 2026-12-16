@@ -2026,89 +2026,44 @@ fn write_server(
     if !mcp::enterprise_policy::is_allowed(name, entry, &policy) {
         return Err(mcp::enterprise_policy::not_allowed_message(name));
     }
-    match scope {
-        WritableScope::User => write_user_server(name, entry),
-        WritableScope::Local => write_local_server(name, entry),
-        WritableScope::Project => write_project_server(name, entry),
-    }
+    use configuration_admin::mcp_bridge::ServerEdit;
+    Ok(
+        match edit_server(name, scope, ServerEdit::Add(entry.clone()))? {
+            Some(path) => WriteOutcome::Added(path),
+            None => WriteOutcome::AlreadyExists,
+        },
+    )
 }
 
-/// User scope: `~/.lingxi.json` top-level `mcpServers.<name>`.
-fn write_user_server(name: &str, entry: &serde_json::Value) -> Result<WriteOutcome, String> {
-    let path =
-        global_config_path().ok_or_else(|| "Could not resolve home directory".to_string())?;
-    let map = migrations::global_config::read_map(&path).map_err(|e| e.to_string())?;
-    if map
-        .get("mcpServers")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|m| m.contains_key(name))
-    {
-        return Ok(WriteOutcome::AlreadyExists);
-    }
-    let name = name.to_string();
-    let entry = entry.clone();
-    migrations::global_config::save_map(&path, move |mut m| {
-        let servers = m
-            .entry("mcpServers")
-            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-        if let serde_json::Value::Object(servers) = servers {
-            servers.insert(name, entry);
-        }
-        m
-    })
-    .map_err(|e| e.to_string())?;
-    Ok(WriteOutcome::Added(path))
-}
-
-/// Local scope: `~/.lingxi.json` `projects.<key>.mcpServers.<name>`.
-fn write_local_server(name: &str, entry: &serde_json::Value) -> Result<WriteOutcome, String> {
-    let path =
-        global_config_path().ok_or_else(|| "Could not resolve home directory".to_string())?;
-    let key = project_key().ok_or_else(|| "Could not resolve project directory".to_string())?;
-    let existing =
-        migrations::global_config::get_project_config(&path, &key).map_err(|e| e.to_string())?;
-    if existing
-        .get("mcpServers")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|m| m.contains_key(name))
-    {
-        return Ok(WriteOutcome::AlreadyExists);
-    }
-    let name = name.to_string();
-    let entry = entry.clone();
-    migrations::global_config::save_project_config(&path, &key, move |mut proj| {
-        let servers = proj
-            .entry("mcpServers")
-            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-        if let serde_json::Value::Object(servers) = servers {
-            servers.insert(name, entry);
-        }
-        proj
-    })
-    .map_err(|e| e.to_string())?;
-    Ok(WriteOutcome::Added(path))
-}
-
-/// Project scope: `<cwd>/.mcp.json` `mcpServers.<name>`.
-fn write_project_server(name: &str, entry: &serde_json::Value) -> Result<WriteOutcome, String> {
-    let path =
-        project_mcp_json_path().ok_or_else(|| "Could not resolve project directory".to_string())?;
-    let mut root = read_json_object(&path)?;
-    let already = root
-        .get("mcpServers")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|m| m.contains_key(name));
-    if already {
-        return Ok(WriteOutcome::AlreadyExists);
-    }
-    let servers = root
-        .entry("mcpServers")
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if let serde_json::Value::Object(servers) = servers {
-        servers.insert(name.to_string(), entry.clone());
-    }
-    write_json_object(&path, &root)?;
-    Ok(WriteOutcome::Added(path))
+fn edit_server(
+    name: &str,
+    scope: WritableScope,
+    edit: configuration_admin::mcp_bridge::ServerEdit,
+) -> Result<Option<PathBuf>, String> {
+    use client::protocol::commands::WritableScopeDto;
+    use configuration_admin::mcp_bridge::{self, McpPaths};
+    let scope = match scope {
+        WritableScope::Local => WritableScopeDto::Local,
+        WritableScope::User => WritableScopeDto::User,
+        WritableScope::Project => WritableScopeDto::Project,
+    };
+    let project_dir =
+        std::env::current_dir().map_err(|e| format!("Could not resolve project directory: {e}"))?;
+    let global_config_path = if matches!(scope, WritableScopeDto::Project) {
+        PathBuf::new()
+    } else {
+        global_config_path().ok_or_else(|| "Could not resolve home directory".to_string())?
+    };
+    let paths = McpPaths {
+        project_dir,
+        global_config_path,
+    };
+    let path = if matches!(scope, WritableScopeDto::Project) {
+        paths.project_dir.join(".mcp.json")
+    } else {
+        paths.global_config_path.clone()
+    };
+    Ok(mcp_bridge::edit_server(&paths, scope, name, edit, None)?.then_some(path))
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -2247,73 +2202,11 @@ fn scope_config_path_desc(scope: WritableScope) -> String {
 /// Remove a server from one scope; `Ok(Some(path))` when it existed and was
 /// removed, `Ok(None)` when absent in that scope.
 fn remove_server(name: &str, scope: WritableScope) -> Result<Option<PathBuf>, String> {
-    match scope {
-        WritableScope::User => {
-            let path = global_config_path()
-                .ok_or_else(|| "Could not resolve home directory".to_string())?;
-            let map = migrations::global_config::read_map(&path).map_err(|e| e.to_string())?;
-            let present = map
-                .get("mcpServers")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|m| m.contains_key(name));
-            if !present {
-                return Ok(None);
-            }
-            let name = name.to_string();
-            migrations::global_config::save_map(&path, move |mut m| {
-                if let Some(serde_json::Value::Object(servers)) = m.get_mut("mcpServers") {
-                    servers.remove(&name);
-                }
-                m
-            })
-            .map_err(|e| e.to_string())?;
-            Ok(Some(path))
-        }
-        WritableScope::Local => {
-            let path = global_config_path()
-                .ok_or_else(|| "Could not resolve home directory".to_string())?;
-            let key =
-                project_key().ok_or_else(|| "Could not resolve project directory".to_string())?;
-            let existing = migrations::global_config::get_project_config(&path, &key)
-                .map_err(|e| e.to_string())?;
-            let present = existing
-                .get("mcpServers")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|m| m.contains_key(name));
-            if !present {
-                return Ok(None);
-            }
-            let name = name.to_string();
-            migrations::global_config::save_project_config(&path, &key, move |mut proj| {
-                if let Some(serde_json::Value::Object(servers)) = proj.get_mut("mcpServers") {
-                    servers.remove(&name);
-                }
-                proj
-            })
-            .map_err(|e| e.to_string())?;
-            Ok(Some(path))
-        }
-        WritableScope::Project => {
-            let path = project_mcp_json_path()
-                .ok_or_else(|| "Could not resolve project directory".to_string())?;
-            if !path.exists() {
-                return Ok(None);
-            }
-            let mut root = read_json_object(&path)?;
-            let present = root
-                .get("mcpServers")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|m| m.contains_key(name));
-            if !present {
-                return Ok(None);
-            }
-            if let Some(serde_json::Value::Object(servers)) = root.get_mut("mcpServers") {
-                servers.remove(name);
-            }
-            write_json_object(&path, &root)?;
-            Ok(Some(path))
-        }
-    }
+    edit_server(
+        name,
+        scope,
+        configuration_admin::mcp_bridge::ServerEdit::Remove,
+    )
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -3651,39 +3544,6 @@ fn read_json_object(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
         Err(e) => Err(format!("could not read {}: {e}", path.display())),
     }
-}
-
-/// Pretty-write a JSON object to `path` (2-space indent, no trailing newline —
-/// matching the global-config writer's format), creating parent dirs.
-fn write_json_object(
-    path: &std::path::Path,
-    map: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), String> {
-    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map.clone()))
-        .map_err(|e| format!("could not serialize JSON: {e}"))?;
-    // Atomic write (mirrors the global-config writer): write to a sibling temp
-    // file in the SAME directory, then rename over `path`. A crash / disk-full /
-    // kill mid-write leaves the temp file truncated but the real `.mcp.json`
-    // (a shared, often version-controlled project file) intact. A plain
-    // truncate-in-place `std::fs::write` could corrupt it into invalid JSON,
-    // breaking every later `mcp add/remove` on that scope.
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "mcp.json".to_string());
-    let tmp = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    let write_result = (|| -> std::io::Result<()> {
-        std::fs::write(&tmp, serialized.as_bytes())?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = write_result {
-        // Best-effort temp cleanup on any failure (the tmp may or may not exist).
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("could not write {}: {e}", path.display()));
-    }
-    Ok(())
 }
 
 /// Print the trailing `File modified: <path>[ [project: <cwd>]]` line, matching

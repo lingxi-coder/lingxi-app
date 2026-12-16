@@ -61,9 +61,11 @@ async function main() {
       const width = kind === 'oauth' ? 850 : 390;
       window.setContentSize(width, 790);
       await window.loadURL(target.href);
+      await configureFixtureWindow(window);
       await waitFor(`window.innerWidth === ${width}`);
       await openPanel();
       await waitForTab('Usage');
+      await settleFixtureAnimations(wc, '[role=dialog]');
       if (kind === 'oauth') await waitFor('Boolean(document.querySelector("[role=tabpanel]:not([hidden]) meter"))');
       const visible = () => wc.executeJavaScript('document.querySelector("[role=tabpanel]:not([hidden])").innerText');
       const contextCount = () => wc.executeJavaScript('Number(document.body.dataset.contextRequests ?? 0)');

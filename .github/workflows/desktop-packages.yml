@@ -213,6 +213,16 @@ jobs:
         working-directory: apps/electron
         run: |
           npm run typecheck
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Bot tests launch the unpackaged helper, before packaging embeds
+            # GStreamer. Keep the SDK path out of the distribution binary.
+            test_bridge="$RUNNER_TEMP/bridge-server"
+            cp "$GITHUB_WORKSPACE/target/release/bridge-server" "$test_bridge"
+            install_name_tool -add_rpath "$LINGXI_GSTREAMER_SDK_MACOS/lib" "$test_bridge"
+            codesign --force --sign - "$test_bridge"
+            codesign --verify --strict "$test_bridge"
+            export LINGXI_BRIDGE_SERVER_BIN="$test_bridge"
+          fi
           if [[ '${{ matrix.platform }}' == 'linux' ]]; then
             xvfb-run --auto-servernum npm test
           else

@@ -103,7 +103,7 @@ async function main() {
     assert.equal(await js("!!document.querySelector('.session-needs-input')"), false);
     await click('#input');
     await click('#locale');
-    assert.equal(await content('.transcript-activity-label'), '读取文件, 已执行命令');
+    await waitForFixture(wc, "document.querySelector('.transcript-activity-label').textContent === '读取文件, 已执行命令'");
     await capture('/tmp/lingxi-activity-light.png');
     await click('#theme');
     await click(trigger);

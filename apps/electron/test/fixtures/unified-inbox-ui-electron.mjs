@@ -168,6 +168,7 @@ async function main() {
     await wait(`!${search} && document.activeElement === ${searchToggle} && ${rowCount(1)}`);
     assert.deepEqual(await run("[...document.querySelectorAll('.lx-inbox-row strong')].map(node => node.textContent)"),
       ['Bob']);
+    await wait("document.querySelector('.lx-inbox-probe')?.offsetHeight === 58 && document.querySelector('.lx-inbox-row')?.offsetHeight === 58");
     assert.deepEqual(await run(`[...document.querySelectorAll('.lx-inbox-row')].map(row => ({
       height: row.offsetHeight,
       avatar: row.querySelector('.tw-row-lead').offsetWidth,

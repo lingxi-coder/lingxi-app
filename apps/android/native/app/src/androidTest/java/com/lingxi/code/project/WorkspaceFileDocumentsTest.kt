@@ -23,7 +23,7 @@ class WorkspaceFileDocumentsTest {
         val context = instrumentation.targetContext
         val authority = "${instrumentation.context.packageName}.filesfixtures"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
-        instrumentation.context.startActivity(Intent(instrumentation.context, WorkspaceTestDocumentsActivity::class.java)
+        context.startActivity(Intent(instrumentation.context, WorkspaceTestDocumentsActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         withTimeout(5_000) {
             while (context.checkUriPermission(tree, Process.myPid(), Process.myUid(),
@@ -68,7 +68,7 @@ class WorkspaceFileDocumentsTest {
         val authority = "${instrumentation.context.packageName}.filesfixtures"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         // The test APK grants its own tree without acquiring another UiAutomation connection.
-        instrumentation.context.startActivity(Intent(instrumentation.context, WorkspaceTestDocumentsActivity::class.java)
+        context.startActivity(Intent(instrumentation.context, WorkspaceTestDocumentsActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         withTimeout(5_000) {
             while (context.checkUriPermission(tree, Process.myPid(), Process.myUid(),

@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
@@ -22,6 +23,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 900, height: 260, webPreferences: { sandbox: true } });
   try {
     await window.loadURL(url);
+    await configureFixtureWindow(window);
     const { webContents } = window;
     await waitFor(webContents, 'Boolean(window.compactFixture)');
     const dispatch = (event) => webContents.executeJavaScript(`window.compactFixture.dispatch(${JSON.stringify(event)})`);

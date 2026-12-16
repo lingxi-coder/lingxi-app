@@ -60,10 +60,29 @@ internal fun McpConfigurationPage(
         }
     }
     val matchesStored = runCatching { jsonEquivalent(JSONObject(config),servers.optJSONObject(name)) }.getOrDefault(false)
-    ReportSettingsDraft("mcp/$scope",(name.isNotBlank() || config != "{}") && !matchesStored)
+    val dirty = (name.isNotBlank() || config != "{}") && !matchesStored
+    ReportSettingsDraft("mcp/$scope", dirty)
+    var pendingScope by remember(state.generation, scope, initialName, initialScope) { mutableStateOf<String?>(null) }
+    fun switchScope(destination: String) {
+        initialServerLoaded = true
+        name = ""
+        config = "{}"
+        deleteRequested = false
+        error = null
+        pendingScope = null
+        scope = destination
+    }
+    pendingScope?.let { destination ->
+        AlertDialog(
+            onDismissRequest = { pendingScope = null },
+            title = { Text(stringResource(R.string.cron_discard_title)) },
+            confirmButton = { TextButton(onClick = { switchScope(destination) }) { Text(stringResource(R.string.cron_discard)) } },
+            dismissButton = { TextButton(onClick = { pendingScope = null }) { Text(settingsLabel("Cancel")) } },
+        )
+    }
     var revisionAtEdit by remember(state.generation, scope) { mutableStateOf<String?>(null) }
     val currentRevision = current?.optString("revision_sha256")?.takeIf(String::isNotBlank)
-    LaunchedEffect(currentRevision) {
+    LaunchedEffect(state.generation, scope, currentRevision) {
         val confirmedDraft = runCatching { jsonEquivalent(JSONObject(config), servers.optJSONObject(name)) }.getOrDefault(false)
         if (revisionAtEdit == null || confirmedDraft) revisionAtEdit = currentRevision
     }
@@ -78,7 +97,11 @@ internal fun McpConfigurationPage(
             return@Column
         }
         TextButton(onClick = ::load) { Text(settingsLabel("Refresh servers")) }
-        SingleChoiceRow(listOf("user", "project"), scope, { scope = it })
+        SingleChoiceRow(listOf("user", "project"), scope, { destination ->
+            if (destination != scope) {
+                if (dirty) pendingScope = destination else switchScope(destination)
+            }
+        })
         Text(settingsLabel("mcp_scope_${scope}_desc"))
         current?.optString("path")?.let { Text(it) }
         if (current == null) Text(settingsLabel("Waiting for this scope's configuration…"))

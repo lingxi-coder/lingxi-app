@@ -137,8 +137,12 @@ class MobileScrollAcceptanceTest {
                 val x = (size.widthPixels * .65).toInt()
                 val top = (size.heightPixels * .25).toInt()
                 val bottom = (size.heightPixels * .8).toInt()
-                android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
-                    "cmd input swipe $x ${if (up) bottom else top} $x ${if (up) top else bottom} 350")).use { it.readBytes() }
+                // Use the input executable available on the Android 11 CI image.
+                val command = "input swipe $x ${if (up) bottom else top} $x ${if (up) top else bottom} 350"
+                val response = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    instrumentation.uiAutomation.executeShellCommand(command)
+                ).bufferedReader().use { it.readText() }
+                assertTrue("Unexpected swipe output: $response", response.isBlank())
                 SystemClock.sleep(120)
             }
             fun phase(name: String, target: Int, cookie: Int) {
@@ -159,6 +163,7 @@ class MobileScrollAcceptanceTest {
                     .put("pssMiB", memory.totalPss / 1024.0).put("callbackDrops", frames.sumOf { it[2] })
                 if (times.isNotEmpty()) result.put("p50Ms", times[times.size / 2]).put("p95Ms", times[((times.size - 1) * .95).toInt()])
                     .put("overDeadlineFrames", frames.count { it[1] > 0 && it[0] > it[1] })
+                println("MOBILE_SCROLL $result")
                 phases.put(result)
                 report.put("phases", phases)
                 File(context.getExternalFilesDir("mobile-port-acceptance"), "scroll-performance.json").apply { parentFile?.mkdirs(); writeText(report.toString(2)) }

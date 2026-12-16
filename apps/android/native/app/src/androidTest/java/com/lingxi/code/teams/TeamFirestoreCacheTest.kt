@@ -41,16 +41,30 @@ class TeamFirestoreCacheTest {
         val id = fixture.getString("conversationId")
         val team = TeamSummary(teamId, "SDK cache fixture", 1, "owner", 1)
         suspend fun until(predicate: () -> Boolean) { withTimeout(20000) { while (!predicate()) delay(20) } }
+        // Exercise the same paged history the conversation screen requests, including offline.
+        suspend fun loadWindow(current: TeamMessagingModel, offline: Boolean) {
+            until {
+                val state = current.state.value
+                state.offline == offline && !state.loadingHistory && state.cache?.threads?.containsKey(id) == true
+            }
+            val thread = { current.state.value.cache!!.threads.getValue(id) }
+            while (thread().hasEarlier) {
+                val before = thread().messages.size
+                instrumentation.runOnMainSync { current.loadEarlier(id) }
+                until { !current.state.value.loadingHistory && thread().messages.size > before }
+            }
+            assertEquals((1L..125L).toList(), thread().messages.map { it.seq })
+            assertEquals(offline, current.state.value.offline)
+        }
         fun start() { instrumentation.runOnMainSync { model = TeamMessagingModel(scope, File(application.noBackupFilesDir, "team-messages"), base, auth, db).also { it.start(uid, team); it.select(id) } } }
         try {
             auth.useEmulator("127.0.0.1", 9098); db.useEmulator("127.0.0.1", 8085)
             if (phase == "warm") {
                 auth.signInWithCustomToken(fixture.getString("customToken")).await()
                 start(); val current = requireNotNull(model)
-                until {
-                    val state = current.state.value
-                    state.cache?.threads?.get(id)?.messages?.size == 125 && state.cache.threads[id]?.messages?.firstOrNull()?.text == "Body 1" && state.cache.conversations.firstOrNull()?.lastReadSeq == 0L && !state.offline
-                }
+                loadWindow(current, offline = false)
+                assertEquals("Body 1", current.state.value.cache!!.threads.getValue(id).messages.first().text)
+                assertEquals(0L, current.state.value.cache!!.conversations.first().lastReadSeq)
                 // The pointer on the conversation document round-trips through the strict parser (SPEC section 8.4).
                 val pointer = requireNotNull(current.state.value.cache!!.conversations.first().lastMessage)
                 assertEquals("message-125", pointer.id); assertEquals(125L, pointer.seq); assertEquals("Body 125", pointer.preview)
@@ -61,15 +75,16 @@ class TeamFirestoreCacheTest {
             assertEquals(uid, auth.currentUser?.uid)
             db.disableNetwork().await()
             start(); val current = requireNotNull(model)
-            until { current.state.value.cache?.threads?.get(id)?.messages?.size == 125 }
-            assertTrue(current.state.value.offline)
+            loadWindow(current, offline = true)
             // The cached directory keeps the pointer too (offline preview and time of the conversation list).
             assertEquals("message-125", current.state.value.cache!!.conversations.first().lastMessage?.id)
             println("TEAMS_CACHE disk-cache-offline-process-restart 125")
             TeamHttp.request("$base/edit?client=android", "emulator-only", null)
             assertEquals("Body 1", current.state.value.cache!!.threads.getValue(id).messages.first().text)
-            db.enableNetwork().await(); until { current.state.value.cache?.threads?.get(id)?.messages?.firstOrNull()?.text == "Edited oldest" }
+            db.enableNetwork().await()
+            loadWindow(current, offline = false)
             val messages = current.state.value.cache!!.threads.getValue(id).messages
+            assertEquals("Edited oldest", messages.first().text)
             assertEquals("", messages[1].text); assertTrue(messages[1].recalled)
             TeamHttp.request("$base/read?client=android", "emulator-only", null)
             until { current.state.value.cache?.conversations?.firstOrNull()?.lastReadSeq == 120L }

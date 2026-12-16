@@ -199,32 +199,27 @@ function JsonPropertyEditor({
   t,
   label,
   value,
-  onCommit,
+  raw,
+  onEdit,
 }: {
   t: ReturnType<typeof useT>;
   label: string;
   value: unknown;
-  onCommit: (value: unknown) => void;
+  raw: string | undefined;
+  onEdit: (text: string) => void;
 }) {
-  const [text, setText] = useState(prettyJson(value ?? {}));
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setText(prettyJson(value ?? {}));
-    setError(null);
-  }, [value]);
+  const text = raw ?? prettyJson(value);
+  let error: string | null = null;
+  try {
+    JSON.parse(text);
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : tr('desktop_extension_invalid_json');
+  }
   return (
     <Field t={t} label={label}>
       <textarea
         value={text}
-        onChange={(event) => setText(event.target.value)}
-        onBlur={() => {
-          try {
-            onCommit(JSON.parse(text) as unknown);
-            setError(null);
-          } catch (cause) {
-            setError(cause instanceof Error ? cause.message : tr('desktop_extension_invalid_json'));
-          }
-        }}
+        onChange={(event) => onEdit(event.target.value)}
         rows={5}
         style={textareaStyle(t, 5)}
         aria-label={`mcp-${label}`}
@@ -255,6 +250,11 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   const [catalogTab, setCatalogTab] = useExtensionCatalogView(extensionScopes, 'public');
   const [search, setSearch] = useState('');
   const [draftScope, setDraftScope] = useState<WritableScopeDto>(editingLayer === 'project' ? 'project' : 'user');
+  const [jsonFields, setJsonFields] = useState<Record<string, string>>({});
+  const invalidFields = Object.values(jsonFields).some((text) => {
+    try { JSON.parse(text); return false; } catch { return true; }
+  });
+  const [baseline, setBaseline] = useState<McpEntry | null>(null);
   const [draftName, setDraftName] = useState('');
   const [draftConfigText, setDraftConfigText] = useState(prettyJson(DEFAULT_MCP_CONFIG));
   const [argumentRows, setArgumentRows] = useState<string[]>(['-y', 'package-name']);
@@ -275,11 +275,13 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
 
   useEffect(() => {
     if (selection.kind === 'server' && !entries.some((entry) => entry.id === selection.id)) {
+      if (baseline?.id === selection.id && (invalidFields || draftConfigText !== prettyJson(baseline.config))) return;
       setSelection({ kind: 'list' });
     }
   }, [entries, selection]);
 
-  const selected = selection.kind === 'server' ? entries.find((entry) => entry.id === selection.id) ?? null : null;
+  const incoming = selection.kind === 'server' ? entries.find((entry) => entry.id === selection.id) : undefined;
+  const selected = incoming ?? (selection.kind === 'server' && baseline?.id === selection.id ? baseline : null);
   const publicMcpItems = useMemo(() => publicExtensionItems.filter((item) => (
     item.kind === 'mcp' && item.platforms.some((platform) => DESKTOP_PLATFORMS.has(platform))
   )), []);
@@ -292,6 +294,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   const currentScope = selected?.scope ?? (selection.kind === 'create' ? selection.scope : draftScope);
 
   function replaceDraft(text: string) {
+    setJsonFields({});
     setDraftConfigText(text);
     let config: Record<string, unknown>;
     try {
@@ -306,14 +309,21 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   }
 
   useEffect(() => {
-    if (selected) {
-      setDraftName(selected.name);
-      replaceDraft(prettyJson(selected.config));
-    } else if (selection.kind === 'create') {
+    if (incoming) {
+      // Keep the original revision while dirty, including across approval snapshots.
+      if (baseline?.id === incoming.id && (invalidFields || (draftConfigText !== prettyJson(baseline.config)
+          && draftConfigText !== prettyJson(incoming.config)))) return;
+      setBaseline(incoming);
+      setDraftName(incoming.name);
+      replaceDraft(prettyJson(incoming.config));
+      return;
+    }
+    if (selection.kind !== 'server') setBaseline(null);
+    if (selection.kind === 'create') {
       setDraftName(selectedDirectoryItem?.mcp?.name ?? '');
       replaceDraft(prettyJson(selectedDirectoryItem?.mcp?.config ?? DEFAULT_MCP_CONFIG));
     }
-  }, [selected, selection.kind, selectedDirectoryItem]);
+  }, [incoming, selection.kind, selectedDirectoryItem]);
 
   useEffect(() => {
     if (selected) setDraftScope(selected.scope);
@@ -338,8 +348,8 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     setDraftName(asString(payload.name));
     replaceDraft(prettyJson(asRecord(payload.config ?? payload.server ?? payload)));
   }, [selection, linkRequest]);
-  const dirty = (selection.kind === 'server' || selection.kind === 'create') && (selected
-    ? draftConfigText !== prettyJson(selected.config)
+  const dirty = invalidFields || (selection.kind === 'server' || selection.kind === 'create') && (selected
+    ? draftConfigText !== prettyJson((baseline?.id === selected.id ? baseline : selected).config)
     : draftName.trim() !== initialCreateName || draftConfigText !== initialCreateConfigText);
   const closePrompt = useSettingsDraftGuard({ onClose, onNavigate, onRegisterCloseRequest }, dirty);
   const requestHubNavigation = (pageId: string, pluginId?: string) => {
@@ -392,8 +402,16 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     setDraftConfigText(prettyJson(next));
     setPageError(null);
   };
+  const editJson = (key: string, text: string) => {
+    setJsonFields((fields) => ({ ...fields, [key]: text }));
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { return; }
+    updateConfig(key, parsed);
+  };
   const transport = draftConfig ? inferTransport(draftConfig) : 'custom';
   const setTransport = (nextTransport: string) => {
+    if (invalidFields) { setPageError(tr('desktop_extension_fix_json')); return; }
+    setJsonFields({});
     if (!draftConfig) return;
     const next = { ...draftConfig };
     if (nextTransport === 'stdio') {
@@ -464,7 +482,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     ? categoryFilter.items.filter((item) => directorySearchText(item).includes(search.trim().toLowerCase()))
     : categoryFilter.items;
   const save = async () => {
-    if (preparing !== null) return;
+    if (preparing !== null || invalidFields) return;
     const parsed = parseJsonObjectInput(draftConfigText, tr('mcp_section_configuration'));
     if ('error' in parsed) {
       setPageError(parsed.error);
@@ -494,7 +512,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     void callMcpAdmin(bridge, adminRecordCommand('save_server', {
       operation_id: nextConfigurationOperationId(),
       scope: draftScope,
-      revision: scopeSnapshot.revision_sha256,
+      revision: selected && baseline?.id === selected.id ? baseline.revision_sha256 : scopeSnapshot.revision_sha256,
       payload_json: JSON.stringify({ scope: draftScope, name, config: parsed.config }),
     })).catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_mcp_save_failed')));
   };
@@ -684,11 +702,11 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
                   <Field t={t} label="URL">
                     <input value={asString(draftConfig?.url)} onChange={(event) => updateConfig('url', event.target.value)} style={inputStyle(t)} aria-label="mcp-url" />
                   </Field>
-                  <JsonPropertyEditor t={t} label={tr('desktop_extension_headers_json')} value={draftConfig?.headers ?? {}} onCommit={(value) => updateConfig('headers', value)} />
+                  <JsonPropertyEditor t={t} label={tr('desktop_extension_headers_json')} value={draftConfig?.headers ?? {}} raw={jsonFields.headers} onEdit={(text) => editJson('headers', text)} />
                   <Field t={t} label={tr('desktop_extension_headers_helper')}>
                     <input value={asString(draftConfig?.headersHelper)} onChange={(event) => updateConfig('headersHelper', event.target.value || undefined)} style={inputStyle(t)} aria-label={tr('desktop_extension_headers_helper')} />
                   </Field>
-                  <JsonPropertyEditor t={t} label="OAuth JSON" value={draftConfig?.oauth ?? {}} onCommit={(value) => updateConfig('oauth', value)} />
+                  <JsonPropertyEditor t={t} label="OAuth JSON" value={draftConfig?.oauth ?? {}} raw={jsonFields.oauth} onEdit={(text) => editJson('oauth', text)} />
                 </>
               ) : null}
               <details className="mcp-options"><summary>{tr('desktop_extension_advanced_connection')}</summary>
@@ -723,8 +741,8 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
                   </Field>
                 )}
               </div>
-              <JsonPropertyEditor t={t} label="tools JSON" value={draftConfig?.tools ?? []} onCommit={(value) => updateConfig('tools', value)} />
-              <JsonPropertyEditor t={t} label="toolPermissions JSON" value={draftConfig?.toolPermissions ?? {}} onCommit={(value) => updateConfig('toolPermissions', value)} />
+              <JsonPropertyEditor t={t} label="tools JSON" value={draftConfig?.tools ?? []} raw={jsonFields.tools} onEdit={(text) => editJson('tools', text)} />
+              <JsonPropertyEditor t={t} label="toolPermissions JSON" value={draftConfig?.toolPermissions ?? {}} raw={jsonFields.toolPermissions} onEdit={(text) => editJson('toolPermissions', text)} />
               </details>
             </section>
             <details className="mcp-options mcp-raw-config">
@@ -742,7 +760,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
               </div>
             )}
             <div className="mcp-editor-actions">
-              <button type="button" onClick={() => void save()} disabled={preparing !== null} style={{ ...ghostButtonStyle(t), background: t.text, color: t.surface, borderColor: t.text, ...(preparing !== null ? { opacity: 0.65, cursor: 'progress' } : {}) }}>{preparing !== null ? tr('desktop_extension_mcp_preparing') : linkRequest?.payload && selection.kind === 'create' ? tr('desktop_extension_confirm_mcp_import') : sameScopePublicMcpConflict ? tr('desktop_extension_mcp_replace_configuration') : tr('settings_save')}</button>
+              <button type="button" onClick={() => void save()} disabled={preparing !== null || invalidFields} style={{ ...ghostButtonStyle(t), background: t.text, color: t.surface, borderColor: t.text, ...(preparing !== null ? { opacity: 0.65, cursor: 'progress' } : {}) }}>{preparing !== null ? tr('desktop_extension_mcp_preparing') : linkRequest?.payload && selection.kind === 'create' ? tr('desktop_extension_confirm_mcp_import') : sameScopePublicMcpConflict ? tr('desktop_extension_mcp_replace_configuration') : tr('settings_save')}</button>
               {selected && <button type="button" onClick={remove} style={ghostButtonStyle(t, false, true)}>{tr('desktop_extension_remove')}</button>}
             </div>
             {preparing !== null && <div role="status" style={secondaryMetaStyle(t)}>{tr('desktop_extension_mcp_preparing_note', preparing)}</div>}

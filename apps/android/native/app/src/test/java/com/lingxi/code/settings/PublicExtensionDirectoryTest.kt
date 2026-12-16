@@ -199,7 +199,11 @@ class PublicExtensionDirectoryTest {
         val different = """{"command":"node","args":["other.js"]}"""
         val sameEndpointWithCustomHeaders = """{"url":"https://mcp.example/server","headers":{"Authorization":"custom"}}"""
 
-        assertTrue(publicMcpNameConflicts("server", "user", "server", null, expected, expected, different))
+        for (typed in listOf("server", "server ", " server")) {
+            val key = canonicalMcpName(typed)
+            val existing = mapOf("server" to different)[key]
+            assertTrue(publicMcpNameConflicts(key, "user", "server", null, expected, expected, existing))
+        }
         assertFalse(publicMcpNameConflicts("server", "user", "server", "user", null, expected, sameEndpointWithCustomHeaders))
         assertTrue(publicMcpNameConflicts("server", "project", "server", "user", null, expected, different))
         assertFalse(publicMcpNameConflicts("server-copy", "user", "server", null, expected, expected, null))

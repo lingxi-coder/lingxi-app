@@ -41,14 +41,15 @@ internal fun McpConfigurationPage(
             .getOrNull() ?: JSONObject()
     }
     val serverNames = remember(servers) { servers.keys().asSequence().toList().sorted() }
+    val saveName = canonicalMcpName(name)
     val publicNameCollision = publicMcpNameConflicts(
-        name = name,
+        name = saveName,
         scope = scope,
         initialName = initialName,
         initialScope = initialScope,
         initialConfigJson = initialConfigJson,
         directoryConfigJson = directoryConfigJson,
-        existingConfigJson = servers.optJSONObject(name)?.toString(),
+        existingConfigJson = servers.optJSONObject(saveName)?.toString(),
     )
     var initialServerLoaded by remember(state.generation, initialName, initialScope, initialConfigJson, directoryConfigJson) {
         mutableStateOf(initialName == null || initialConfigJson != null)
@@ -65,7 +66,7 @@ internal fun McpConfigurationPage(
             initialServerLoaded = true
         }
     }
-    val matchesStored = runCatching { jsonEquivalent(JSONObject(config),servers.optJSONObject(name)) }.getOrDefault(false)
+    val matchesStored = runCatching { jsonEquivalent(JSONObject(config),servers.optJSONObject(saveName)) }.getOrDefault(false)
     val dirty = (name.isNotBlank() || config != "{}") && !matchesStored
     ReportSettingsDraft("mcp/$scope", dirty)
     var pendingScope by remember(state.generation, scope, initialName, initialScope) { mutableStateOf<String?>(null) }
@@ -88,8 +89,28 @@ internal fun McpConfigurationPage(
     }
     var revisionAtEdit by remember(state.generation, scope) { mutableStateOf<String?>(null) }
     val currentRevision = current?.optString("revision_sha256")?.takeIf(String::isNotBlank)
+    var pendingServer by remember(state.generation, scope) { mutableStateOf<String?>(null) }
+    fun selectServer(server: String) {
+        name = server
+        config = if (server.isEmpty()) "{}" else prettyJsonValue(servers.opt(server))
+        revisionAtEdit = currentRevision
+        deleteRequested = false
+        pendingServer = null
+        error = null
+    }
+    fun requestServer(server: String) {
+        if (dirty) pendingServer = server else selectServer(server)
+    }
+    pendingServer?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingServer = null },
+            title = { Text(stringResource(R.string.cron_discard_title)) },
+            confirmButton = { TextButton(onClick = { selectServer(target) }) { Text(stringResource(R.string.cron_discard)) } },
+            dismissButton = { TextButton(onClick = { pendingServer = null }) { Text(settingsLabel("Cancel")) } },
+        )
+    }
     LaunchedEffect(state.generation, scope, currentRevision) {
-        val confirmedDraft = runCatching { jsonEquivalent(JSONObject(config), servers.optJSONObject(name)) }.getOrDefault(false)
+        val confirmedDraft = runCatching { jsonEquivalent(JSONObject(config), servers.optJSONObject(saveName)) }.getOrDefault(false)
         if (revisionAtEdit == null || confirmedDraft) revisionAtEdit = currentRevision
     }
     fun load() { coroutine.launch { runCatching { bridge.admin("mcp", "get_snapshot") }.onFailure { error = it.message } } }
@@ -112,9 +133,9 @@ internal fun McpConfigurationPage(
         current?.optString("path")?.let { Text(it) }
         if (current == null) Text(settingsLabel("Waiting for this scope's configuration…"))
         serverNames.forEach { server ->
-            TextButton(onClick = { name = server; config = prettyJsonValue(servers.opt(server)); revisionAtEdit = currentRevision }) { Text(server) }
+            TextButton(onClick = { requestServer(server) }) { Text(server) }
         }
-        TextButton(onClick = { name = ""; config = "{}"; revisionAtEdit = currentRevision }) { Text(settingsLabel("New server")) }
+        TextButton(onClick = { requestServer("") }) { Text(settingsLabel("New server")) }
         if (revisionAtEdit != null && currentRevision != revisionAtEdit) Text(settingsLabel("This layer changed while you were editing. Review your draft before saving."))
         OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Server name")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         McpServerFields(config, { config = it }, current == null)
@@ -126,7 +147,7 @@ internal fun McpConfigurationPage(
                     val parsed = JSONObject(config)
                     require(parsed.has("command") || parsed.has("url")) { "Provide command or url" }
                     bridge.admin("mcp", "save_server", scope = scope, revision = revisionAtEdit,
-                        payload = JSONObject().put("scope",scope).put("name",name.trim()).put("config",parsed).toString())
+                        payload = JSONObject().put("scope",scope).put("name",saveName).put("config",parsed).toString())
                 }.onFailure { error = it.message }
             }
         }) { Text(settingsLabel("Save server")) }

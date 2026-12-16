@@ -732,15 +732,19 @@ async fn serve_stdio(
 ) -> Result<(), String> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let active = Arc::new(Mutex::new(HashMap::<String, CancellationToken>::new()));
-    let mut calls = JoinSet::new();
+    let mut calls = JoinSet::<Result<(), String>>::new();
+    let mut failure = None;
     let mut initialize_seen = false;
     let mut client_initialized = false;
 
     loop {
         tokio::select! {
             joined = calls.join_next(), if !calls.is_empty() => {
-                if let Some(Err(error)) = joined {
-                    eprintln!("MCP tool task failed: {error}");
+                if let Some(result) = joined {
+                    if let Err(error) = result.unwrap_or_else(|error| Err(error.to_string())) {
+                        failure = Some(error);
+                        break;
+                    }
                 }
             }
             line = lines.next_line() => {
@@ -888,17 +892,19 @@ async fn serve_stdio(
                         let writer = writer.clone();
                         let active = active.clone();
                         calls.spawn(async move {
-                            let response = call_tool_response(
-                                orchestrator,
-                                output,
-                                id,
-                                params,
-                                progress_token,
-                                cancel,
-                            )
-                            .await;
+                            use futures::FutureExt;
+                            let tool_use_id = lingxi_core::types::ToolUseId::new();
+                            let result = std::panic::AssertUnwindSafe(call_tool_response(
+                                orchestrator, output.clone(), id.clone(), params,
+                                progress_token, cancel, tool_use_id.clone(),
+                            )).catch_unwind().await;
+                            output.unregister_progress(&tool_use_id).await;
+                            let response = result.unwrap_or_else(|_| {
+                                jsonrpc_error(id, -32603, "Internal tool error", None)
+                            });
+                            let sent = write_protocol_frame(&writer, &response).await;
                             active.lock().await.remove(&key);
-                            let _ = write_protocol_frame(&writer, &response).await;
+                            sent.map_err(|error| error.to_string())
                         });
                     }
                     _ => {
@@ -919,14 +925,18 @@ async fn serve_stdio(
         cancel.cancel();
     }
     if tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while calls.join_next().await.is_some() {}
+        while let Some(result) = calls.join_next().await {
+            if let Err(error) = result.unwrap_or_else(|error| Err(error.to_string())) {
+                failure.get_or_insert(error);
+            }
+        }
     })
     .await
     .is_err()
     {
         calls.shutdown().await;
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 async fn call_tool_response(
@@ -936,6 +946,7 @@ async fn call_tool_response(
     params: ProtocolJson,
     progress_token: Option<ProtocolJson>,
     cancel: CancellationToken,
+    tool_use_id: lingxi_core::types::ToolUseId,
 ) -> ProtocolJson {
     let Some(name) = source_string_at(&params, "/name") else {
         return jsonrpc_error(request_id, -32602, "Missing tool name", None);
@@ -944,12 +955,10 @@ async fn call_tool_response(
         return jsonrpc_error(request_id, -32602, "Tool arguments must be an object", None);
     };
 
-    let tool_use_id = lingxi_core::types::ToolUseId::new();
     output.register_progress(&tool_use_id, progress_token).await;
     let result = orchestrator
         .call_tool_from_host_request(tool_use_id.clone(), name.clone(), arguments, cancel)
         .await;
-    output.unregister_progress(&tool_use_id).await;
 
     match result {
         Ok(None) => jsonrpc_error(request_id, -32602, &format!("Unknown tool: {name}"), None),
@@ -1935,7 +1944,14 @@ async fn run_add_json(
             return RUNTIME_ERROR;
         }
     };
-    if !mcp_json_config_is_valid(&entry) {
+    if !mcp_json_config_is_valid(&entry)
+        || configuration_admin::mcp_admin::validate_single_server(
+            scope_label(WritableScope::from(a.scope)),
+            &a.name,
+            &entry,
+        )
+        .is_err()
+    {
         eprintln!("Invalid configuration: : Invalid input");
         return RUNTIME_ERROR;
     }

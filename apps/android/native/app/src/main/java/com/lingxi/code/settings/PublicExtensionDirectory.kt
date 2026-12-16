@@ -209,6 +209,8 @@ internal fun mcpConfigurationMatches(expectedConfigJson: String?, actualConfigJs
     return expected != null && expected == actual
 }
 
+internal fun canonicalMcpName(name: String): String = name.trim()
+
 internal fun publicMcpNameConflicts(
     name: String,
     scope: String,

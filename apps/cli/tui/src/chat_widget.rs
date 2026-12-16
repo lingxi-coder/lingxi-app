@@ -3752,18 +3752,31 @@ impl ChatWidget {
                 .count();
             return (mcp_reconnect_nothing_msg(disabled), false);
         }
+        let mut failed = std::collections::HashSet::new();
         for name in &w {
-            let _ = handle.reconnect_mcp_servers(Some(name)).await;
+            let (ok, errors) = handle.reconnect_mcp_servers(Some(name)).await;
+            if !errors.is_empty() || !ok.contains(name) {
+                failed.insert(name.clone());
+            }
         }
         // Re-query the live state to read each server's post-reconnect `type`.
         let post: std::collections::HashMap<String, lingxi_core::host::McpActionState> =
             handle.mcp_server_states().await.into_iter().collect();
         if !is_all {
-            mcp_reconnect_single_msg(post.get(target).copied(), target)
+            let state = post.get(target).copied();
+            if failed.contains(target)
+                && state == Some(lingxi_core::host::McpActionState::Connected)
+            {
+                return mcp_reconnect_single_msg(None, target);
+            }
+            mcp_reconnect_single_msg(state, target)
         } else {
             let connected = w
                 .iter()
-                .filter(|n| post.get(*n) == Some(&lingxi_core::host::McpActionState::Connected))
+                .filter(|n| {
+                    !failed.contains(*n)
+                        && post.get(*n) == Some(&lingxi_core::host::McpActionState::Connected)
+                })
                 .count();
             (mcp_reconnect_all_msg(connected, w.len()), false)
         }

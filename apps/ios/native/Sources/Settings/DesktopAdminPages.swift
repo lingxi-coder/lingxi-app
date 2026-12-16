@@ -142,6 +142,7 @@ private enum MCPAdminDirectoryTab: String, Hashable {
 }
 
 private enum PendingPublicMCPAction {
+    case navigate(scope: String, name: String?)
     case useTemplate(PublicExtensionItem)
     case openExisting(name: String)
     case removeExisting(name: String, scope: String, revision: String, generation: Int)
@@ -275,7 +276,9 @@ struct DesktopMCPAdminPage: View {
                 if let initialSelectionError {
                     ContentUnavailableView(String(localized: "mcp_server_unavailable"), systemImage: "link", description: Text(initialSelectionError))
                 }
-                Picker(String(localized: "mcp_storage_scope"), selection: $scope) {
+                Picker(String(localized: "mcp_storage_scope"), selection: Binding(get: { scope }, set: { value in
+                    if scope != value { requestNavigation(value, nil) }
+                })) {
                     Text("settings_parity_user_layer").tag("user")
                     Text("mcp_scope_project_title").tag("project")
                     if scope == "local" { Text("mcp_scope_local_title").tag("local") }
@@ -293,11 +296,11 @@ struct DesktopMCPAdminPage: View {
                     }
                 }
                 ForEach(catalog.names, id: \.self) { serverName in
-                    Button(serverName) { select(serverName) }
+                    Button(serverName) { requestNavigation(scope, serverName) }
                 }
                 HStack {
                     Button("settings_linux_refresh_button") { Task { await load() } }.disabled(!repository.connected)
-                    Button("settings_parity_new_server") { select(nil) }.disabled(scopeRow.isEmpty)
+                    Button("settings_parity_new_server") { requestNavigation(scope, nil) }.disabled(scopeRow.isEmpty)
                 }
                 TextField("settings_parity_server_name", text: $name).textFieldStyle(.roundedBorder)
                     .disabled(selectedName != nil || !writable).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -338,6 +341,8 @@ struct DesktopMCPAdminPage: View {
         .alert(directoryConfirmationTitle, isPresented: $confirmsTemplateReplacement) {
             Button(String(localized: "public_extensions_continue"), role: .destructive) {
                 switch pendingPublicMCPAction {
+                case .some(.navigate(let destination, let server)):
+                    if scope != destination { scope = destination } else { select(server) }
                 case .some(.useTemplate(let item)): applyTemplate(item)
                 case .some(.openExisting(let name)):
                     select(name)
@@ -371,6 +376,17 @@ struct DesktopMCPAdminPage: View {
         case .invalidScope: initialSelectionError = String(localized: "mcp_link_scope_invalid")
         }
     }
+    private func requestNavigation(_ destination: String, _ server: String?) {
+        guard hasUnsavedDraft else {
+            if scope != destination { scope = destination } else { select(server) }
+            return
+        }
+        pendingPublicMCPAction = .navigate(scope: destination, name: server)
+        directoryConfirmationTitle = String(localized: "public_extensions_replace_title")
+        directoryConfirmationMessage = String(localized: "public_extensions_replace_message")
+        confirmsTemplateReplacement = true
+    }
+
     private func select(_ selected: String?) {
         selectedName = selected
         name = selected ?? ""

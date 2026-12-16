@@ -274,9 +274,9 @@
 .tw-conn-label { font-weight: 600; }
 .tw-conn-detail { overflow-wrap: anywhere; }
 .tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: .125rem .375rem 1rem; }
-.tw-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
+.tw-section-head { min-block-size: 46px; display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
 .tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
-.tw-sections[aria-busy] .tw-section-head { min-block-size: 46px; }
+
 .tw-placeholder {
   display: flex; align-items: center; min-block-size: var(--row-height);
   gap: var(--row-gap); padding-inline: var(--row-inset);
@@ -1343,7 +1343,7 @@ button.tw-lookup-who { text-align: start; }
 .tw-task-export a { display: inline-block; padding-block: .4rem; }
 /* U6: on a touch screen no control is smaller than 44 x 44. Last in the file on purpose: the base rules of the same weight (`.tw-embed button`, `.tw-mention`, `.tw-target`) come before it and so give way. */
 @media (hover: none) and (pointer: coarse) {
-  .tw-sections[aria-busy] .tw-section-head { min-block-size: 62px; }
+  .tw-section-head { min-block-size: 62px; }
   .tw-scope .tw-sidebar-services { min-height: 44px; }
   .tw-scope button, .tw-dialog button, .tw-embed button, .tw-scope .tw-menu-item, .tw-scope .tw-tab, .tw-scope .tw-switcher { min-height: 44px; }
   .tw-scope .tw-icon-btn, .tw-dialog .tw-icon-btn, .tw-scope .tw-row-more { min-width: 44px; }

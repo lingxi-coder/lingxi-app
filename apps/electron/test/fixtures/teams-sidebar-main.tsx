@@ -2,13 +2,13 @@ import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotUi } from '../../src/shared/bots';
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { createRoot } from 'react-dom/client';
+import '../../src/renderer/global.css';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../../packages/teams/channel-settings';
 import { FakeTeams, botCard, conversation, message, team } from '../../../web/test/support/fakeTeams';
 import { card, FakeFriends, pairTeamId } from '../../../web/test/support/fakeFriends';
 import type { InboxCommand, InboxItem } from '../../../../packages/inbox/contracts';
-import '../../src/renderer/global.css';
 
 // A real renderer with a signed-in account, a Teams fixture, three personal Bots
 // and a separately published SharedBot.

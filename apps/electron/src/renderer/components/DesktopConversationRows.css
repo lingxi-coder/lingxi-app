@@ -5,9 +5,13 @@
   --row-height: max(58px, 3.625rem);
 }
 
+/* Keep Team rows at the placeholder height even when workspace.css loads last. */
+.desktop-shell .teams-sidebar .tw-row-main,
 .desktop-shell :is(.tw-row-main, .lx-inbox-row) {
   padding-block: .25rem;
 }
+
+.teams-sidebar .tw-sections { scrollbar-gutter: stable; }
 
 .desktop-shell .tw-row-lead .tw-avatar {
   max-inline-size: var(--row-face);
@@ -22,6 +26,10 @@
 .desktop-shell .tw-row-time { font-size: .6875rem; }
 
 @container conversation-list (max-width: 15em) {
+  /* In the stacked layout the two preview lines sit below the avatar. */
+  .teams-sidebar .tw-placeholder {
+    padding-block-end: calc(2.5 * .75rem + .15rem);
+  }
   .desktop-shell :is(.tw-row, .lx-inbox-entry, .lx-inbox-probe) {
     --row-inset: .25rem;
     --row-gap: .35rem;

@@ -115,7 +115,9 @@ try {
     const geometry = () => run(`(() => {
       const rect = selector => document.querySelector('.teams-sidebar ' + selector).getBoundingClientRect();
       return { footerGap: innerHeight - rect('.tw-sidebar-services').bottom, name: rect('.tw-switcher-name').left,
-        heading: rect('.tw-section-head').top, avatar: rect('.tw-row-lead').top };
+        heading: rect('.tw-section-head').top, avatar: rect('.tw-row-lead').top,
+        rowHeight: rect('.tw-row').height, nextHeading: rect('.tw-section:nth-child(2) .tw-section-head').top,
+        rowWidth: rect('.tw-row').width };
     })()`);
     for (const theme of ['light', 'dark']) {
       await load(`?saved=teams&loading&theme=${theme}`);
@@ -125,6 +127,10 @@ try {
       assert.equal(await run(`document.querySelectorAll('.teams-sidebar [role=status], .teams-page [role=status]').length`), 1);
       assert.deepEqual(await rows(), []);
       assert.equal(await run(`document.querySelector('.teams-sidebar').innerText.includes('Loading')`), false);
+      if (theme === 'dark') {
+        await run(`document.querySelector('.sidebar-resize-handle').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
+        await wait(`document.querySelector('.sidebar-resize-handle').getAttribute('aria-valuenow') === '200'`);
+      }
       const initial = await geometry();
       assert.ok(initial.footerGap >= 0 && initial.footerGap < 32, 'Bot services stays in the footer');
       assert.notEqual(await run(`getComputedStyle(document.querySelector('.tw-loading svg')).animationName`), 'none');
@@ -155,6 +161,9 @@ try {
       await wait(`document.querySelector('${row('chan-general')}')`);
       assert.equal(await shown('.tw-loading, .tw-placeholder'), false);
       assert.deepEqual(await geometry(), initial);
+      await press(row('chan-general'));
+      await wait(`document.querySelector('${row('chan-general')}')?.getAttribute('aria-current') === 'page'`);
+      assert.deepEqual(await geometry(), initial);
     }
     // Keep the same origin and storage. The new renderer's list is blocked until finishTeams().
     await click(`${sidebar} .tw-switcher`);
@@ -164,7 +173,10 @@ try {
     await win.loadURL(`${url}?saved=teams&theme=light&loading&warm`);
     await wait(`document.querySelector('.tw-switcher-name')?.textContent === 'Beta'
       && document.querySelector('.desktop-chat-topbar-slot h2')?.textContent === 'Beta'`);
-    assert.deepEqual(await run('window.fixtureWatchedTeams()'), [], 'a cached name does not grant access');
+    assert.deepEqual(await run('window.fixtureWatchedTeams()'), ['team-bbbb'], 'only the cached team starts its membership-gated listener');
+    await run('window.finishConversations()');
+    await wait(`document.querySelector('${row('chan-b')}')`);
+    const preview = await geometry();
     assert.equal(await shown('.tw-section-head button'), false);
     await click(`${sidebar} .tw-switcher`);
     await wait(`document.querySelectorAll('${sidebar} [role="menuitemradio"]').length === 2`);
@@ -173,8 +185,10 @@ try {
       await delay(200);
       writeFileSync(join(screenshots, 'teams-loading-cached.png'), (await win.webContents.capturePage()).toPNG());
     }
-    await run('window.finishTeams(); window.finishConversations()');
+    await run('window.finishTeams()');
+    await wait(`document.querySelector('.teams-sidebar .tw-section-head button')`);
     await wait(`document.querySelector('${row('chan-b')}')`);
+    assert.deepEqual(await geometry(), preview);
     assert.deepEqual(await run('window.fixtureWatchedTeams()'), ['team-bbbb']);
     await win.loadURL(`${url}?saved=teams&signedOut=1`);
     await wait(`document.querySelector('.teams-sidebar .workspace-sign-in') && !localStorage.getItem('teams.switcher.v1.demo-team-loading')`);

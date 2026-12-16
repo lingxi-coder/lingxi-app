@@ -5,6 +5,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.json.JSONArray
 
+/** App services require the Full APK. CI runs each marked case in its dedicated emulator. */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class FullDistributionOnly
+
 /** Extract the same reviewed manifest files as the simulator tests into test-only storage. */
 internal fun localAppFixtures(context: Context): File {
     val assets = InstrumentationRegistry.getInstrumentation().context.assets

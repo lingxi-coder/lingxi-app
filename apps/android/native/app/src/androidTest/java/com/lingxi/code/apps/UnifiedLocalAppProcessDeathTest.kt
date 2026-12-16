@@ -21,6 +21,7 @@ import java.util.UUID
  */
 @RunWith(AndroidJUnit4::class)
 class UnifiedLocalAppProcessDeathTest {
+    @FullDistributionOnly
     @Test
     fun hostSigkillRequiresFreshRunAndPreservesData() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

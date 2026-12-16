@@ -116,6 +116,7 @@ class UnifiedLocalAppsAcceptanceTest {
         }
     }
 
+    @FullDistributionOnly
     @Test
     fun backgroundOptInOwnsForegroundServiceAndOptOutSuspendsOnlyThisRun() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -340,6 +341,7 @@ class UnifiedLocalAppsAcceptanceTest {
         }
     }
 
+    @FullDistributionOnly
     @Test
     fun staticPythonNodeAndOwnedLifecycle() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

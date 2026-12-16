@@ -75,7 +75,9 @@ def android_direct_apps():
             failed.append(case)
             failure = re.search(r"INSTRUMENTATION_STATUS: stack=([\w.$]+)", result.stdout)
             reason = failure[1] if failure else "missing successful result"
-            print(f"Failed {case} ({reason})", flush=True)
+            frame = re.search(r"\((" + re.escape(case.split("#")[0]) + r"\.kt:\d+)\)", result.stdout)
+            location = f" at {frame[1]}" if frame else ""
+            print(f"Failed {case} ({reason}{location})", flush=True)
         else:
             print(f"Passed {case}", flush=True)
     with tempfile.TemporaryDirectory() as output:
@@ -146,22 +148,27 @@ def android_failure_location(detail, classname):
 
 
 def android_regressions(command, results, paired_direct_apps):
-    separate = [ANDROID_GOAL_CLASS]
+    filters = [f"-Pandroid.testInstrumentationRunnerArguments.notClass={ANDROID_GOAL_CLASS}"]
     if paired_direct_apps:
-        separate.extend(APP_TEST_PACKAGE + case for case in (*DIRECT_APPS, OWNER_DEATH))
+        # UTP drops everything after the first comma in a notClass argument.
+        filters.append(f"-Pandroid.testInstrumentationRunnerArguments.notAnnotation={APP_TEST_PACKAGE}FullDistributionOnly")
     started = time.time()
-    regression = subprocess.run([
-        *command, f"-Pandroid.testInstrumentationRunnerArguments.notClass={','.join(separate)}",
-    ], cwd=ANDROID, check=False)
+    regression = subprocess.run([*command, *filters], cwd=ANDROID, check=False)
+    cases = [case for report in results.rglob("TEST-*.xml") if report.stat().st_mtime >= started
+             for case in ET.parse(report).iter("testcase")]
+    if not cases:
+        raise RuntimeError("No Android regression results for this run")
+    if paired_direct_apps:
+        full = {APP_TEST_PACKAGE + case for case in (*DIRECT_APPS, OWNER_DEATH)}
+        overlap = full & {f"{case.get('classname')}#{case.get('name')}" for case in cases}
+        if overlap:
+            raise RuntimeError(f"Full tests also selected on Store: {sorted(overlap)}")
     if regression.returncode:
-        for report in results.rglob("TEST-*.xml"):
-            if report.stat().st_mtime < started:
-                continue
-            for case in ET.parse(report).iter("testcase"):
-                for detail in case:
-                    if detail.tag in {"failure", "error"}:
-                        print(f"Failed {case.get('classname')}.{case.get('name')} "
-                              f"({android_failure_location(detail, case.get('classname'))})", flush=True)
+        for case in cases:
+            for detail in case:
+                if detail.tag in {"failure", "error"}:
+                    print(f"Failed {case.get('classname')}.{case.get('name')} "
+                          f"({android_failure_location(detail, case.get('classname'))})", flush=True)
         regression.check_returncode()
 
 

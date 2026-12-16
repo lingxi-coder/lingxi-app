@@ -22,6 +22,7 @@ import java.util.UUID
  */
 @RunWith(AndroidJUnit4::class)
 class UnifiedLocalAppRootfsRepairTest {
+    @FullDistributionOnly
     @Test fun repairRestoresImmutableRootfsAndManifestWithoutChangingApplication() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val apps = UnifiedLocalApps.get(context)

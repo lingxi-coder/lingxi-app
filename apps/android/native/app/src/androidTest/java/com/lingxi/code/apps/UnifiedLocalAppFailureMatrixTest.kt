@@ -19,6 +19,7 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class UnifiedLocalAppFailureMatrixTest {
+    @FullDistributionOnly
     @Test fun preparationWriteAndDownloadFailuresKeepServingReleaseAndData() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val apps = UnifiedLocalApps.get(context)

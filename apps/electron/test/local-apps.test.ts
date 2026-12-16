@@ -406,7 +406,22 @@ test('Python install creates an app-local venv and service dependencies receive 
   const row = await project(store, { schema: 2, targets: [{ platform: 'macos', environment: 'native' }], name: 'Python', entry: { type: 'server', process: 'api' },
     install: [{ command: 'python -c "import sys; assert sys.prefix != sys.base_prefix"', venv: '.venv' }],
     processes: [{ name: 'api', command: 'python server.py', cwd: 'backend', venv: '.venv', ready: { timeoutMs: 15000 } }, { name: 'worker', command: `${node} -e "console.log(process.env.LOCAL_APP_API_URL); console.log('worker-ready');setInterval(()=>{},1000)"`, dependsOn: ['api'], ready: { output: 'worker-ready', timeoutMs: 5000 } }] }, {
-    'backend/server.py': "import os,sys\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200); self.end_headers(); self.wfile.write(sys.prefix.encode())\nserver=HTTPServer(('127.0.0.1',int(os.environ['PORT'])),H)\nprint(f'api bound={server.server_address} python={sys.executable} prefix={sys.prefix}',file=sys.stderr,flush=True)\nserver.serve_forever()\n",
+    // The loopback fixture needs no name lookup during bind. The default
+    // HTTPServer calls getfqdn before it starts accepting readiness probes.
+    'backend/server.py': `import os, sys
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(sys.prefix.encode())
+
+with TCPServer(('127.0.0.1', int(os.environ['PORT'])), Handler) as server:
+    print(f'api bound={server.server_address} python={sys.executable} prefix={sys.prefix}', file=sys.stderr, flush=True)
+    server.serve_forever()
+`,
   });
   try { await runtime.start(row.id); }
   catch (error) {

@@ -41,7 +41,10 @@ fn cli_headless_mcp_staging_uses_real_host_and_rejects_stale_etags() {
             "--test-threads=1",
         ])
         .current_dir(&root_path)
-        .env_clear();
+        .env_clear()
+        // The debug test thread runs the entire desktop host future. Match
+        // the desktop smoke runner's stack unless the caller overrides it.
+        .env("RUST_MIN_STACK", "16777216");
     for name in ["HOME", "PATH", "TERM", "LANG", "LC_ALL", "RUST_MIN_STACK"] {
         if let Some(value) = std::env::var_os(name) {
             child.env(name, value);

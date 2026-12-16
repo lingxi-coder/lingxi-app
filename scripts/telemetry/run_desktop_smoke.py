@@ -21,7 +21,7 @@ import time
 from http.server import ThreadingHTTPServer
 
 from run_agent_smoke import (
-    ANSWER, PRIVATE, has_successful_tool_result, model_handler, port, receiver_handler, wait_health,
+    ANSWER, PRIVATE, fixture_parent, require, has_successful_tool_result, model_handler, port, receiver_handler, wait_health,
 )
 from verify_capture import validate
 
@@ -55,7 +55,7 @@ def wait_lockfile(directory: Path, process: subprocess.Popen) -> Path:
 
 
 def collect_stdout(process: subprocess.Popen, destination: Path, messages: Queue):
-    assert process.stdout is not None
+    require((process.stdout is not None), 'fixture process pipe unavailable')
     with destination.open("w") as output:
         for line in process.stdout:
             output.write(line)
@@ -144,7 +144,7 @@ def run_fixture(bridge: Path, collector: Path, output: Path, node: str, loader: 
                 "--permission-timeout-secs", "15",
             ], cwd=output / "cwd", env=dict(env, OTEL_SERVICE_NAME="lingxi-desktop-bridge"),
                 stdin=subprocess.PIPE, stdout=bridge_log, stderr=subprocess.STDOUT)
-            assert bridge_process.stdin is not None
+            require((bridge_process.stdin is not None), 'fixture process pipe unavailable')
             bridge_process.stdin.write(b"fixture-only-key\n")
             bridge_process.stdin.close()
             lockfile = wait_lockfile(output / "bridge", bridge_process)
@@ -172,7 +172,7 @@ def run_fixture(bridge: Path, collector: Path, output: Path, node: str, loader: 
                     disabled_model_requests = len(model_requests)
                     if disabled_receipts == 0 or disabled_model_requests < 2:
                         raise RuntimeError("Enabled turn did not export and execute the model/tool cycle")
-                    assert node_process.stdin is not None
+                    require((node_process.stdin is not None), 'fixture process pipe unavailable')
                     node_process.stdin.write("continue\n")
                     node_process.stdin.flush()
                     node_process.stdin.close()
@@ -225,9 +225,8 @@ def run_fixture(bridge: Path, collector: Path, output: Path, node: str, loader: 
 
 
 def run(bridge: Path, collector: Path, output: Path, node: str, loader: Path) -> dict:
-    # The existing credential layer recognizes /private/tmp configuration roots
-    # as ephemeral. Keep NativePreferred behavior and leave HOME unchanged.
-    with tempfile.TemporaryDirectory(prefix="lingxi-telemetry-desktop-", dir="/private/tmp") as directory:
+    # Keep NativePreferred behavior and leave HOME unchanged.
+    with tempfile.TemporaryDirectory(prefix="lingxi-telemetry-desktop-", dir=fixture_parent()) as directory:
         return run_fixture(bridge, collector, output, node, loader, Path(directory))
 
 

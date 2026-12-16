@@ -344,8 +344,8 @@ pub async fn run(cli: &Cli) -> i32 {
     // Standalone subcommands still need to enter the same analytics path as
     // runtime-backed commands. `AnalyticsBus::log_event` mirrors the event to
     // the process telemetry runtime even when no command-specific sink is
-    // attached (the bus is intentionally cheap and bounded in that case).
-    let analytics_bus = Arc::new(telemetry::AnalyticsBus::new());
+    // attached. Avoid retaining the last 1,000 events without a consumer.
+    let analytics_bus = Arc::new(telemetry::AnalyticsBus::with_default_sink());
     run_with_analytics_bus(cli, Some(&analytics_bus)).await
 }
 

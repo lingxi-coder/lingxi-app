@@ -105,6 +105,7 @@ export interface BridgeManagerOptions {
   resolveProviderAccounts?: () => Promise<{providerAccounts: ProviderAccountSnapshot; providerAccountCredentials: Record<string, RuntimeProviderAccountCredential>;providerAccountHome?: string} | undefined>;
   /** Actual desktop package version; absent in deterministic test hosts. */
   appVersion?: string;
+  telemetryUploads?: import('./firebaseTelemetry.js').TelemetryUploads;
   getTelemetryConfig?: () => import('./telemetryPolicy.js').DesktopTelemetryConfig;
   /** Development-only binary override. Ignored in packaged builds. */
   serverBin?: string;

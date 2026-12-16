@@ -891,6 +891,9 @@ test('bootstrap surfaces an explicit recovery state when the persisted workspace
   const nextBootstrap = await (host as any).bootstrap();
 
   assert.equal(nextBootstrap.revision, bootstrap.revision + 1);
+  assert.equal('diagnostics' in bootstrap, false);
+  assert.equal('diagnostics' in nextBootstrap, false);
+  assert.match(report.diagnostics[0].message, /workspace path is not a directory/);
 
   assert.deepEqual(bootstrap.workspace, {
     path: workspace,

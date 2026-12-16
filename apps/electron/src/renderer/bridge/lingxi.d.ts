@@ -142,7 +142,6 @@ export interface BootstrapState {
   pendingAskUserQuestions?: AskUserQuestionRequestDto[];
   providerAccountSnapshot?: ProviderAccountSnapshot;
   connection: ConnectionState;
-  diagnostics: DiagnosticEntry[];
   /** The three numbers the About page shows. `engine` is absent until a bridge runtime has connected at least once. */
   versions: { app: string; electron: string; engine?: { serverName: string; serverProtocol: string; clientProtocol: string } };
 }

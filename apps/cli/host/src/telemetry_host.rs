@@ -21,7 +21,7 @@ pub(crate) fn resolve_config(managed: &BTreeMap<String, String>) -> OtelConfig {
 }
 
 fn config_from_lookup(get: impl Fn(&str) -> Option<ConfigValue>) -> OtelConfig {
-    OtelConfig::from_lookup_with_source(|key| {
+    let mut config = OtelConfig::from_lookup_with_source(|key| {
         let value = get(key);
         if key == "OTEL_SERVICE_NAME"
             && value
@@ -35,7 +35,53 @@ fn config_from_lookup(get: impl Fn(&str) -> Option<ConfigValue>) -> OtelConfig {
         } else {
             value
         }
-    })
+    });
+
+    // Older pinned exporters also merge raw process credentials. Disable
+    // only the conflicted signal instead of sending to a different collector.
+    for signal in [&mut config.metrics, &mut config.logs, &mut config.traces] {
+        let prefix = format!("OTEL_EXPORTER_OTLP_{}", signal.signal.otlp_infix());
+        let generic = get("OTEL_EXPORTER_OTLP_ENDPOINT");
+        let per = get(&format!("{prefix}_ENDPOINT"));
+        let destination = if signal.endpoint_is_signal_specific {
+            &per
+        } else {
+            &generic
+        };
+        let tier = destination
+            .as_ref()
+            .map_or(ConfigValueSource::Runtime, |v| v.source);
+        let mut conflict = false;
+        for suffix in ["HEADERS", "CLIENT_KEY", "CLIENT_CERTIFICATE", "CERTIFICATE"] {
+            let per_key = format!("{prefix}_{suffix}");
+            let base_key = format!("OTEL_EXPORTER_OTLP_{suffix}");
+            let specific = get(&per_key);
+            let shared = get(&base_key);
+            let cross_tier = specific
+                .iter()
+                .chain(shared.iter())
+                .any(|v| !v.value.is_empty() && v.source != tier);
+            let cross_target = signal.endpoint_is_signal_specific
+                && generic.is_some()
+                && generic != per
+                && shared.is_some_and(|v| !v.value.is_empty());
+            // A managed value can mask a process value during lookup, but
+            // OTLP still reads the latter during transport construction.
+            let ambient = tier == ConfigValueSource::Managed
+                && [&per_key, &base_key]
+                    .iter()
+                    .any(|key| std::env::var(key).is_ok_and(|v| !v.is_empty()));
+            conflict |= cross_tier || cross_target || ambient;
+        }
+        if conflict && signal.kind == telemetry::otel::ExporterKind::Otlp {
+            signal.kind = telemetry::otel::ExporterKind::None;
+            signal.headers.clear();
+            signal.client_key = None;
+            signal.client_certificate = None;
+            signal.certificate = None;
+        }
+    }
+    config
 }
 
 /// Poll only this submission under its request span. Creating the span inside
@@ -83,5 +129,27 @@ mod tests {
             })
         });
         assert_eq!(config.service_name, "lingxi-cli");
+    }
+
+    #[test]
+    fn managed_collector_cannot_inherit_signal_credentials() {
+        let cfg = config_from_lookup(|key| {
+            let (source, value) = match key {
+                "OTEL_EXPORTER_OTLP_ENDPOINT" => (ConfigValueSource::Managed, "https://b.invalid"),
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" => {
+                    (ConfigValueSource::Runtime, "https://a.invalid")
+                }
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS" => {
+                    (ConfigValueSource::Runtime, "Authorization=synthetic")
+                }
+                _ => return None,
+            };
+            Some(ConfigValue {
+                value: value.into(),
+                source,
+            })
+        });
+        assert_eq!(cfg.traces.kind, telemetry::otel::ExporterKind::None);
+        assert!(cfg.traces.headers.is_empty());
     }
 }

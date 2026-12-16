@@ -226,3 +226,92 @@ Configuration references:
 - [File exporter format and rotation](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/exporter/fileexporter)
 - [Transform processor and OTTL contexts](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/processor/transformprocessor)
 - [Collector gateway deployment](https://opentelemetry.io/docs/collector/deploy/gateway/)
+
+## Authenticated Desktop events
+
+For a signed-in production-project Desktop session, set both
+`LINGXI_ENABLE_TELEMETRY=true` and `LINGXI_FIREBASE_TELEMETRY=1` in the parent
+environment before launching a build containing this change. Saved device
+consent overrides the first flag. Privacy vetoes still win. The second flag
+is independent of OTLP configuration and defaults off. A workspace cannot
+provide it to the host. No account token is passed to an OTLP endpoint.
+
+The Desktop main process posts to the fixed LingXi telemetryApi function
+at `/api/event_logging/v2/batch`. A turn produces a pair when it ends.
+The default database's `telemetryBatches` documents contain receipt time
+and projected events with client time, OS, architecture, app version, a random
+per-turn correlation ID, prompt length/index/source, duration, optional time
+to first text and outcome. The document ID hashes the authenticated UID and
+exact body for retry deduplication. No prompt, response, model credentials,
+raw payload, session or device ID is stored. New batches expire 30 days after
+server receipt. Firestore TTL cleanup is asynchronous. Existing documents
+without an expiresAt field are unchanged. The events array and TTL fields
+are exempt from single-field indexing. Keep receivedAt indexed for queries.
+
+Each Desktop process shares one in-memory queue across bridge restarts.
+Session identifiers and prompt counters remain separate per bridge.
+The queue accepts up to 256 waiting events plus one batch of up to 32 in flight.
+A 200 ms window coalesces short turns. A full batch or an explicit flush bypasses
+the timer. The active I/O budget is 10 seconds per batch, including token
+refresh. Cooldown is outside that budget. Later batches stay queued until
+the cooldown ends. Waiting pairs expire together after five minutes.
+Requests have a 5 second cap. Retry once for transport errors, 429 or 5xx,
+reusing the exact payload. Respect Retry-After with jitter and a 60 second
+cooldown cap across batches. Authentication outages return 503 when
+recognized as transient. Invalid credentials return 401.
+
+The function admits up to 100 bearer requests per second per instance
+before verification. Each authenticated account can submit up to 120 valid
+batch requests per UTC minute across instances. Retries consume quota too.
+The function reserves 20 slots at a time by transaction in telemetryQuota
+using a hash of the minute and UID. Unused slots expire at minute end and
+cannot be recovered when an instance is recycled. These reservations add
+one transaction on first use per instance per account per minute and per
+lease renewal. The quota collection uses its own TTL field.
+
+Only application exit waits up to 1.5 seconds for pending Firebase upload.
+Consent revocation and account changes discard the old queue and abort sends.
+Local telemetry_delivery diagnostics contain numeric totals only, at most
+once per minute during normal operation and again on close. Check generated,
+acknowledged, queued, inFlight, peak, overflow, expired, revoked, timedOut, rejected,
+exhausted and retries. All counts use events except retries (batch attempts).
+Timeouts indicate missing confirmation, not proof that the server failed to
+write. Offline delivery remains best effort. The host remains desktop. The prompt source
+is one of desktop, device, bot or scheduled. Only desktop and device
+are marked interactive. No device or bot name is transmitted.
+
+An OTLP collector override cannot inherit credentials from a different
+destination. A conflicting SDK process header disables that exporter.
+Keep endpoint and authentication settings in the same scope. On a device
+opt-out, even sessions removed from routing are covered until teardown.
+Firebase and OTLP credentials remain independent.
+
+### Regression checks
+
+From the App root, run the Firebase and cross-process contract checks locally
+after installing the Firebase, Bridge client and Electron dependencies.
+
+```sh
+node --test apps/firebase/test/telemetry.test.mjs
+node --import ./packages/bridge-client/node_modules/tsx/dist/loader.mjs --test scripts/telemetry/firebase-contract.test.mjs
+python3 -O -m unittest discover -s scripts/telemetry
+```
+
+The contract test uses an in-memory handler. The native Collector tests
+require OTELCOL_CONTRIB as described above.
+
+### Claude Code 2.1.348 reference
+
+An isolated CLI run using a mock API and dummy key yielded two HTTP bodies.
+Re-encoding fixed input values, including original environment and metadata,
+matched both bodies byte for byte.
+
+| Events | Bytes | SHA-256 |
+|---|---|---|
+| 130 | 238194 | 7be29bb429690bbf1f9009eebca84d20b708b8a0367b3127d64694bceb09e58e |
+| 3 | 3150 | 1e45b66854125f4df6bc1f36e966f7c51841c0d0f9c7ac2c779ca62d221f81c5 |
+
+Checked-in fixtures cover a regular input event and a compact shutdown batch. Production emits a reduced
+`tengu_input_prompt` and a LingXi `tengu_orchestrator_turn_streaming_completed`.
+Authentication, destination, data collection, retry and batching policy are
+LingXi-specific. Do not send captured Claude batches to Firebase.

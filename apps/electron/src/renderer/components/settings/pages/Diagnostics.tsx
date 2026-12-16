@@ -39,11 +39,18 @@ export function Diagnostics({ bridge, snapshot }: PageContentProps) {
   const compaction = bridge.desktop.lastCompaction;
   const retry = bridge.desktop.lastApiRetry;
 
+  const [entries, setEntries] = useState<DiagnosticEntry[]>([]);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
+  const { refreshDiagnostics } = bridge;
   useEffect(() => {
-    void bridge.refreshDiagnostics().catch(() => undefined);
-  }, [bridge.refreshDiagnostics]);
+    let current = true;
+    void refreshDiagnostics().then(rows => {
+      if (current) setEntries(rows);
+    }).catch(() => undefined); // The bridge reports errors and keeps the last successful view.
+    return () => { current = false; };
+  }, [refreshDiagnostics, revision]);
 
-  const entries = bridge.bootstrap?.diagnostics ?? [];
   const hasSession = Boolean(bridge.activeSession?.sessionId);
   const restartReason = restartDisabledReason(bridge.running, hasSession);
 
@@ -125,7 +132,7 @@ export function Diagnostics({ bridge, snapshot }: PageContentProps) {
         >
           <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
             <button type="button" onClick={() => void bridge.refresh().catch(() => undefined)} style={ghostButtonStyle(t)}>{tr('desktop_settings_c6fae70942')}</button>
-            <button type="button" onClick={() => void bridge.refreshDiagnostics().catch(() => undefined)} style={ghostButtonStyle(t)}>{tr('desktop_settings_cd4c216b51')}</button>
+            <button type="button" onClick={refresh} style={ghostButtonStyle(t)}>{tr('desktop_settings_cd4c216b51')}</button>
           </div>
         </Row>
         {doctor?.checks.map((check) => (
@@ -154,7 +161,7 @@ export function Diagnostics({ bridge, snapshot }: PageContentProps) {
           <div style={{ display: 'flex', gap: 7 }}>
             <button type="button" onClick={() => void bridge.copyDiagnostics()} style={ghostButtonStyle(t)}>{tr('desktop_settings_9da1918cdc')}</button>
             <button type="button" onClick={() => void bridge.exportDiagnostics()} style={ghostButtonStyle(t)}>{tr('desktop_settings_65b030b277')}</button>
-            <button type="button" onClick={() => void bridge.refreshDiagnostics()} style={ghostButtonStyle(t)}>{tr('settings_linux_refresh_button')}</button>
+            <button type="button" onClick={refresh} data-testid="diagnostics-refresh" style={ghostButtonStyle(t)}>{tr('settings_linux_refresh_button')}</button>
           </div>
         </Row>
         <Row title={tr('desktop_settings_6f31c4d8b1')} desc={restartReason ?? tr('desktop_settings_e728877f4c')} align="center">

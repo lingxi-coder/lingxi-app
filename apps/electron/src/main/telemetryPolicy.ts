@@ -33,10 +33,13 @@ export function resolveDesktopTelemetry(
   source: NodeJS.ProcessEnv,
   preferences: DesktopTelemetryPreferences = {},
 ): DesktopTelemetryConfig {
-  const requestedEndpoint = preferences.telemetryEndpoint ?? source.OTEL_EXPORTER_OTLP_ENDPOINT ?? 'http://127.0.0.1:4318';
+  const envEndpoint = source.OTEL_EXPORTER_OTLP_ENDPOINT ?? 'http://127.0.0.1:4318';
+  const requestedEndpoint = preferences.telemetryEndpoint ?? envEndpoint;
   const endpoint = parseTelemetryEndpoint(requestedEndpoint);
   const headers: Record<string, string> = {};
-  for (const entry of (source.OTEL_EXPORTER_OTLP_HEADERS ?? '').split(',').slice(0, 16)) {
+  const boundHeaders = endpoint && endpoint === parseTelemetryEndpoint(envEndpoint)
+    ? source.OTEL_EXPORTER_OTLP_HEADERS : undefined;
+  for (const entry of (boundHeaders ?? '').split(',').slice(0, 16)) {
     const equals = entry.indexOf('=');
     if (equals < 1) continue;
     const key = entry.slice(0, equals).trim();
@@ -51,6 +54,17 @@ export function resolveDesktopTelemetry(
     endpoint: endpoint ?? 'http://127.0.0.1:4318',
     headers,
   };
+}
+
+// The Node SDK merges process headers independently of user-supplied headers.
+// Refuse this exporter on a conflict, without changing global process.env.
+export function traceHeadersBound(endpoint: string, env: NodeJS.ProcessEnv): boolean {
+  const base = parseTelemetryEndpoint(env.OTEL_EXPORTER_OTLP_ENDPOINT ?? 'http://127.0.0.1:4318');
+  if (env.OTEL_EXPORTER_OTLP_HEADERS && base !== endpoint) return false;
+  if (!env.OTEL_EXPORTER_OTLP_TRACES_HEADERS) return true;
+  return env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+    ? parseTelemetryEndpoint(env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) === endpoint + '/v1/traces'
+    : base === endpoint;
 }
 
 /** Apply after merging project environment; no project can change destination or consent. */

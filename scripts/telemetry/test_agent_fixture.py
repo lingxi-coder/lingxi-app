@@ -77,5 +77,19 @@ class SuccessfulToolResultTests(unittest.TestCase):
                 self.assertFalse(has_successful_tool_result({"messages": messages}))
 
 
+class SmokeSafetyTests(unittest.TestCase):
+    def test_optimized_interpreter_keeps_privacy_checks(self):
+        from run_agent_smoke import require
+        with self.assertRaisesRegex(RuntimeError, "disabled telemetry"):
+            require(not [b"synthetic"], "disabled telemetry reached the receiver")
+
+    def test_linux_fixture_home_stays_in_an_ephemeral_root(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from run_agent_smoke import fixture_parent
+        with patch.object(Path, 'is_dir', lambda path: str(path) == '/tmp'):
+            self.assertEqual(fixture_parent(), Path('/tmp'))
+
+
 if __name__ == "__main__":
     unittest.main()

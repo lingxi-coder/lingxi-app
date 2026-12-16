@@ -1,32 +1,37 @@
+import { randomUUID } from 'node:crypto';
+import type { PromptSource } from './bridgeTypes.js';
+import type { FirebaseTelemetry, TelemetryUploads } from './firebaseTelemetry.js';
 import { ROOT_CONTEXT, SpanStatusCode, type Span } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { BasicTracerProvider, BatchSpanProcessor, type SpanExporter } from '@opentelemetry/sdk-trace-base';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import type { BridgeTraceContext, ClientEvent } from '@lingxi/bridge-client';
-import { telemetryPrivacyDisabled, type DesktopTelemetryConfig } from './telemetryPolicy.js';
+import { traceHeadersBound, telemetryPrivacyDisabled, type DesktopTelemetryConfig } from './telemetryPolicy.js';
 
 /** A real host root span, exported by the SDK and continued by the Rust bridge. */
 export class DesktopTelemetry {
   private readonly provider: BasicTracerProvider | undefined;
+  private firebase?: FirebaseTelemetry;
+  private session = { id: randomUUID(), index: 0 };
   private allowed: boolean;
-  private readonly turns = new Map<string, { span: Span; turnId?: number; firstText: boolean; failed: boolean }>();
+  private readonly turns = new Map<string, { span: Span; remote?: ReturnType<FirebaseTelemetry['begin']>; turnId?: number; firstText: boolean; failed: boolean }>();
   private activeSpanId: string | undefined;
 
-  constructor(config: DesktopTelemetryConfig, appVersion?: string, exporter?: SpanExporter) {
+  constructor(config: DesktopTelemetryConfig, appVersion?: string, exporter?: SpanExporter, private readonly uploads?: TelemetryUploads) {
     this.allowed = config.enabled;
     if (!this.allowed) return;
     try {
-      const output = exporter ?? new OTLPTraceExporter({
+      const output = exporter ?? (traceHeadersBound(config.endpoint, process.env) ? new OTLPTraceExporter({
         url: `${config.endpoint}/v1/traces`, headers: config.headers,
         timeoutMillis: 1000, concurrencyLimit: 1,
-      });
+      }) : undefined);
       // Revocation is checked at export time too, including shutdown's queue drain.
       const guarded: SpanExporter = {
         export: (spans, callback) => {
-          if (!this.allowed || telemetryPrivacyDisabled(process.env)) { callback({ code: 0 }); return; }
+          if (!output || !this.allowed || telemetryPrivacyDisabled(process.env)) { callback({ code: 0 }); return; }
           output.export(spans, callback);
         },
-        shutdown: () => output.shutdown(),
+        shutdown: () => output?.shutdown() ?? Promise.resolve(),
       };
       this.provider = new BasicTracerProvider({
         resource: resourceFromAttributes({
@@ -42,11 +47,17 @@ export class DesktopTelemetry {
     } catch { this.allowed = false; }
   }
 
-  beginTurn(turnId?: number): BridgeTraceContext | undefined {
+  beginTurn(turnId?: number, promptLength?: number, origin?: PromptSource['origin']): BridgeTraceContext | undefined {
     if (!this.allowed || !this.provider || telemetryPrivacyDisabled(process.env) || this.turns.size >= 64) return undefined;
     const span = this.provider.getTracer('lingxi.desktop').startSpan('lingxi.desktop.request', {}, ROOT_CONTEXT);
     const context = span.spanContext();
-    this.turns.set(context.spanId, { span, turnId, firstText: false, failed: false });
+    const firebase = this.uploads?.acquire();
+    if (firebase !== this.firebase) {
+      this.firebase = firebase;
+      this.session = { id: randomUUID(), index: 0 };
+    }
+    const remote = promptLength === undefined ? undefined : firebase?.begin(promptLength, this.session, origin);
+    this.turns.set(context.spanId, { span, turnId, remote, firstText: false, failed: false });
     // Submitted follow-ups may queue behind the foreground request. Their roots
     // remain open independently until their own turn becomes active and ends.
     this.activeSpanId ??= context.spanId;
@@ -56,8 +67,13 @@ export class DesktopTelemetry {
   onEvent(event: ClientEvent): void {
     if (event.type === 'turn_started') {
       if (event.turn_id === undefined) this.activeSpanId ??= this.turns.keys().next().value;
-      else this.activeSpanId = [...this.turns].find(([, turn]) => turn.turnId === event.turn_id)?.[0]
-        ?? [...this.turns].find(([, turn]) => turn.turnId === undefined)?.[0];
+      else {
+        this.activeSpanId = undefined;
+        for (const [id, turn] of this.turns) {
+          if (turn.turnId === event.turn_id) { this.activeSpanId = id; break; }
+          if (turn.turnId === undefined) this.activeSpanId ??= id;
+        }
+      }
     }
     const turn = this.activeSpanId ? this.turns.get(this.activeSpanId) : undefined;
     if (event.type === 'session_ended') { this.endAll(); return; }
@@ -65,6 +81,7 @@ export class DesktopTelemetry {
     if (event.type === 'error') turn.failed = true;
     if (event.type === 'text_delta' && !turn.firstText) {
       turn.firstText = true;
+      turn.remote?.firstToken();
       turn.span.addEvent('lingxi.first_token');
     }
     if (event.type === 'turn_ended') {
@@ -80,6 +97,7 @@ export class DesktopTelemetry {
     if (this.activeSpanId === spanId) this.activeSpanId = undefined;
     turn.span.setAttribute('outcome', outcome);
     if (outcome === 'error') turn.span.setStatus({ code: SpanStatusCode.ERROR });
+    turn.remote?.finish(outcome);
     turn.span.end();
   }
 
@@ -90,6 +108,7 @@ export class DesktopTelemetry {
     for (const [spanId, turn] of this.turns) {
       turn.span.setAttribute('outcome', outcome);
       if (outcome === 'error') turn.span.setStatus({ code: SpanStatusCode.ERROR });
+      if (this.allowed) turn.remote?.finish(outcome);
       turn.span.end();
       this.turns.delete(spanId);
     }
@@ -102,10 +121,16 @@ export class DesktopTelemetry {
     this.endAll();
   }
 
-  async forceFlush(): Promise<void> { await this.provider?.forceFlush().catch(() => undefined); }
+  async forceFlush(): Promise<void> { await Promise.all([this.provider?.forceFlush().catch(() => undefined), this.firebase?.flush()]); }
 
-  async shutdown(): Promise<void> {
+  private closing?: Promise<void>;
+  shutdown(): Promise<void> {
+    return this.closing ??= this.shutdownProvider();
+  }
+
+  private async shutdownProvider(): Promise<void> {
     this.endAll();
+    // The app drains shared uploads on exit. Reconnects only retire this provider.
     await this.provider?.shutdown().catch(() => undefined);
   }
 }

@@ -288,7 +288,7 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
     {
         telemetry_config.service_name = "lingxi-bridge".into();
     }
-    let _telemetry_guard = telemetry::otel::install_process_with_config_async(
+    let telemetry_guard = telemetry::otel::install_process_with_config_async(
         "bridge-server",
         false,
         telemetry_config,
@@ -429,7 +429,7 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
     // endpoint always receive a graceful teardown opportunity.
     let mut policy_refusal = None;
     let mut semantic_worker_error = None;
-    let shutdown_signal = match tokio::select! {
+    let shutdown_signal = tokio::select! {
         biased;
         failure = semantic_worker_failure => {
             semantic_failure_sink.emit(ClientEvent::Error {
@@ -444,25 +444,29 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
             policy_refusal = refusal;
             Ok("request-exit")
         },
-    } {
-        Ok(signal) => signal,
-        Err(error) => {
-            drain_endpoint(endpoint, &metadata_work).await;
-            drain_session_lifecycle(&session_lifecycle).await;
-            drop(lock_guard);
-            return Err(error);
-        }
     };
-    tracing::info!(shutdown_signal, "bridge-server: shutdown signal received");
+    // Electron allows eight seconds for RequestExit. Reserve time
+    // for process teardown and give durable writes priority over telemetry.
+    let started = std::time::Instant::now();
+    if let Ok(signal) = &shutdown_signal {
+        tracing::info!(
+            shutdown_signal = *signal,
+            "bridge-server: shutdown signal received"
+        );
+    }
 
     // Explicit teardown: stop accepting, then `lock_guard` drops at end of scope
     // (removing the discovery file).
     drain_endpoint(endpoint, &metadata_work).await;
     drain_session_lifecycle(&session_lifecycle).await;
     drop(lock_guard);
-    if _telemetry_guard.shutdown_async().await.is_err() {
-        tracing::warn!("bridge-server telemetry shutdown did not complete");
+    let remaining = std::time::Duration::from_millis(6500).saturating_sub(started.elapsed());
+    match tokio::time::timeout(remaining, telemetry_guard.shutdown_async()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "bridge-server telemetry shutdown incomplete"),
+        Err(_) => tracing::warn!("bridge-server telemetry shutdown deadline exceeded"),
     }
+    shutdown_signal?;
     if let Some(refusal) = policy_refusal {
         return Err(anyhow::Error::new(refusal));
     }

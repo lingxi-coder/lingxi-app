@@ -28,6 +28,19 @@ ANSWER = "TELEMETRY_AGENT_COMPLETED"
 LOCAL_HTTP = build_opener(ProxyHandler({}))
 
 
+def require(condition, message: str) -> None:
+    if not condition:
+        raise RuntimeError(message)
+
+
+def fixture_parent() -> Path:
+    # Only use roots explicitly recognized as ephemeral by the credential layer.
+    for path in (Path("/private/tmp"), Path("/tmp")):
+        if path.is_dir() and os.access(path, os.W_OK | os.X_OK):
+            return path
+    raise RuntimeError("No isolated temporary directory available")
+
+
 def has_successful_tool_result(request: dict, tool_use_id: str = "telemetry_tool_1",
                                stdout: str = "TELEMETRY_TOOL_OK") -> bool:
     """Require actual successful output, never a command echoed in history.
@@ -228,7 +241,7 @@ def run_case(cli, collector, output, case):
     fixture_file.write_text("TELEMETRY_TOOL_OK\n")
     # Exercise the existing explicit ephemeral credential-store path, without
     # accessing the user's signed credential broker or changing its policy.
-    fixture_home = tempfile.TemporaryDirectory(prefix="lingxi-telemetry-", dir="/private/tmp")
+    fixture_home = tempfile.TemporaryDirectory(prefix="lingxi-telemetry-", dir=fixture_parent())
     config_home = Path(fixture_home.name) / "config"
     config_home.mkdir()
     (config_home / "settings.json").write_text(json.dumps({
@@ -293,11 +306,11 @@ def run_case(cli, collector, output, case):
                             if isinstance(block, dict) and block.get("type") == "tool_result"]
             (root / "tool-results.json").write_text(json.dumps(tool_results, indent=2) + "\n")
             if case == "provider-error":
-                assert result.returncode != 0, "provider failure must reach the CLI result"
+                require((result.returncode != 0), "provider failure must reach the CLI result")
             else:
-                assert result.returncode == 0 and ANSWER.encode() in result.stdout, "agent did not finish; inspect stdout/stderr"
-                assert len(model_requests) >= 2, "tool result must be followed by another model request"
-                assert has_successful_tool_result(model_requests[-1]), "successful tool result did not reach model"
+                require((result.returncode == 0 and ANSWER.encode() in result.stdout), "agent did not finish; inspect stdout/stderr")
+                require((len(model_requests) >= 2), "tool result must be followed by another model request")
+                require((has_successful_tool_result(model_requests[-1])), "successful tool result did not reach model")
             time.sleep(0.5)
         finally:
             proc.send_signal(signal.SIGTERM)
@@ -312,21 +325,20 @@ def run_case(cli, collector, output, case):
             receiver.server_close()
             fixture_home.cleanup()
     for path, raw in receipts:
-        assert PRIVATE.encode() not in raw, f"private content reached OTLP {path} before Collector filtering"
-        assert b"fixture-only-key" not in raw, "credential reached OTLP"
+        require((PRIVATE.encode() not in raw), f"private content reached OTLP {path} before Collector filtering")
+        require((b"fixture-only-key" not in raw), "credential reached OTLP")
     summary = {"case": case, "exit_code": result.returncode, "model_requests": len(model_requests),
                "otlp_requests": len(receipts), "elapsed_seconds": round(elapsed, 3)}
     if case in ("disabled", "do-not-track", "disable-telemetry", "collector-down"):
-        assert not receipts, "disabled telemetry reached the receiver"
+        require((not receipts), "disabled telemetry reached the receiver")
     elif case == "enabled":
         summary["capture"] = validate(root / "capture", "lingxi.headless.request", "lingxi.orchestrator.turn",
                                       "lingxi.llm.request", "lingxi.tool.execute", forbidden=[PRIVATE, "fixture-only-key"])
     else:
-        assert receipts, "error case emitted no telemetry"
+        require((receipts), "error case emitted no telemetry")
         spans = flatten(records(root / "capture", "traces"), "resourceSpans", "scopeSpans", "spans", None)
-        assert any(span.get("name") == "lingxi.llm.request" and
-                   span.get("status", {}).get("code") in (2, "STATUS_CODE_ERROR") for span in spans), \
-            "provider failure must be recorded on the actual model request span"
+        require((any(span.get("name") == "lingxi.llm.request" and
+                   span.get("status", {}).get("code") in (2, "STATUS_CODE_ERROR") for span in spans)), "provider failure must be recorded on the actual model request span")
     (root / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 

@@ -49,3 +49,34 @@ test('the actual Node OTLP exporter sends the host root as HTTP protobuf, includ
     await new Promise<void>((resolve, reject) => receiver.close(error => error ? reject(error) : resolve()));
   }
 });
+
+test('SDK cannot merge credentials from a different collector into a saved destination', async t => {
+  const received: string[] = [];
+  const listen = async () => {
+    const server = createServer((req, res) => {
+      received.push(req.headers.authorization ?? 'absent');
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/x-protobuf' });
+      res.end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    return 'http://127.0.0.1:' + address.port;
+  };
+  const a = await listen(), b = await listen();
+  const env = { OTEL_EXPORTER_OTLP_ENDPOINT: a, OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=synthetic' };
+  for (const [key,value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    process.env[key] = value;
+  }
+  for (const endpoint of [a,b]) {
+    const telemetry = new DesktopTelemetry(resolveDesktopTelemetry(process.env, {telemetryEnabled:true, telemetryEndpoint:endpoint}));
+    telemetry.beginTurn(1);
+    telemetry.endTurn('completed');
+    await telemetry.shutdown();
+  }
+  assert.deepEqual(received, ['synthetic']);
+});

@@ -211,3 +211,13 @@ test('transport interruption retires active and queued roots before a new reques
   assert.equal(output.spans[2]!.spanContext().spanId, next.traceparent.split('-')[2]);
   await telemetry.shutdown();
 });
+
+test('saved collector does not inherit credentials across hosts or base paths', () => {
+  const env = { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://a.invalid/base/', OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=synthetic' };
+  for (const target of ['https://b.invalid/base', 'https://a.invalid/other', 'http://127.0.0.1:4318']) {
+    const config = resolveDesktopTelemetry(env, { telemetryEndpoint: target, telemetryEnabled: true });
+    assert.deepEqual(config.headers, {});
+    assert.equal(protectBridgeTelemetryEnvironment(env, env, config).OTEL_EXPORTER_OTLP_HEADERS, '');
+  }
+  assert.equal(resolveDesktopTelemetry(env, {telemetryEndpoint: 'https://a.invalid/base'}).headers.Authorization, 'synthetic');
+});

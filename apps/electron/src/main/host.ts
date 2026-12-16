@@ -92,7 +92,6 @@ import {
   DiagnosticBuffer,
   diagnosticEvent,
   sanitizeDiagnostic,
-  type DiagnosticEntry,
   type PinnedSessionRecord,
   type PublicSettings,
 } from './host-utils.js';
@@ -412,7 +411,6 @@ export interface BootstrapState {
   providerAccountSnapshot?: ProviderAccountSnapshot;
   pendingAskUserQuestions?: AskUserQuestionRequestDto[];
   connection: ConnectionState;
-  diagnostics: DiagnosticEntry[];
   /**
    * The three numbers the About page needs. `engine` is only known once a
    * bridge runtime has connected at least once (same source as
@@ -2218,7 +2216,6 @@ export class HostController {
         electron: process.versions.electron,
         ...(engineVersions ? { engine: engineVersions } : {}),
       },
-      diagnostics: this.diagnostics.snapshot(),
     };
     this.diagnostics.add('info', 'host', diagnosticEvent('bootstrap_completed', {
       activeSessionId: activeSession?.sessionId,

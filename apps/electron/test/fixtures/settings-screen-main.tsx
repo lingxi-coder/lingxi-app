@@ -18,7 +18,10 @@ import { tokens } from '../../src/renderer/theme/tokens';
 // callable instead of `undefined`.
 async function noopAsyncVoid(): Promise<void> {}
 async function noopAsyncNull(): Promise<null> { return null; }
-async function noopAsyncArray(): Promise<never[]> { return []; }
+let logReads = 0;
+async function readDiagnostics() {
+  return [{ timestamp: '12:00', level: 'info' as const, source: 'host' as const, message: `fixture-log-${++logReads}` }];
+}
 
 // Exercise the actual account form without contacting an identity provider.
 Object.assign(window, { lingxi: { account: {
@@ -192,7 +195,7 @@ function Fixture() {
     activeSession: activeSessionId ? { projectPath: '/test/project', sessionId: activeSessionId } : undefined,
     providerSettings, providerSettingsApplyPending,
     bootstrap: {
-      // `settings`/`diagnostics`/`runtimes`/`versions` below only matter to
+      // `settings`/`runtimes`/`versions` below only matter to
       // the Task 16 pages (General/Projects/Diagnostics/About), which the
       // "general" (default) and "diagnostics" page ids in these scenarios
       // now render for real instead of a placeholder — a bootstrap this
@@ -204,7 +207,6 @@ function Fixture() {
       providerAccountSnapshot,
       workspace: hasProject ? { path: '/test/project', trusted: true } : { trusted: false },
       runtimes: [] as never[],
-      diagnostics: [] as never[],
       versions: { app: 'test-app', electron: 'test-electron' },
     },
     desktop: {
@@ -316,7 +318,7 @@ function Fixture() {
     restartBridge: async () => { navCalls.current.push('restart'); },
     refreshSettingsSnapshot,
     refresh: noopAsyncVoid,
-    refreshDiagnostics: noopAsyncArray,
+    refreshDiagnostics: readDiagnostics,
     copyDiagnostics: noopAsyncVoid,
     exportDiagnostics: noopAsyncNull,
     addProject: noopAsyncNull,

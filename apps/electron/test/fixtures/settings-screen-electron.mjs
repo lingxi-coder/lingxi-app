@@ -81,6 +81,11 @@ async function runLayerSwitcherScenario(webContents) {
   await webContents.executeJavaScript('window.__settingsScreenTest.selectPage("permissions")');
   const permissions = await webContents.executeJavaScript('window.__settingsScreenTest.state()');
   await webContents.executeJavaScript('window.__settingsScreenTest.selectPage("diagnostics")');
+  const logText = `document.querySelector('[data-testid="diagnostics-log"]')?.textContent`;
+  await waitFor(webContents, `${logText}?.includes("fixture-log-")`);
+  const firstLog = await webContents.executeJavaScript(logText);
+  await webContents.executeJavaScript(`document.querySelector('[data-testid="diagnostics-refresh"]').click()`);
+  await waitFor(webContents, `${logText}?.includes("fixture-log-") && ${logText} !== ${JSON.stringify(firstLog)}`);
   const diagnostics = await webContents.executeJavaScript('window.__settingsScreenTest.state()');
   // The pair above (编码/layered vs 高级/not-layered) cannot fail a
   // regression that reads `group === '编码'` instead of `page.layered` —

@@ -69,3 +69,23 @@ test('live revoke confirms only after already-dispatched host transport settles'
   internal.telemetry = undefined;
   await runtime.dispose();
 });
+
+test('disabled sessions skip SDK loading, enabled sessions load the exporter on demand', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const exporter = require.resolve('@opentelemetry/exporter-trace-otlp-proto');
+  const runtime = new SessionRuntime({ launchConfig: () => ({ workspace: '/fixture', trusted: true }) });
+  const host = runtime as unknown as {
+    createTelemetry(config: ReturnType<typeof resolveDesktopTelemetry>): Promise<{ shutdown(): Promise<void> } | undefined>;
+  };
+  try {
+    assert.equal(await host.createTelemetry(resolveDesktopTelemetry({})), undefined);
+    assert.equal(require.cache[exporter], undefined);
+    const enabled = await host.createTelemetry(resolveDesktopTelemetry({ LINGXI_ENABLE_TELEMETRY: '1' }));
+    assert.ok(enabled);
+    assert.ok(require.cache[exporter]);
+    await enabled.shutdown();
+  } finally {
+    await runtime.dispose();
+  }
+});

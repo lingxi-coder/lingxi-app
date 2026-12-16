@@ -1,0 +1,37 @@
+name: Telemetry contract
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  telemetry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --prefix packages/bridge-client
+      - run: npm run build --prefix packages/bridge-client
+      - run: npm ci --ignore-scripts --prefix apps/electron
+      - run: npm ci --prefix apps/firebase
+      - run: node --test apps/firebase/test/telemetry.test.mjs
+      - run: node --import ./packages/bridge-client/node_modules/tsx/dist/loader.mjs --test scripts/telemetry/firebase-contract.test.mjs
+      - working-directory: apps/electron
+        run: node --import ../../packages/bridge-client/node_modules/tsx/dist/loader.mjs --import ./test/register-css-test-loader.mjs --test --test-concurrency=1 test/*telemetry*.test.ts
+      - name: Verify the pinned native collector
+        run: |
+          archive=otelcol-contrib_0.163.2_linux_amd64.tar.gz
+          cd "$RUNNER_TEMP"
+          curl --fail --retry 2 --location --max-time 180 -o "$archive" "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.163.2/$archive"
+          echo "cc19dd6a1b85ca694ef16655688e597f693d0e24d2baecdd50e2db597819eeff  $archive" | sha256sum --check
+          tar -xzf "$archive" otelcol-contrib
+          echo "OTELCOL_CONTRIB=$RUNNER_TEMP/otelcol-contrib" >> "$GITHUB_ENV"
+      - run: python3 -m unittest discover -s scripts/telemetry
+      - run: python3 -O -m unittest discover -s scripts/telemetry

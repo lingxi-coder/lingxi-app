@@ -974,6 +974,23 @@
     { "collectionGroup": "chatScheduleReceipts", "fieldPath": "scheduleId", "indexes": [] },
     { "collectionGroup": "chatScheduleReceipts", "fieldPath": "fingerprint", "indexes": [] },
     {
+      "collectionGroup": "telemetryBatches",
+      "fieldPath": "events",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "telemetryBatches",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "telemetryQuota",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "catalogParts",
       "fieldPath": "json",
       "indexes": []

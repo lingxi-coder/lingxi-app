@@ -49,6 +49,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { SessionRef } from './bridgeTypes.js';
+import { TelemetryUploads } from './firebaseTelemetry.js';
 import { SessionRuntimeManager } from './sessionRuntimeManager.js';
 import {
   createMacCredentialBrokerClient,
@@ -626,8 +627,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   // A chat of a Bot may work in any of the Bot's folders: which chats are its is the Bot's record, not where they are.
   const resolveSavedTranscript = (ref: SessionRef) => bots?.ownsSession(ref)
     ? bots.resolveSavedTranscript(ref) : resolveSavedConversationTranscript(settings, sessionCatalog, ref);
+  const telemetryUploads = new TelemetryUploads({
+    epoch: () => accountConfig.projectId === 'lingxi-5e4b2' && account.snapshot().user
+      ? account.sessionEpoch() : undefined,
+    token: () => account.getIdToken(),
+  }, app.getVersion(), counts => diagnostics.add('info', 'host', diagnosticEvent('telemetry_delivery', { ...counts })));
   bridge = new SessionRuntimeManager({
     getTelemetryConfig: () => settings.getTelemetryConfig(),
+    telemetryUploads,
     // A Bot's working directory is not a project: it has its own configuration home and grants.
     workspaceSettings: async (projectPath, ref) => {
       if (ref.expectedBotId !== undefined && bots?.botIdForSession(ref) !== ref.expectedBotId) {
@@ -850,6 +857,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const stopInboxAccount = account.onChanged(() => {
     const uid = account.snapshot().user?.uid ?? null, epoch = account.sessionEpoch();
     if (uid === notificationAccountUid && epoch === notificationAccountEpoch) return;
+    void telemetryUploads.close(true);
     notificationAccountUid = uid; notificationAccountEpoch = epoch;
     notifier?.accountChanged();
   });

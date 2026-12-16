@@ -8,7 +8,7 @@ import { historyOverview, initialDisplayPage, initialHistory, recentTranscript }
 import type { TranscriptHistoryCursor } from '../shared/sessionHistory.js';
 import { parseProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderAccountConfiguration } from './session-catalog.js';
-import { DesktopTelemetry } from './telemetry.js';
+import type { DesktopTelemetry } from './telemetry.js';
 import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPrivacyDisabled } from './telemetryPolicy.js';
 import { assertComputerAccessSubset } from './computerAccessApproval.js';
 import {
@@ -2252,6 +2252,15 @@ export class SessionRuntime {
     // Wait for any already-dispatched SDK export/retry before acknowledging
     // consent revocation. The guarded shutdown drops all unsent queue entries.
     const hostSettled = this.telemetry?.shutdown();
+    if (this.disposing || this.disposed) {
+      // Disposal owns the lifecycle fence. Revoke a connected child now.
+      // When it is already disconnecting, wait for teardown instead.
+      const childSettled = this.client?.disableTelemetry()
+        ?? this.bridgeStop
+        ?? (this.isStarting || this.child || this.adoptedProcessOwned ? this.disposePromise : undefined);
+      await Promise.all([hostSettled, childSettled]);
+      return;
+    }
     // A process can already be exporting while discovery/hello is in flight.
     // Do not acknowledge revocation until that lifecycle applies it too.
     if (this.state.status !== 'connected') await this.waitForLifecycle();
@@ -2295,6 +2304,15 @@ export class SessionRuntime {
       });
       return this.restartChain;
     });
+  }
+
+  private async createTelemetry(config: ReturnType<typeof resolveDesktopTelemetry>) {
+    if (!config.enabled || this.telemetryRevoked || telemetryPrivacyDisabled(process.env)) return;
+    try {
+      const { DesktopTelemetry } = await import('./telemetry.js');
+      if (this.telemetryRevoked || this.opts.getTelemetryConfig?.().enabled === false) return;
+      return new DesktopTelemetry(config, this.opts.appVersion, undefined, this.opts.telemetryUploads);
+    } catch { return undefined; }
   }
 
   private async startInternal(publishConnected = true): Promise<void> {
@@ -2347,10 +2365,10 @@ export class SessionRuntime {
           validateBridgeLockfile(lockfile.body, reusable.pid, this.projectPath);
           await this.connectBridgeClient(lockfile.path, generation, false, publishConnected, lockfile, audioCapabilitiesReady);
           const telemetryConfig = this.opts.getTelemetryConfig?.() ?? resolveDesktopTelemetry({});
-          this.telemetry = new DesktopTelemetry({ ...telemetryConfig, enabled: telemetryConfig.enabled && !this.telemetryRevoked }, this.opts.appVersion);
+          this.telemetry = await this.createTelemetry(telemetryConfig);
           if (!telemetryConfig.enabled || this.telemetryRevoked) {
             this.telemetryRevoked = true;
-            this.telemetry.disable();
+            this.telemetry?.disable();
             await this.client?.disableTelemetry();
           }
           this.startupDiagnostic('bridge_start_completed', {
@@ -2385,8 +2403,8 @@ export class SessionRuntime {
     const config = typeof settings === 'function' ? settings() : settings;
     const launch = pluginSecrets === undefined ? config : { ...config, pluginSecrets };
     const telemetryConfig = launch.telemetry ?? resolveDesktopTelemetry({});
-    this.telemetry = new DesktopTelemetry({ ...telemetryConfig, enabled: telemetryConfig.enabled && !this.telemetryRevoked
-      && !telemetryPrivacyDisabled(launch.settingsEnvironment ?? {}) }, this.opts.appVersion);
+    this.telemetry = telemetryPrivacyDisabled(launch.settingsEnvironment ?? {})
+      ? undefined : await this.createTelemetry(telemetryConfig);
     this.startupDiagnostic('bridge_start_phase', {
       durationMs: Date.now() - launchConfigStartedAt,
       waitMs: Date.now() - launchConfigWaitStartedAt,
@@ -3688,7 +3706,7 @@ export class SessionRuntime {
       throw new Error(`${admission.requireIdleFor} cannot be sent while a turn is running`);
     }
     const needsIdentityCommit = !this.sessionIdentityCommitted;
-    const traceContext = this.telemetryRevoked ? undefined : this.telemetry?.beginTurn(turnId);
+    const traceContext = this.telemetryRevoked ? undefined : this.telemetry?.beginTurn(turnId, prompt.length, source?.origin);
     try {
       this.requireClient().sendPrompt(prompt, {
         images: validatedImages,
@@ -3696,7 +3714,10 @@ export class SessionRuntime {
         ...(turnId !== undefined ? { turnId } : {}),
         ...(visualizationContext !== undefined ? { visualizationContext } : {}),
       });
-    } catch (error) { this.telemetry?.endTurn('error', traceContext); throw error; }
+    } catch (error) {
+      if (traceContext) this.telemetry?.endTurn('error', traceContext);
+      throw error;
+    }
     if (!source || source.origin === 'desktop' || source.origin === 'device') {
       try { this.opts.onPromptAdmitted?.(); }
       catch (error) { this.diagnostics.add('warn', 'host', `prompt admission callback: ${sanitizeDiagnostic(error)}`); }
@@ -4581,7 +4602,13 @@ export class SessionRuntime {
 
   }
 
-  private async stopBridge(): Promise<void> {
+  private bridgeStop?: Promise<void>;
+
+  private stopBridge(): Promise<void> {
+    return this.bridgeStop ??= this.teardownBridge().finally(() => { this.bridgeStop = undefined; });
+  }
+
+  private async teardownBridge(): Promise<void> {
     this.replayCheckpointAttempt = undefined;
     this.nativeMediaClient = undefined;
     this.invalidateNativeMediaBinding();
@@ -4647,7 +4674,7 @@ export class SessionRuntime {
       }
     }
 
-    const stopTimeoutMs = this.opts.stopTimeoutMs ?? (process.platform === 'win32' ? 30_000 : 2_000);
+    const stopTimeoutMs = this.opts.stopTimeoutMs ?? (process.platform === 'win32' ? 30_000 : 8_000);
     const child = this.child;
     this.child = null;
     if (child && child.exitCode === null && child.signalCode === null) await new Promise<void>((resolve) => {
@@ -4695,7 +4722,7 @@ export class SessionRuntime {
       }
     };
     if (!requestedExit && !signal('SIGINT')) return;
-    const deadline = Date.now() + (this.opts.stopTimeoutMs ?? (process.platform === 'win32' ? 30_000 : 2_000));
+    const deadline = Date.now() + (this.opts.stopTimeoutMs ?? (process.platform === 'win32' ? 30_000 : 8_000));
     while (this.processIsAlive(pid) && Date.now() < deadline) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 50);

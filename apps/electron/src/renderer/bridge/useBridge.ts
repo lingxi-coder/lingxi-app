@@ -1307,7 +1307,7 @@ export function useBridge(): UseBridge {
           // `newSession` publishes a synthetic target while the main process
           // finishes its navigation transaction. Once the actual runtime has
           // handshaken, promote that target immediately so prompt/model/file
-          // actions can use the live bridge while catalog and diagnostics
+          // actions can use the live bridge while catalog
           // metadata continue to arrive in the background.
           const pending = pendingSessionRef.current;
           // A normal draft has an operation-specific owner, which cannot be
@@ -2317,9 +2317,9 @@ export function useBridge(): UseBridge {
 
   const refreshDiagnostics = useCallback(async () => {
     if (!host) return [];
-    try { const diagnostics = await host.diagnostics(); patchBootstrap({ diagnostics }); return diagnostics; }
+    try { return await host.diagnostics(); }
     catch (cause) { return capture(cause); }
-  }, [capture, host, patchBootstrap]);
+  }, [capture, host]);
 
   const copyDiagnostics = useCallback(async () => {
     if (!host) return;
@@ -2421,9 +2421,8 @@ export function useBridge(): UseBridge {
       command({ type: 'fusion_admin', command: { action: 'get_catalog' } }),
       command({ type: 'plugin_admin', command: { action: 'get_catalog' } }),
       command({ type: 'hook_admin', command: { action: 'get_document' } }),
-      refreshDiagnostics(),
     ]);
-  }, [command, refreshDiagnostics, requestTaskList]);
+  }, [command, requestTaskList]);
 
   const newSession = useCallback(async (requestedProjectPath?: string, purpose?: import('../../shared/settings').NewSessionPurpose) => {
     if (!host || !bootstrap) return;

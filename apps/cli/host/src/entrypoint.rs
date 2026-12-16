@@ -150,7 +150,7 @@ pub async fn run_cli(args: Vec<OsString>) -> i32 {
     let managed_settings_config = harness_runtime::desktop::DesktopConfig::default();
     let managed_otel_overrides =
         harness_runtime::desktop::managed_otel_env_overrides(&managed_settings_config).await;
-    let _telemetry_guard = match crate::telemetry_host::resolve_config(&managed_otel_overrides) {
+    let telemetry_guard = match crate::telemetry_host::resolve_config(&managed_otel_overrides) {
         cfg if cfg.enabled => {
             telemetry::otel::install_process_with_config_async(
                 "lingxi-cli",
@@ -161,6 +161,18 @@ pub async fn run_cli(args: Vec<OsString>) -> i32 {
         }
         _ => telemetry::otel::TelemetryGuard::disabled(),
     };
+    let code = dispatch_cli(parsed, interactive_tui, managed_settings_config).await;
+    if let Err(error) = telemetry_guard.shutdown_async().await {
+        tracing::warn!(%error, "CLI telemetry shutdown incomplete");
+    }
+    code
+}
+
+async fn dispatch_cli(
+    mut parsed: Argv,
+    interactive_tui: bool,
+    managed_settings_config: harness_runtime::desktop::DesktopConfig,
+) -> i32 {
     tracing::debug!(?parsed, "argv parsed");
 
     // (M3 cc2.1.198) `--bg`/`--background` × `--print`/`-p` is rejected UP

@@ -141,6 +141,7 @@ export class SessionRuntimeManager {
   private readonly sourceCaptureWanted = new Map<string, { ref: SessionRef; scheduled: boolean }>();
   private readonly sourceCapturePending = new Map<string, Promise<void>>();
   private readonly sessionConfigOwners = new Map<string, { configHome: string; globalConfigPath?: string; userSettingsOnly?: boolean }>();
+  private readonly retiring = new Set<SessionRuntime>();
   private readonly pendingEvictions = new Set<Promise<void>>();
   private readonly evictingSessions = new Map<string, Promise<void>>();
   private readonly maxCachedRuntimes: number;
@@ -362,6 +363,14 @@ export class SessionRuntimeManager {
       || this.backgroundSessionLeases.has(runtime.sessionId);
   }
 
+  // A session stops accepting prompts before its exporters and child stop.
+  // Keep the instance (not its reusable session ID) visible to revocation.
+  private async retire(runtime: SessionRuntime, options?: { replacing?: boolean }): Promise<void> {
+    this.retiring.add(runtime);
+    try { await runtime.dispose(options); }
+    finally { this.retiring.delete(runtime); }
+  }
+
   private trimCache(): void {
     while (this.runtimes.size > this.maxCachedRuntimes) {
       const victim = [...this.runtimes.values()]
@@ -373,7 +382,7 @@ export class SessionRuntimeManager {
       this.visualizations.forgetSession(victim.sessionId);
       this.lastUsed.delete(victim.sessionId);
       this.sessionModelHints.delete(victim.sessionId);
-      const eviction = victim.dispose()
+      const eviction = this.retire(victim)
         .catch((error) => this.opts.diagnostics?.add('warn', 'host', `session cache eviction failed: ${sanitizeDiagnostic(error)}`))
         .finally(() => {
           this.pendingEvictions.delete(eviction);
@@ -468,7 +477,7 @@ export class SessionRuntimeManager {
       this.visualizations.forgetSession(ref.sessionId);
       this.lastUsed.delete(ref.sessionId);
       this.sessionModelHints.delete(ref.sessionId);
-      await runtime.dispose().catch(() => undefined);
+      await this.retire(runtime).catch(() => undefined);
       throw error;
     }
   }
@@ -642,7 +651,7 @@ export class SessionRuntimeManager {
           this.lastUsed.delete(ref.sessionId);
           this.sessionModelHints.delete(ref.sessionId);
         }
-        await runtime.dispose().catch(() => undefined);
+        await this.retire(runtime).catch(() => undefined);
       }
       throw error;
     }
@@ -782,7 +791,7 @@ export class SessionRuntimeManager {
         this.visualizations.forgetSession(ref.sessionId);
         this.lastUsed.delete(ref.sessionId);
         this.sessionModelHints.delete(ref.sessionId);
-        await failedRuntime.dispose().catch(() => undefined);
+        await this.retire(failedRuntime).catch(() => undefined);
       }
       throw error;
     }
@@ -854,7 +863,7 @@ export class SessionRuntimeManager {
     this.sessionModelHints.delete(ref.sessionId);
     if (this.activeSessionId === ref.sessionId) this.activeSessionId = null;
     this.clearDraftSession(ref);
-    await runtime.dispose(options);
+    await this.retire(runtime, options);
   }
 
   async closeProject(projectPath: string): Promise<void> {
@@ -877,7 +886,7 @@ export class SessionRuntimeManager {
     for (const runtime of projectRuntimes) this.sessionModelHints.delete(runtime.sessionId);
     if (projectRuntimes.some((runtime) => runtime.sessionId === this.activeSessionId)) this.activeSessionId = null;
     try {
-      await Promise.all(projectRuntimes.map((runtime) => runtime.dispose()));
+      await Promise.all(projectRuntimes.map((runtime) => this.retire(runtime)));
     } finally {
       this.closingProjects.delete(projectPath);
     }
@@ -896,7 +905,10 @@ export class SessionRuntimeManager {
 
   async disableTelemetry(): Promise<void> {
     // Revoke all host exporters synchronously before any network acknowledgement.
-    const results = await Promise.allSettled([...this.runtimes.values()].map(runtime => runtime.disableTelemetry()));
+    const results = await Promise.allSettled([
+      this.opts.telemetryUploads?.close(true),
+      ...[...this.runtimes.values(), ...this.retiring].map(runtime => runtime.disableTelemetry()),
+    ]);
     const failure = results.find(result => result.status === 'rejected');
     if (failure?.status === 'rejected') throw new Error('Some running chats could not confirm diagnostics were disabled.');
   }
@@ -914,8 +926,9 @@ export class SessionRuntimeManager {
     this.runtimeCreatedListeners.clear();
     this.draftSessions.clear();
     this.openingDraftSessions.clear();
-    await Promise.all(runtimes.map((runtime) => runtime.dispose().catch(() => undefined)));
+    await Promise.all(runtimes.map((runtime) => this.retire(runtime).catch(() => undefined)));
     await Promise.all([...this.pendingEvictions]);
+    await this.opts.telemetryUploads?.close();
     this.evictingSessions.clear();
     this.unregisterIpc();
     for (const webContents of [...this.targets.keys()]) this.detachWindow(webContents);

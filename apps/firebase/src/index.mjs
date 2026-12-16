@@ -1,5 +1,6 @@
 import { hasTeamDuty } from './team-duties.mjs';
 import { readFile } from 'node:fs/promises';
+import { telemetryDocument, telemetryHandler, telemetryQuota } from './telemetry.mjs';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -461,3 +462,12 @@ function modelProxy() {
   });
 }
 export const llmApi = inboxStaging ? undefined : modelProxy();
+
+export const telemetryApi = inboxStaging ? undefined : onRequest({
+  region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
+  timeoutSeconds: 15, invoker: 'public', serviceAccount: pushServiceAccount,
+}, telemetryHandler(
+  token => getAuth(app).verifyIdToken(token, true),
+  (id, events) => teamsDb.collection('telemetryBatches').doc(id).create(telemetryDocument(events)),
+  telemetryQuota(teamsDb),
+));

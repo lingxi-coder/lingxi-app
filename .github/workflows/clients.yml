@@ -501,23 +501,23 @@ jobs:
         working-directory: apps/ios/native
         run: xcodegen generate
 
-      # Prefer the SDK's simulator runtime over a newer, preinstalled beta.
-      - name: Resolve an available iPhone simulator
+      # These navigation tests exercise a portrait phone. The last available
+      # iPhone can be a Duo with a side toolbar and a different hit-test layout.
+      - name: Create an isolated portrait iPhone simulator
         id: sim
         run: |
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-          device="$(xcrun simctl list --json | jq -er --arg sdk "$sdk" '
-            .devices as $devices
-            | [.runtimes[]
+          model=com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
+          runtime="$(xcrun simctl list runtimes --json | jq -er --arg sdk "$sdk" --arg model "$model" '
+            [.runtimes[]
               | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))
-              | . as $runtime
-              | $devices[$runtime.identifier][]?
-              | select(.isAvailable and (.name | startswith("iPhone")))
-              | {runtime: $runtime.identifier, version: $runtime.version, name, udid}]
+              | select(any(.supportedDeviceTypes[]; .identifier == $model))]
             | sort_by(.version == $sdk, (.version | split(".") | map(tonumber)))
-            | last // empty')"
-          echo "Using simulator: $device"
-          echo "id=$(jq -r '.udid' <<< "$device")" >> "$GITHUB_OUTPUT"
+            | last.identifier // empty')"
+          id="$(xcrun simctl create "LingXi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.suite }}" \
+            "$model" "$runtime")"
+          echo "Using iPhone 18 Pro on $runtime ($id)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
       - name: Test iOS simulator ${{ matrix.suite }}
         timeout-minutes: ${{ matrix.suite == 'goal' && 60 || 180 }}
@@ -526,3 +526,9 @@ jobs:
         run: |
           xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
           python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" ${{ matrix.suite == 'regressions' && '--regressions-only' || '' }}
+
+      - name: Remove the job simulator
+        if: always() && steps.sim.outputs.id != ''
+        env:
+          JOB_SIMULATOR: ${{ steps.sim.outputs.id }}
+        run: xcrun simctl delete "$JOB_SIMULATOR"

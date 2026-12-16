@@ -946,7 +946,7 @@ pub fn register_sandbox_desc_flags(flags: SandboxDescFlags) {
     }
 }
 
-fn sandbox_desc_flags() -> SandboxDescFlags {
+pub(crate) fn sandbox_desc_flags() -> SandboxDescFlags {
     SANDBOX_DESC_FLAGS.lock().map(|f| *f).unwrap_or_default()
 }
 

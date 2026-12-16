@@ -2588,14 +2588,19 @@ pub(crate) async fn run_ratatui_with_initial_state(
     let rewake_turn_tx = turn_tx.clone();
     // (/sandbox) The shared toggle cell threaded into the widget + clones for
     // the off-loop settings-persistence effect (mirrors the sibling triplets).
+    let managed_sandbox = managed_setting_value(&tui_build.managed_settings, "sandbox/enabled")
+        .is_some_and(|v| v.is_boolean());
     let sandbox_toggle = tui_build.runtime.sandbox_toggle.clone();
+    tui::command::register_sandbox_toggle(sandbox_toggle.clone());
+    let sandbox_toggle =
+        (!managed_sandbox && tui_build.runtime.sandbox_desc_deps_ok).then_some(sandbox_toggle);
     // (/sandbox description fidelity) Register the static config flags the dynamic
     // `/sandbox` popup description renders (claude-code auto-allow / fallback).
     tui::command::register_sandbox_desc_flags(tui::command::SandboxDescFlags {
         auto_allow: tui_build.runtime.sandbox_desc_auto_allow,
         fallback_allowed: tui_build.runtime.sandbox_desc_fallback,
         deps_ok: tui_build.runtime.sandbox_desc_deps_ok,
-        ..Default::default()
+        managed: managed_sandbox,
     });
     // (/tasks) The live background-task registry (already `TaskRegistryHandle`),
     // cloned as a trait object for the widget's snapshot read; plus a handle +
@@ -3538,12 +3543,20 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // AtomicBool store); this closure only PERSISTS the choice / appends an
     // exclude to the settings files off the render thread, reporting via
     // `TurnEvent::SystemNotice` — same off-loop shape as `on_permission_action`.
+    let (sandbox_tx, mut sandbox_rx) = tokio::sync::mpsc::unbounded_channel();
+    let failure_tx = sandbox_turn_tx.clone();
+    let sandbox_writer = sandbox_handle.spawn(async move {
+        while let Some(action) = sandbox_rx.recv().await {
+            run_sandbox_action(action, sandbox_paths.clone(), sandbox_turn_tx.clone()).await;
+        }
+    });
     let on_sandbox_action = move |action: tui::chat_widget::SandboxAction| {
-        let paths = sandbox_paths.clone();
-        let tx = sandbox_turn_tx.clone();
-        sandbox_handle.spawn(async move {
-            run_sandbox_action(action, paths, tx).await;
-        });
+        if sandbox_tx.send(action).is_err() {
+            let _ = failure_tx.send(tui_core::orchestrator_bridge::TurnEvent::SystemNotice {
+                body: "Sandbox settings writer unavailable".into(),
+                is_error: true,
+            });
+        }
     };
     // (/tasks) The picker returns a `TaskAction` synchronously from the blocking
     // ratatui loop; the kill (abort the background task + mark it `killed` in
@@ -4290,7 +4303,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             Some(shell_expansion),
             Some(widget_orch),
             Some(hyperlink_cwd_provider),
-            Some(sandbox_toggle),
+            sandbox_toggle,
             Some(command_registry),
             Some(task_registry_handle),
             prompt_history,
@@ -4329,6 +4342,10 @@ pub(crate) async fn run_ratatui_with_initial_state(
     })
     .await;
     pump_shutdown.cancel();
+    // Closing the widget drops the last sender. Drain queued writes before exit.
+    if let Err(error) = sandbox_writer.await {
+        tracing::warn!(%error,"sandbox settings writer stopped");
+    }
     if let Some((abort, monitor)) = recovery_task {
         if recovery_state
             .as_ref()
@@ -5143,25 +5160,26 @@ async fn run_sandbox_action(
     fn merge<F: FnOnce(&mut Map<String, Value>)>(
         path: &std::path::Path,
         mutate: F,
-    ) -> std::io::Result<()> {
-        let mut root: Map<String, Value> = match std::fs::read_to_string(path) {
-            Ok(c) if c.trim().is_empty() => Map::new(),
-            Ok(c) => serde_json::from_str(&c)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-            Err(e) => return Err(e),
-        };
-        let sandbox = root
-            .entry("sandbox")
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(obj) = sandbox.as_object_mut() {
-            mutate(obj);
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let serialized = serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string());
-        std::fs::write(path, serialized + "\n")
+    ) -> Result<(), String> {
+        // Share the path lock and atomic publication with model and permission updates.
+        migrations::settings_update::transform_settings_with_before_publish(
+            path,
+            |root| {
+                let obj = root
+                    .entry("sandbox")
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or("sandbox must be an object")?;
+                if obj.get("excludedCommands").is_some_and(|v| {
+                    !v.as_array().is_some_and(|items| items.iter().all(Value::is_string))
+                }) {
+                    return Err("sandbox.excludedCommands must be an array of strings".into());
+                }
+                mutate(obj);
+                Ok(())
+            },
+            || {},
+        )
     }
 
     let (body, is_error) = match action {
@@ -5180,7 +5198,10 @@ async fn run_sandbox_action(
                     ),
                     false,
                 ),
-                Err(e) => (format!("Failed to save sandbox setting: {e}"), true),
+                Err(e) => (
+                    format!("Session changed, but failed to save sandbox setting: {e}"),
+                    true,
+                ),
             }
         }
         SandboxAction::Exclude(pattern) => {
@@ -9204,10 +9225,24 @@ mod tests {
             .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
+        for invalid in [
+            r#"{"sandbox":false}"#,
+            r#"{"sandbox":{"excludedCommands":3}}"#,
+        ] {
+            std::fs::write(&user_path, invalid).unwrap();
+            run_sandbox_action(SandboxAction::SetEnabled(true), paths.clone(), tx.clone()).await;
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(TurnEvent::SystemNotice { is_error: true, .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&user_path).unwrap(), invalid);
+        }
+        std::fs::write(&user_path, r#"{"sibling":1}"#).unwrap();
         // SetEnabled(true) → user settings.json {"sandbox":{"enabled":true}}.
         run_sandbox_action(SandboxAction::SetEnabled(true), paths.clone(), tx.clone()).await;
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&user_path).unwrap()).unwrap();
+        assert_eq!(v["sibling"], 1);
         assert_eq!(v["sandbox"]["enabled"], serde_json::json!(true));
         assert!(matches!(
             rx.try_recv(),
@@ -9236,10 +9271,29 @@ mod tests {
         assert_eq!(arr.len(), 1, "idempotent: no duplicate on repeat");
         assert_eq!(arr[0], serde_json::json!("npm test:*"));
 
-        // Toggling back to false rewrites the same user file (sibling-safe).
-        run_sandbox_action(SandboxAction::SetEnabled(false), paths.clone(), tx.clone()).await;
+        // Model and sandbox writers share a lock even across atomic replacements.
+        let other_path = user_path.clone();
+        let sibling = std::thread::spawn(move || {
+            for value in 0..8 {
+                migrations::settings_update::update_settings(
+                    &other_path,
+                    vec![("sibling".into(), Some(serde_json::json!(value)))],
+                )
+                .unwrap();
+            }
+        });
+        for value in 0..8 {
+            run_sandbox_action(
+                SandboxAction::SetEnabled(value % 2 == 0),
+                paths.clone(),
+                tx.clone(),
+            )
+            .await;
+        }
+        sibling.join().unwrap();
         let v2: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&user_path).unwrap()).unwrap();
+        assert_eq!(v2["sibling"], 7);
         assert_eq!(v2["sandbox"]["enabled"], serde_json::json!(false));
     }
 

@@ -2414,7 +2414,7 @@ async fn run_list(analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
             let status = issue
                 .map(|issue| format!("{status} \u{2014} {issue}"))
                 .unwrap_or(status);
-            return format!("{}: {summary} - {status}", cfg.name);
+            format!("{}: {summary} - {status}", cfg.name)
         })
         .buffered(4);
     while let Some(row) = rows.next().await {

@@ -5877,6 +5877,13 @@ impl ChatWidget {
     /// write, so the live flip is safe on the render thread; the bash tool reads
     /// it on its NEXT command.
     pub(crate) fn cmd_sandbox(&mut self, args: &str) -> ChatOutcome {
+        let flags = crate::command::sandbox_desc_flags();
+        if flags.managed {
+            return self.show_system_text("Sandbox settings are managed by policy", true);
+        }
+        if !flags.deps_ok {
+            return self.show_system_text("Sandbox is unavailable on this host", true);
+        }
         let args = args.trim();
         // `/sandbox exclude "<pattern>"`
         if let Some(rest) = args.strip_prefix("exclude") {

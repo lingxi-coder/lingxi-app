@@ -5171,7 +5171,8 @@ async fn run_sandbox_action(
                     .as_object_mut()
                     .ok_or("sandbox must be an object")?;
                 if obj.get("excludedCommands").is_some_and(|v| {
-                    !v.as_array().is_some_and(|items| items.iter().all(Value::is_string))
+                    !v.as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_string))
                 }) {
                     return Err("sandbox.excludedCommands must be an array of strings".into());
                 }

@@ -195,6 +195,13 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertEqual(input.value as? String, "drawer draft")
     }
 
+    private func dismissTabletKeyboard() {
+        let dismiss = app.keyboards.buttons["隐藏键盘"].firstMatch
+        if dismiss.isHittable { dismiss.tap() }
+        // UIKit keeps a zero-height keyboard in the accessibility tree.
+        XCTAssertTrue(app.buttons["tab.chats"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+    }
+
     func testSettingsAccountDraftSurvivesSidebarNavigation() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         app.selectTab(.settings)
@@ -205,6 +212,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(email.waitForExistence(timeout: 8))
         email.tap()
         email.typeText("drawer@example.test")
+        dismissTabletKeyboard()
         app.selectTab(.projects)
         app.selectTab(.settings)
         XCTAssertTrue(email.waitForExistence(timeout: 8))
@@ -219,6 +227,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         name.tap()
         name.typeText("Drawer draft")
+        dismissTabletKeyboard()
         func openWorkspaceShortcut() {
             app.selectTab(.chats)
             app.buttons["inbox.options"].tap()

@@ -707,7 +707,7 @@ fn desktop_import_skips_cross_scope_conflicts_without_overwriting() {
     std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
-        config.join("settings.json"),
+        config.join(branding::GLOBAL_CONFIG_FILE),
         r#"{"mcpServers":{"shared":{"type":"stdio","command":"keep-me"}}}"#,
     )
     .unwrap();
@@ -727,8 +727,11 @@ fn desktop_import_skips_cross_scope_conflicts_without_overwriting() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stored: Value =
-        serde_json::from_slice(&std::fs::read(config.join("settings.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(config.join(branding::GLOBAL_CONFIG_FILE)).unwrap()).unwrap();
     assert_eq!(stored["mcpServers"]["shared"]["command"], "keep-me");
+    assert!(stored["projects"].as_object().unwrap().values().all(|project| {
+        project["mcpServers"].get("shared").is_none()
+    }));
     assert_eq!(
         stored["projects"]
             .as_object()
@@ -738,4 +741,83 @@ fn desktop_import_skips_cross_scope_conflicts_without_overwriting() {
             .unwrap()["mcpServers"]["fresh"]["command"],
         "new-server"
     );
+}
+
+#[test]
+fn mcp_add_refuses_legacy_and_malformed_containers_without_mutating_servers() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _ = isolated_command(&temp);
+    let project = temp.path().join("project");
+    let local_key = migrations::global_config::project_path_for_config(&project);
+    let check = |scope: &str, document: Value| {
+        let path = if scope == "project" {
+            project.join(".mcp.json")
+        } else {
+            temp.path()
+                .join("config")
+                .join(branding::GLOBAL_CONFIG_FILE)
+        };
+        let original = document.to_string();
+        std::fs::write(&path, &original).unwrap();
+        isolated_command(&temp)
+            .args([
+                "mcp",
+                "add-json",
+                "--scope",
+                scope,
+                "new",
+                r#"{"command":"echo"}"#,
+            ])
+            .assert()
+            .failure();
+        let after = std::fs::read_to_string(path).unwrap();
+        if scope == "project" {
+            assert_eq!(after, original);
+        } else {
+            // First startup writes machine metadata to the global document.
+            // Compare the complete protected subtree, including null keys.
+            let stored: Value = serde_json::from_str(&after).unwrap();
+            let key = if scope == "user" { "mcpServers" } else { "projects" };
+            assert_eq!(stored.get(key), document.get(key));
+        }
+    };
+    check("project", json!({"existing":{"command":"echo"}}));
+    for invalid in [Value::Null, json!([]), json!("invalid")] {
+        let scope = json!({"mcpServers":invalid});
+        check("project", scope.clone());
+        check("user", scope.clone());
+        check("local", json!({"projects":{(local_key.clone()):scope}}));
+    }
+}
+
+#[test]
+fn concurrent_mcp_project_adds_keep_both_servers() {
+    let temp = tempfile::tempdir().unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for name in ["first", "second"] {
+            let mut command = isolated_command(&temp);
+            let ready = &barrier;
+            scope.spawn(move || {
+                ready.wait();
+                command
+                    .args([
+                        "mcp",
+                        "add-json",
+                        "--scope",
+                        "project",
+                        name,
+                        r#"{"command":"echo"}"#,
+                    ])
+                    .assert()
+                    .success();
+            });
+        }
+    });
+    let bytes = std::fs::read(temp.path().join("project/.mcp.json")).unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    for name in ["first", "second"] {
+        assert_eq!(value["mcpServers"][name]["command"], "echo");
+    }
 }

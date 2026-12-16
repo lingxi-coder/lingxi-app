@@ -283,21 +283,27 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   const newServerScope = editingLayer === 'project' ? 'project' : 'user';
   const currentScope = selected?.scope ?? (selection.kind === 'create' ? selection.scope : draftScope);
 
-  useEffect(() => {
-    const config: Record<string, unknown> = selected?.config ?? selectedDirectoryItem?.mcp?.config ?? (selection.kind === 'create' ? DEFAULT_MCP_CONFIG : {});
-    const args = Array.isArray(config.args) ? config.args.map(String) : [];
-    setArgumentRows(args.length > 0 ? args : ['']);
+  function replaceDraft(text: string) {
+    setDraftConfigText(text);
+    let config: Record<string, unknown>;
+    try {
+      config = asRecord(JSON.parse(text));
+    } catch {
+      // Keep incomplete JSON editable. Structured controls require valid JSON.
+      return;
+    }
+    setArgumentRows(Array.isArray(config.args) ? config.args.map(String) : []);
     const env = Object.entries(asRecord(config.env)).map(([key, value]) => ({ key, value: asString(value) }));
-    setEnvironmentRows(env.length > 0 ? env : [{ key: '', value: '' }]);
-  }, [selected, selection.kind, selectedDirectoryItem]);
+    setEnvironmentRows(env.length ? env : [{ key: '', value: '' }]);
+  }
 
   useEffect(() => {
     if (selected) {
       setDraftName(selected.name);
-      setDraftConfigText(prettyJson(selected.config));
+      replaceDraft(prettyJson(selected.config));
     } else if (selection.kind === 'create') {
       setDraftName(selectedDirectoryItem?.mcp?.name ?? '');
-      setDraftConfigText(prettyJson(selectedDirectoryItem?.mcp?.config ?? DEFAULT_MCP_CONFIG));
+      replaceDraft(prettyJson(selectedDirectoryItem?.mcp?.config ?? DEFAULT_MCP_CONFIG));
     }
   }, [selected, selection.kind, selectedDirectoryItem]);
 
@@ -322,7 +328,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     if (selection.kind !== 'create' || linkRequest?.kind !== 'mcp' || !linkRequest.payload) return;
     const payload = linkRequest.payload;
     setDraftName(asString(payload.name));
-    setDraftConfigText(prettyJson(asRecord(payload.config ?? payload.server ?? payload)));
+    replaceDraft(prettyJson(asRecord(payload.config ?? payload.server ?? payload)));
   }, [selection, linkRequest]);
   const dirty = (selection.kind === 'server' || selection.kind === 'create') && (selected
     ? draftConfigText !== prettyJson(selected.config)
@@ -342,7 +348,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     setSelection({ kind: 'list' });
     setDraftScope('user');
     setDraftName('');
-    setDraftConfigText(prettyJson(DEFAULT_MCP_CONFIG));
+    replaceDraft(prettyJson(DEFAULT_MCP_CONFIG));
     onNavigate(pendingHubPage.pageId, pendingHubPage.pluginId);
     setPendingHubPage(null);
   };
@@ -391,15 +397,14 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
       delete next.oauth;
       delete next.discoveryCache;
       next.command = asString(next.command, 'npx');
-      next.args = argumentRows.filter(Boolean);
-      if (!Array.isArray(next.args) || next.args.length === 0) setArgumentRows(['']);
+      next.args = argumentRows;
     } else {
       next.type = nextTransport;
       next.url = asString(next.url);
       delete next.command;
       delete next.args;
       delete next.env;
-      setArgumentRows(['']);
+      setArgumentRows([]);
       setEnvironmentRows([{ key: '', value: '' }]);
       if (!['http', 'streamable-http', 'sse'].includes(nextTransport)) delete next.discoveryCache;
     }
@@ -411,13 +416,13 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     const next = [...argumentRows];
     next[index] = value;
     setArgumentRows(next);
-    updateConfig('args', next.filter(Boolean));
+    updateConfig('args', next);
   };
-  const addArgument = () => setArgumentRows((rows) => [...rows, '']);
+  const addArgument = () => updateArgument(argumentRows.length, '');
   const removeArgument = (index: number) => {
     const next = argumentRows.filter((_, rowIndex) => rowIndex !== index);
-    setArgumentRows(next.length > 0 ? next : ['']);
-    updateConfig('args', next.filter(Boolean));
+    setArgumentRows(next);
+    updateConfig('args', next);
   };
   const updateEnvironment = (index: number, field: 'key' | 'value', value: string) => {
     const next = environmentRows.map((row, rowIndex) => rowIndex === index ? { ...row, [field]: value } : row);
@@ -717,7 +722,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
             <details className="mcp-options mcp-raw-config">
               <summary style={{ cursor: 'pointer', color: t.text3, fontSize: 12.5, fontWeight: 700 }}>{tr('desktop_extension_advanced_json')}</summary>
               <Field t={t} label={tr('desktop_extension_full_server_configuration')}>
-                <textarea value={draftConfigText} onChange={(event) => setDraftConfigText(event.target.value)} rows={16} style={textareaStyle(t, 16)} aria-label={tr('desktop_extension_full_server_configuration')} />
+                <textarea value={draftConfigText} onChange={(event) => replaceDraft(event.target.value)} rows={16} style={textareaStyle(t, 16)} aria-label={tr('desktop_extension_full_server_configuration')} />
               </Field>
             </details>
             {selected?.scope === 'project' && (

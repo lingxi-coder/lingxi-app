@@ -300,18 +300,18 @@ struct DesktopMCPAdminPage: View {
         }
         .onChange(of: repository.catalogs["mcp"]) { _, _ in
             resolveInitialSelection()
-            if let selectedName, servers[selectedName] != nil {
-                if hasUnsavedDraft {
+            if hasUnsavedDraft {
+                // Only matching content confirms a save. A competing edit must
+                // leave our original revision intact for conflict detection.
+                if let saved = servers[name] as? [String: Any],
+                   let edited = DesktopSettingsRepository.object(draft),
+                   DesktopSettingsRepository.json(saved) == DesktopSettingsRepository.json(edited) {
+                    select(name)
+                } else if draftRevision == nil {
                     draftRevision = scopeRow["revision_sha256"] as? String
-                } else {
-                    select(selectedName)
                 }
-            } else if selectedName == nil {
-                // A public template is an unsaved draft. Catalog refreshes must
-                // update its revision without replacing its raw JSON contents.
-                draftRevision = scopeRow["revision_sha256"] as? String
-            } else if !hasUnsavedDraft {
-                select(nil)
+            } else {
+                select(selectedName.flatMap { servers[$0] == nil ? nil : $0 })
             }
         }
         .alert(directoryConfirmationTitle, isPresented: $confirmsTemplateReplacement) {

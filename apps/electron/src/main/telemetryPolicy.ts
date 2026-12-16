@@ -86,6 +86,8 @@ export function protectBridgeTelemetryEnvironment(
   config: DesktopTelemetryConfig,
 ): NodeJS.ProcessEnv {
   const result = { ...environment };
+  // Firebase delivery belongs to the desktop host alone.
+  delete result.LINGXI_FIREBASE_TELEMETRY;
   const disabled = telemetryPrivacyDisabled(source) || telemetryPrivacyDisabled(environment);
   // HTTP exporters honor proxy environment variables independently of the
   // configured endpoint. A workspace proxy must not receive collector traffic
@@ -93,7 +95,7 @@ export function protectBridgeTelemetryEnvironment(
   const proxyVariable = /^(?:https?|all|no)_proxy$/i;
   for (const key of Object.keys(result)) {
     if (/^(?:OTEL_|LINGXI_OTEL_|CLAUDE_CODE_OTEL_)/.test(key)
-      || key === 'LINGXI_FIREBASE_TELEMETRY' || key === 'LINGXI_ENABLE_TELEMETRY' || key === 'CLAUDE_CODE_ENABLE_TELEMETRY'
+      || key === 'LINGXI_ENABLE_TELEMETRY' || key === 'CLAUDE_CODE_ENABLE_TELEMETRY'
       || key === 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA' || proxyVariable.test(key)) delete result[key];
   }
   for (const [key, value] of Object.entries(source)) {

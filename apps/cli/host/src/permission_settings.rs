@@ -192,10 +192,10 @@ fn read_cli_mode_settings_at(
     // `--setting-sources <user,project,local>` gates which settings files this
     // permission-mode reader consults too (claude scopes ALL settings loading,
     // not just providers/routing). `None` ⟶ both layers (default).
-    let (incl_user, incl_project) = if parsed.restricted_enabled() {
-        (false, false)
+    let (incl_user, incl_project, incl_local) = if parsed.restricted_enabled() {
+        (false, false, false)
     } else {
-        init::setting_source_flags(parsed.setting_sources.as_deref())
+        init::settings_file_source_flags(parsed.setting_sources.as_deref())
     };
     let mut default_mode = None;
     let mut bypass_disabled = false;
@@ -231,10 +231,16 @@ fn read_cli_mode_settings_at(
                 ),
             )
         });
-    // User first, then project (ascending priority): project read last wins on
-    // `defaultMode`; `bypass_disabled` / `auto_mode_disabled` are sticky across
-    // tiers (any tier disabling wins — `Bpa()`).
-    for (path, source) in [home, proj].into_iter().flatten() {
+    let local = incl_local.then(|| {
+        (
+            project_dir
+                .join(branding::DOT_DIR)
+                .join("settings.local.json"),
+            permission::PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Local),
+        )
+    });
+    // Ascending priority. Only the user file may grant persistent consent.
+    for (path, source) in [home, proj, local].into_iter().flatten() {
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Some(m) = permission::default_mode_from_settings_json(&raw) {
                 default_mode = Some(m);
@@ -256,8 +262,8 @@ fn read_cli_mode_settings_at(
             // `Ugt()` reads only userSettings and policySettings. This loop
             // loads user/project files, so only its user row can grant consent.
             if source
-                != permission::PermissionRuleSource::Settings(
-                    lingxi_core::types::SettingsScope::Project,
+                == permission::PermissionRuleSource::Settings(
+                    lingxi_core::types::SettingsScope::User,
                 )
                 && permission::loader::skip_dangerous_mode_permission_prompt_from_settings_json(
                     &raw,

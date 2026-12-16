@@ -1148,7 +1148,11 @@ pub(crate) fn resolve_desktop_config_at(
         // tier loaders in `build()` (not just the provider/routing/claudeMdExcludes
         // loaders above), so `--setting-sources project` does NOT load user-level
         // hooks or permission rules. `(true, true)` when the flag is absent.
-        __desktop_config.setting_source_scope = (incl_user, incl_project);
+        __desktop_config.set_settings_file_scope(if restricted {
+            (false, false, false)
+        } else {
+            settings_file_source_flags(argv.setting_sources.as_deref())
+        });
         // (M3 cc2.1.198) `--safe-mode` / `--bare` gates, consumed at each
         // registration site in `build()` (settings hooks, plugins + plugin LSP,
         // skill/custom-command dirs, custom agents).

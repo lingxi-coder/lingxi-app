@@ -89,35 +89,11 @@ fn status(
             None => (false, "default"),
         }
     };
-    let relaxed = !scrub
-        && !windows
-        && layers
-            .iter()
-            .rev()
-            .find_map(|layer| {
-                if !matches!(layer.source, Source::Managed | Source::Cli | Source::User) {
-                    return None;
-                }
-                let config = &layer.projection;
-                if let Some(disabled) = config
-                    .at_pointer("/sandbox/filesystem/disabled")
-                    .and_then(|v| v.as_bool())
-                {
-                    return Some(disabled);
-                }
-                let files = config
-                    .at_pointer("/sandbox/credentials/files")
-                    .and_then(|value| value.array_len())
-                    .unwrap_or(0);
-                (layer.source == Source::Managed
-                    && (config.at_pointer("/sandbox/filesystem").is_some()
-                        || (0..files).any(|i| {
-                            config.string_at(&format!("/sandbox/credentials/files/{i}/mode"))
-                                == Some("deny")
-                        })))
-                .then_some(false)
-            })
-            .unwrap_or(false);
+    let relaxed = harness_runtime::desktop::native_filesystem_policy_relaxed(
+        layers,
+        windows.then_some("windows"),
+        scrub,
+    );
     serde_json::json!({
         "statusVersion": 3, "available": false, "installed": false, "policyLocked": false,
         "reasons": unavailable_reason().into_iter().collect::<Vec<_>>(),
@@ -173,6 +149,7 @@ async fn live_status(argv: &Argv) -> Result<serde_json::Value, String> {
             projection,
         });
     }
+    harness_runtime::desktop::validate_sandbox_layers(&layers)?;
     let scrub = crate::permission_settings::subprocess_env_scrubbed();
     let platform = platform_posix::sandbox::host_platform();
     Ok(status(
@@ -233,6 +210,24 @@ mod tests {
             path: None,
             projection: Json::parse(value).unwrap(),
         }
+    }
+
+    #[test]
+    fn sandbox_managed_mask_overrides_relaxed_filesystem() {
+        let layers = [
+            layer(
+                Source::User,
+                r#"{"sandbox":{"filesystem":{"disabled":true}}}"#,
+            ),
+            layer(
+                Source::Managed,
+                r#"{"sandbox":{"credentials":{"files":[{"path":"file","mode":"mask"}]}}}"#,
+            ),
+        ];
+        assert_eq!(
+            status(&layers, false, true, false, |_| None)["filesystemPolicy"],
+            "strict"
+        );
     }
 
     #[test]

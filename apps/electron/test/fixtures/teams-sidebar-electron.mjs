@@ -797,7 +797,9 @@ try {
     return;
   }
   const reply = '.tw-msg[data-message-id="message-2"] button[aria-label="Reply"]';
-  await run(`document.querySelector(${JSON.stringify(reply)}).focus()`);
+  // Let the responsive layout finish replacing controls before keyboard focus.
+  await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  await run(`document.querySelector(${JSON.stringify(reply)}).focus({ preventScroll: true })`);
   await wait(`getComputedStyle(document.querySelector(${JSON.stringify(reply)}).parentElement).opacity === '1'`);
   await click(reply);
   await wait(`document.querySelector('.tw-composer .tw-context-text')?.textContent.includes('Standup in five') && document.activeElement === document.querySelector('.tw-composer .tw-message-editor')`);

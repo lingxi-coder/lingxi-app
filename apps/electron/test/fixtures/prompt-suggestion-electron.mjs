@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -69,7 +70,7 @@ try {
   await until(`!${shown}`);
   await js(`window.__composerDraftTest.switchSession(${JSON.stringify(session)})`);
   await until(shown);
-  await writeFile('/tmp/lingxi-prompt-suggestion-desktop.png', (await web.capturePage()).toPNG());
+  await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-prompt-suggestion-desktop.png'), (await web.capturePage()).toPNG());
   await js(`document.querySelector('.composer-prompt-suggestion').click()`);
   await until(`document.querySelector('[aria-label="Prompt"]').textContent === '检查差异'`);
   console.log(JSON.stringify({ suggestions:true }));

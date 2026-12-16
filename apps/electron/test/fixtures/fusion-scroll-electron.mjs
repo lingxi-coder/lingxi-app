@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import { writeFileSync } from 'node:fs';
 import { configureFixtureWindow } from './electron-test-environment.mjs';
@@ -42,7 +43,7 @@ async function main() {
     }; })()`);
     result.excludedLabel = excludedLabel; result.excludedEditable = excludedEditable;
     await delay(100);
-    writeFileSync('/tmp/fusion-scroll.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'fusion-scroll.png'), (await window.webContents.capturePage()).toPNG());
     await run(`document.querySelector('[role=listbox]').scrollTop = 99999`);
     await delay(100);
     await run(`document.querySelector('[role=option]:last-child').click()`);
@@ -140,11 +141,11 @@ async function main() {
     await clickText('项目'); result.scopeFilter = await run(`document.querySelectorAll('.extension-hub-row-open').length === 1`);
     await input('[aria-label="搜索 Fusion 策略"]', ''); await clickText('全部');
     await run(`document.querySelector('.settings-content-scroll').scrollTop = 0`); await delay(70);
-    writeFileSync('/tmp/fusion-strategies-light.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'fusion-strategies-light.png'), (await window.webContents.capturePage()).toPNG());
     await run(`window.fusionFixture.setDark(true)`); await delay(70);
     window.setContentSize(760, 800); await delay(100);
     result.narrowOverflow = await run(`document.documentElement.scrollWidth > innerWidth`);
-    writeFileSync('/tmp/fusion-strategies-dark-narrow.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'fusion-strategies-dark-narrow.png'), (await window.webContents.capturePage()).toPNG());
     process.stderr.write('fixture: narrow\n');
     result.scopeLabelsVisible = await run(`[...document.querySelectorAll('.extension-hub-row-scope')].every(element => getComputedStyle(element).display !== 'none')`);
     await run('window.fusionFixture.invalidateNamedStrategy()'); await delay(60);
@@ -168,7 +169,7 @@ async function main() {
     await openNamed('Review renamed');
     await run(`document.querySelector('.settings-content-scroll').scrollTop = 0`); await delay(70);
     result.narrowEditorOverflow = await run(`document.querySelector('.settings-content-scroll').scrollWidth > document.querySelector('.settings-content-scroll').clientWidth`);
-    writeFileSync('/tmp/fusion-editor-dark-narrow.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'fusion-editor-dark-narrow.png'), (await window.webContents.capturePage()).toPNG());
     window.setContentSize(1100, 800);
     await input('[aria-label="策略名称"]', 'Uncommitted rename');
     await run(`window.fusionFixture.concurrentEdit()`); await delay(60); await clickText('保存');

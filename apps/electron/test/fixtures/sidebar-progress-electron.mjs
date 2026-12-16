@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
 import { writeFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ async function main() {
         .filter(status => status.textContent?.trim() === 'Needs input').length,
       errorCount: document.querySelectorAll('[aria-label="Session error"]').length,
     })`);
-    writeFileSync('/tmp/sidebar-progress.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'sidebar-progress.png'), (await window.webContents.capturePage()).toPNG());
     await run(`document.querySelector('button[aria-label="Search chats"]').click()`);
     await wait(`Boolean(document.querySelector('input[aria-label="Search chats and projects"]'))`);
     await run(`(() => {

@@ -385,6 +385,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
   const stageRef = useRef<HTMLDivElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const historyTailSpace = useRef<HTMLDivElement>(null);
+  const historyRequest = useRef<{ sessionKey: string; promise: Promise<void> } | null>(null);
   const explicitReadingLatest = useRef(false);
   const readingLatestIntent = useRef(0);
   const reportReading = useRef<() => void>();
@@ -538,6 +539,9 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     const space = historyTailSpace.current;
     const reserved = space?.offsetHeight ?? 0;
     if (reserved) {
+      // A short first page can be at scrollTop 0 while the older page is
+      // still in flight. A settled wheel alone cannot release its anchor.
+      if (historyRequest.current?.sessionKey === sessionKey) return;
       // Paging a short transcript preserves the blank area that was already
       // below it. Removing it while parked there would clamp scrollTop and
       // move the message. Release it once it is safely below the viewport.
@@ -545,7 +549,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       space!.style.height = '0px';
     }
     setFollow(node.scrollHeight - node.scrollTop - node.clientHeight <= BOTTOM_SLACK);
-  }, [setFollow]);
+  }, [setFollow, sessionKey]);
 
   // Synchronize the actual scroll extent before paint, including feed padding.
   // A tail element's scrollIntoView also moves ancestors and excludes that padding.
@@ -636,7 +640,6 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     held.scrollTop = node.scrollTop;
   }, []);
 
-  const historyRequest = useRef<{ sessionKey: string; promise: Promise<void> } | null>(null);
   const requestOlder = useCallback(() => {
     if (!history.before || history.loading || !onLoadMoreHistory || historyRequest.current?.sessionKey === sessionKey) return;
     followTail.current = false;

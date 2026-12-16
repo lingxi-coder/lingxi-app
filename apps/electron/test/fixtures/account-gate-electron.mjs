@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 const url = process.argv.find(value => value.startsWith('http://'));
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -7,6 +8,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { sandbox: true } });
   try {
     await window.loadURL(url);
+    await configureFixtureWindow(window);
     const run = script => window.webContents.executeJavaScript(script);
     const wait = async expression => {
       const deadline = Date.now() + 6000;

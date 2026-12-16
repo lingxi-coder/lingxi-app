@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
@@ -104,17 +105,17 @@ async function main() {
     await click('#input');
     await click('#locale');
     await waitForFixture(wc, "document.querySelector('.transcript-activity-label').textContent === '读取文件, 已执行命令'");
-    await capture('/tmp/lingxi-activity-light.png');
+    await capture(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-activity-light.png'));
     await click('#theme');
     await click(trigger);
-    await capture('/tmp/lingxi-activity-dark.png');
+    await capture(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-activity-dark.png'));
     window.setSize(480, 760);
     await wait();
     assert.equal(await js("Array.from(document.querySelectorAll('.transcript-agent-row, .transcript-activity-trigger, .tool-call-summary')).every(el => el.scrollWidth <= el.clientWidth + 1)"), true, 'narrow layouts keep controls within their row');
     await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     assert.equal(await js("getComputedStyle(document.querySelector('.transcript-activity-trigger')).transitionDuration"), '0s');
     await checkAdjacentChevron(single);
-    await capture('/tmp/lingxi-activity-narrow.png');
+    await capture(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-activity-narrow.png'));
     await window.loadURL(new URL('subagent-activity-fixture.html', url).href);
     await waitForFixture(wc, `!!document.querySelector('.transcript-agent-group-trigger')`);
     await leaveRows();

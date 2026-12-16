@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
@@ -34,7 +35,7 @@ async function main() {
     await settleFixtureAnimations(win.webContents, '#runtime-inspector');
     result.allFilesVisible = await run(`['Historical component change', 'Historical stylesheet change'].every(text => document.querySelector('#runtime-inspector-panel').textContent.includes(text))`);
     result.rightPanel = await run(`document.querySelector('#runtime-inspector').getBoundingClientRect().left >= document.querySelector('main').getBoundingClientRect().right - 1`);
-    await writeFile('/tmp/lingxi-turn-files-light.png', (await win.webContents.capturePage()).toPNG());
+    await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-turn-files-light.png'), (await win.webContents.capturePage()).toPNG());
     await run(`document.querySelectorAll('.turn-file-path')[1].click()`);
     await waitFor(`!document.querySelector('#runtime-inspector-panel')?.textContent.includes('Historical component change')`);
     result.selectedFileOnly = await run(`document.querySelector('#runtime-inspector-panel').textContent.includes('Historical stylesheet change') && !document.querySelector('#runtime-inspector-panel').textContent.includes('Historical component change')`);
@@ -57,7 +58,7 @@ async function main() {
     result.darkNarrowVisible = await run(`document.querySelector('#runtime-inspector').getBoundingClientRect().right <= innerWidth + 1 && document.querySelector('#runtime-inspector').getBoundingClientRect().left >= -1`);
     result.darkHeadingMatchesTheme = await run(`getComputedStyle(document.querySelector('.turn-file-diffs h3')).color === getComputedStyle(document.querySelector('.turn-file-summary-heading strong')).color`);
     result.narrowOverflow = await run(`document.documentElement.scrollWidth > innerWidth`);
-    await writeFile('/tmp/lingxi-turn-files-dark.png', (await win.webContents.capturePage()).toPNG());
+    await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-turn-files-dark.png'), (await win.webContents.capturePage()).toPNG());
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } finally { win.destroy(); app.quit(); }
 }

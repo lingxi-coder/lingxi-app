@@ -80,15 +80,19 @@ async function main() {
       { kind: 'local-app', intent: { name: 'Reading garden', setCurrent: false } });
     await ready.promise;
     const switching = first.handlers.get(CH_CONVERSATION_SPACE)!(first.event, 'chat');
-    assert.equal(settings.conversationSpaces.snapshot().activeMode, 'chat');
+    // The requested Chat navigation waits for the in-flight Code allocation.
+    assert.equal(settings.conversationSpaces.snapshot().activeMode, 'code');
     release.resolve(); await Promise.all([creating, switching]);
     const [pending] = await localApps!.request({ action: 'pendingAuthoringSessions' }) as Array<{ requestId: string }>;
     assert.ok(pending?.requestId);
     const saved = await localApps!.getAuthoringSession(pending.requestId);
     assert.equal(saved.state, 'ready'); assert.ok(saved.source);
-    assert.equal(settings.getPublic().activeSession, undefined);
+    const chat = settings.getPublic().activeSession;
+    assert.ok(chat);
+    assert.notEqual(chat.sessionId, saved.sessionId);
     assert.equal(settings.conversationSpaces.snapshot().activeMode, 'chat');
-    assert.equal((manager as any).activeSessionId, null);
+    assert.equal(settings.conversationSpaces.find(chat)?.mode, 'chat');
+    assert.equal((manager as any).activeSessionId, chat.sessionId);
     const rows = (await fs.readFile(saved.source!.transcriptPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.equal(rows[0].type, 'fixed-session-mode');
     assert.equal(rows[0].sessionMode, 'code'); assert.equal(rows[0].sessionId, saved.sessionId);

@@ -40,7 +40,8 @@ async function main() {
       })()`);
       await wheel();
       await waitForFixture(win.webContents, 'window.stageScrollFixture.historyRequests() === 1');
-      await delay(100);
+      // A slow first page can arrive after the wheel settles on a one-row transcript.
+      await delay(count === 1 ? 260 : 100);
       if (count > 2) {
         await run(`(() => { const stage = document.querySelector('.desktop-stage'); stage.scrollTop = 500; stage.dispatchEvent(new Event('scroll')); })()`);
         await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');

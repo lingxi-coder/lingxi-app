@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
 import { writeFileSync } from 'node:fs';
@@ -47,7 +48,7 @@ async function main() {
     await wait('window.welcomeStartupFixture.newSessionPending');
     await wait(`document.querySelector('main').innerText.includes('What should we build today?') && ${send}.disabled`);
     result.pendingWelcome = await run(`document.querySelector('main').innerText.includes('What should we build today?') && !document.querySelector('main').innerText.includes('Previous session message')`);
-    writeFileSync('/tmp/lingxi-new-session-welcome.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-new-session-welcome.png'), (await window.webContents.capturePage()).toPNG());
     result.pendingEditable = await run(`${prompt}.isContentEditable && ${prompt}.getAttribute('aria-disabled') === 'false'`);
     await enter('Draft while new session starts');
     result.pendingBlocked = await run(`${send}.disabled && window.welcomeStartupFixture.sent.length === 1 && ${prompt}.textContent === 'Draft while new session starts'`);

@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import { writeFileSync } from 'node:fs';
 const url = process.argv.find(value => value.startsWith('http://'));
@@ -24,7 +25,7 @@ try {
   result.immediateFocus = await run(`document.activeElement.getAttribute('aria-current') === 'page' && document.activeElement.textContent.includes('First message appears immediately')`);
   await run('window.firstSessionFixture.refresh()');
   result.staleRefresh = await run(`document.querySelectorAll('${selector}').length === 1`);
-  writeFileSync('/tmp/first-session-sidebar.png', (await window.webContents.capturePage()).toPNG());
+  writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'first-session-sidebar.png'), (await window.webContents.capturePage()).toPNG());
   await run(`document.querySelector('#composer').focus()`);
   await run('window.firstSessionFixture.persist()');
   await wait(`document.querySelector('${selector}')?.textContent.includes('Saved title')`);

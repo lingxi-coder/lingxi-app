@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -48,7 +49,7 @@ async function main() {
     })()`);
     assert.ok(geometry.x < 1 && geometry.y < 1, JSON.stringify(geometry));
     assert.deepEqual({ ...geometry, x: 0, y: 0 }, { x: 0, y: 0, visible: 'visible', pointer: 'none', overflow: 'ellipsis', truncated: true });
-    await writeFile('/tmp/lingxi-slash-argument-hint-desktop-dark.png', (await web.capturePage()).toPNG());
+    await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-slash-argument-hint-desktop-dark.png'), (await web.capturePage()).toPNG());
     await setDraft('/code-review ', 2);
     assert.equal(await hintText(), reviewHint);
     assert.equal(await js(`Boolean(document.querySelector('#slash-command-results'))`), false);
@@ -93,7 +94,7 @@ async function main() {
     window.setSize(480, 700);
     await delay(100);
     assert.equal(await js(`getComputedStyle(${shown}).visibility`), 'visible');
-    await writeFile('/tmp/lingxi-slash-argument-hint-desktop-light-narrow.png', (await web.capturePage()).toPNG());
+    await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-slash-argument-hint-desktop-light-narrow.png'), (await web.capturePage()).toPNG());
     await press('Enter');
     await until(`window.__composerDraftTest.slashCommands().length === 1`);
     assert.deepEqual(await js(`window.__composerDraftTest.slashCommands()`), ['/code-review']);

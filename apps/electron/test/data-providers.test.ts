@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ChildProcess } from 'node:child_process';
@@ -17,7 +18,7 @@ const HOST_KEY = 'A'.repeat(87);
 const BIN = '/opt/lingxi-data';
 
 /** A short directory: a socket path has 103 bytes. */
-function shortDirectory(prefix: string): string { return mkdtempSync(join('/tmp', prefix)); }
+function shortDirectory(prefix: string): string { return mkdtempSync(join(tmpdir(), prefix)); }
 
 // ------------------------------------------------------------------------------------------------------------------------ fakes
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -15,8 +16,8 @@ const binary = dataBinary();
 const UID = 'integration-user';
 
 test('a SQLite provider is added, checked, discovered, described, queried and registered through the real host', { skip: binary === undefined ? 'LINGXI_DATA_BIN is not set' : false, timeout: 60_000 }, async t => {
-  const userData = mkdtempSync('/tmp/ldi-');
-  const runtime = mkdtempSync('/tmp/ldj-');
+  const userData = mkdtempSync(join(tmpdir(), 'ldi-'));
+  const runtime = mkdtempSync(join(tmpdir(), 'ldj-'));
   const database = join(userData, 'shop.sqlite');
   const sqlite = new DatabaseSync(database);
   sqlite.exec(`CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT NOT NULL, total REAL, note TEXT);

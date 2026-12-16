@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import { writeFileSync } from 'node:fs';
 const url = process.argv.find((argument) => argument.startsWith('http://'));
@@ -36,7 +37,7 @@ async function main() {
     await wait('Boolean(document.querySelector("[role=alert]"))');
     result.failed = await run('({ ...window.archivedSettingsFixture.state(), error: document.querySelector("[role=alert]").textContent, retryEnabled: !document.querySelector("li button").disabled })');
     await delay(100); // Let Chromium paint the verified error state before capturing it.
-    writeFileSync('/tmp/lingxi-archived-settings.png', (await window.webContents.capturePage()).toPNG());
+    writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-archived-settings.png'), (await window.webContents.capturePage()).toPNG());
     await run('document.querySelector("li button").click()');
     await wait('!document.querySelector("[role=dialog]")');
     result.succeeded = await run('window.archivedSettingsFixture.state()');

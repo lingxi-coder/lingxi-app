@@ -1,3 +1,4 @@
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
@@ -33,6 +34,7 @@ async function main() {
   const reviewHint = '[low|medium|high|xhigh|max|ultra] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]';
   try {
     await window.loadURL(`${url}?slash-hints`);
+    await configureFixtureWindow(window);
     await until(`Boolean(window.__composerDraftTest && ${prompt})`);
     await setDraft('/code-review ');
     await until(`Boolean(${shown})`);

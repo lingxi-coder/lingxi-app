@@ -1,3 +1,4 @@
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { app, BrowserWindow } from 'electron';
 
@@ -14,6 +15,7 @@ async function main() {
     const documentFocusedBeforeActivation = await window.webContents.executeJavaScript('document.hasFocus()');
     window.showInactive();
     window.webContents.focus();
+    await configureFixtureWindow(window);
     const documentFocusedAfterActivation = await window.webContents.executeJavaScript('document.hasFocus()');
     const run = (script) => window.webContents.executeJavaScript(script);
     const wait = async (expression) => {

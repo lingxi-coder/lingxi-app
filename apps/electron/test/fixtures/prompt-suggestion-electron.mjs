@@ -1,3 +1,4 @@
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
@@ -21,6 +22,7 @@ async function setDraft(text) {
 async function press(keyCode) { web.sendInputEvent({ type:'keyDown',keyCode }); web.sendInputEvent({ type:'keyUp',keyCode }); await delay(40); }
 try {
   await window.loadURL(url);
+  await configureFixtureWindow(window);
   console.error('suggestion fixture: loaded');
   await until(`Boolean(window.__composerDraftTest && document.querySelector('[aria-label="Prompt"]'))`);
   await show('运行测试', 1);

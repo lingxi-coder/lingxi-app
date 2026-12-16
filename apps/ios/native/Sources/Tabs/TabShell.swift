@@ -56,6 +56,8 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                         if visited.contains(tab) || selected == tab {
                             section(tab)
                                 .environment(\.mainSectionIsActive, selected == tab)
+                                // Inactive navigation stacks retain UIKit bars even at zero opacity.
+                                .offset(x: selected == tab ? 0 : -geometry.size.width)
                                 .opacity(selected == tab ? 1 : 0)
                                 .allowsHitTesting(selected == tab)
                                 .accessibilityHidden(selected != tab)

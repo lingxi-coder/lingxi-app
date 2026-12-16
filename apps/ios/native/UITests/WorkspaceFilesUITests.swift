@@ -90,14 +90,20 @@ final class WorkspaceFilesUITests: XCTestCase {
         }
         app.buttons["workspace.folder.note2.txt"].press(forDuration: 1)
         app.buttons["Export"].tap()
-        let cancel = app.buttons["Cancel"].firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 8), app.debugDescription)
-        cancel.tap()
-        app.buttons["workspace.browser.actions"].tap()
+        func dismissPicker(returningTo control: XCUIElement) {
+            let cancel = app.buttons["Cancel"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 8), app.debugDescription)
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+        }
+        let actions = app.buttons["workspace.browser.actions"]
+        dismissPicker(returningTo: actions)
+        actions.tap()
         app.buttons["Import files"].tap()
-        XCTAssertTrue(cancel.waitForExistence(timeout: 8), app.debugDescription)
-        cancel.tap()
-        app.buttons["workspace.folder.note2.txt"].press(forDuration: 1)
+        let note = app.buttons["workspace.folder.note2.txt"]
+        dismissPicker(returningTo: note)
+        note.press(forDuration: 1)
         app.buttons["Share"].tap()
         XCTAssertTrue(app.navigationBars["UIActivityContentView"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Save to Files"].exists || app.staticTexts["Copy"].exists, app.debugDescription)

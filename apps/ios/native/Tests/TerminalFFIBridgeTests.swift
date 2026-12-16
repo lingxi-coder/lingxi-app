@@ -75,7 +75,7 @@ final class TerminalFFIBridgeTests: XCTestCase {
         XCTAssertEqual(descriptor.invalidRequestedCwdMessage, "请求的 cwd 超出 workspace：/tmp")
     }
 
-    func testHistoricalGuestCwdRouteUsesCurrentWorkspacePath() {
+    func testHistoricalGuestCwdOutsideCurrentWorkspaceIsRejected() {
         let id = "12345678-1234-4abc-8def-1234567890ab"
         let project = ProjectSnapshot(
             record: ProjectRecord(id: id, name: "Project", storageKind: .internal,
@@ -85,8 +85,13 @@ final class TerminalFFIBridgeTests: XCTestCase {
         runtime.selectedMode = .mobileLinux
         let descriptor = TerminalRuntimeDescriptor.make(appSandboxRoot: "/tmp/app", project: project,
             linuxRuntime: runtime, requestedCwd: .guestPath("/workspace/\(id)/src"))
-        XCTAssertEqual(descriptor.launchCwd, "/home/lingxi/lingxi/\(id)/src")
-        XCTAssertNil(descriptor.invalidRequestedCwdMessage)
+        XCTAssertNil(descriptor.launchCwd)
+        XCTAssertNotNil(descriptor.invalidRequestedCwdMessage)
+        let current = project.workspace.guestPath + "/src"
+        let valid = TerminalRuntimeDescriptor.make(appSandboxRoot: "/tmp/app", project: project,
+            linuxRuntime: runtime, requestedCwd: .guestPath(current))
+        XCTAssertEqual(valid.launchCwd, current)
+        XCTAssertNil(valid.invalidRequestedCwdMessage)
     }
 
     func testDescriptorMakeFallsBackToLinuxRuntimeDraftCommand() {
@@ -118,7 +123,7 @@ final class TerminalFFIBridgeTests: XCTestCase {
 
         XCTAssertEqual(descriptor.initialCommand, "python3 --version")
         XCTAssertEqual(descriptor.requestedCwdDisplay, "src")
-        XCTAssertEqual(descriptor.launchCwd, "/home/lingxi/lingxi/12345678-1234-4abc-8def-1234567890ab/src")
+        XCTAssertEqual(descriptor.launchCwd, project.workspace.guestPath + "/src")
     }
 }
 

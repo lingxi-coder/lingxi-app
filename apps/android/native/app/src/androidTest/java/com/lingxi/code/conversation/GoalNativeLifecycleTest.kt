@@ -7,11 +7,10 @@ import com.lingxi.code.bindings.client.*
 import com.lingxi.code.bindings.runtime.*
 import com.lingxi.code.clipboard.AndroidClipboardAdapter
 import com.lingxi.code.location.AndroidLocationAdapter
-import com.lingxi.code.mobileWorkspaceTestConfiguration
+import com.lingxi.code.bundledWorkspaceTestConfiguration
 import com.lingxi.code.notify.AndroidNotificationAdapter
 import com.lingxi.code.secure.AndroidSecureStorageAdapter
 import com.lingxi.code.settings.LinuxRuntimeBridge
-import com.lingxi.code.settings.LinuxRuntimeMode
 import com.lingxi.code.share.AndroidShareAdapter
 import com.lingxi.code.voice.audio.AndroidNativeMediaHostProvider
 import kotlinx.coroutines.Dispatchers
@@ -40,11 +39,7 @@ class GoalNativeLifecycleTest {
         assumeTrue("Requires a loopback Goal oracle with adb reverse", oracle?.startsWith("http://127.0.0.1:") == true)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.filesDir.canonicalFile, "goal-${UUID.randomUUID()}").apply { mkdirs() }.canonicalFile
-        val bundled = LinuxRuntimeBridge.configForWorkspace(context, LinuxRuntimeMode.MobileLinux)
-        val mobileLinux = mobileWorkspaceTestConfiguration(root).copy(
-            rootfsVersion = bundled.rootfsVersion,
-            archiveSha256 = bundled.archiveSha256,
-        )
+        val mobileLinux = bundledWorkspaceTestConfiguration(context, root)
         val directories = mobileUserDirectories(mobileLinux.managedRoot)
         val workspace = File(directories.codeCwd).apply { mkdirs() }
         val storage = AndroidSecureStorageAdapter(File(root, "secure-store"))

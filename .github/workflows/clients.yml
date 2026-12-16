@@ -396,6 +396,8 @@ jobs:
         with:
           api-level: 30
           target: google_apis
+          # Use a fixed phone viewport for the Compose interaction suite.
+          profile: pixel_6
           arch: x86_64
           force-avd-creation: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none

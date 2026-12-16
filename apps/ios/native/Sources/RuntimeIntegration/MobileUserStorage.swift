@@ -14,8 +14,17 @@ enum MobileUserStorage {
         guard (try? mobileUserDirectories(managedRoot: managedRoot)) != nil else {
             preconditionFailure("Application Support must provide an absolute runtime storage root")
         }
-        let canonicalRoot = URL(fileURLWithPath: managedRoot, isDirectory: true)
-            .resolvingSymlinksInPath().standardizedFileURL.path
+        // On first launch the runtime directory may not exist yet. Foundation
+        // cannot resolve aliases in that case, so resolve the existing prefix.
+        var ancestor = URL(fileURLWithPath: managedRoot, isDirectory: true)
+        var missing: [String] = []
+        while ancestor.path != "/", !FileManager.default.fileExists(atPath: ancestor.path) {
+            missing.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
+        let canonicalRoot = missing.reversed().reduce(ancestor.resolvingSymlinksInPath()) {
+            $0.appendingPathComponent($1, isDirectory: true)
+        }.standardizedFileURL.path
         guard let paths = try? mobileUserDirectories(managedRoot: canonicalRoot) else {
             preconditionFailure("Application Support must provide an absolute runtime storage root")
         }

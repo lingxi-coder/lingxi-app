@@ -88,7 +88,10 @@ class DesktopConversationParityUiTest {
         rule.onNodeWithText("ReadFile(README.md)").assertDoesNotExist()
         rule.onNodeWithText("WriteFile(result.kt)").assertExists()
         rule.onNodeWithText("val answer = 42").assertExists()
-        rule.onNodeWithText("Verifier").assertExists()
+        rule.onNodeWithTag("conversation.more").performClick()
+        rule.onNodeWithTag("conversation.summary.Agents").performClick()
+        rule.onNodeWithText("Verifier").assertIsDisplayed()
+        rule.onNodeWithTag("conversation.summary.close").performClick()
         for (mode in listOf(false, true)) {
             rule.runOnIdle { dark.value = mode }
             rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
@@ -119,22 +122,28 @@ class DesktopConversationParityUiTest {
     }
 
     @Test fun wideToolAndAgentDetailsStayBesideConversation() {
-        val initial = fixture().copy(expandedToolCalls = setOf("tool-group:read-one"))
+        val initial = mutableStateOf(fixture())
         rule.setContent {
             val density = LocalDensity.current
             // Use actual tablet density when available; phones can still exercise the split path.
             val previewDensity = if (LocalConfiguration.current.screenWidthDp >= 840) density
                 else Density(density.density * 0.35f, density.fontScale)
             CompositionLocalProvider(LocalDensity provides previewDensity) {
-                FixtureScreen(initial, dark = false, onToggle = {})
+                FixtureScreen(initial.value, dark = false) { id ->
+                    val expanded = initial.value.expandedToolCalls
+                    initial.value = initial.value.copy(expandedToolCalls = if (id in expanded) expanded - id else expanded + id)
+                }
             }
         }
+        rule.onNodeWithTag("conversation.tool.group").performClick()
         rule.onAllNodesWithText("WriteFile(result.kt)").onLast().performClick()
         rule.onNodeWithText("Verified tool output").assertIsDisplayed()
         rule.onNodeWithText("Conversation parity").assertIsDisplayed()
         rule.onAllNodes(isDialog()).assertCountEquals(0)
         capture("android-conversation-wide-tool-detail")
-        rule.onNodeWithText("Verifier").performClick()
+        rule.onNodeWithTag("conversation.more").performClick()
+        rule.onNodeWithTag("conversation.summary.Agents").performClick()
+        rule.onNodeWithText("Verifier").assertIsDisplayed().performClick()
         rule.onNodeWithText("fixture-verifier-42", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Conversation parity").assertIsDisplayed()
         rule.onAllNodes(isDialog()).assertCountEquals(0)

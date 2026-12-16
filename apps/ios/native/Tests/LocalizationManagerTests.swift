@@ -14,7 +14,7 @@ final class LocalizationManagerTests: XCTestCase {
             XCTAssertEqual(String(localized: "common_cancel"), "キャンセル")
             XCTAssertEqual(String(localized: "chat_switch_model_failed \("test")"), "モデルの切り替えに失敗しました：test")
             XCTAssertEqual(LocalizationManager.supported.first?.label, "システムに従う")
-            XCTAssertEqual(defaults.array(forKey: "AppleLanguages") as? [String], ["ja"])
+            XCTAssertEqual(defaults.persistentDomain(forName: suite)?["AppleLanguages"] as? [String], ["ja"])
 
             manager.language = ""
             XCTAssertEqual(String(localized: "common_cancel"), "Cancel")

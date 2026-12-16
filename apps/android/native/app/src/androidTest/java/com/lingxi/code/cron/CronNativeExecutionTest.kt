@@ -44,11 +44,11 @@ class CronNativeExecutionTest {
     fun fixedModelAndEffortRespectSessionStrategiesAndHumanDefaults(): Unit = runBlocking {
         withTimeout(180_000) {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
-            val root = File(context.cacheDir, "cron-execution-${UUID.randomUUID()}").apply { mkdirs() }
+            val root = File(context.filesDir.canonicalFile, "cron-execution-${UUID.randomUUID()}").apply { mkdirs() }
             val managedRoot = File(root, "runtime")
             val paths = mobileUserDirectories(managedRoot.path)
             val workspace = File(paths.scheduledCwd).apply { mkdirs() }
-            val runtimeConfig = com.lingxi.code.mobileWorkspaceTestConfiguration(root)
+            val runtimeConfig = com.lingxi.code.bundledWorkspaceTestConfiguration(context, root)
             val server = LoopbackAnthropicServer()
             val events = Channel<ClientEvent>(Channel.UNLIMITED)
             val controllerEvents = Channel<ClientEvent>(Channel.UNLIMITED)

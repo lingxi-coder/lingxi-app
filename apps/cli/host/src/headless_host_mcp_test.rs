@@ -296,17 +296,31 @@ for line in sys.stdin:
         empty["response"],
         json!({"added":[],"removed":[],"errors":{}})
     );
-    let status = control(
-        &mut input,
-        &mut stdout,
-        "status",
-        json!({"subtype":"mcp_status"}),
-        &mut captured,
-    )
-    .await;
-    assert_eq!(status["response"]["mcpServers"][0]["name"], "operator");
-    assert_eq!(status["response"]["mcpServers"][0]["status"], "connected");
-    assert_eq!(status["response"]["mcpServers"][0]["source"], "dynamic");
+    // Initialization can finish before the stdio peer has completed discovery.
+    // Only pending is transient. Never retry a rejected or failed connection.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for attempt in 0_u32.. {
+            let status = control(
+                &mut input,
+                &mut stdout,
+                &format!("status-{attempt}"),
+                json!({"subtype":"mcp_status"}),
+                &mut captured,
+            )
+            .await;
+            assert_eq!(status["subtype"], "success", "{status}");
+            let server = &status["response"]["mcpServers"][0];
+            assert_eq!(server["name"], "operator", "{status}");
+            if server["status"] != "pending" {
+                assert_eq!(server["status"], "connected", "{status}");
+                assert_eq!(server["source"], "dynamic", "{status}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("MCP operator remained pending; captured={captured:?}"));
 
     let request = json!({"subtype":"mcp_call","tool":"mcp__operator__files","arguments":{"input":"{{in:source}}","out":"{{out:result}}"},"input_files":[{"name":"source","lane_path":"/working/source.txt"}],"output_files":[{"name":"result","lane_path":"/working/result.txt","if_match":etag(old_bytes)}],"expires_at":"2099-01-01T00:00:00Z","timeout_ms":5000});
     let staged = control(

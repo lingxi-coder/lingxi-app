@@ -179,6 +179,10 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
         AgentLaunchGroup(group, expandedIds, onToggle, agents)
         return
     }
+    if (group.running && group.visibleTools.size < group.calls.size) {
+        ToolGroupView(group.copy(calls = group.visibleTools), expandedIds, onToggle, agents)
+        return
+    }
     if (group.calls.size == 1) {
         val call = group.calls.single()
         ToolCallView(call, call.id in expandedIds, { onToggle(call.id) })
@@ -222,7 +226,8 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             LXIcon(if (workflow) LXIconName.ListChecks else toolIconName(first.header?.verb, first.tool), size = 18.dp, color = t.text3)
-            Text(labels.distinct().joinToString(", "),
+            Text(if (open || workflow || group.running || group.summary.header == null) labels.distinct().joinToString(", ")
+                else toolCallTitle(group.summary),
                 modifier = Modifier.weight(1f, fill = false), color = if (open || focused || hovered) t.text else t.text3,
                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (status.isNotEmpty()) Text(status, color = t.text3, fontSize = 12.sp, maxLines = 1)

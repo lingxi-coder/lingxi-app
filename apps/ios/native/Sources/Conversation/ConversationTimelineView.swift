@@ -513,6 +513,7 @@ struct ConversationSkillInstructionsRow: View {
                 ToolDetailPanel(title: name) {
                     AIText(markdown: ConversationSkillInstructions.displayText(text), compact: true)
                 }
+                .frame(maxHeight: 280, alignment: .top)
                 .accessibilityIdentifier("conversation.skill-instructions.body")
             }
         }

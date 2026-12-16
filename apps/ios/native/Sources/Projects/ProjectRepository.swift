@@ -1128,7 +1128,7 @@ final class ProjectRepository: @unchecked Sendable {
         let directory = projectDirectory(projectId)
         let canonicalRoot = try requireCanonicalDirectory(projectsRoot)
         let canonicalDir = try requireCanonicalDirectory(directory)
-        guard canonicalDir.deletingLastPathComponent() == canonicalRoot else {
+        guard canonicalDir.deletingLastPathComponent().path.utf8.elementsEqual(canonicalRoot.path.utf8) else {
             throw ProjectRepositoryError.escapedProjectsRoot
         }
         let record = try decode(ProjectRecord.self, from: directory.appendingPathComponent(projectManifestFileName))
@@ -1138,7 +1138,7 @@ final class ProjectRepository: @unchecked Sendable {
             throw ProjectRepositoryError.escapedWorkspace
         }
         let canonicalWorkspace = workspaceURL.resolvingSymlinksInPath().standardizedFileURL
-        guard canonicalWorkspace.deletingLastPathComponent() == canonicalDir else {
+        guard canonicalWorkspace.deletingLastPathComponent().path.utf8.elementsEqual(canonicalDir.path.utf8) else {
             throw ProjectRepositoryError.escapedWorkspace
         }
         return ProjectSnapshot(

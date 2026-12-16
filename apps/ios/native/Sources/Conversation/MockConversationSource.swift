@@ -34,6 +34,18 @@ final class MockConversationSource: ConversationSource {
     }
 
     #if DEBUG
+        // Like the engine, publish the loaded identity during prepare(), after
+        // the scheduler has reconciled its receipts and admission is ready.
+        private var pendingFixtureSessionID: String?
+
+        func prepare() async throws {
+            guard let id = pendingFixtureSessionID else { return }
+            pendingFixtureSessionID = nil
+            guard model.activeSessionId.isEmpty else { return }
+            model.activeSessionId = id
+            prepareUIOwnerProbeWorkspace()
+        }
+
         /// Supply an exact, isolated owner for the UI navigation fixture. This
         /// is a mock workspace, not evidence that a Linux runtime is available.
         func prepareUIOwnerProbeWorkspace(sessionID: String? = nil, cwd: String? = nil, transcriptPath: String? = nil,
@@ -64,6 +76,8 @@ final class MockConversationSource: ConversationSource {
             askQuestion: Bool = false
         ) -> MockConversationSource {
             let source = MockConversationSource(sessionMode: sessionMode)
+            // Admission and deep links use the same canonical session identity.
+            let fixtureID = "04b3c51e-26af-4b0d-b70f-ec6b01ae80bc"
             if let message = ProcessInfo.processInfo.environment["LINGXI_UI_TEST_RUNTIME_ERROR"] {
                 source.model.error = ConversationError(kind: .host, message: message)
             }
@@ -149,7 +163,7 @@ final class MockConversationSource: ConversationSource {
             let terminalShellStatus: ConversationShellStatus = cancelledRun ? .cancelled : .completed
             let terminalRunStatus: ConversationExecutionStatus = cancelledRun ? .cancelled : .completed
             let shell = ConversationShellCard(
-                sessionId: "ui-session",
+                sessionId: fixtureID,
                 turnId: 1,
                 taskId: "ui-shell",
                 command: "pwd",
@@ -215,7 +229,7 @@ final class MockConversationSource: ConversationSource {
             )
             let run = ConversationExecutionRun(
                 id: "ui-run",
-                sessionId: "ui-session",
+                sessionId: fixtureID,
                 turnId: 1,
                 status: terminalRunStatus,
                 reasoning: "检查当前项目工作区。",
@@ -245,7 +259,7 @@ final class MockConversationSource: ConversationSource {
             source.model.items = [.message(user), .run(run), .message(assistant)]
             source.model.messageDetails = [:]
             source.model.isNew = false
-            source.model.activeSessionId = "ui-session"
+            source.pendingFixtureSessionID = fixtureID
             // Fixture launches start closed; persistence has isolated model tests.
             source.model.expandedToolCalls = []
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_SKILL_INSTRUCTIONS"] == "1" {
@@ -257,7 +271,7 @@ final class MockConversationSource: ConversationSource {
                     ConversationToolTrace(id: "ui-skill-read-first", tool: "Read", status: .completed, inputSummary: "first.md"),
                     ConversationToolTrace(id: "ui-skill-read-second", tool: "Read", status: .running, inputSummary: "second.md"),
                 ]
-                let active = ConversationExecutionRun(id: "ui-skill-run", sessionId: "ui-session", turnId: 2,
+                let active = ConversationExecutionRun(id: "ui-skill-run", sessionId: fixtureID, turnId: 2,
                     status: .running, tools: reads, activities: reads.map { .tool(id: $0.id) })
                 source.model.messages = [user, prompt, assistant]
                 source.model.items = [.message(user), .run(active), .toolCall(skill), .message(prompt), .message(assistant)]
@@ -308,7 +322,7 @@ final class MockConversationSource: ConversationSource {
                         items: [.message(childPrompt), .message(childMessage)],
                         loaded: true
                     ),
-                    sessionID: "ui-session"
+                    sessionID: fixtureID
                 )
             }
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_ANSWERED_QUESTION"] == "1" {
@@ -318,7 +332,7 @@ final class MockConversationSource: ConversationSource {
                     questionAnswers: [.init(question: "这次统一语音服务，要不要同时纳入 provider 原生实时语音对话（双向音频、打断、会话管理）？",
                                              answer: "同时纳入原生实时对话")])
                 source.model.items = [.run(ConversationExecutionRun(
-                    id: "ui-ask-run", sessionId: "ui-session", turnId: 1,
+                    id: "ui-ask-run", sessionId: fixtureID, turnId: 1,
                     status: .completed, tools: [trace], activities: [.tool(id: trace.id)]))]
                 source.model.messages = []
             }
@@ -491,6 +505,9 @@ final class MockConversationSource: ConversationSource {
     #endif
 
     func startNewConversation() {
+        #if DEBUG
+        pendingFixtureSessionID = nil
+        #endif
         turnToken &+= 1
         sessionEpoch &+= 1
         activeTurnToken = nil

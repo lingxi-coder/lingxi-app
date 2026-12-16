@@ -23,6 +23,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lingxi.code.R
+import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.bindings.android.buildAndroidCronStore
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -46,21 +49,21 @@ class CronScreenUiTest {
             compose.setContent {
                 com.lingxi.code.theme.LingXiTheme(darkTheme = false) {
                     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(20.dp)) {
-                        CronScreen()
+                        CronScreen(projectStore = viewModel(factory = ProjectStore.factory(context)))
                     }
                 }
             }
             compose.waitUntil(20_000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("All").assertIsDisplayed()
-            compose.onNodeWithText("Create").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.common_create)).assertIsDisplayed()
             compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
                 File(context.cacheDir, "cron-phone-list.png").outputStream().use {
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                 }
             }
             compose.onNodeWithText(name).performClick()
-            compose.onNodeWithText("Task details").assertIsDisplayed()
-            compose.onNodeWithText("Runs in").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.cron_edit_task_title)).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.cron_runs_in)).performScrollTo().assertIsDisplayed()
             compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
                 File(context.cacheDir, "cron-phone-detail.png").outputStream().use {
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
@@ -69,7 +72,7 @@ class CronScreenUiTest {
             val expression = compose.onNode(hasText(context.getString(com.lingxi.code.R.string.cron_advanced_expression_label)) and hasSetTextAction())
             expression.performScrollTo().performTextClearance()
             expression.performTextInput("invalid")
-            compose.onNodeWithText("Save changes").performScrollTo().performClick()
+            compose.onNodeWithText(context.getString(R.string.settings_save)).performScrollTo().performClick()
             compose.waitUntil(20_000) {
                 compose.onAllNodesWithText("invalid cron expression", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
@@ -92,9 +95,9 @@ class CronScreenUiTest {
             }
         }
         compose.onNodeWithText("All").assertIsDisplayed()
-        compose.onNodeWithText("Create").performClick()
-        compose.onNodeWithText("New scheduled task").assertIsDisplayed()
-        compose.onNodeWithText("Runs in").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.common_create)).performClick()
+        compose.onNodeWithText(context.getString(R.string.cron_new_task_title)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.cron_runs_in)).performScrollTo().assertIsDisplayed()
         compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
             File(context.cacheDir, "cron-phone-draft.png").outputStream().use {
                 bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)

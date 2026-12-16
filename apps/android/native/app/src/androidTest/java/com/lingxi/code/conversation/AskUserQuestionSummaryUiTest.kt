@@ -45,7 +45,7 @@ class AskUserQuestionSummaryUiTest {
         rule.onNodeWithText(revisedAnswer).assertIsDisplayed().performClick()
         rule.onNodeWithText(answer).assertIsDisplayed()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        rule.onNodeWithText(context.getString(com.lingxi.code.R.string.chat_question_submit)).performClick()
+        rule.onNodeWithText(context.getString(com.lingxi.code.R.string.composer_send)).performClick()
         rule.runOnIdle {
             org.junit.Assert.assertEquals(listOf(question to revisedAnswer), submitted?.pairs?.map { it.question.displayText() to it.answer.displayText() })
         }

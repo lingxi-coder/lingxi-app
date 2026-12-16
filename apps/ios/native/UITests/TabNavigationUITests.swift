@@ -10,7 +10,10 @@ extension XCUIApplication {
     func openMainNavigation(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         if buttons[ShellTab.chats.identifier].firstMatch.isHittable { return }
         let open = buttons["navigation.open"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: timeout), debugDescription, file: file, line: line)
+        guard open.waitForExistence(timeout: timeout) else {
+            XCTFail("Drawer trigger did not appear. " + debugDescription, file: file, line: line)
+            return
+        }
         open.tap()
     }
 
@@ -25,7 +28,15 @@ extension XCUIApplication {
 
     func openSettingsTab(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         let gear = buttons["settings.gear"].firstMatch
-        if gear.isHittable { gear.tap() }
+        // The first frame may arrive after launch() returns. A conversation
+        // exposes its settings gear, while a root section has the drawer.
+        let entry = buttons.matching(NSPredicate(format: "identifier IN %@",
+            ["settings.gear", "navigation.open", ShellTab.settings.identifier])).firstMatch
+        guard entry.waitForExistence(timeout: timeout) else {
+            XCTFail("Settings entry did not appear. " + debugDescription, file: file, line: line)
+            return
+        }
+        if gear.exists && gear.isHittable { gear.tap() }
         else { selectTab(.settings, timeout: timeout, file: file, line: line) }
     }
 

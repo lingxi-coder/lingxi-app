@@ -173,12 +173,7 @@ async fn live_status(argv: &Argv) -> Result<serde_json::Value, String> {
             projection,
         });
     }
-    let scrub = [
-        "LINGXI_SUBPROCESS_ENV_SCRUB",
-        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
-    ]
-    .iter()
-    .any(|key| lingxi_core::host::env::is_env_truthy(std::env::var(key).ok().as_deref()));
+    let scrub = crate::permission_settings::subprocess_env_scrubbed();
     let platform = platform_posix::sandbox::host_platform();
     Ok(status(
         &layers,
@@ -213,11 +208,12 @@ pub async fn run(cli: &Cli, argv: &Argv) -> i32 {
         ),
         Sub::Uninstall { json: false } => eprintln!("{reason}"),
         Sub::Run { .. } => {
+            let temp_key = format!("{}TMPDIR", branding::ENV_PREFIX);
             if !lingxi_core::host::env::is_eval_confined_session()
-                || std::env::var_os("CLAUDE_CODE_TMPDIR").is_none()
+                || std::env::var_os(&temp_key).is_none()
                 || argv.setting_sources.as_deref() != Some("user")
             {
-                eprintln!("The program was not started: it takes CLAUDE_CODE_EVAL_CONFINED=1, a CLAUDE_CODE_TMPDIR and --setting-sources=user");
+                eprintln!("The program was not started: it takes CLAUDE_CODE_EVAL_CONFINED=true, a {temp_key} and --setting-sources=user");
             } else {
                 eprintln!("The program was not started: {reason}");
             }

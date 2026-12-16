@@ -102,5 +102,35 @@ fn sandbox_run_never_launches_the_requested_program_on_an_unsupported_host() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr,b"The program was not started: it takes CLAUDE_CODE_EVAL_CONFINED=1, a CLAUDE_CODE_TMPDIR and --setting-sources=user\n");
+    assert_eq!(
+        output.stderr,
+        format!("The program was not started: it takes CLAUDE_CODE_EVAL_CONFINED=true, a {}TMPDIR and --setting-sources=user\n", branding::ENV_PREFIX).as_bytes()
+    );
+}
+
+#[test]
+fn sandbox_run_with_confined_inputs_still_refuses_an_unsupported_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lingxi-cli"))
+        .env_clear()
+        .env("HOME", temp.path())
+        .env(
+            branding::CONFIG_DIR_ENV,
+            temp.path().join(branding::DOT_DIR),
+        )
+        .env("CLAUDE_CODE_EVAL_CONFINED", "true")
+        .env(format!("{}TMPDIR", branding::ENV_PREFIX), temp.path())
+        .current_dir(temp.path())
+        .args([
+            "--setting-sources=user",
+            "sandbox",
+            "run",
+            "/usr/bin/printf",
+            "hello",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"The program was not started: Windows sandbox install is only available on native Windows.\n");
 }

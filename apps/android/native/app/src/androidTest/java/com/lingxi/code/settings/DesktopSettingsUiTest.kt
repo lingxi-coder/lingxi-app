@@ -123,8 +123,14 @@ class DesktopSettingsUiTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val binding = scope.launch { bridge.bind(source) }
         try {
-            // Drain SettingsEngineBridge.bind's initial RefreshListings command.
-            runBlocking { withTimeout(5_000) { commands.receive() } }
+            // Binding requests the provider catalog and the settings/model listings
+            // before SkillManager can request its own catalog.
+            runBlocking {
+                withTimeout(5_000) {
+                    assertTrue(commands.receive() is ClientCommand.RefreshProviderCatalog)
+                    assertTrue(commands.receive() is ClientCommand.RefreshListings)
+                }
+            }
             bridge.accept(ClientEvent.SkillCatalog(catalogJson))
             rule.setContent {
                 LingXiTheme(darkTheme = false) {
@@ -136,7 +142,7 @@ class DesktopSettingsUiTest {
             assertTrue(catalogRequest is ClientCommand.SkillAdmin)
             assertEquals("get_catalog", (catalogRequest as ClientCommand.SkillAdmin).command.action)
 
-            rule.onNodeWithText("Lone unit · user").performScrollTo().performClick()
+            rule.onNodeWithText("Lone unit · ${label(R.string.settings_parity_user_layer)}").performScrollTo().performClick()
             val loneRequest = runBlocking { withTimeout(5_000) { commands.receive() } }
             assertTrue(loneRequest is ClientCommand.SkillAdmin)
             val loneAdmin = loneRequest as ClientCommand.SkillAdmin
@@ -144,7 +150,7 @@ class DesktopSettingsUiTest {
             val loneTarget = loneAdmin.command.target
             assertEquals(listOf(0xD800.toUShort()), loneTarget?.codeUnits)
 
-            rule.onNodeWithText("Replacement · user").performScrollTo().performClick()
+            rule.onNodeWithText("Replacement · ${label(R.string.settings_parity_user_layer)}").performScrollTo().performClick()
             val replacementRequest = runBlocking { withTimeout(5_000) { commands.receive() } }
             assertTrue(replacementRequest is ClientCommand.SkillAdmin)
             val replacementAdmin = replacementRequest as ClientCommand.SkillAdmin

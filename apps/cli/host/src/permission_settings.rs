@@ -2,6 +2,15 @@ use super::init;
 use super::permission_mode_preference;
 use crate::argv::Argv;
 
+/// A scrubbed subprocess must never inherit a remembered or requested permission mode.
+pub(crate) fn subprocess_env_scrubbed() -> bool {
+    let key = format!("{}SUBPROCESS_ENV_SCRUB", branding::ENV_PREFIX);
+    // Match the pinned runtime's sandbox policy for both kinds of child process.
+    let keys = [key.as_str(), "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"];
+    keys.iter()
+        .any(|name| lingxi_core::host::env::is_env_truthy(std::env::var(name).ok().as_deref()))
+}
+
 /// Check the mode resolved for the workspace that will actually run.
 pub(crate) async fn enforce_permission_mode_safety(
     argv: &Argv,
@@ -90,13 +99,7 @@ pub(crate) fn resolve_permission_mode_at(
         settings.bypass_default_from_trusted =
             mode == permission::PermissionMode::BypassPermissions;
     }
-    // MODE-ENV-SCRUB-03: `LINGXI_SUBPROCESS_ENV_SCRUB` (the port's spelling of
-    // `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `platforms/posix` runner) forces the
-    // permission mode to `default` — a hardened / scrubbed subprocess must not
-    // inherit a requested bypass/plan/etc.
-    let env_scrub_active = lingxi_core::host::env::is_env_truthy(
-        std::env::var("LINGXI_SUBPROCESS_ENV_SCRUB").ok().as_deref(),
-    );
+    let env_scrub_active = subprocess_env_scrubbed();
     // MODE-FRONTMATTER-04: the selected main-thread agent's frontmatter
     // `permissionMode` sits between the CLI override and the settings
     // `defaultMode`. The agent catalog is resolved later in
@@ -294,7 +297,10 @@ fn read_cli_mode_settings_at(
     // `bypass_permissions_mode_accepted` is the persisted global-config flag
     // (`St().bypassPermissionsModeAccepted`), read best-effort (absent ⇒ false,
     // i.e. the gate may trip — over-ask safe).
-    let is_bg_session = std::env::var("LINGXI_SESSION_KIND").ok().as_deref() == Some("bg");
+    let is_bg_session = std::env::var(format!("{}SESSION_KIND", branding::ENV_PREFIX))
+        .ok()
+        .as_deref()
+        == Some("bg");
     let bypass_permissions_mode_accepted = migrations::global_config::global_config_path()
         .and_then(|p| migrations::global_config::read_map(&p).ok())
         .and_then(|m| {

@@ -18,7 +18,7 @@ final class ProviderAccountRepositoryTests: XCTestCase {
         XCTAssertEqual(repository.configurationDescription(providerId: "openai"), configured)
         repository.configure(load: { throw ProviderAccountError.unavailable }, command: { _, _ in raw })
         _ = await repository.refresh()
-        XCTAssertEqual(repository.configurationDescription(providerId: "openai"), String(localized: "Unable to read account status"))
+        XCTAssertEqual(repository.configurationDescription(providerId: "openai"), String(localized: "provider_accounts_status_read_failed"))
     }
 
     func testConnectionConfigurationResolvesLogicalProviderFromHostSnapshot() async throws {

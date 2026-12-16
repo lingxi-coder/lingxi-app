@@ -54,7 +54,8 @@ class ProjectDrawerUiTest {
 
         rule.onNodeWithText("真实会话").assertIsDisplayed().performClick()
         assertEquals("${project.id}:session-1", selected)
-        rule.onNodeWithText("新会话").performClick()
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        rule.onNodeWithText(context.getString(com.lingxi.code.R.string.drawer_project_new_session_short)).performClick()
         assertEquals(project.id, newSessionProject)
     }
 }

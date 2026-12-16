@@ -41,7 +41,7 @@ import org.junit.runners.model.Statement
  * module README.
  *
  * Anchors: icon-only affordances use [UiTags]; everything else is found by its
- * visible Chinese label, exactly as a user would read it.
+ * localized label, exactly as a user would read it.
  */
 @RunWith(AndroidJUnit4::class)
 class AppFlowUiTest {
@@ -68,6 +68,7 @@ class AppFlowUiTest {
     fun keyboardKeepsTheActualComposerAboveTheIme() {
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_options)).performClick()
         rule.onNodeWithText(rule.activity.getString(R.string.chat_new_conversation)).performClick()
+        awaitPage(UiTags.OPEN_DRAWER, 20_000)
         val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasImeAction(androidx.compose.ui.text.input.ImeAction.Send))
         input.performClick()
         rule.runOnUiThread {
@@ -260,8 +261,8 @@ class AppFlowUiTest {
     fun drawer_showsEntriesAndSwitchesTheRecentsFilter() {
         openDrawer()
 
-        rule.onNodeWithText("知识库").assertDoesNotExist()
-        rule.onNodeWithText("记忆").assertDoesNotExist()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_knowledge)).assertDoesNotExist()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_memory)).assertDoesNotExist()
 
         // Workspace keeps its shortcuts to Cron and Projects.
         rule.onNodeWithTag(UiTags.DRAWER_ENTRY_CRON).assertIsDisplayed()
@@ -289,16 +290,16 @@ class AppFlowUiTest {
         rule.waitForIdle()
         // The root page (the tab label reads 设置 too, so the root is told apart by its search field).
         rule.onNodeWithTag(UiTags.SETTINGS_SEARCH).assertIsDisplayed()
-        rule.onNodeWithText("知识库").assertDoesNotExist()
-        rule.onNodeWithText("记忆").assertDoesNotExist()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_knowledge)).assertDoesNotExist()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_memory)).assertDoesNotExist()
 
         // Appearance lives inside the native General settings group.
         rule.onNodeWithTag(UiTags.settingsGroup("general")).performScrollTo().performClick()
-        rule.onNodeWithText("外观").performScrollTo().performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_appearance)).performScrollTo().performClick()
         rule.waitForIdle()
         // The Appearance page shows its 主题 section + theme radios.
-        rule.onNodeWithText("主题").assertIsDisplayed()
-        rule.onNodeWithText("强调色").assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_section_theme)).assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_section_accent_color)).assertIsDisplayed()
 
         // System back returns through the group and then the settings root.
         androidx.test.platform.app.InstrumentationRegistry
@@ -323,26 +324,26 @@ class AppFlowUiTest {
         chooseSection("settings")
         rule.waitForIdle()
         rule.onNodeWithTag(UiTags.settingsGroup("general")).performScrollTo().performClick()
-        rule.onNodeWithText("外观").performScrollTo().performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_appearance)).performScrollTo().performClick()
         rule.waitForIdle()
 
         // Toggle theme to 浅色 (light); the radio + live preview remain present.
-        rule.onNodeWithText("浅色").performScrollTo().performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_appearance_light)).performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("浅色").assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_appearance_light)).assertIsDisplayed()
 
         // Pick a non-default accent swatch (玫红); the grid stays rendered.
-        rule.onNodeWithText("玫红").performScrollTo().performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_accent_rose)).performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("玫红").assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_accent_rose)).assertIsDisplayed()
 
         // Flip back to 深色 (dark) — the toggle round-trips without crashing.
-        rule.onNodeWithText("深色").performScrollTo().performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_appearance_dark)).performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("深色").assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_appearance_dark)).assertIsDisplayed()
 
         // The page is still the Appearance page after the toggles.
-        rule.onAllNodesWithText("密度")[0].performScrollTo().assertIsDisplayed()
+        rule.onAllNodesWithText(rule.activity.getString(R.string.settings_section_density))[0].performScrollTo().assertIsDisplayed()
     }
 }
 

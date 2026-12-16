@@ -65,8 +65,8 @@ class CronNativeRoundtripTest {
     @Test
     fun managedNoProjectSessionRestoresAcrossEngineRebuild(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val root = File(context.cacheDir, "cron-session-${UUID.randomUUID()}").apply { mkdirs() }
-        val runtime = com.lingxi.code.mobileWorkspaceTestConfiguration(root)
+        val root = File(context.filesDir.canonicalFile, "cron-session-${UUID.randomUUID()}").apply { mkdirs() }
+        val runtime = com.lingxi.code.bundledWorkspaceTestConfiguration(context, root)
         val paths = com.lingxi.code.bindings.runtime.mobileUserDirectories(runtime.managedRoot)
         val workspace = File(paths.scheduledCwd).apply { mkdirs() }
         var id: String? = null

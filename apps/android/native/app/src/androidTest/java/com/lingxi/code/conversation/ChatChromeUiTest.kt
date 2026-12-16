@@ -123,7 +123,11 @@ class ChatChromeUiTest {
             rule.onNodeWithTag("conversation.summary.${category.name}").performClick()
             rule.onNodeWithTag("conversation.summary-sheet.${category.name}").assertIsDisplayed()
             when (category) {
-                ConversationSummaryCategory.Tools -> rule.onNodeWithText("README result", substring = true).assertIsDisplayed()
+                ConversationSummaryCategory.Tools -> {
+                    val sheet = hasAnyAncestor(hasTestTag("conversation.summary-sheet.Tools"))
+                    rule.onNode(hasText("Read") and sheet).assertIsDisplayed().performClick()
+                    rule.onNode(hasText("Tool body from engine") and sheet).assertIsDisplayed()
+                }
                 ConversationSummaryCategory.Plan -> rule.onNode(hasText("Review the real project") and hasAnyAncestor(hasTestTag("conversation.summary-sheet.Plan"))).assertIsDisplayed()
                 else -> rule.onNodeWithText(context.getString(category.empty)).assertIsDisplayed()
             }

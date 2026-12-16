@@ -79,7 +79,7 @@ final class DeepLinkDeliveryUITests: XCTestCase {
         var link = URLComponents(string: "lingxi://import/mcp?scope=user")!
         link.percentEncodedFragment = fragment.percentEncodedQuery
         open(try XCTUnwrap(link.url))
-        XCTAssertTrue(app.navigationBars["Import preview"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["导入预览"].waitForExistence(timeout: 15), app.debugDescription)
         let confirm = app.buttons["deeplink.import.confirm"]
         XCTAssertTrue(confirm.exists)
         XCTAssertFalse(confirm.isEnabled, "the UI fixture has no connected engine and must never apply an import")
@@ -88,15 +88,15 @@ final class DeepLinkDeliveryUITests: XCTestCase {
 
     func testMissingRuntimeResourceShowsExplicitError() {
         open(URL(string: "lingxi://runtime/activity/deeplink-nonexistent-session")!)
-        XCTAssertTrue(app.staticTexts["Local item unavailable"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["本地项目不可用"].waitForExistence(timeout: 15), app.debugDescription)
         record("External-link-missing-runtime-resource")
     }
 
     func testCurrentSessionActivityOpensItsTimeline() {
-        open(URL(string: "lingxi://runtime/activity/ui-session")!)
-        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 15), app.debugDescription)
+        open(URL(string: "lingxi://runtime/activity/04b3c51e-26af-4b0d-b70f-ec6b01ae80bc")!)
+        XCTAssertTrue(app.navigationBars["活动"].waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(app.descendants(matching: .any)["deeplink.runtime.activity"].exists, app.debugDescription)
-        XCTAssertFalse(app.staticTexts["Local item unavailable"].exists)
+        XCTAssertFalse(app.staticTexts["本地项目不可用"].exists)
         record("External-link-exact-session-activity")
     }
 

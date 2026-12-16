@@ -50,11 +50,17 @@ final class SettingsGroupsTests: XCTestCase {
     func testPagesFromTheGeneralHubAreStillReachable() {
         let ids = Set(phoneEntries.map(\.id))
         for id in [
-            "language", "notifications", "input", "app-integration", "web-search", "web-fetch",
+            "language", "notifications", "input", "app-integration", "tools-agent",
             "linux-runtime", "dream", "typescript-lsp", "privacy", "browser",
         ] {
             XCTAssertTrue(ids.contains(id), "\(id) is no longer reachable")
         }
+    }
+
+    func testToolSelectionAndFetchPolicyAreReachableTogether() throws {
+        let entry = try XCTUnwrap(phoneEntries.first { $0.page == .toolsAgent })
+        XCTAssertTrue(entry.keys.contains("enabledTools"))
+        XCTAssertTrue(entry.keys.contains("skipWebFetchPreflight"))
     }
 
     func testSearchSpansGroupsAndMatchesKeys() {

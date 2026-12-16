@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import signal
 import subprocess
 import tempfile
@@ -83,6 +84,19 @@ def android_goal(command, results, address, port):
         subprocess.run(["adb", "reverse", "--remove", socket], check=True, timeout=30)
 
 
+def android_failure_location(detail, classname):
+    """Report the failing source line without printing account or UI contents."""
+    trace = "\n".join((detail.get("message", ""), detail.text or ""))
+    kind = detail.get("type") or trace.split(":", 1)[0].strip()
+    if not re.fullmatch(r"[\w.$]+(?:Error|Exception|Failure)", kind):
+        kind = detail.tag
+    if classname:
+        frame = re.search(r"\bat " + re.escape(classname) + r"[.$][^\n(]+\(([\w$.-]+\.(?:kt|java):\d+)\)", trace)
+        if frame:
+            return f"{kind} at {frame[1]}"
+    return kind
+
+
 def android_regressions(command, results):
     started = time.time()
     regression = subprocess.run([
@@ -96,7 +110,7 @@ def android_regressions(command, results):
                 for detail in case:
                     if detail.tag in {"failure", "error"}:
                         print(f"Failed {case.get('classname')}.{case.get('name')} "
-                              f"({detail.get('type')})", flush=True)
+                              f"({android_failure_location(detail, case.get('classname'))})", flush=True)
         regression.check_returncode()
 
 

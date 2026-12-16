@@ -18,10 +18,11 @@ export class DesktopTelemetry {
   private activeSpanId: string | undefined;
 
   constructor(config: DesktopTelemetryConfig, appVersion?: string, exporter?: SpanExporter, private readonly uploads?: TelemetryUploads) {
-    this.allowed = config.enabled;
+    if (!config.firebaseEnabled) this.uploads = undefined;
+    this.allowed = config.enabled && (config.otlpEnabled || !!this.uploads);
     if (!this.allowed) return;
     try {
-      const output = exporter ?? (traceHeadersBound(config.endpoint, process.env) ? new OTLPTraceExporter({
+      const output = !config.otlpEnabled ? undefined : exporter ?? (traceHeadersBound(config.endpoint, process.env) ? new OTLPTraceExporter({
         url: `${config.endpoint}/v1/traces`, headers: config.headers,
         timeoutMillis: 1000, concurrencyLimit: 1,
       }) : undefined);
@@ -39,7 +40,7 @@ export class DesktopTelemetry {
           ...(appVersion && /^[0-9A-Za-z.+_-]{1,64}$/.test(appVersion) ? { 'service.version': appVersion } : {}),
           'os.type': process.platform,
         }),
-        spanProcessors: [new BatchSpanProcessor(guarded, {
+        spanProcessors: !output ? [] : [new BatchSpanProcessor(guarded, {
           maxQueueSize: 128, maxExportBatchSize: 32,
           scheduledDelayMillis: 1000, exportTimeoutMillis: 1500,
         })],

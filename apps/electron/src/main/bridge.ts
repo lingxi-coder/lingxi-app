@@ -2307,6 +2307,7 @@ export class SessionRuntime {
   }
 
   private async createTelemetry(config: ReturnType<typeof resolveDesktopTelemetry>) {
+    if (!config.otlpEnabled && !(config.firebaseEnabled && this.opts.telemetryUploads)) return;
     if (!config.enabled || this.telemetryRevoked || telemetryPrivacyDisabled(process.env)) return;
     try {
       const { DesktopTelemetry } = await import('./telemetry.js');
@@ -2364,13 +2365,14 @@ export class SessionRuntime {
           const lockfile = await readLockfileAsync(reusable.lockfilePath, { ownerOnly: true });
           validateBridgeLockfile(lockfile.body, reusable.pid, this.projectPath);
           await this.connectBridgeClient(lockfile.path, generation, false, publishConnected, lockfile, audioCapabilitiesReady);
-          const telemetryConfig = this.opts.getTelemetryConfig?.() ?? resolveDesktopTelemetry({});
+          const telemetryConfig = this.opts.getTelemetryConfig?.() ?? resolveDesktopTelemetry({}, { telemetryEnabled: false });
           this.telemetry = await this.createTelemetry(telemetryConfig);
           if (!telemetryConfig.enabled || this.telemetryRevoked) {
             this.telemetryRevoked = true;
             this.telemetry?.disable();
-            await this.client?.disableTelemetry();
           }
+          // An adopted child may have been started with OTLP enabled.
+          if (!telemetryConfig.otlpEnabled || this.telemetryRevoked) await this.client?.disableTelemetry();
           this.startupDiagnostic('bridge_start_completed', {
             adopted: true,
             durationMs: Date.now() - startedAt,
@@ -2402,7 +2404,7 @@ export class SessionRuntime {
     if (this.disposed || generation !== this.generation) throw new Error('bridge launch superseded');
     const config = typeof settings === 'function' ? settings() : settings;
     const launch = pluginSecrets === undefined ? config : { ...config, pluginSecrets };
-    const telemetryConfig = launch.telemetry ?? resolveDesktopTelemetry({});
+    const telemetryConfig = launch.telemetry ?? resolveDesktopTelemetry({}, { telemetryEnabled: false });
     this.telemetry = telemetryPrivacyDisabled(launch.settingsEnvironment ?? {})
       ? undefined : await this.createTelemetry(telemetryConfig);
     this.startupDiagnostic('bridge_start_phase', {
@@ -2645,9 +2647,10 @@ export class SessionRuntime {
       packagedCredentialBoundary: Boolean(this.opts.isPackaged),
     });
 
+    const telemetry = launch.telemetry ?? resolveDesktopTelemetry({}, { telemetryEnabled: false });
     const environment = protectBridgeTelemetryEnvironment(
       { ...buildBridgeEnvironment(process.env, launch.apiBaseUrl), ...launch.settingsEnvironment },
-      process.env, this.telemetryRevoked ? { ...(launch.telemetry ?? resolveDesktopTelemetry({})), enabled: false } : (launch.telemetry ?? resolveDesktopTelemetry({})),
+      process.env, this.telemetryRevoked ? { ...telemetry, enabled: false } : telemetry,
     );
     // Remote media ICE policy is a device-level Remote Control setting. Keep
     // it sourced from Electron's validated process configuration and prevent

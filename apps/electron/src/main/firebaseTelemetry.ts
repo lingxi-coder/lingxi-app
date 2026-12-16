@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { PromptSource } from './bridgeTypes.js';
-import { telemetryPrivacyDisabled } from './telemetryPolicy.js';
+import { firebaseTelemetryEnabled, telemetryPrivacyDisabled } from './telemetryPolicy.js';
 
 const endpoint = 'https://us-central1-lingxi-5e4b2.cloudfunctions.net/telemetryApi/api/event_logging/v2/batch';
 type EventName = 'tengu_input_prompt' | 'tengu_orchestrator_turn_streaming_completed';
@@ -240,7 +240,7 @@ export class TelemetryUploads {
     private readonly report: Report) {}
 
   acquire() {
-    if (process.env.LINGXI_FIREBASE_TELEMETRY !== '1' || telemetryPrivacyDisabled(process.env)) return;
+    if (!firebaseTelemetryEnabled(process.env) || telemetryPrivacyDisabled(process.env)) return;
     return this.current ??= new FirebaseTelemetry(this.account, this.version, this.report);
   }
 

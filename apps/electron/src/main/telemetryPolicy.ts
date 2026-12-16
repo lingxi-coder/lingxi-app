@@ -6,6 +6,8 @@ export interface DesktopTelemetryPreferences {
 
 export interface DesktopTelemetryConfig {
   enabled: boolean;
+  otlpEnabled: boolean;
+  firebaseEnabled: boolean;
   endpoint: string;
   headers: Record<string, string>;
 }
@@ -13,6 +15,10 @@ export interface DesktopTelemetryConfig {
 const PRIVACY_FLAGS = ['DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'LINGXI_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] as const;
 const CONTENT_FLAGS = ['USER_PROMPTS', 'TOOL_DETAILS', 'TOOL_CONTENT', 'ASSISTANT_RESPONSES', 'RAW_API_BODIES'] as const;
 const truthy = (value: string | undefined): boolean => value !== undefined && ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
+
+export function firebaseTelemetryEnabled(source: NodeJS.ProcessEnv): boolean {
+  return source.LINGXI_FIREBASE_TELEMETRY === undefined || source.LINGXI_FIREBASE_TELEMETRY === '1';
+}
 
 export function telemetryPrivacyDisabled(environment: NodeJS.ProcessEnv): boolean {
   return truthy(environment.DO_NOT_TRACK) || PRIVACY_FLAGS.some(name => name !== 'DO_NOT_TRACK' && Boolean(environment[name]));
@@ -48,9 +54,15 @@ export function resolveDesktopTelemetry(
       if (/^[a-zA-Z0-9-]{1,64}$/.test(key) && value.length <= 4096 && !/[\r\n]/.test(value)) headers[key] = value;
     } catch { /* An invalid optional header cannot break application startup. */ }
   }
+  const allowed = Boolean(endpoint) && !telemetryPrivacyDisabled(source)
+    && preferences.telemetryEnabled !== false
+    && (source.LINGXI_ENABLE_TELEMETRY === undefined || truthy(source.LINGXI_ENABLE_TELEMETRY));
+  const otlpEnabled = allowed && (preferences.telemetryEnabled === true || truthy(source.LINGXI_ENABLE_TELEMETRY));
+  const firebaseEnabled = allowed && firebaseTelemetryEnabled(source);
   return {
-    enabled: Boolean(endpoint) && !telemetryPrivacyDisabled(source)
-      && (preferences.telemetryEnabled ?? truthy(source.LINGXI_ENABLE_TELEMETRY)),
+    enabled: otlpEnabled || firebaseEnabled,
+    otlpEnabled,
+    firebaseEnabled,
     endpoint: endpoint ?? 'http://127.0.0.1:4318',
     headers,
   };
@@ -81,7 +93,7 @@ export function protectBridgeTelemetryEnvironment(
   const proxyVariable = /^(?:https?|all|no)_proxy$/i;
   for (const key of Object.keys(result)) {
     if (/^(?:OTEL_|LINGXI_OTEL_|CLAUDE_CODE_OTEL_)/.test(key)
-      || key === 'LINGXI_ENABLE_TELEMETRY' || key === 'CLAUDE_CODE_ENABLE_TELEMETRY'
+      || key === 'LINGXI_FIREBASE_TELEMETRY' || key === 'LINGXI_ENABLE_TELEMETRY' || key === 'CLAUDE_CODE_ENABLE_TELEMETRY'
       || key === 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA' || proxyVariable.test(key)) delete result[key];
   }
   for (const [key, value] of Object.entries(source)) {
@@ -90,7 +102,7 @@ export function protectBridgeTelemetryEnvironment(
   for (const flag of PRIVACY_FLAGS) {
     if (flag === 'DO_NOT_TRACK' ? truthy(source[flag]) : Boolean(source[flag])) result[flag] = 'true';
   }
-  result.LINGXI_ENABLE_TELEMETRY = String(config.enabled && !disabled);
+  result.LINGXI_ENABLE_TELEMETRY = String(config.enabled && config.otlpEnabled && !disabled);
   result.OTEL_SERVICE_NAME = 'lingxi-desktop-bridge';
   result.OTEL_EXPORTER_OTLP_ENDPOINT = config.endpoint;
   result.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/protobuf';

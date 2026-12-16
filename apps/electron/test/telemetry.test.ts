@@ -16,10 +16,16 @@ function recorder(): { spans: ReadableSpan[]; exporter: SpanExporter } {
   return { spans, exporter: { export: (batch, done) => { spans.push(...batch); done({ code: 0 }); }, shutdown: async () => {} } };
 }
 
-test('device consent is default-off, durable, and keeps its endpoint private', () => {
+test('device opt-out is durable and keeps its endpoint private', () => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-telemetry-settings-'));
   try {
-    assert.equal(resolveDesktopTelemetry({}).enabled, false);
+    const defaults = new SettingsStore(dir).getTelemetryConfig({});
+    assert.equal(defaults.enabled, true);
+    assert.equal(defaults.firebaseEnabled, true);
+    assert.equal(defaults.otlpEnabled, false);
+    assert.equal(resolveDesktopTelemetry({ LINGXI_FIREBASE_TELEMETRY: '0' }).enabled, false);
+    assert.equal(resolveDesktopTelemetry({ LINGXI_ENABLE_TELEMETRY: 'false' }).enabled, false);
+    assert.equal(resolveDesktopTelemetry({ DO_NOT_TRACK: '1' }).firebaseEnabled, false);
     writeFileSync(join(dir, 'settings.v1.json'), JSON.stringify({ version: 1, telemetryEnabled: false, telemetryEndpoint: 'https://metrics.example/otlp' }));
     const settings = new SettingsStore(dir);
     assert.equal(settings.getTelemetryConfig({ LINGXI_ENABLE_TELEMETRY: 'true' }).enabled, false);
@@ -142,7 +148,7 @@ test('revocation drops queued and unfinished host spans, including shutdown flus
   await telemetry.forceFlush();
   await telemetry.shutdown();
   assert.equal(output.spans.length, 0);
-  const off = new DesktopTelemetry(resolveDesktopTelemetry({}), undefined, output.exporter);
+  const off = new DesktopTelemetry(resolveDesktopTelemetry({}, { telemetryEnabled: false }), undefined, output.exporter);
   assert.equal(off.beginTurn(), undefined);
   await off.shutdown();
   assert.equal(output.spans.length, 0);

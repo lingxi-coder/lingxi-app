@@ -69,7 +69,7 @@ flags take precedence. Content opt-ins cannot bypass the outbound diagnostics
 schema. Do not enable HTTP gzip for this first integration; the current Rust
 exporter does not support it.
 
-For Desktop, close the app and merge these preferences into the existing
+To enable OTLP on Desktop, close the app and merge these preferences into the existing
 `settings.v1.json` in the Electron user-data directory (the directory returned by
 `app.getPath('userData')`). Preserve the document's existing `version: 1` and
 other settings:
@@ -229,12 +229,12 @@ Configuration references:
 
 ## Authenticated Desktop events
 
-For a signed-in production-project Desktop session, set both
-`LINGXI_ENABLE_TELEMETRY=true` and `LINGXI_FIREBASE_TELEMETRY=1` in the parent
-environment before launching a build containing this change. Saved device
-consent overrides the first flag. Privacy vetoes still win. The second flag
-is independent of OTLP configuration and defaults off. A workspace cannot
-provide it to the host. No account token is passed to an OTLP endpoint.
+Signed-in production-project Desktop sessions send Firebase metrics by
+default across launches. OTLP remains opt-in. To disable Firebase alone,
+launch with `LINGXI_FIREBASE_TELEMETRY=0`. To disable both, save
+`telemetryEnabled: false` or launch with `LINGXI_ENABLE_TELEMETRY=false`.
+Privacy vetoes take precedence. A workspace cannot enable either exporter.
+No account token is passed to an OTLP endpoint.
 
 The Desktop main process posts to the fixed LingXi telemetryApi function
 at `/api/event_logging/v2/batch`. A turn produces a pair when it ends.

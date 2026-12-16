@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveDesktopTelemetry } from '../src/main/telemetryPolicy.js';
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -833,6 +834,7 @@ test('opening a session adopts its detached bridge instead of spawning a duplica
       command: `/bridge-server --cwd ${ref.projectPath} --bridge-dir ${launchDir} --session-id ${ref.sessionId}`,
     }],
     launchConfig: () => ({ workspace: ref.projectPath, trusted: true }),
+    getTelemetryConfig: () => resolveDesktopTelemetry({}),
     loadPluginSecrets: async () => { secretLoads += 1; throw new Error('adoption must not load plugin secrets'); },
   });
 
@@ -842,7 +844,7 @@ test('opening a session adopts its detached bridge instead of spawning a duplica
     assertAudioContextCommand(startupCommands[0]);
     assert.deepEqual(startupCommands[1], { type: 'get_context_manifest' });
     assert.equal(secretLoads, 0);
-    assert.equal(telemetryRevocations, 1, 'a newly adopted process honors default-off device policy');
+    assert.equal(telemetryRevocations, 1, 'Firebase defaults do not leave OTLP active on an adopted child');
     assert.equal(runtime.connectionState.status, 'connected');
     assert.strictEqual(manager.get(ref.sessionId), runtime);
     (runtime as any).stopAdoptedBridge = async () => {

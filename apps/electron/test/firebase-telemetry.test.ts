@@ -33,7 +33,7 @@ test('account switch and revocation discard pending data', async t => {
   assert.equal(send.mock.callCount(), 0);
 });
 
-test('Desktop opt-in sends only safe metrics, retries identical bytes and ignores collector headers', async t => {
+test('Desktop default sends only safe metrics, retries identical bytes and ignores collector headers', async t => {
   const old = process.env.LINGXI_FIREBASE_TELEMETRY;
   t.after(() => {
     if (old === undefined) delete process.env.LINGXI_FIREBASE_TELEMETRY;
@@ -47,18 +47,21 @@ test('Desktop opt-in sends only safe metrics, retries identical bytes and ignore
     bodies.push(String(init.body));
     return new Response('', { status: bodies.length === 1 ? 503 : 200 });
   });
-  for (const enabled of ['0', '1']) {
-    process.env.LINGXI_FIREBASE_TELEMETRY = enabled;
-    const config = resolveDesktopTelemetry({ LINGXI_ENABLE_TELEMETRY: '1', OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=private' });
+  for (const enabled of ['0', undefined]) {
+    if (enabled === undefined) delete process.env.LINGXI_FIREBASE_TELEMETRY;
+    else process.env.LINGXI_FIREBASE_TELEMETRY = enabled;
+    const config = resolveDesktopTelemetry({ LINGXI_FIREBASE_TELEMETRY: enabled, OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=private' });
+    let exports = 0;
     const desktop = new DesktopTelemetry(config, '1.0.0', {
-      export: (_, done) => done({ code: 0 }), shutdown: async () => {},
+      export: (_, done) => { exports++; done({ code: 0 }); }, shutdown: async () => {},
     }, new TelemetryUploads({ epoch: () => 1, token: async () => 'example' }, '1.0.0', () => {}));
     desktop.beginTurn(1, 42);
     desktop.onEvent({ type: 'text_delta', text: 'private' } as never);
     desktop.endTurn('completed');
     await desktop.forceFlush();
     await desktop.shutdown();
-    assert.equal(bodies.length, enabled === '1' ? 2 : 0);
+    assert.equal(exports, 0);
+    assert.equal(bodies.length, enabled === undefined ? 2 : 0);
   }
   assert.equal(bodies[0], bodies[1]);
   const fields = JSON.parse(bodies[0]).events.map((e: any) =>

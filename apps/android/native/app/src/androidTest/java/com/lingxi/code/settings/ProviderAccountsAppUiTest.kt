@@ -52,9 +52,9 @@ class ProviderAccountsAppUiTest {
 
     private fun openAccounts(store: SettingsStore, binding: String? = null) {
         compose.waitUntil(60_000) {
-            compose.onAllNodesWithTag(UiTags.OPEN_DRAWER).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithTag(UiTags.tab("settings")).fetchSemanticsNodes().isNotEmpty()
         }
-        // Settings is a tab of the bottom bar now (the drawer's gear is gone).
         if (compose.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("navigation.open").performClick()
         compose.onNodeWithTag(UiTags.tab("settings")).performClick()
         compose.onNodeWithTag(UiTags.settingsGroup("models")).performScrollTo().performClick()

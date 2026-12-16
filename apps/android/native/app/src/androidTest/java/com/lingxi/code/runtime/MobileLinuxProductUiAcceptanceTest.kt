@@ -8,12 +8,15 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lingxi.code.MainActivity
+import com.lingxi.code.SkipOnboardingRule
 import com.lingxi.code.settings.LinuxRuntimeBridge
 import com.lingxi.code.settings.LinuxRuntimeMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
@@ -21,6 +24,8 @@ import java.util.UUID
 /** Uses the public terminal route in the complete, installed application. */
 @RunWith(AndroidJUnit4::class)
 class MobileLinuxProductUiAcceptanceTest {
+    @get:Rule val onboarding: TestRule = SkipOnboardingRule()
+
     @Test fun realTerminalRouteDisplaysDefaultUser() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -34,12 +39,29 @@ class MobileLinuxProductUiAcceptanceTest {
         try {
             ActivityScenario.launch<MainActivity>(intent).use {
                 val deadline = System.currentTimeMillis() + 30_000
+                // Compose exposes virtual descendants, and the text label and
+                // click action of a TextButton can live on different nodes.
+                fun find(node: AccessibilityNodeInfo, text: String, depth: Int = 0): AccessibilityNodeInfo? {
+                    if (node.isVisibleToUser && node.text?.toString() == text) return node
+                    if (depth >= 32) return null
+                    for (i in 0 until node.childCount) {
+                        val child = node.getChild(i) ?: continue
+                        find(child, text, depth + 1)?.let { return it }
+                    }
+                    return null
+                }
+                val title = context.getString(com.lingxi.code.R.string.terminal_review_command)
+                val run = context.getString(com.lingxi.code.R.string.terminal_run)
                 var approved = false
                 while (System.currentTimeMillis() < deadline && !approved) {
-                    val button = instrumentation.uiAutomation.rootInActiveWindow
-                        ?.findAccessibilityNodeInfosByText(context.getString(com.lingxi.code.R.string.terminal_run))
-                        ?.firstOrNull { it.isClickable && it.isEnabled }
-                    approved = button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    val root = instrumentation.uiAutomation.rootInActiveWindow
+                    if (root != null && find(root, title) != null) {
+                        var button = find(root, run)
+                        while (button != null && !button.isClickable) button = button.parent
+                        if (button != null && button.isEnabled) {
+                            approved = button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        }
+                    }
                     if (!approved) delay(100)
                 }
                 assertTrue("The terminal must ask for command approval", approved)

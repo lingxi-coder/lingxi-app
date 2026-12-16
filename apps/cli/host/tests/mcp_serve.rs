@@ -727,11 +727,14 @@ fn desktop_import_skips_cross_scope_conflicts_without_overwriting() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stored: Value =
-        serde_json::from_slice(&std::fs::read(config.join(branding::GLOBAL_CONFIG_FILE)).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(config.join(branding::GLOBAL_CONFIG_FILE)).unwrap())
+            .unwrap();
     assert_eq!(stored["mcpServers"]["shared"]["command"], "keep-me");
-    assert!(stored["projects"].as_object().unwrap().values().all(|project| {
-        project["mcpServers"].get("shared").is_none()
-    }));
+    assert!(stored["projects"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|project| { project["mcpServers"].get("shared").is_none() }));
     assert_eq!(
         stored["projects"]
             .as_object()
@@ -778,7 +781,11 @@ fn mcp_add_refuses_legacy_and_malformed_containers_without_mutating_servers() {
             // First startup writes machine metadata to the global document.
             // Compare the complete protected subtree, including null keys.
             let stored: Value = serde_json::from_str(&after).unwrap();
-            let key = if scope == "user" { "mcpServers" } else { "projects" };
+            let key = if scope == "user" {
+                "mcpServers"
+            } else {
+                "projects"
+            };
             assert_eq!(stored.get(key), document.get(key));
         }
     };

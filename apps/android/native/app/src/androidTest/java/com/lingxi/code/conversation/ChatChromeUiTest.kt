@@ -40,7 +40,9 @@ class ChatChromeUiTest {
         val dark = mutableStateOf(false)
         val expanded = mutableStateOf(emptySet<String>())
         val calls = listOf(
-            ToolCallUi("first", "Read", status = AgentToolStatus.Completed,
+            ToolCallUi("settled", "Read", status = AgentToolStatus.Completed,
+                header = ToolHeaderUi(ToolVerbUi.Read, "Read", "settled.md", title = "Read(settled.md)")),
+            ToolCallUi("first", "Read", status = AgentToolStatus.Running,
                 header = ToolHeaderUi(ToolVerbUi.Read, "Read", "first.md", title = "Read(first.md)")),
             ToolCallUi("second", "Read", status = AgentToolStatus.Running,
                 header = ToolHeaderUi(ToolVerbUi.Read, "Read", "second.md", title = "Read(second.md)")),
@@ -58,6 +60,7 @@ class ChatChromeUiTest {
             rule.onNodeWithText("second.md", substring = true).assertDoesNotExist()
             snapshot("tools-collapsed-${if (night) "dark" else "light"}")
             rule.onNodeWithTag("conversation.tool.group").performClick()
+            rule.onNodeWithText("settled.md", substring = true).assertDoesNotExist()
             rule.onNodeWithText("first.md", substring = true).assertIsDisplayed()
             rule.onNodeWithText("second.md", substring = true).assertIsDisplayed()
             snapshot("tools-expanded-${if (night) "dark" else "light"}")

@@ -354,7 +354,7 @@ class AppFlowUiTest {
  * revoking it while instrumentation is attached makes Android kill the target
  * process and abort the remaining test class.
  */
-private class SkipOnboardingRule : TestRule {
+internal class SkipOnboardingRule : TestRule {
     override fun apply(base: Statement, description: Description): Statement =
         object : Statement() {
             override fun evaluate() {

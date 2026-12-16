@@ -1,5 +1,6 @@
 package com.lingxi.code.teams
 
+import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
@@ -93,7 +94,9 @@ class MobileScrollAcceptanceTest {
         val thread = HandlerThread("mobile-scroll-frames").apply { start() }
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
             synchronized(samplesLock) {
-                if (capture) samples += longArrayOf(metrics.getMetric(FrameMetrics.TOTAL_DURATION), metrics.getMetric(FrameMetrics.DEADLINE), dropped.toLong())
+                if (capture) samples += longArrayOf(metrics.getMetric(FrameMetrics.TOTAL_DURATION),
+                    if (Build.VERSION.SDK_INT >= 31) metrics.getMetric(FrameMetrics.DEADLINE) else -1L,
+                    dropped.toLong())
             }
         }
         val scenario = ActivityScenario.launch(ComponentActivity::class.java)

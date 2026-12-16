@@ -3263,6 +3263,7 @@ test('a symlink in an occurrence workspace fails preparation before the first pe
     return command.action === 'prepareTask' ? { ...result, scheduledOccurrence: occurrence } : result;
   };
   await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
   f.mock.tasks.push({ ...queued(), scheduledOccurrence: occurrence }); f.mock.wake();
   await settle(() => f.mock.tasks[0].state === 'failed');
   await f.connector.idle();

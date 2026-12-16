@@ -13,7 +13,7 @@ import { LocalAppAgentBroker } from '../src/main/local-apps/agentBroker.ts';
 
 const require = createRequire(import.meta.url);
 const bundledHost = build({
-  entryPoints: [new URL('../src/main/local-apps/host.ts', import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL('../src/main/local-apps/host.ts', import.meta.url))],
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['electron'], metafile: true,
   plugins: [{ name: 'bridge-client-test-resolution', setup(builder) {
     builder.onResolve({ filter: /^@lingxi\/bridge-client(?:\/|$)/ }, args => ({ path: fileURLToPath(import.meta.resolve(args.path)) }));
@@ -28,7 +28,7 @@ const id = `a${'1'.repeat(32)}`;
 const owner = { accountUid: 'account', deviceId: 'phone', hostId: 'desktop' };
 const model = { providerId:'p', modelId:'m', label:'Model', canSelect:true, supportsAttachments:true, supportsVision:true, supportsStructuredOutput:true };
 
-async function fixture(t: { after(fn: () => Promise<void>): void }, launchTimeoutMs?: number) {
+async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const root = await fs.mkdtemp(join(tmpdir(),'remote-app-host-'));
   let windowCount = 0, shown = 0, running = false, revision = 1, runId = 'run-one', liveSession = false, honorAbort = true, ended = 0;
   let startHook = async (_signal?: AbortSignal) => {};
@@ -42,10 +42,17 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, launchTimeou
     destroy(){this.destroyed=true;this.closed?.();}close(){this.destroy();}loadURL(){return loadWindow();}show(){shown++;}focus(){}
   }, ipcMain:{removeHandler(){}}, session:{fromPartition:()=>({flushStorageData(){},async clearStorageData(){},async clearCache(){}})}, dialog:{showMessageBox:async()=>({response:1})} };
   const module = { exports: {} };
+  // Arm the real deadline but expire it only after startup has entered
+  // the runtime. A 10ms wall timer can fire while reading the grant.
+  let launchDeadline: (() => void) | undefined;
   const hostSetTimeout = (fn: () => void, ms: number) => {
-    const timer = setTimeout(fn, ms === 900_000 && launchTimeoutMs !== undefined ? launchTimeoutMs : ms);
-    if (ms === 900_000 && launchTimeoutMs !== undefined) timer.unref = () => timer;
-    return timer;
+    if (ms === 900_000) launchDeadline = fn;
+    return setTimeout(fn, ms);
+  };
+  const expireLaunch = () => {
+    assert.ok(launchDeadline, 'a launch deadline must have been armed');
+    launchDeadline();
+    launchDeadline = undefined;
   };
   // Keep Node fetch, streams and promise async contexts in the same realm as
   // node:test. A separate vm realm can trip Node's native async_id assertion
@@ -68,7 +75,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, launchTimeou
   host.remoteGateway=gateway;
   host.setAgentBroker({cancelApp:async()=>{},dispose:async()=>{}});
   t.after(async()=>{ if (host.changeTimer) clearTimeout(host.changeTimer); await fs.rm(root,{recursive:true,force:true}); });
-  return {host,row,store,runtime,get windowCount(){return windowCount;},get shown(){return shown;},get ended(){return ended;},setStartHook:(fn:(signal?:AbortSignal)=>Promise<void>)=>{startHook=fn;},setWindowLoad:(fn:()=>Promise<void>)=>{loadWindow=fn;},ignoreStartAbort:()=>{honorAbort=false;},setRun:(value:boolean)=>{running=value;}, get liveSession(){return liveSession;}};
+  return {host,row,store,runtime,expireLaunch,get windowCount(){return windowCount;},get shown(){return shown;},get ended(){return ended;},setStartHook:(fn:(signal?:AbortSignal)=>Promise<void>)=>{startHook=fn;},setWindowLoad:(fn:()=>Promise<void>)=>{loadWindow=fn;},ignoreStartAbort:()=>{honorAbort=false;},setRun:(value:boolean)=>{running=value;}, get liveSession(){return liveSession;}};
 }
 
 test('remote access IPC defaults off, persists trusted opt-in, and launches headlessly', async t => {
@@ -595,19 +602,30 @@ test('the last remote access closes idle RTC before rechecking process lifetime'
 
 test('remote launch deadline and revocation abort actual startup work', async t => {
   for (const revoke of [false, true]) {
-    const f=await fixture(t,revoke ? undefined : 10);await f.host.request({action:'remote-access',id,enabled:true});
+    const f=await fixture(t);await f.host.request({action:'remote-access',id,enabled:true});
     let entered!:()=>void;const started=new Promise<void>(resolve=>{entered=resolve;});
     f.setStartHook(signal=>new Promise<void>((_resolve,reject)=>{entered();signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true});}));
     const pending=f.host.remoteOpen(id,owner);const rejected=assert.rejects(pending,revoke ? /changed/ : /timed out/);
-    await started;if(revoke)f.host.remoteRevokeOwner(owner);await rejected;
+    await started;
+    if (revoke) f.host.remoteRevokeOwner(owner);
+    else f.expireLaunch();
+    await rejected;
     assert.equal(f.runtime.phase(),'stopped');assert.equal(f.liveSession,false);assert.equal(f.host.remoteOpening.size,0);
   }
 });
 
 test('a runtime activation committed after launch timeout is still cleaned up', async t => {
-  const f=await fixture(t,10);await f.host.request({action:'remote-access',id,enabled:true});f.ignoreStartAbort();
-  let release!:()=>void;f.setStartHook(()=>new Promise<void>(resolve=>{release=resolve;}));
-  await assert.rejects(f.host.remoteOpen(id,owner),/timed out/);assert.equal(f.host.remoteOpening.size,0);
+  const f = await fixture(t);
+  await f.host.request({action:'remote-access',id,enabled:true});
+  f.ignoreStartAbort();
+  let release!: () => void, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.setStartHook(() => new Promise<void>(resolve => { release = resolve; entered(); }));
+  const rejected = assert.rejects(f.host.remoteOpen(id, owner), /timed out/);
+  await started;
+  f.expireLaunch();
+  await rejected;
+  assert.equal(f.host.remoteOpening.size, 0);
   release();
   for(let count=0;count<20;count++){await new Promise(resolve=>setTimeout(resolve,5));if(!f.host.remoteManagedRuns.has(id))break;}
   assert.equal(f.runtime.phase(),'stopped');assert.equal(f.liveSession,false);

@@ -111,14 +111,17 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   const start = Math.max(0, indexAt(scroll) - 3);
   const end = Math.min(rows.length, indexAt(scroll + viewport) + 5);
   const current = useMemo(() => actionKey ? rows.find(row => row.key === actionKey) : undefined, [rows, actionKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = box.current;
-    if (!node || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
+    if (!node) return;
+    const measure = () => {
       setViewport(node.clientHeight);
       if (probe.current) setHeight(probe.current.offsetHeight || 74);
       if (groupProbe.current) setHeading(groupProbe.current.offsetHeight || 23);
-    });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
     if (probe.current) observer.observe(probe.current);
     if (groupProbe.current) observer.observe(groupProbe.current);
     observer.observe(node);

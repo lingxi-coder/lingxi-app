@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import type { ProviderAccountLaunch } from '../src/main/provider-accounts';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
@@ -10,7 +11,7 @@ import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfigur
 // Every process in this file is mocked; binary discovery must not depend on a
 // developer having built an unrelated workspace checkout.
 const originalServerBin = process.env['LINGXI_BRIDGE_SERVER_BIN'];
-process.env['LINGXI_BRIDGE_SERVER_BIN'] = new URL('./fixtures/provider-audio-host-mock-binary', import.meta.url).pathname;
+process.env['LINGXI_BRIDGE_SERVER_BIN'] = fileURLToPath(new URL('./fixtures/provider-audio-host-mock-binary', import.meta.url));
 after(() => {
   if (originalServerBin === undefined) delete process.env['LINGXI_BRIDGE_SERVER_BIN'];
   else process.env['LINGXI_BRIDGE_SERVER_BIN'] = originalServerBin;

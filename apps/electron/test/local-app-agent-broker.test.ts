@@ -5,7 +5,7 @@ import { readFileSync, promises as fs } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BaseEvent } from '@ag-ui/core';
 import { EventSchema, MessageSchema } from '@lingxi/local-app-agui/client';
 import {
@@ -1399,7 +1399,7 @@ test('a killed host recovers an in-flight Chat as interrupted without replaying 
     replayExecutions++;
     return { result: { text: 'unexpected', attachments: [], messageId: 'unexpected' }, usage: { turns: 1 } };
   } });
-  const loader = resolve(process.cwd(), '../../packages/bridge-client/node_modules/tsx/dist/loader.mjs');
+  const loader = new URL('../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs', import.meta.url).href;
   const script = fileURLToPath(new URL('./fixtures/local-app-agent-crash-child.ts', import.meta.url));
   const child = spawn(process.execPath, ['--import', loader, script], {
     cwd: process.cwd(), env: { ...process.env, LINGXI_TEST_AGENT_ROOT: root }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -1534,7 +1534,7 @@ test('a killed stateless task becomes interrupted without repeating a possible e
     replayExecutions++;
     return { result: { text: 'unexpected', attachments: [], messageId: 'unexpected' }, usage: { turns: 1 } };
   } });
-  const child = spawn(process.execPath, ['--import', resolve(process.cwd(), '../../packages/bridge-client/node_modules/tsx/dist/loader.mjs'),
+  const child = spawn(process.execPath, ['--import', new URL('../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs', import.meta.url).href,
     fileURLToPath(new URL('./fixtures/local-app-agent-crash-child.ts', import.meta.url))], {
     cwd: process.cwd(), env: { ...process.env, LINGXI_TEST_AGENT_ROOT: root, LINGXI_TEST_AGENT_STATELESS: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
   });

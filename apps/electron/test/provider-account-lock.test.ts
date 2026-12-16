@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { withProviderAccountLock } from '../src/main/provider-accounts.ts';
 
 const account = 'acct.11111111-1111-4111-8111-111111111111';
-const loader = fileURLToPath(new URL('../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs', import.meta.url));
+const loader = new URL('../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs', import.meta.url).href;
 const worker = fileURLToPath(new URL('./fixtures/provider-account-lock-worker.mjs', import.meta.url));
 async function directory(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'provider-lock-'));

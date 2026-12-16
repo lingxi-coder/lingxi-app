@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { mkdir, stat, writeFile, readFile } from 'node:fs/promises';
 const url = process.argv.find((arg) => arg.startsWith('http://'));
@@ -42,6 +43,7 @@ async function main() {
   };
   try {
     await window.loadURL(url);
+    await configureFixtureWindow(window);
     for (let n = 0; n < 160 && !await run('!!document.querySelector("#portrait .image-preview-trigger")'); n++) await delay(25);
     await open('portrait'); await delay(180);
     const desktop = await inspect(); await screenshot('portrait-desktop');
@@ -58,11 +60,16 @@ async function main() {
     const doubleClickZoomed = (await inspect()).scale === '100%';
     await doubleClick(); await delay(25);
     await key('1'); const zoomed = await inspect();
-    wc.sendInputEvent({ type: 'mouseDown', x: 720, y: 420, button: 'left', clickCount: 1 });
-    wc.sendInputEvent({ type: 'mouseMove', x: 720, y: 300, movementY: -120, button: 'left' });
-    wc.sendInputEvent({ type: 'mouseUp', x: 720, y: 300, button: 'left', clickCount: 1 });
-    await delay(50); const afterPan = await inspect();
-    const panned = afterPan.top < zoomed.top - 60;
+    const pointer = (type, y, buttons) => wc.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type, x: 720, y, button: 'left', buttons, clickCount: 1,
+    });
+    await pointer('mousePressed', 420, 1);
+    await waitForFixture(wc, "document.querySelector('.image-viewer-viewport').dataset.dragging === 'true'");
+    await pointer('mouseMoved', 300, 1);
+    await waitForFixture(wc, 'document.querySelector(".image-viewer-image").getBoundingClientRect().top < ' + (zoomed.top - 60));
+    await pointer('mouseReleased', 300, 0);
+    await waitForFixture(wc, "document.querySelector('.image-viewer-viewport').dataset.dragging === 'false'");
+    const afterPan = await inspect();
     await run(`document.querySelector('.image-viewer-viewport').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 720, clientY: 420, deltaY: -100 }))`);
     await delay(50); const wheelZoomed = (await inspect()).width > afterPan.width;
     await key('0');
@@ -91,7 +98,6 @@ async function main() {
     wc.sendInputEvent({ type: 'mouseDown', x: 3, y: 300, button: 'left', clickCount: 1 });
     wc.sendInputEvent({ type: 'mouseUp', x: 3, y: 300, button: 'left', clickCount: 1 }); await delay(50);
     const backdropClosed = await run(`!document.querySelector('.image-viewer')`);
-    await wc.debugger.attach('1.3');
     await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await open('portrait');
     const reducedMotion = await run(`getComputedStyle(document.querySelector('.image-viewer')).animationName === 'none'`);
@@ -101,7 +107,7 @@ async function main() {
     const errorShown = await run(`!!document.querySelector('.image-viewer [role="alert"]') && document.querySelector('.image-viewer-zoom button').disabled`);
     await key('Escape');
     const errorClosed = errorShown && await run(`!document.querySelector('.image-viewer')`);
-    console.log(JSON.stringify({ desktop, zoomed, panned, wheelZoomed, buttonsZoomed, doubleClickZoomed, focusTrapped, focusRestored, narrow, landscape, resized, downloaded, cancelled, saveError, savedOriginal, backdropClosed, buttonClosed, errorClosed, reducedMotion, backgroundScrollRestored }));
+    console.log(JSON.stringify({ desktop, zoomed, afterPan, wheelZoomed, buttonsZoomed, doubleClickZoomed, focusTrapped, focusRestored, narrow, landscape, resized, downloaded, cancelled, saveError, savedOriginal, backdropClosed, buttonClosed, errorClosed, reducedMotion, backgroundScrollRestored }));
   } finally { window.destroy(); }
 }
 main().then(() => app.exit(0), (error) => { console.error(error); app.exit(1); });

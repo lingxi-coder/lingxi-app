@@ -299,7 +299,11 @@ Object.assign(window, {
         await dwell();
         const covered = [cursor.length, exact.length];
         overlay.inert = false;
-        await dwell();
+        // The first post-overlay sample depends on layout and IntersectionObserver.
+        const deadline = performance.now() + 4_000;
+        while ((!cursor.length || !exact.length) && performance.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
         return { covered, cursor, exact };
       } finally {
         stop();

@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import electronBinary from 'electron';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
 
@@ -24,9 +25,9 @@ test('full-screen image preview fits, zooms, pans, downloads, and dismisses acce
     await vite.listen();
     const address = vite.httpServer.address();
     const output = [], errors = [];
-    child = spawn(process.execPath, [join(electronRoot, 'node_modules/electron/cli.js'), join(electronRoot, 'test/fixtures/image-preview-electron.mjs'), `http://127.0.0.1:${address.port}/image-preview-fixture.html`], {
+    child = spawn(electronBinary, [join(electronRoot, 'test/fixtures/image-preview-electron.mjs'), `http://127.0.0.1:${address.port}/image-preview-fixture.html`], {
       cwd: electronRoot,
-      env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: join(temporary, 'user'), LINGXI_IMAGE_SAVE_MODULE: join(temporary, 'imageSave.mjs'), LINGXI_IMAGE_DOWNLOAD: join(temporary, 'download.png') },
+      env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: join(temporary, 'user'), LINGXI_IMAGE_SAVE_MODULE: pathToFileURL(join(temporary, 'imageSave.mjs')).href, LINGXI_IMAGE_DOWNLOAD: join(temporary, 'download.png') },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', (chunk) => output.push(String(chunk)));
@@ -44,7 +45,7 @@ test('full-screen image preview fits, zooms, pans, downloads, and dismisses acce
     assert.equal(result.desktop.focus, 'Close preview (Esc)');
     assert.equal(result.desktop.modal, true);
     assert.equal(result.zoomed.scale, '100%');
-    assert.ok(result.panned, 'dragging must move the zoomed image');
+    assert.ok(result.afterPan.top < result.zoomed.top - 60, 'dragging must move the zoomed image');
     assert.ok(result.wheelZoomed, 'wheel input must zoom the image');
     assert.ok(result.buttonsZoomed && result.doubleClickZoomed);
     assert.ok(result.focusTrapped && result.focusRestored);

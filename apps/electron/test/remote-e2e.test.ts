@@ -6,7 +6,7 @@
  * only by the encrypted RTDB tunnel.
  *
  * Why it lives here. The viewer's connection code imports nothing but relative
- * files and `@lingxi/bridge-client/remote`, which Electron resolves through its
+ * files, `lru-cache` and `@lingxi/bridge-client/remote`, which Electron resolves through its
  * own dependency (the built `dist/`), so the viewer runs from this package
  * without any new dependency. `remoteClient.ts` reaches the shared renderer
  * reducer through `@lingxi/electron/*` (an alias of the web build) and
@@ -83,8 +83,8 @@ const aliasHooks = registerHooks({
     if (specifier.startsWith('@lingxi/electron/')) {
       return next(pathToFileURL(path.join(electronSrc, specifier.slice('@lingxi/electron/'.length))).href, context);
     }
-    // Files under apps/web have no node_modules of their own; this package's dependency is the same `dist/` the host uses.
-    if (specifier === '@lingxi/bridge-client' || specifier.startsWith('@lingxi/bridge-client/')) {
+    // Desktop CI installs only the host dependencies. Both clients pin the same LRU version.
+    if (specifier === 'lru-cache' || specifier === '@lingxi/bridge-client' || specifier.startsWith('@lingxi/bridge-client/')) {
       return next(specifier, { ...context, parentURL: import.meta.url });
     }
     return next(specifier, context);

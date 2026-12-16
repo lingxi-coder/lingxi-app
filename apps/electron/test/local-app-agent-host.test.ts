@@ -26,7 +26,7 @@ const settings: LocalAppAgentSettings = { enabled: true, model, tools: [builtin,
 const AGUI_FIXTURE = JSON.parse(readFileSync(new URL('../vendor/local-app-agui/spec/fixtures/run-agent-input.ag-ui-1.0.3.json', import.meta.url), 'utf8')) as any;
 function runInput(runId: string, threadId = `thread-${runId}`) { const input = structuredClone(AGUI_FIXTURE); input.runId = runId; input.threadId = threadId; return input; }
 const bundledHost = build({
-  entryPoints: [new URL('../src/main/local-apps/host.ts', import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL('../src/main/local-apps/host.ts', import.meta.url))],
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['electron'], metafile: true,
   plugins: [{ name: 'bridge-client-test-resolution', setup(builder) {
     builder.onResolve({ filter: /^@lingxi\/bridge-client(?:\/|$)/ }, args => ({ path: fileURLToPath(import.meta.resolve(args.path)) }));
@@ -941,7 +941,7 @@ test('pending Desktop Agent reads cannot reuse authorization after withdrawal an
 });
 
 test('preload exposes only host-scoped AG-UI resource methods without event streaming IPC', async () => {
-  const result = await build({ entryPoints: [new URL('../src/preload/localApp.ts', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['electron'] });
+  const result = await build({ entryPoints: [fileURLToPath(new URL('../src/preload/localApp.ts', import.meta.url))], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['electron'] });
   let bridge: any;
   const requests: unknown[] = [];
   runInNewContext(result.outputFiles[0]!.text, { console, require: () => ({ contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { bridge = value; } },

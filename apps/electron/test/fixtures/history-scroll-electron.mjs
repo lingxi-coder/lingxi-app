@@ -20,8 +20,12 @@ async function main() {
       if (event.isTrusted) window.historyWheelEvents++;
     }, { passive: true })`);
     const wheel = async (deltaY = -6) => {
+      const previous = await run('window.historyWheelEvents');
       const point = await run(`(() => { const r = document.querySelector('.desktop-stage').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 200 }; })()`);
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0, deltaY });
+      // Hidden windows may paint before Chromium has delivered the wheel.
+      // Sample only after Stage has received this gesture.
+      await waitForFixture(win.webContents, 'window.historyWheelEvents > ' + previous);
       await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     };
     const results = [];

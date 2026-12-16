@@ -201,7 +201,8 @@ export function App() {
     seenBotScopes.current = botScopes;
     if (before !== undefined && before !== botScopes) refreshScheduledScopes();
   }, [botScopes, refreshScheduledScopes]);
-  const sessionNavigationBlocked = useCallback(() => localAppBridge.current.projectCreationOpen, []);
+  const sessionNavigationBlocked = useCallback(() => localAppBridge.current.projectCreationOpen
+    || localAppBridge.current.resumeApprovalPending, []);
   const openLocalAppChat = useCallback((app?: LocalAppEditRequest) => {
     if (sessionNavigationBlocked()) return;
     const nonce = ++localAppNavigation.current;

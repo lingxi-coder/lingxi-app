@@ -77,9 +77,9 @@ async function runCreationFixture(args = []) {
   }
 }
 
-test('Chat rejects Local App recovery and starts creation in Code; project creation preserves its draft flow', async () => {
+test('Chat blocks Local App edits and publication, Code recovers a saved session and project creation preserves drafts', async () => {
   const result = await runCreationFixture();
-  for (const key of ['toolCodeRequired', 'chatRequiresCode', 'chatPendingVisible', 'codeSessionRecovery', 'opening', 'stagedSelection', 'cancel', 'retry', 'busy', 'sidebarRefresh', 'refreshFailure', 'settingsEntry', 'appProject', 'canceledLookup', 'sourceRecovery', 'startupRecovery', 'nativePaths', 'focusAndEscape', 'narrow']) assert.equal(result[key], true, key);
+  for (const key of ['toolCodeRequired', 'chatRequiresCode', 'chatActionsBlocked', 'codeSessionRecovery', 'opening', 'stagedSelection', 'cancel', 'retry', 'busy', 'sidebarRefresh', 'refreshFailure', 'settingsEntry', 'appProject', 'canceledLookup', 'sourceRecovery', 'startupRecovery', 'nativePaths', 'focusAndEscape', 'narrow']) assert.equal(result[key], true, key);
 });
 
 test('Create project adds multiple source folders to the same project', async () => {

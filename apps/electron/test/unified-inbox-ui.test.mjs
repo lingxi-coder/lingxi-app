@@ -24,7 +24,7 @@ async function runFixture(args = []) {
       cacheDir: join(temporary, 'vite'),
       configFile: false,
       logLevel: 'error',
-      server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [resolve(electronRoot, '../..')] } },
+      server: { host: '127.0.0.1', port: 0, hmr: false, watch: null, fs: { allow: [resolve(electronRoot, '../..')] } },
       plugins: [react()],
       optimizeDeps: { entries: ['unified-inbox-ui.html'] },
       resolve: { alias: { '@renderer': join(electronRoot, 'src', 'renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },

@@ -36,7 +36,7 @@ function Fixture() {
     setRuntimeInspectorOpen: inspectorOpen => setCenter(center => ({ ...center, inspectorOpen })),
     setRuntimeCenterOverviewOpen: overviewOpen => setCenter(center => ({ ...center, overviewOpen })),
   } as UseBridge;
-  return <Theme.Provider value={t}><div style={{ display: 'flex', position: 'relative', height: '100vh', overflow: 'hidden', background: t.transcriptBg }}>
+  return <Theme.Provider value={t}><div className="desktop-shell" style={{ display: 'flex', position: 'relative', height: '100vh', overflow: 'hidden', background: t.transcriptBg }}>
     <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
       <BetaTopBar bridge={bridge} runtimeCenterOpen={runtimeCenter.overviewOpen}
         onToggleRuntimeCenter={() => bridge.setRuntimeCenterOverviewOpen(!runtimeCenter.overviewOpen)} />

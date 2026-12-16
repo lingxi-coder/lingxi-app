@@ -55,7 +55,7 @@ test('agent identity survives renames and terminal status and matches inspector 
   assert.deepEqual(identities(render(React.createElement(RuntimeCenterInspector, { bridge: bridge as never }))), expected);
 });
 
-test('inspector toolbar renders matching agent avatars and keeps side-question tabs selectable', { timeout: 45_000 }, async () => {
+test('the Subagents tab keeps the selected agent avatar and side-question tabs remain selectable', { timeout: 45_000 }, async () => {
   // Tabs mount into the window toolbar in an effect, so server rendering cannot
   // exercise them. Mount the real component and its portal in Electron instead.
   const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -125,8 +125,9 @@ test('inspector toolbar renders matching agent avatars and keeps side-question t
           await wait("Boolean(document.querySelector('.runtime-section-detail [data-agent-avatar]'))");
           const rowAvatar = await run("document.querySelector('.runtime-section-detail [data-agent-avatar]').dataset.agentAvatar");
           await run("[...document.querySelectorAll('.runtime-section-detail button')].find(button => button.textContent.includes('Review')).click()");
-          await wait("Boolean(document.querySelector('[data-runtime-inspector-tab=\\\"agent:agent-review-42\\\"][aria-selected=\\\"true\\\"]'))");
-          const agentTab = await run("(() => { const tab = document.querySelector('[data-runtime-inspector-tab=\\\"agent:agent-review-42\\\"]'); return { avatar: tab.querySelector('[data-agent-avatar]')?.dataset.agentAvatar, selected: tab.getAttribute('aria-selected'), inToolbar: Boolean(tab.closest('#runtime-inspector-topbar-controls')) }; })()");
+          await wait("Boolean(document.querySelector('[data-runtime-inspector-tab=\\\"section:agents\\\"][aria-selected=\\\"true\\\"]'))");
+          await wait("Boolean(document.querySelector('.runtime-agent-header [data-agent-avatar]'))");
+          const agentTab = await run("(() => { const tab = document.querySelector('[data-runtime-inspector-tab=\\\"section:agents\\\"]'); return { avatar: document.querySelector('.runtime-agent-header [data-agent-avatar]').dataset.agentAvatar, selected: tab.getAttribute('aria-selected'), inToolbar: Boolean(tab.closest('#runtime-inspector-topbar-controls')) }; })()");
           await run('window.fixture.showSideQuestion()');
           await wait("Boolean(document.querySelector('#runtime-center-overview [aria-label=\\\"Side chats\\\"]'))");
           const grouped = await run("({ ordinary: document.querySelector('.runtime-section-detail').textContent, side: document.querySelector('#runtime-center-overview [aria-label=\\\"Side chats\\\"]').textContent })");

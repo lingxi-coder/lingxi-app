@@ -210,7 +210,12 @@ async function main() {
     })()`);
     assert.equal(alphaHit.sessionId, 'alpha', `drag pointer did not resolve to alpha: ${JSON.stringify(alphaHit)}`);
     await input('mouseMove', alpha, { button: 'left', modifiers: ['leftButtonDown'] });
-    await wait(`Array.from(document.querySelectorAll('.sidebar-tree-row')).some(row => row.dataset.dragTarget === 'true')`);
+    // The dragged item is already a drop target at its starting position.
+    // Release only once the sortable preview has actually moved above alpha.
+    await wait(`(() => {
+      const preview = document.querySelector('.sidebar-tree-row[data-drag-target="true"] [data-session-id="gamma"]');
+      return preview && preview.getBoundingClientRect().top < ${selector('alpha')}.getBoundingClientRect().top;
+    })()`);
     const dropIndicators = await run(`Array.from(document.querySelectorAll('.sidebar-tree-row[data-drag-target="true"] [data-session-id]')).map(button => button.dataset.sessionId)`);
     assert.deepEqual(dropIndicators, ['gamma'], 'the sortable placeholder marks the dragged item at its preview position');
     await up(alpha);

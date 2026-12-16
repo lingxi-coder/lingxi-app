@@ -3055,6 +3055,10 @@ export function useBridge(): UseBridge {
     activeSession,
     activeBotId,
     sessionLoading,
+    // An ordinary load can be superseded. Keep an in-flight approval tied to
+    // its target until the user has answered it.
+    resumeApprovalPending: pendingSession !== null && !sessionReady
+      && Boolean(permissionQueue.length || computerAccessQueue.length || askUserQuestionQueue.length),
     sessionResumePreview: sessionLoading && resumePreview && resumePreview.requestId === resumePreviewRequest.current?.requestId
       ? resumePreview : startupPreview,
     connection,

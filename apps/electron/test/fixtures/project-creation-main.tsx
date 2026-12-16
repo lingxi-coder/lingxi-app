@@ -22,7 +22,7 @@ const fixture = {
   additionalFolders: [] as string[],
   mode: (location.search.includes('mode=chat') ? 'chat' : 'code') as 'chat' | 'code', switches: [] as string[],
   pendingPublications: location.search.includes('mode=chat') ? [{ requestId: 'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff', expectedRevision: 0 }] : [],
-  publicationRecoveries: [] as string[],
+  publicationRecoveries: [] as string[], edits: [] as string[],
   pendingSessions: location.search.includes('mode=chat') || location.search.includes('recover=1')
     ? [{ requestId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff', name: 'Parked app' }] : [],
   sessionRecoveries: [] as string[], newSessionPurposes: [] as unknown[],
@@ -99,7 +99,10 @@ function snapshot() {
   },
   switchConversationSpace: async (mode: 'chat' | 'code') => { fixture.switches.push(mode); fixture.mode = mode; return snapshot(); },
   localApps: {
-    list: async () => [], onChanged: () => () => {},
+    list: async () => location.search.includes('mode=chat')
+      ? [{ id: 'fixture-app', name: 'Fixture App', summary: 'Example', revision: 1, phase: 'stopped', manifest: {} }] : [],
+    edit: async (id: string) => { fixture.edits.push(id); },
+    onChanged: () => () => {},
     pendingPublications: async () => fixture.pendingPublications,
     resumePublication: async (requestId: string) => { fixture.publicationRecoveries.push(requestId); throw new Error('No pending publication'); },
     pendingSourceCopies: async () => [], resumeSourceCopy: async () => { throw new Error('No pending source'); },

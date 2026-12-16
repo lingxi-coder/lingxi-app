@@ -263,7 +263,7 @@ test('sidebar callbacks allow another session to open during a pending resume', 
   assert.deepEqual(calls, ['prevent', 'stop']);
 });
 
-test('session loading leaves the sidebar and rail interactive; only a modal or collapse makes them inert', () => {
+test('ordinary session loading keeps navigation available and pending approvals keep their current owner', () => {
   let effect: ts.Expression | undefined;
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && node.expression.getText(composerSource) === 'useLayoutEffect'
@@ -273,11 +273,14 @@ test('session loading leaves the sidebar and rail interactive; only a modal or c
   visit(composerSource); assert.ok(effect);
   const flags = new Map<string, boolean>();
   const ref = (name: string) => ({ current: { toggleAttribute: (_attribute: string, active: boolean) => flags.set(name, active) } });
-  const context: any = { bridge: { sessionLoading: true, projectCreationOpen: false }, sidebarCollapsed: false,
+  const context: any = { bridge: { sessionLoading: true, projectCreationOpen: false, resumeApprovalPending: false }, sidebarCollapsed: false,
     asideRef: ref('sidebar'), railRef: ref('rail') };
   evaluate('globalThis.updateNavigation = ' + effect.getText(composerSource), context);
   context.updateNavigation();
   assert.deepEqual([...flags], [['sidebar', false], ['rail', false]]);
+  context.bridge.resumeApprovalPending = true; context.updateNavigation();
+  assert.deepEqual([...flags], [['sidebar', true], ['rail', true]]);
+  context.bridge.resumeApprovalPending = false;
   context.sidebarCollapsed = true; context.updateNavigation();
   assert.deepEqual([...flags], [['sidebar', true], ['rail', false]]);
   context.bridge.projectCreationOpen = true; context.updateNavigation();

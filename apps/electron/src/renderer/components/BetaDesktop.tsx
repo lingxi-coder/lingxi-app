@@ -567,14 +567,15 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
   const matchesSearch = (value: string) => !normalizedSearch || value.toLocaleLowerCase().includes(normalizedSearch);
   useLayoutEffect(() => {
-    asideRef.current?.toggleAttribute('inert', sidebarCollapsed || bridge.projectCreationOpen);
-    railRef.current?.toggleAttribute('inert', bridge.projectCreationOpen);
-  }, [bridge.projectCreationOpen, sidebarCollapsed]);
+    const blocked = Boolean(bridge.projectCreationOpen || bridge.resumeApprovalPending);
+    asideRef.current?.toggleAttribute('inert', sidebarCollapsed || blocked);
+    railRef.current?.toggleAttribute('inert', blocked);
+  }, [bridge.projectCreationOpen, bridge.resumeApprovalPending, sidebarCollapsed]);
   const blockNavigation = useCallback((event: { preventDefault(): void; stopPropagation(): void }) => {
-    if (!bridge.projectCreationOpen) return;
+    if (!bridge.projectCreationOpen && !bridge.resumeApprovalPending) return;
     event.preventDefault();
     event.stopPropagation();
-  }, [bridge.projectCreationOpen]);
+  }, [bridge.projectCreationOpen, bridge.resumeApprovalPending]);
   // Without a parent to keep the workspace mode, Home returns to the chat.
   const selectMode = (mode: SidebarMode) => {
     if (onSelectSidebarMode) onSelectSidebarMode(mode);
@@ -598,8 +599,11 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
   const friendsRailLabel = friendsBadge ? tr('desktop_friends_rail_unread', Math.floor(friendsUnread)) : tr('friends_title');
   const activeCatalogRows = visibleSession ? bridge.bootstrap?.projectCatalogs?.[visibleSession.projectPath]?.sessions : undefined;
   const activeRowIndex = activeCatalogRows?.findIndex((row) => row.uuid === visibleSession?.sessionId) ?? -1;
+  // Reveal a draft again on its first prompt, even if the catalog already
+  // had an empty row. A persistence refresh must not take focus again.
+  const hasMessages = (activeCatalogRows?.[activeRowIndex]?.message_count ?? 0) > 0;
   const revealedSessionKey = !scheduled && visibleSession && activeRowIndex >= 0
-    ? `${visibleSession.projectPath}\0${visibleSession.sessionId}` : null;
+    ? `${visibleSession.projectPath}\0${visibleSession.sessionId}\0${hasMessages}` : null;
   const focusedSessionRef = useRef<string | null>(null);
   useEffect(() => {
     if (!revealedSessionKey || !visibleSession) return;
@@ -823,7 +827,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     [pinnedSessions],
   );
   const openSidebarSession = useCallback((projectPath: string, sessionId: string) => {
-    if (bridge.projectCreationOpen) return;
+    if (bridge.projectCreationOpen || bridge.resumeApprovalPending) return;
     onOpenChat?.();
     const key = `${projectPath}\0${sessionId}`;
     setOpeningSessionKey(key);
@@ -834,16 +838,16 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     void opening
       .catch(() => undefined)
       .finally(() => setOpeningSessionKey((current) => current === key ? null : current));
-  }, [bridge.bootstrap?.projectCatalogs, bridge.openSession, bridge.projectCreationOpen, onOpenChat]);
+  }, [bridge.bootstrap?.projectCatalogs, bridge.openSession, bridge.projectCreationOpen, bridge.resumeApprovalPending, onOpenChat]);
   const editProject = useCallback((projectPath: string) => {
-    if (bridge.projectCreationOpen) return;
+    if (bridge.projectCreationOpen || bridge.resumeApprovalPending) return;
     onOpenChat?.();
     setExpandedProjects((current) => current.has(projectPath) ? current : new Set([...current, projectPath]));
     setEditingProject(projectPath);
     void bridge.newSession(projectPath)
       .catch(() => undefined)
       .finally(() => setEditingProject((current) => current === projectPath ? null : current));
-  }, [bridge.newSession, bridge.projectCreationOpen, onOpenChat]);
+  }, [bridge.newSession, bridge.projectCreationOpen, bridge.resumeApprovalPending, onOpenChat]);
   const pinInput = (projectPath: string, sessionId: string, title: string) => ({ projectPath, sessionId, title });
   const manualSessionOrder = settings?.sidebar?.manualSessionOrder ?? {};
   const sortedSessions = useCallback((projectPath: string, sessions: readonly SessionRowDto[]) => {
@@ -999,7 +1003,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
       '--nav-accent': t.accent2, '--nav-on-accent': t.windowBg, '--nav-danger': t.danger,
       '--text': t.text, '--text3': t.text3OnActive, '--nav-panel-border': t.border,
     } as CSSProperties}>
-      <div ref={toolbarRef} className="drag-region desktop-window-toolbar" aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
+      <div ref={toolbarRef} className="drag-region desktop-window-toolbar" aria-disabled={bridge.projectCreationOpen || bridge.resumeApprovalPending || undefined} onClickCapture={blockNavigation}>
         <div className="desktop-sidebar-brand">
           {!notificationsActive && <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>}
           <strong style={{ color: t.text, fontSize: 17, fontWeight: 650, letterSpacing: '-.035em', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>LingXi</strong>
@@ -1008,7 +1012,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
         {topbar}
       </div>
       <div className="desktop-body">
-      <nav ref={railRef} className="desktop-nav-rail no-drag" aria-label={tr('desktop_main_navigation')} aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
+      <nav ref={railRef} className="desktop-nav-rail no-drag" aria-label={tr('desktop_main_navigation')} aria-disabled={bridge.projectCreationOpen || bridge.resumeApprovalPending || undefined} onClickCapture={blockNavigation}>
         <button type="button" id={`${homeViewId}-chats`} className="desktop-rail-button desktop-rail-workspace desktop-rail-chats" aria-current={chatsMarked ? 'page' : undefined} aria-label={inboxBadge > 0 ? `${messagesLabel} (${inboxBadge})` : messagesLabel} title={messagesLabel} onClick={() => selectHomeView('chats')}><DesktopIcon name="chat" size={20} />{inboxBadge > 0 ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(inboxBadge)}</span> : null}</button>
         {notifications ? <button type="button" className="desktop-rail-button desktop-rail-notifications" data-active={notifications.active || undefined}
           aria-current={notifications.active ? 'page' : undefined}
@@ -1045,7 +1049,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
       className="desktop-sidebar"
       ref={asideRef}
       aria-hidden={sidebarCollapsed || undefined}
-      aria-disabled={bridge.projectCreationOpen || undefined}
+      aria-disabled={bridge.projectCreationOpen || bridge.resumeApprovalPending || undefined}
       onClickCapture={blockNavigation}
       data-resizing={resizingSidebar || undefined}
       style={{ position: 'relative', width: sidebarWidth, flexShrink: 0, display: 'flex', flexDirection: 'column', '--desktop-accent': t.accent } as CSSProperties}

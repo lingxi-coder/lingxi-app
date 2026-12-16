@@ -27,9 +27,9 @@ function Fixture() {
     call('read-1', 'Read', 'read', 'src/config.ts', 'error'),
     call('read-2', 'Read', 'read', 'src/config.ts', allFailed ? 'error' : 'done'),
     call('read-3', 'Read', 'read', 'src/theme.ts', allFailed ? 'error' : 'done'),
-    call('shell-1', 'Bash', 'shell', 'npm run typecheck'),
-    call('shell-2', 'Bash', 'shell', 'npm test', running ? 'running' : 'done'),
-    call('read-4', 'Read', 'read', 'reports/results.txt'),
+    call('shell-1', 'Bash', 'shell', 'npm run typecheck', allFailed ? 'error' : 'done'),
+    call('shell-2', 'Bash', 'shell', 'npm test', running ? 'running' : allFailed ? 'error' : 'done'),
+    call('read-4', 'Read', 'read', 'reports/results.txt', allFailed ? 'error' : 'done'),
     { type: 'narration', id: 'n2', role: 'assistant', text: '已完成配置核对，接下来检查最终的显示效果。' },
   ];
   return <Theme.Provider value={tokens(dark)}><div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: tokens(dark).stageBg }}>
@@ -42,7 +42,7 @@ function Fixture() {
       <button id="input" onClick={() => setNeedsInput(!needsInput)}>Session approval {needsInput && <NeedsInputBadge />}</button>
     </nav>
     <output data-opened-agent={activeAgent} hidden />
-    <Stage activityView={activityView} liveItems={items} sessionKey="activity-fixture"
+    <Stage running={running} activityView={activityView} liveItems={items} sessionKey="activity-fixture"
       agents={[{ agent_id: 'agent:guide', name: 'lingxi-code-guide', agent_type: 'explorer', status: 'completed', report_delivery: 'delivered', latest_activity: 'SubagentHandback' }]}
       activeAgentId={activeAgent} onOpenAgent={setActiveAgent} />
   </div></Theme.Provider>;

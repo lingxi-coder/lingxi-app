@@ -30,8 +30,8 @@ async function main() {
       evidence.push(await run(`({ scenario: ${JSON.stringify(scenario)}, ...window.coldRestoreFixture(),
         textContent: document.body.textContent.includes('Custom provider verified.'), innerText: document.body.innerText.includes('Custom provider verified.') })`));
     }
-    // Reproduce the signed-package failure with a genuinely hidden native
-    // window, rather than depending on Chromium's offscreen overscan heuristic.
+    // Check the real hidden window separately from the skipped-paint case.
+    // Chromium may still paint hidden windows, depending on the compositor.
     window.show();
     window.focus();
     await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
@@ -39,13 +39,18 @@ async function main() {
     window.hide();
     await waitForFixture(window.webContents, `document.visibilityState === 'hidden'`);
     await window.loadURL(`${url}?normal`);
+    await waitForFixture(window.webContents, "document.visibilityState === 'hidden' && window.coldRestoreFixture?.().itemCount === 2");
+    // TranscriptWindow keeps mounted rows measurable. Exercise skipped paint
+    // on their container without changing the row's own rendering policy.
+    await waitForFixture(window.webContents, "document.querySelector('[data-message-role=\"assistant\"]')?.textContent.includes('Custom provider verified.')");
+    const paintBlock = await window.webContents.insertCSS('main.desktop-main { content-visibility: hidden; }');
     await waitForFixture(window.webContents, `window.coldRestoreFixture?.().itemCount === 2 && document.visibilityState === 'hidden' && !document.body.innerText.includes('Custom provider verified.')`);
     const skipped = await run(`({ scenario: 'skipped-paint', ...window.coldRestoreFixture(),
       textContent: document.body.textContent.includes('Custom provider verified.'), innerText: document.body.innerText.includes('Custom provider verified.'),
       contentVisibility: getComputedStyle(document.querySelector('[data-message-role="assistant"] .transcript-run-item')).contentVisibility })`);
     assert.equal(skipped.textContent, true);
     assert.equal(skipped.innerText, false);
-    assert.equal(skipped.contentVisibility, 'auto');
+    assert.equal(skipped.contentVisibility, 'visible');
     const started = Date.now();
     await assert.rejects(waitForFixture(window.webContents,
       `document.body.innerText.includes('Custom provider verified.')`, 20_000), /Fixture condition timed out/);
@@ -53,6 +58,7 @@ async function main() {
     assert.equal(await run('window.coldRestoreFixture().itemCount'), 2);
     assert.equal(await run(`document.querySelector('[data-message-role="assistant"]').textContent.includes('Custom provider verified.')`), true);
     evidence.push(skipped);
+    await window.webContents.removeInsertedCSS(paintBlock);
     await window.webContents.debugger.sendCommand('Page.bringToFront');
     assert.equal(await run('document.visibilityState'), 'hidden', 'CDP focus does not show a native hidden window');
     evidence.push({ scenario: 'native-hidden', restored: await run('window.coldRestoreFixture().itemCount === 2') });

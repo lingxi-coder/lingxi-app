@@ -104,14 +104,17 @@ async function main() {
     await wait(`document.querySelector('#code-required-tool-fixture button').getAttribute('aria-expanded') === 'true' && document.querySelector('#code-required-tool-fixture .tool-result-error')?.textContent.includes('Switch to Code mode')`);
     await run(`window.unmountCodeRequiredTool()`);
     await run(`document.querySelector('button[aria-label="Apps"]').click()`);
-    await wait(`!!document.querySelector('aside[aria-label="Unfinished app publications"]')`);
-    await run(`document.querySelector('aside[aria-label="Unfinished app publications"] button').click()`);
+    await wait(`!!document.querySelector('.local-app-actions > button')`);
+    await check(`!document.querySelector('aside[aria-label="Unfinished app publications"], aside[aria-label="Resume app development"]')`,
+      'The library must not expose the retired recovery panels');
+    await run(`document.querySelector('.local-app-actions > button').click()`);
     await expectCodeRequired();
-    await check(`window.projectCreationFixture.publicationRecoveries.length === 0`, 'Chat may view pending publications but cannot resume one');
-    await wait(`!!document.querySelector('aside[aria-label="Resume app development"]')`);
-    await run(`document.querySelector('aside[aria-label="Resume app development"] button').click()`);
+    await run(`document.querySelector('.local-app-actions summary').click()`);
+    await run(`[...document.querySelectorAll('.local-app-menu button')].find(button => button.textContent.includes('Publish to market')).click()`);
     await expectCodeRequired();
-    await check(`window.projectCreationFixture.sessionRecoveries.length === 0`, 'Chat may view pending sessions but cannot resume one');
+    await check(`window.projectCreationFixture.edits.length === 0 && window.projectCreationFixture.sessionRecoveries.length === 0
+      && window.projectCreationFixture.publicationRecoveries.length === 0 && !document.querySelector('[role="dialog"]')`,
+      'Chat must not edit, publish or resume an app');
     await run(`document.querySelector('.local-app-library-header button').click()`);
     await wait(`!!document.querySelector('[aria-label="Create project"]') && !document.querySelector('form[aria-busy=true]') && document.querySelector('.create-project-selected-folder')?.textContent.includes('/fixture/.current-product/.apps')`);
     await check(`window.projectCreationFixture.mode === 'code' && JSON.stringify(window.projectCreationFixture.switches) === '["code"]' && window.projectCreationFixture.defaults > 0 && document.querySelector('.create-project-selected-folder')?.textContent.includes('/fixture/.current-product/.apps') && window.projectCreationFixture.newSessions.length === 0 && window.projectCreationFixture.creates.length === 0`, 'Creating an app from Chat must switch to Code and stage a project without creating it');
@@ -121,8 +124,9 @@ async function main() {
     await window.loadURL(`${url}?recover=1`);
     await wait(`!!document.querySelector('button[aria-label="Apps"]')`);
     await run(`document.querySelector('button[aria-label="Apps"]').click()`);
-    await wait(`!!document.querySelector('aside[aria-label="Resume app development"] button')`);
-    await run(`document.querySelector('aside[aria-label="Resume app development"] button').click()`);
+    // Resumption now reaches the renderer through the host's onLocalAppEdit event.
+    await wait(`typeof window.projectCreationFixture.requestEdit === 'function'`);
+    await run(`window.lingxi.localApps.resumeAuthoringSession(window.projectCreationFixture.pendingSessions[0].requestId)`);
     await wait(`window.projectCreationFixture.newSessionPurposes[0]?.kind === 'recover-local-app' && document.querySelector('[contenteditable=true]')?.textContent.includes('创建一个本地应用')`);
     await check(`window.projectCreationFixture.sessionRecoveries[0] === 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff' && window.projectCreationFixture.newSessionPurposes[0].requestId === window.projectCreationFixture.sessionRecoveries[0] && window.projectCreationFixture.switches.length === 0`, 'Code recovery must use the exact saved intent and never switch spaces');
     await window.loadURL(url);
@@ -323,7 +327,7 @@ async function main() {
     await run(`document.querySelector('.create-project-submit').click()`);
     await wait(`!!document.querySelector('.trust-folder-dialog')`);
     await screenshot('trust-folder-dark');
-    console.log(JSON.stringify({ toolCodeRequired: true, chatRequiresCode: true, chatPendingVisible: true, codeSessionRecovery: true, opening: true, stagedSelection: true, cancel: true, retry: true, busy: true, sidebarRefresh: true, refreshFailure: true, settingsEntry: true, appProject: true, canceledLookup: true, sourceRecovery: true, startupRecovery: true, nativePaths: true, focusAndEscape: true, narrow: true }));
+    console.log(JSON.stringify({ toolCodeRequired: true, chatRequiresCode: true, chatActionsBlocked: true, codeSessionRecovery: true, opening: true, stagedSelection: true, cancel: true, retry: true, busy: true, sidebarRefresh: true, refreshFailure: true, settingsEntry: true, appProject: true, canceledLookup: true, sourceRecovery: true, startupRecovery: true, nativePaths: true, focusAndEscape: true, narrow: true }));
   } catch (error) { console.error(error); process.exitCode = 1; }
   finally { window.destroy(); app.exit(process.exitCode ?? 0); }
 }

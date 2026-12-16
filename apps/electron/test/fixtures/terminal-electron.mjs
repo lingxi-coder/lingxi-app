@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 const url = process.argv.find(arg => arg.startsWith('http://'));
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
@@ -9,6 +10,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1200, height: 820, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await window.loadURL(url);
+    await configureFixtureWindow(window);
     const run = script => window.webContents.executeJavaScript(script);
     const wait = async expr => { trace(`waiting: ${expr}`); for (let n = 0; n < 300; n++) { if (await run(expr)) { trace(`ready: ${expr}`); return; } await delay(20); } throw new Error(`Timeout: ${expr}\n${await run('document.body.innerText')}\n${JSON.stringify(await run('window.terminalFixture?.state()'))}`); };
     const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -42,26 +44,31 @@ async function main() {
     result.hiddenShellRetained = (await state()).count === 1 && await run('document.querySelector("#desktop-terminal").inert');
     await run('window.dispatchEvent(new KeyboardEvent("keydown", {ctrlKey:true, code:"Backquote", bubbles:true, cancelable:true}))');
     await wait('!document.querySelector("#desktop-terminal").inert'); result.shortcutWorks = true;
-    await click('[aria-label="New terminal"]'); await wait(`window.terminalFixture.state().count === 2 && window.terminalFixture.state().selected !== '${first}'`);
+    await click('[aria-label="New terminal"]'); await wait(`window.terminalFixture.state().count === 2 && window.terminalFixture.state().selected && window.terminalFixture.state().selected !== '${first}'`);
     const second = (await state()).selected;
-    await run('document.querySelector("#composer").focus(); window.terminalFixture.session("session-b")'); await delay(80);
+    await run('document.querySelector("#composer").focus(); window.terminalFixture.session("session-b")');
+    await wait('window.terminalFixture.state().session === "session-b" && !window.terminalFixture.state().selected');
     result.switchFocusPreserved = await run('document.activeElement.id === "composer"');
-    await click('#toggle'); await wait('window.terminalFixture.state().count === 3');
-    await run('document.querySelector("#composer").focus(); window.terminalFixture.session("session-a")'); await delay(80);
+    await click('#toggle'); await wait('window.terminalFixture.state().count === 3 && window.terminalFixture.state().selected');
+    await run('document.querySelector("#composer").focus(); window.terminalFixture.session("session-a")');
+    await wait(`window.terminalFixture.state().session === 'session-a' && window.terminalFixture.state().open && window.terminalFixture.state().selected === ${JSON.stringify(second)}`);
     result.restoredSelection = (await state()).selected === second && (await state()).open && await run('document.activeElement.id === "composer"');
     await run('document.querySelector(".terminal-resizer").dispatchEvent(new KeyboardEvent("keydown", { key:"ArrowUp", bubbles:true, cancelable:true }))');
     await delay(100); result.heightPersisted = await run('localStorage.getItem("lingxi.terminal.height.v1") === "264"');
     result.resizeWorks = (await state()).sizes.length > 0;
     await delay(280);
     const handle = await run(`(() => { const r = document.querySelector('.terminal-resizer').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.floor(r.bottom - 1) }; })()`);
-    window.webContents.sendInputEvent({ type: 'mouseMove', ...handle });
-    window.webContents.sendInputEvent({ type: 'mouseDown', ...handle, button: 'left', clickCount: 1 });
-    window.webContents.sendInputEvent({ type: 'mouseMove', x: handle.x, y: handle.y - 40, modifiers: ['leftButtonDown'] });
-    await delay(30);
+    const pointer = (type, y, buttons) => window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type, x: handle.x, y, button: 'left', buttons, clickCount: 1,
+    });
+    await pointer('mousePressed', handle.y, 1);
+    await wait("document.querySelector('#desktop-terminal').dataset.resizing === 'true'");
+    await pointer('mouseMoved', handle.y - 40, 1);
+    await wait("Math.abs(document.querySelector('#desktop-terminal').getBoundingClientRect().height - 304) < 1");
     result.dragMetrics = await run(`(() => { const panel = document.querySelector('#desktop-terminal'); const r = document.querySelector('.terminal-resizer').getBoundingClientRect(); return { resizing: panel.dataset.resizing, transition: getComputedStyle(panel).transitionDuration, height: panel.getBoundingClientRect().height, expectedHeight: panel.style.height, handle: {top:r.top, bottom:r.bottom}, active: document.activeElement?.className }; })()`);
     result.directResize = await run(`(() => { const panel = document.querySelector('#desktop-terminal'); return panel.dataset.resizing === 'true' && getComputedStyle(panel).transitionDuration === '0s' && Math.abs(panel.getBoundingClientRect().height - 304) < 1; })()`);
-    window.webContents.sendInputEvent({ type: 'mouseUp', x: handle.x, y: handle.y - 40, button: 'left', clickCount: 1 });
-    await delay(30);
+    await pointer('mouseReleased', handle.y - 40, 0);
+    await wait("!document.querySelector('#desktop-terminal').hasAttribute('data-resizing')");
     result.resizeReleased = await run(`!document.querySelector('#desktop-terminal').hasAttribute('data-resizing')`);
     const screenshots = process.env.LINGXI_TERMINAL_SCREENSHOTS || '/tmp/lingxi-terminal-ui'; mkdirSync(screenshots, { recursive: true });
     await run(`window.terminalFixture.output('${second}', '\\r\\n\\x1b[32m✓ Terminal ready\\x1b[0m\\r\\n中文输入 · ANSI colors · session isolation\\r\\n(base) user@MacBook LingXi-Next % ')`); await delay(150);

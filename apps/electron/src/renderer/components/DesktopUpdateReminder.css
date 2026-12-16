@@ -25,11 +25,14 @@
   white-space: nowrap;
 }
 .desktop-update-popover {
-  position: absolute;
+  /* The navigation rail scrolls. Keep the dialog outside its clipping area. */
+  position: fixed;
   z-index: 20;
-  bottom: 0;
-  left: calc(100% + 12px);
-  width: 300px;
+  bottom: 10px;
+  left: calc(var(--desktop-rail-width) + 12px);
+  width: min(300px, calc(100vw - var(--desktop-rail-width) - 20px));
+  max-height: calc(100vh - 20px);
+  overflow: auto;
   padding: 20px;
   border-radius: 16px;
   background: var(--update-window);

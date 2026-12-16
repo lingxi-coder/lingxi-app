@@ -25,10 +25,10 @@ const list = () => ({ projectPath: ref.projectPath, sessions: saved ? [...oldRow
     conversationSpaces: {
       activeMode: 'code', projects: { '/fixture': ['code'] }, globalWorkspaces: { chat: '/global/chat', code: '/global/code' },
       navigation: { chat: { projectId: null }, code: { projectId: '/fixture', session: ref } },
-      sessions: [ref], drafts: [ref],
+      sessions: [ref, ...oldRows.map(row => ({ ...ref, sessionId: row.uuid }))], drafts: [ref],
     },
     runtimes: [{ ...ref, connection: { status: 'connected' }, turnActive: false, pendingInteractions: 0, pendingAskUserQuestions: 0 }],
-    projectCatalogs: { '/fixture': { sessions: oldRows } },
+    projectCatalogs: { '/fixture': { sessions: [{ ...oldRows[0], uuid: ref.sessionId, title: 'Draft', message_count: 0 }, ...oldRows] } },
   }),
 };
 function Fixture() {

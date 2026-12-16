@@ -41,7 +41,10 @@ try {
     assert.equal(await run('document.querySelector("[role=dialog]").textContent.includes("0.1.0")'), true);
     assert.equal(await run(`(() => {
       const rect = document.querySelector('[role=dialog]').getBoundingClientRect();
-      return rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+      const download = document.querySelector('.desktop-update-download');
+      const button = download.getBoundingClientRect();
+      const target = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
+      return rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth && download.contains(target);
     })()`), true);
     if (process.env.LINGXI_UPDATE_SCREENSHOT_DIR) {
       const bounds = await run(`(() => {

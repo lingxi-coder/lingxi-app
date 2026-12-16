@@ -22,7 +22,7 @@ function Fixture() {
     stream(text: string) { flushSync(() => setReasoningText(text)); },
     finishTools() { flushSync(() => setToolsDone(true)); },
     finish() { flushSync(() => { setDone(true); setRunning(false); }); },
-    waitWithoutReasoning() { flushSync(() => { setDone(true); setRunning(true); }); },
+    waitWithoutReasoning() { flushSync(() => { setReasoningText(''); setDone(false); setRunning(true); }); },
     switchSession() { flushSync(() => { setSessionKey('b'); setRunning(false); setDone(false); }); },
     stop() { flushSync(() => setRunning(false)); },
     restart() { flushSync(() => { setRunning(true); setDone(false); }); },

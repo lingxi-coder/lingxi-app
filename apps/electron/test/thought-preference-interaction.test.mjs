@@ -14,7 +14,7 @@ const fixtureRoot = join(electronRoot, 'test', 'fixtures');
 const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const electronDriver = join(fixtureRoot, 'thought-preference-electron.mjs');
 
-test('Thinking shows live content in place and disappears on completion or session switch', async () => {
+test('Tool activity shows live reasoning on expansion and clears its active state on completion or session switch', async () => {
   const viteCacheDir = mkdtempSync(join(tmpdir(), 'lingxi-thought-preference-vite-'));
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-thought-preference-electron-'));
   const vite = await createServer({

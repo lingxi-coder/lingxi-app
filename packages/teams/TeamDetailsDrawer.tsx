@@ -2,7 +2,7 @@ import { PanelTabs } from './SettingsLayout';
 import { ChannelPanelContent } from './ChannelManagement';
 import { ConversationPeople } from './ConversationPeople';
 import { TeamProfilePanel } from './TeamProfilePanel';
-import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
+import { ChatTopbarHeader } from './ChatTopbar';
 import type { TeamsPanel } from './TeamSettingsSurface';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTeamsText } from './i18n.js';
@@ -117,7 +117,6 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
     <div className="tw-drawer-title"><h2 ref={heading} tabIndex={-1} title={title}>{title}</h2>
       <p>{scope === 'team' && team ? t(team.memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', team.memberCount)
         : channel ? `${t('teams_conversation_channel')} · ${count}` : count}</p></div>
-    {covering && workspace ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} /> : null}
     {controller && mode !== 'overlay' ? <button ref={layoutButton} type="button" className="tw-icon-btn"
       aria-label={t(mode === 'expanded' ? 'tw_panel_restore' : 'tw_panel_expand')} onClick={() => {
         restoreLayoutFocus.current = true;

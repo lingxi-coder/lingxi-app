@@ -103,7 +103,7 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
       : <PaneNotice busy text={t('teams_loading')} />;
   }
   return <div className="chat-pane-team">
-    <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <Suspense fallback={<DrawerStatus panel={panel} locale={locale} />}>
+    <TeamSettingsSurface connection={{ workspace, snapshot, locale }} controller={panel} panel={panel.hasSession ? <Suspense fallback={<DrawerStatus panel={panel} locale={locale} />}>
       <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
         renderAvatar={renderTeamAvatar} onClose={panel.close} onAddFriend={friends ? member => setAdding({ scope: memberScope, member }) : undefined} />
     </Suspense> : undefined}>
@@ -111,7 +111,7 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
         <TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
           notificationTarget={selected === conversationId ? notificationTarget : undefined}
           sharedPostId={selected === conversationId ? postId : undefined} onExitPost={() => onFollow({ kind: 'team', teamId, conversationId })}
-          panelId={panel.id} detailsOpen={panel.open} onToggleDetails={opener => panel.toggle({ scope: 'conversation', teamId, conversationId }, opener)}
+          panelId={panel.id} detailsOpen={panel.open} onToggleDetails={opener => panel.toggle(conversationId ? { scope: 'conversation', teamId, conversationId } : { scope: 'team', teamId }, opener)}
           covered={covered || panel.covered || !!addingCurrent}
           onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId }, opener)} />
       </div>

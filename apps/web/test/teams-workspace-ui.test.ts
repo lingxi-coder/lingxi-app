@@ -19,6 +19,7 @@ const { composerLock } = loadTeamsModule<typeof import('../../../packages/teams/
 const { TeamConversationView, conversationSubtitle } = loadTeamsModule<typeof import('../../../packages/teams/TeamConversationView')>('TeamConversationView');
 const { DRAWER_DEFAULT, DRAWER_MAX, DRAWER_MIN, TeamDetailsDrawer, clampDrawerWidth, drawerWidthForDrag, drawerWidthForKey } = loadTeamsModule<typeof import('../../../packages/teams/TeamDetailsDrawer')>('TeamDetailsDrawer');
 const { TeamSettingsPage, canManageMember } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsPage')>('TeamSettingsPage');
+const { TeamConnectionNotice } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsSurface')>('TeamSettingsSurface');
 const { TeamSidebar, connectionStatus } = loadTeamsModule<typeof import('../../../packages/teams/TeamSidebar')>('TeamSidebar');
 const { AVATAR_COLORS, AVATAR_SIZES, Avatar, ConversationLead, PopupMenu, avatarColor, initials, nextEnabled, rovingIndex } = loadTeamsModule<typeof import('../../../packages/teams/ui')>('ui');
 const roving = loadTeamsModule<typeof import('../../../packages/teams/roving')>('roving');
@@ -297,7 +298,7 @@ test('the stylesheet: tokens reach dialogs, an outline is one token that clears 
   const botCards = readFileSync(new URL('../../../packages/chat-ui/bot-card.css', import.meta.url), 'utf8');
   assert.match(botCards, /:is\(\.bots-page, \.tw-scope\) \.bot-card-surface\s*\{[^}]*border-radius:/, 'personal and shared Bots use one card surface');
   assert.equal([...css.matchAll(/^\.tw-lookup\s*\{[^}]*border-radius:\s*10px\b/gm)].length, 1, 'the friend lookup has a 10px radius');
-  assert.equal([...css.matchAll(/^\.tw-conn, \.tw-banner \{[^}\n]*border-radius:\s*8px/gm)].length, 1, 'and so do the bars of the sidebar and of the conversation');
+  assert.equal([...css.matchAll(/^\.tw-banner \{[^}\n]*border-radius:\s*8px/gm)].length, 1, 'conversation banners keep the same radius');
 });
 
 // ── Rendering ──
@@ -364,7 +365,7 @@ test('sidebar: team switcher, three sections with their add buttons, rows with p
   assert.match(markup, /class="tw-row-lead"[^>]*><span class="tw-avatar"[^>]*>G</, 'channels have a named avatar');
   assert.match(markup, /role="img" aria-label="4 unread">4</, 'unread = lastSeq - lastReadSeq');
   assert.match(markup, /<time class="tw-row-time" dateTime="[^"]+">11:40/, 'a row shows its newest message time'); assert.doesNotMatch(markup, /aria-label="0 unread"/);
-  assert.match(markup, /data-unread="true" data-kind="channel"/); assert.match(markup, /Teams connected/);
+  assert.match(markup, /data-unread="true" data-kind="channel"/); assert.doesNotMatch(markup, /Teams connected/);
   assert.equal(count(markup, /class="tw-row-more"/g), 1, 'the row menu exists where it has something to offer: only the unread row, for "Mark as read"');
 });
 
@@ -384,7 +385,8 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   const unreadOnly = html(sidebar(workspace, snapshot(), { onOpenDetails() {} }));
   assert.equal(count(unreadOnly, /class="tw-row-more"/g), 4, 'with details every row has the menu');
   const zh = html(sidebar(workspace, snapshot(), { locale: 'zh-Hans' }));
-  for (const text of ['频道', '群聊', 'Bot 对话', '新建频道', '与 Bot 对话', '已连接']) assert.ok(zh.includes(text), text);
+  for (const text of ['频道', '群聊', 'Bot 对话', '新建频道', '与 Bot 对话']) assert.ok(zh.includes(text), text);
+  assert.doesNotMatch(zh, /已连接/);
   assert.match(zh, /aria-label="4 条未读"/); assert.match(zh, /class="tw-row-byline">你<\/span><span class="tw-row-preview">Lunch\?</);
   // The details panel has one button, the conversation header's. The sidebar reaches the panel through the team menu (an entry that
   // needs a host to open it, driven in teams-workspace-interaction.test.ts) and has no second always-visible button for it.
@@ -447,11 +449,15 @@ test('sidebar: empty, loading, offline and failed states', async context => {
   const offline = html(sidebar(workspace, snapshot()));
   assert.doesNotMatch(offline, /tw-placeholder/);
   assert.match(offline, /data-row="chan-general"/);
-  assert.match(offline, /data-kind="offline"/); assert.match(offline, /Offline · saved messages/); assert.match(offline, />Reconnect</); assert.match(offline, /role="status"/);
+  const notice = (state: TeamsSnapshot) => html(createElement(TeamConnectionNotice, { workspace, snapshot: state, locale: 'en' }));
+  assert.doesNotMatch(offline, /Offline · saved messages|>Reconnect</);
+  assert.equal(notice(snapshot()), '');
+  assert.equal(notice(connecting), '');
+  assert.match(notice({ ...snapshot(), messagingError: 'SERVICE_UNAVAILABLE' }), /role="alert".*>Reconnect</);
   fake.list = async () => { throw new Error('SERVICE_UNAVAILABLE'); };
   await workspace.refresh(); await until(() => snapshot().loadError === 'SERVICE_UNAVAILABLE', 'the failed refetch');
   const failed = html(sidebar(workspace, snapshot()));
-  assert.match(failed, /data-kind="error"/); assert.match(failed, /Could not refresh teams/); assert.match(failed, />Retry</); assert.match(failed, /Acme/, 'the last list stays');
+  assert.match(notice(snapshot()), /role="alert".*>Retry</); assert.match(failed, /Acme/, 'the last list stays');
 });
 
 test('sidebar: a long list shows its first fifty rows and "Show more", and always the open conversation', async context => {
@@ -634,10 +640,10 @@ test('conversation view: pending messages show their state and can be discarded;
   fake.emit(watch, { kind: 'directory', fromCache: true, conversations: fake.conversations.get('team-aaaa')! });
   await until(() => snapshot().offline, 'offline');
   const offline = html(view(workspace, snapshot()));
-  assert.match(offline, /data-kind="offline"/); assert.match(offline, /Saved on this device\. Reconnect to confirm access/);
+  assert.doesNotMatch(offline, /data-kind="offline"|Saved on this device\. Reconnect to confirm access/);
   assert.match(offline, /Offline: messages are saved and sent when you reconnect/); assert.match(offline, /aria-label="Mark as read"[^>]*disabled=""/, 'marking read needs a connection');
   const connecting = html(view(workspace, { ...snapshot(), messagingConnecting: true, messagingError: '' }));
-  assert.match(connecting, /data-kind="connecting"/);
+  assert.doesNotMatch(connecting, /data-kind="connecting"/);
   assert.match(connecting, /messages will send after server confirmation/);
   assert.doesNotMatch(connecting, /data-kind="offline"|Offline:|>Reconnect</);
 });

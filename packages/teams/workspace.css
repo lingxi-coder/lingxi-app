@@ -262,17 +262,10 @@
 .tw-switcher-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tw-team-placeholder { color: var(--tw-accent-text); background: var(--tw-selected); }
 .tw-scope .tw-switcher:focus-visible { background: var(--tw-selected); }
-.tw-conn, .tw-banner { display: flex; border-radius: 8px; font-size: 12px; background: var(--tw-hover); }
-.tw-conn[data-kind='error'], .tw-banner[data-kind='error'] { box-shadow: inset 3px 0 0 var(--tw-danger); }
-.tw-conn[data-kind='offline'], .tw-banner[data-kind='offline'] { box-shadow: inset 3px 0 0 var(--tw-muted); }
-.tw-conn { align-items: flex-start; gap: 6px; margin: 0 10px 6px; padding: 4px 8px; color: var(--tw-muted); }
-.tw-conn[data-kind='error'] { color: var(--tw-fg); }
+.tw-banner { display: flex; border-radius: 8px; font-size: 12px; background: var(--tw-hover); }
+.tw-banner[data-kind='error'] { box-shadow: inset 3px 0 0 var(--tw-danger); }
+.tw-banner[data-kind='offline'] { box-shadow: inset 3px 0 0 var(--tw-muted); }
 .tw-dot { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--tw-muted); flex: none; }
-.tw-conn[data-kind='ok'] .tw-dot { background: var(--tw-online); }
-.tw-conn[data-kind='error'] .tw-dot { background: var(--tw-danger); }
-.tw-conn-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.tw-conn-label { font-weight: 600; }
-.tw-conn-detail { overflow-wrap: anywhere; }
 .tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: .125rem .375rem 1rem; }
 .tw-section-head { min-block-size: 46px; display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
 .tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
@@ -1494,6 +1487,13 @@ button.tw-lookup-who { text-align: start; }
 
 .tw-settings-surface, .tw-settings-underlay { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .tw-settings-surface { position: relative; }
+.tw-scope.tw-connection-notice {
+  position: absolute; z-index: 7; inset-block-start: 12px; inset-inline-end: 12px;
+  display: flex; align-items: center; gap: 10px; max-width: min(26rem, 100% - 24px);
+  padding: 8px 10px 8px 14px; border-radius: 10px; background: var(--tw-surface); box-shadow: var(--tw-shadow);
+}
+.tw-connection-notice > span { color: var(--tw-danger); overflow-wrap: anywhere; }
+.tw-connection-notice > button { flex: none; }
 .tw-settings-underlay[data-settings-covered='true'] { visibility: hidden; }
 .tw-settings-page { flex: 1; min-width: 0; min-height: 0; overflow: auto; container: teams-settings / inline-size; }
 .tw-team-settings-page { position: absolute; inset: 0; background: var(--tw-bg); }

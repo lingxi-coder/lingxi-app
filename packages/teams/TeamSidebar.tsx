@@ -1,6 +1,5 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ConversationRowContent, conversationAvatarSize } from './ConversationRowContent';
-import { ChatTopbarTarget, connectionStatus } from './ChatTopbar';
 import { createsMessage, pendingPayload, type TeamConversation, type VisiblePendingMessage } from './messages.js';
 import { snippet } from './compose.js';
 import { NewBotDmDialog, NewConversationDialog } from './NewConversationDialog';
@@ -51,7 +50,7 @@ export interface TeamSidebarProps {
 type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } | { kind: 'channel' } | { kind: 'direct' } | { kind: 'botDm' } | null;
 
 /**
- * The left column of the Teams workspace: team switcher, connection line, and the open team's
+ * The left column of the Teams workspace: team switcher, and the open team's
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
@@ -163,8 +162,6 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
     { id: 'create', label: t('tw_sidebar_create_team'), icon: 'plus', separated: !(team && onOpenSettings), onSelect: () => setDialog({ kind: 'createTeam' }) },
     { id: 'join', label: t('teams_join'), icon: 'plus', onSelect: () => setDialog({ kind: 'joinTeam', code: '' }) },
   ] : undefined;
-  const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
-  const status = hasTopbar ? undefined : connectionStatus(snapshot, locale);
   const loading = teamLoadingState(snapshot);
 
   return <nav className="tw-scope tw-sidebar" aria-label={t('teams_title')}>
@@ -183,19 +180,9 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
       </div>
     </header>
     {team && showTeamHomeShortcut ? <button type="button" className="tw-home" aria-current={!selectedId ? 'page' : undefined} onClick={() => select('')}>{t('tw_sidebar_home')}</button> : null}
-    {status ? <div className="tw-conn" role="status" data-kind={status.kind} title={status.detail}>
-      <span className="tw-dot" aria-hidden="true" />
-      <span className="tw-conn-text"><span className="tw-conn-label">{status.label}</span>{status.kind !== 'ok' ? <span className="tw-conn-detail">{status.detail}</span> : null}</span>
-      {status.action ? <button type="button" className="tw-link" onClick={() => status.action === 'refresh' ? void workspace.refresh() : workspace.reconnect()}>{status.action === 'refresh' ? t('common_retry') : t('teams_reconnect')}</button> : null}
-    </div> : null}
-
-    {!snapshot.conversations.length && snapshot.teamPreview && snapshot.loadError ? <div className="tw-empty">
-        <p>{t('tw_sidebar_refresh_failed')}</p>
-        <button type="button" onClick={() => void workspace.refresh()}>{t('common_retry')}</button>
-      </div>
-      : !loading && !snapshot.teams.length && !snapshot.conversations.length ? <div className="tw-empty">
+    {!snapshot.loadError && !loading && !snapshot.teams.length && !snapshot.conversations.length ? <div className="tw-empty">
         <h2>{t('tw_sidebar_welcome')}</h2>
-        <p>{snapshot.loadError ? t('teams_load_failed') : t('tw_sidebar_empty_hint')}</p>
+        <p>{t('tw_sidebar_empty_hint')}</p>
         <div className="tw-empty-actions">
           <button type="button" className="tw-primary" onClick={() => setDialog({ kind: 'createTeam' })}>{t('tw_sidebar_create_team')}</button>
           <button type="button" onClick={() => setDialog({ kind: 'joinTeam', code: '' })}>{t('tw_sidebar_join')}</button>

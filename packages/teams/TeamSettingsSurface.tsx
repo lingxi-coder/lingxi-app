@@ -1,7 +1,10 @@
 import { useCallback, useContext, useEffect, useId, useState, type ReactNode } from 'react';
 import { ChatTopbarTarget } from './ChatTopbar';
 import type { TeamSettingsSection } from './TeamSettingsPage';
-import type { TeamsSnapshot } from './workspace';
+import type { TeamsSnapshot, TeamsWorkspace } from './workspace';
+import { messageErrorText, teamsErrorText } from './errors.js';
+import { useTeamsText } from './i18n.js';
+import { Icon } from './ui';
 
 export type PanelMode = 'closed' | 'docked' | 'overlay' | 'expanded' | 'dialog';
 export type PanelTarget =
@@ -124,8 +127,34 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
 }
 export type TeamsPanel = ReturnType<typeof useTeamsPanel>;
 
+type ConnectionProps = { snapshot: TeamsSnapshot; workspace: TeamsWorkspace; locale: string };
+
+export function TeamConnectionNotice({ snapshot, workspace, locale }: ConnectionProps) {
+  const t = useTeamsText(locale);
+  const { loadError, messagingError } = snapshot;
+  const error = loadError || messagingError;
+  if (!error) return null;
+  return <ConnectionAlert key={JSON.stringify([snapshot.uid, snapshot.selectedTeamId, !!loadError, error])}
+    text={loadError ? teamsErrorText(loadError, locale) : messageErrorText(error, locale)}
+    retryLabel={t(loadError ? 'common_retry' : 'teams_reconnect')} closeLabel={snapshot.team ? t('common_close') : undefined}
+    retry={() => loadError ? void workspace.refresh() : workspace.reconnect()} />;
+}
+
+function ConnectionAlert({ text, retryLabel, closeLabel, retry }: {
+  text: string; retryLabel: string; closeLabel?: string; retry(): void;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return <div className="tw-scope tw-connection-notice" role="alert">
+    <span>{text}</span>
+    <button type="button" className="tw-link" onClick={retry}>{retryLabel}</button>
+    {closeLabel ? <button type="button" className="tw-icon-btn" aria-label={closeLabel} onClick={() => setDismissed(true)}><Icon name="x" /></button> : null}
+  </div>;
+}
+
 /** The panel is a sibling so covering the conversation never disables the panel. */
-export function TeamSettingsSurface({ controller, panel, children }: {
+export function TeamSettingsSurface({ controller, panel, children, connection }: {
+  connection?: ConnectionProps;
   controller: TeamsPanel; panel?: ReactNode; children: ReactNode;
 }) {
   const topbar = useContext(ChatTopbarTarget);
@@ -134,5 +163,6 @@ export function TeamSettingsSurface({ controller, panel, children }: {
       <ChatTopbarTarget.Provider value={controller.covered ? null : topbar}>{children}</ChatTopbarTarget.Provider>
     </div>
     {panel}
+    {connection ? <TeamConnectionNotice {...connection} /> : null}
   </div>;
 }

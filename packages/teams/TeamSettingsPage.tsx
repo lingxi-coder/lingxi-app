@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotDirectory } from './BotDirectory';
 import { ChannelDirectory, TeamChannelAdmins, useInvitationPages } from './ChannelManagement';
-import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
+import { ChatTopbarHeader } from './ChatTopbar';
 import { teamsErrorText } from './errors';
 import { useTeamsText } from './i18n';
 import { hasTeamDuty, inviteLink, TEAM_DUTIES, type TeamCommand, type TeamDuty, type TeamInvite, type TeamMember, type TeamRole } from './index';
@@ -129,7 +129,6 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
         <TeamMark id={team.id} name={team.name} avatar={detail?.profile?.avatar} />
         <div className="tw-conv-title"><h2>{team.name}</h2></div>
       </div>
-      <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} />
     </header></ChatTopbarHeader> : null}
     {status}
     {profileActionsOnly ? <button type="button" className="tw-link tw-danger-btn" disabled={busy} onClick={leaveOrDelete}>{t('teams_leave')}</button> :

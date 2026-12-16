@@ -81,7 +81,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
   const isChannel = snapshot.conversation?.kind === 'channel';
   const conversationTarget = snapshot.conversation
     ? { scope: 'conversation' as const, teamId: snapshot.selectedTeamId, conversationId: snapshot.conversation.id } : undefined;
-  const detailsTitle = t(isChannel ? 'tw_channel_details' : 'teams_conversation_details');
+  const detailsTitle = t(!snapshot.conversation ? 'teams_team_details' : isChannel ? 'tw_channel_details' : 'teams_conversation_details');
   const settingsTitle = t(settings.target?.scope === 'team' ? 'tw_team_settings' : isChannel ? 'tw_channel_settings' : 'tw_conversation_settings');
   const finishSettingsNavigation = (id: string) => {
     if (id) details.followSelection(snapshot.selectedTeamId, id);
@@ -90,7 +90,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
   };
   return (
     <div className="teams-page">
-      <TeamSettingsSurface controller={details} panel={details.open ? <Suspense fallback={
+      <TeamSettingsSurface connection={{ workspace, snapshot, locale }} controller={details} panel={details.open ? <Suspense fallback={
         <aside id={details.id} className="tw-scope tw-drawer" aria-label={detailsTitle}
           style={details.covered ? undefined : { width: drawer.width ?? 360 }}>
           <div className="tw-drawer-body">{loading}
@@ -98,7 +98,8 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
           </div>
         </aside>
       }>
-        <TeamDetailsDrawer conversationOnly controller={details} workspace={workspace} snapshot={snapshot} locale={locale}
+        <TeamDetailsDrawer conversationOnly={!!snapshot.conversation}
+          onInviteFriends={friends.workspace ? () => setInviting(memberScope) : undefined} controller={details} workspace={workspace} snapshot={snapshot} locale={locale}
           renderAvatar={renderTeamAvatar} onClose={details.close} onAddFriend={addFriend} width={drawer.width} onWidthChange={drawer.setWidth} />
       </Suspense> : undefined}>
         <div className="teams-conversation" ref={settings.setSurface}>
@@ -109,7 +110,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
             panelId={details.id} covered={details.covered || settings.open || !!addingCurrent || currentInvite || !!currentChannelInvite}
             onOpenConversationSettings={opener => { if (conversationTarget) settings.show(conversationTarget, opener); }}
             detailsOpen={details.open} onToggleDetails={opener => {
-              if (conversationTarget) details.toggle(conversationTarget, opener);
+              details.toggle(conversationTarget ?? { scope: 'team', teamId: snapshot.selectedTeamId }, opener);
             }} /></DesktopTeamVoice>
         </div>
       </TeamSettingsSurface>

@@ -203,7 +203,7 @@ try {
     await setViewport(1280, 850);
     await wait(`document.querySelector('${row('chan-general')}')`);
     await click(row('chan-general'));
-    await wait(`document.querySelector('.desktop-chat-topbar-slot .tw-conv-identity-button') && document.querySelector('.desktop-chat-topbar-slot summary')`);
+    await wait(`document.querySelector('.desktop-chat-topbar-slot .tw-conv-identity-button') && document.querySelector('.desktop-chat-topbar-slot [data-conversation-details]')`);
     const topbarRegions = () => run(`(() => {
       const topbar = document.querySelector('.desktop-chat-topbar-slot');
       const title = topbar.querySelector('.tw-conv-identity-button').getBoundingClientRect();
@@ -695,8 +695,12 @@ try {
   await run("document.documentElement.style.fontSize = ''");
   assert.equal(await run(`Boolean(document.querySelector('.sidebar-new-chat'))`), false, 'the projects belong to their own view');
   assert.deepEqual((await writes()).at(-1), ['updateSettings', { sidebar: { mode: 'teams' } }]);
-  // With no chat selected the topbar still owns the team's connection state.
-  await wait(`document.querySelector('.desktop-window-toolbar .tw-top-connection[data-kind="ok"]')`);
+  const homeDetails = '.desktop-window-toolbar button[aria-label="Team details"]';
+  assert.equal(await shown('.desktop-window-toolbar .tw-top-connection'), false);
+  await click(homeDetails);
+  await wait(`document.querySelector('${drawer} .tw-profile-content') && document.querySelector('${drawer} h2')?.textContent === 'Acme'`);
+  await menuAction('team-details');
+  await wait(`!document.querySelector('${drawer}')`);
   assert.equal(await shown('.teams-page .tw-conv-head'), false);
   assert.equal(await shown('.teams-sidebar .tw-conn'), false);
   await openTeamSettings();
@@ -799,13 +803,14 @@ try {
   await wait(`document.querySelector('.tw-composer .tw-context-text')?.textContent.includes('Standup in five') && document.activeElement === document.querySelector('.tw-composer .tw-message-editor')`);
   await click('.tw-composer .tw-context button');
   await wait(`!document.querySelector('.tw-composer .tw-context')`);
-  // Cached state and recovery are reachable from the outer bar without a banner in the chat.
+  // Cached data is silent. A listener failure offers recovery without occupying the toolbar.
   await run('window.cacheOnlyTeams()');
-  await wait(`document.querySelector('.desktop-window-toolbar .tw-top-connection[data-kind="offline"]')`);
-  assert.equal(await shown('.teams-page [data-kind="offline"]'), false);
-  await click('.desktop-window-toolbar .tw-top-connection summary');
-  await click('.desktop-window-toolbar .tw-connection-detail button');
-  await wait(`document.querySelector('.desktop-window-toolbar .tw-top-connection[data-kind="ok"]')`);
+  await wait(`document.querySelector('.tw-head-action[disabled]') || !document.querySelector('.tw-head-action')`);
+  assert.equal(await shown('.desktop-window-toolbar .tw-top-connection, .tw-connection-notice'), false);
+  await run('window.failTeams()');
+  await wait(`document.querySelector('.tw-connection-notice[role="alert"] .tw-link')?.textContent === 'Reconnect'`);
+  await click('.tw-connection-notice .tw-link');
+  await wait(`!document.querySelector('.tw-connection-notice')`);
   result.stream = true;
 
   // The shared input card keeps the chat's editor, keyboard behavior and send command.

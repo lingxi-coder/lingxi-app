@@ -852,8 +852,8 @@ export function App() {
     } else if (action === 'toggle-sidebar' && !settingsRoute && page !== 'notifications') {
       setSidebarCollapsed((collapsed) => !collapsed);
     } else if (action === 'team-details' && !settingsRoute) {
-      if (page === 'teams' && teamId && conversationId && !botServices && !teamSettings.hasSession) {
-        toggleTeamDetails({ scope: 'conversation', teamId, conversationId });
+      if (page === 'teams' && teamId && !botServices && !teamSettings.hasSession) {
+        toggleTeamDetails(conversationId ? { scope: 'conversation', teamId, conversationId } : { scope: 'team', teamId });
       }
     }
   }), [openSettings, settingsRoute, sessionPicker, activityView, botsView.kind, leaveBots, bridge.setRuntimeCenterOverviewOpen, cancelLocalAppNavigation, sessionNavigationBlocked, selectSidebarMode, page, botServices, toggleTeamDetails, teamId, conversationId, teamSettings.hasSession]);

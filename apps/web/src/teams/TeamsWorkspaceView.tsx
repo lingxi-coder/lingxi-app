@@ -9,7 +9,7 @@ import { useTeamsText } from '../../../../packages/teams/i18n';
 import '../../../../packages/teams/styles';
 import type { ChannelInvite } from '../../../../packages/teams/channel-settings';
 import { TeamConversationView } from '../../../../packages/teams/TeamConversationView';
-import { TeamSettingsSurface, useTeamsPanel } from '../../../../packages/teams/TeamSettingsSurface';
+import { TeamConnectionNotice, TeamSettingsSurface, useTeamsPanel } from '../../../../packages/teams/TeamSettingsSurface';
 import { TeamSidebar } from '../../../../packages/teams/TeamSidebar';
 import { Dialog, type RenderMarkdown } from '../../../../packages/teams/ui';
 import { useTeamsWorkspace, type UseTeams } from '../../../../packages/teams/useTeamsWorkspace';
@@ -97,6 +97,7 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
           onConversationSelected={id => { clearNotification(); panel.followSelection(teamId, id); setPane('conversation'); }}
           onOpenDetails={(id, opener) => { clearNotification(); panel.show({ scope: 'conversation', teamId, conversationId: id }, opener); workspace.selectConversation(id); setPane('conversation'); }} />
       </div>
+      <TeamConnectionNotice workspace={workspace} snapshot={snapshot} locale={locale} />
       <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <Suspense fallback={drawerLoading}>
         <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
           renderAvatar={renderTeamAvatar} status={status} onClose={panel.close} onAddFriend={addFriend}
@@ -112,7 +113,7 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
             panelId={panel.id} covered={panel.covered || activePane === 'list' || !!addingCurrent || currentInvite || !!channelInvite}
             onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId }, opener)} detailsOpen={panel.open}
             onToggleDetails={opener => {
-              if (snapshot.conversation) panel.toggle({ scope: 'conversation', teamId, conversationId: snapshot.conversation.id }, opener);
+              panel.toggle(snapshot.conversation ? { scope: 'conversation', teamId, conversationId: snapshot.conversation.id } : { scope: 'team', teamId }, opener);
             }} />
         </div>
       </TeamSettingsSurface>

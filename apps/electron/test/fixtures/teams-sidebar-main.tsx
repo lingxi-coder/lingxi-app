@@ -100,6 +100,9 @@ fake.threads.set('friend_chat', [message(1, { text: 'Are we still on for the des
 if (collaborationRouting) { friends.cards.push(card('casey', { state: 'incoming' })); friends.lookup({ uid: 'morgan' }); }
 (window as any).fixtureCalls = calls;
 (window as any).fixtureWatchedTeams = () => [...new Set(fake.watches.filter(watch => watch.open).map(watch => watch.scope.teamId))];
+(window as any).failTeams = () => {
+  for (const watch of fake.open('team-aaaa')) fake.emit(watch, { kind: 'error', error: 'SERVICE_UNAVAILABLE' });
+};
 (window as any).cacheOnlyTeams = () => {
   for (const watch of fake.open('team-aaaa')) fake.deliver(watch, true);
 };

@@ -153,21 +153,26 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
     const memberHome = showMemberHome && !snapshot.loading ? homeTeam : undefined;
     const loading = memberHome || snapshot.creation ? undefined : teamLoadingState(snapshot);
     const openSettings = homeTeam ? props.onOpenTeamSettings : undefined;
-    const chrome = hasTopbar || openSettings ? <ChatTopbarHeader><header className="tw-conv-head">
+    const toggleDetails = homeTeam ? props.onToggleDetails : undefined;
+    const chrome = hasTopbar || openSettings || toggleDetails ? <ChatTopbarHeader><header className="tw-conv-head">
       <div className="tw-conv-identity tw-team-home-heading">
         {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
         <div className="tw-conv-title"><h2>{heading?.name ?? snapshot.team?.name ?? t('teams_title')}</h2></div>
-        {openSettings ? <button type="button" className="tw-icon-btn" id={props.panelId ? props.panelId + '-opener' : undefined} data-team-settings-home="" data-team-settings-opener=""
+        {openSettings ? <button type="button" className="tw-icon-btn" data-team-settings-home="" data-team-settings-opener=""
           aria-label={t('tw_team_settings')} title={t('tw_team_settings')} aria-haspopup={props.onOpenConversationSettings ? 'dialog' : undefined}
           onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
       </div>
-      {!loading ? <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} /> : null}
+      {toggleDetails ? <div className="tw-head-actions">
+        <button type="button" id={props.panelId ? props.panelId + '-opener' : undefined} className="tw-icon-btn"
+          aria-expanded={!!props.detailsOpen} aria-controls={props.detailsOpen ? props.panelId : undefined}
+          aria-label={t('teams_team_details')} title={t('teams_team_details')} onClick={event => toggleDetails(event.currentTarget)}>
+          <Icon name="panel" />
+        </button>
+      </div> : null}
     </header></ChatTopbarHeader> : null;
     if (memberHome) return <>{chrome}<MemberHome key={`${snapshot.uid}:${memberHome.id}:${memberHome.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} /></>;
     if (loading) return <>{chrome}<TeamLoading label={t(loading)} /></>;
-    if (snapshot.teamPreview && snapshot.loadError) return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty">
-      <p role="status" className="tw-empty-line">{t('teams_load_failed')}</p>
-    </section></>;
+    if (snapshot.loadError && !snapshot.team) return <>{chrome}</>;
     const { title, body } = emptyState(snapshot, locale);
     return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty">
       <div className="tw-empty"><h2>{title}</h2><p>{body}</p><p className="tw-hint">{platformNotice(locale)}</p></div>
@@ -847,7 +852,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           onClick={event => openIdentity(event.currentTarget)} /> : null}
       </div>
       <div className="tw-head-actions">
-        {hasTopbar ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend={!!friend} /> : null}
+        {hasTopbar && friend ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend /> : null}
         {(unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className="tw-head-action" aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
           disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
         {link ? <ShareLinkButton link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
@@ -868,7 +873,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       </div>
     </header></ChatTopbarHeader>
     {readError?<p role="status">{locale.startsWith('zh')?'已读状态暂时无法同步':'Read status could not sync'}</p>:null}
-    {!hasTopbar && (snapshot.messagingError
+    {friend && !hasTopbar && (snapshot.messagingError
       ? <div className="tw-banner" role="alert" data-kind="error"><span>{messageErrorText(snapshot.messagingError, locale)}</span><button type="button" className="tw-link" onClick={() => workspace.reconnect()}>{t('teams_reconnect')}</button></div>
       : snapshot.messagingConnecting
         ? <div className="tw-banner" role="status" data-kind="connecting">{t('tw_conv_connecting')}</div>

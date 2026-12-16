@@ -9,6 +9,7 @@ import plistlib
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,17 @@ ROOT = Path(__file__).resolve().parents[2]
 ANDROID = ROOT / "apps/android/native"
 IOS = ROOT / "apps/ios/native"
 ANDROID_GOAL_CLASS = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
+# These service fixtures need the Full distribution. The Store job keeps the
+# negative distribution tests and every other regression, including other
+# methods in the same classes.
+DIRECT_APPS = (
+    "UnifiedLocalAppsAcceptanceTest#staticPythonNodeAndOwnedLifecycle",
+    "UnifiedLocalAppsAcceptanceTest#backgroundOptInOwnsForegroundServiceAndOptOutSuspendsOnlyThisRun",
+    "UnifiedLocalAppFailureMatrixTest#preparationWriteAndDownloadFailuresKeepServingReleaseAndData",
+    "UnifiedLocalAppRootfsRepairTest#repairRestoresImmutableRootfsAndManifestWithoutChangingApplication",
+)
+OWNER_DEATH = "UnifiedLocalAppProcessDeathTest#hostSigkillRequiresFreshRunAndPreservesData"
+APP_TEST_PACKAGE = "com.lingxi.code.apps."
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
 
@@ -38,7 +50,43 @@ def run_goal(command, *, cwd, timeout):
             raise
 
 
-def android(address, port, rootfs_evidence, variant, include_regressions, regressions_only=False):
+def android_direct_apps():
+    # Require a single emulator and fresh installs. Never replace a developer's app.
+    serial = subprocess.check_output(["adb", "-e", "get-serialno"], text=True).strip()
+    if not re.fullmatch(r"emulator-[0-9]+", serial):
+        raise RuntimeError("Direct app acceptance needs one isolated Android emulator")
+    adb = ["adb", "-s", serial]
+    installed = subprocess.check_output(
+        [*adb, "shell", "pm", "list", "packages", "com.lingxi.code.direct.debug"], text=True)
+    if installed.strip():
+        raise RuntimeError("Use a fresh emulator without the Direct debug app")
+    apks = ANDROID / "app/build/outputs/apk"
+    for apk in ("direct/debug/app-direct-debug.apk", "androidTest/direct/debug/app-direct-debug-androidTest.apk"):
+        subprocess.run([*adb, "install", "-t", str(apks / apk)], check=True, timeout=180)
+    failed = []
+    # Run the release lifecycle first, as it activates the bundled rootfs.
+    for case in DIRECT_APPS:
+        result = subprocess.run([
+            *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class", APP_TEST_PACKAGE + case,
+            "com.lingxi.code.direct.debug.test/androidx.test.runner.AndroidJUnitRunner",
+        ], capture_output=True, text=True, timeout=300)
+        if (result.returncode or "OK (1 test)" not in result.stdout
+                or result.stdout.splitlines().count("INSTRUMENTATION_STATUS_CODE: 0") != 1):
+            failed.append(case)
+            failure = re.search(r"INSTRUMENTATION_STATUS: stack=([\w.$]+)", result.stdout)
+            reason = failure[1] if failure else "missing successful result"
+            print(f"Failed {case} ({reason})", flush=True)
+        else:
+            print(f"Passed {case}", flush=True)
+    with tempfile.TemporaryDirectory() as output:
+        subprocess.run([sys.executable, ANDROID / "scripts/test-local-app-owner-death.py",
+                        "--serial", serial, "--output-dir", output], check=True, timeout=300)
+    if failed:
+        raise RuntimeError(f"Direct app regressions failed: {failed}")
+
+
+def android(address, port, rootfs_evidence, variant, include_regressions, regressions_only=False,
+            paired_direct_apps=False):
     command = [
         "./gradlew", "--no-parallel", "--max-workers=1",
         "-Pkotlin.daemon.jvmargs=-Xmx3072m",
@@ -53,7 +101,7 @@ def android(address, port, rootfs_evidence, variant, include_regressions, regres
     if not regressions_only:
         android_goal(command, results, address, port)
     if include_regressions or regressions_only:
-        android_regressions(command, results)
+        android_regressions(command, results, paired_direct_apps)
 
 
 def android_goal(command, results, address, port):
@@ -97,10 +145,13 @@ def android_failure_location(detail, classname):
     return kind
 
 
-def android_regressions(command, results):
+def android_regressions(command, results, paired_direct_apps):
+    separate = [ANDROID_GOAL_CLASS]
+    if paired_direct_apps:
+        separate.extend(APP_TEST_PACKAGE + case for case in (*DIRECT_APPS, OWNER_DEATH))
     started = time.time()
     regression = subprocess.run([
-        *command, f"-Pandroid.testInstrumentationRunnerArguments.notClass={ANDROID_GOAL_CLASS}",
+        *command, f"-Pandroid.testInstrumentationRunnerArguments.notClass={','.join(separate)}",
     ], cwd=ANDROID, check=False)
     if regression.returncode:
         for report in results.rglob("TEST-*.xml"):
@@ -190,7 +241,10 @@ def verify_ios_goal(result, execution):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="platform", required=True)
+    subcommands.add_parser("android-direct-apps")
     android_parser = subcommands.add_parser("android")
+    android_parser.add_argument("--paired-direct-apps", action="store_true",
+                                help="Run Store regressions alongside the required android-direct-apps job")
     android_parser.add_argument("--rootfs-evidence", required=True)
     android_parser.add_argument("--variant", choices=("play", "direct"), default="play")
     ios_parser = subcommands.add_parser("ios")
@@ -200,6 +254,11 @@ def main():
         mode.add_argument("--include-regressions", action="store_true")
         mode.add_argument("--regressions-only", action="store_true")
     args = parser.parse_args()
+    if args.platform == "android-direct-apps":
+        return android_direct_apps()
+    if (args.platform == "android" and args.paired_direct_apps
+            and (args.variant != "play" or not args.regressions_only)):
+        parser.error("--paired-direct-apps requires the Store regression suite")
     with ThreadingHTTPServer(("127.0.0.1", 0), GoalOracle) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
@@ -208,7 +267,7 @@ def main():
             address = f"http://127.0.0.1:{port}"
             if args.platform == "android":
                 android(address, port, args.rootfs_evidence, args.variant,
-                        args.include_regressions, args.regressions_only)
+                        args.include_regressions, args.regressions_only, args.paired_direct_apps)
             else:
                 ios(address, args.simulator, args.include_regressions, args.regressions_only)
         finally:

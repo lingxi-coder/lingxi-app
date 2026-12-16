@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
 """Run real host SIGKILL/cold-recovery acceptance on an explicitly selected device.
 
-Install matching direct-debug main/test APKs and stage fixtures/local-apps/v2 in
-files/local-app-acceptance-fixtures first. Only the PID recorded by the fixture
-is killed. `am force-stop` would also kill children and invalidate this test.
+Install matching Direct debug and instrumentation APKs with the bundled app
+fixtures. Only the verified test host terminates itself. Force-stopping the
+package would also stop children and invalidate this test.
 """
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import time
+
+
+def is_test_workspace(saved, package):
+    """Accept only the Code fixture and its exact marker in this test package."""
+    source = saved.get("source")
+    return (isinstance(source, str)
+            and re.fullmatch(
+                rf"/data/(?:data|user/0)/{re.escape(package)}/files/mobile-linux/android-proot/"
+                # The runtime profile owns both the account and config directory names.
+                r"persistent/[a-z][a-z0-9_-]*/\.[a-z][a-z0-9_-]*-workspaces/code/owner-death-"
+                r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", source) is not None
+            and saved.get("markerPath") == source + "/build-in-progress")
 
 
 def main():
@@ -64,7 +77,7 @@ def main():
             else:
                 raise RuntimeError("Candidate build did not reach its checkpoint; fixture has a bounded cleanup timeout")
             pid = saved["hostPid"]
-            if (not isinstance(pid, int) or pid <= 100 or "/.apps/owner-death-" not in saved["source"]
+            if (not isinstance(pid, int) or pid <= 100 or not is_test_workspace(saved, package)
                     or saved["candidateRevision"] <= saved["currentRevision"]):
                 raise RuntimeError("Invalid acceptance checkpoint; no process was killed")
             if (not isinstance(saved.get("buildPid"), int) or saved["buildPid"] <= 100
@@ -77,14 +90,14 @@ def main():
             if running != [str(pid)]:
                 raise RuntimeError("Target PID changed; no process was killed")
             (args.output_dir / "owner-death-checkpoint.json").write_text(json.dumps(saved, indent=2) + "\n")
-            command("shell", "run-as", package, "kill", "-9", str(pid))
+            # Ask only this instrumented instance to terminate at its own checkpoint.
+            command("shell", "run-as", package, "touch", f"{saved['source']}/interrupt-{pid}")
             prepare.wait(timeout=20)
     # Both first-run and interrupted-run recovery must pass the same checkpoint.
     if (not isinstance(saved.get("buildPid"), int) or saved["buildPid"] <= 100
             or not isinstance(saved.get("buildStartTicks"), str)
             or not saved["buildStartTicks"].isdigit() or saved.get("buildStarts") != 1
-            or "/.apps/owner-death-" not in saved.get("source", "")
-            or not saved.get("markerPath", "").startswith(saved["source"] + "/")):
+            or not is_test_workspace(saved, package)):
         raise RuntimeError("Invalid acceptance checkpoint")
     processes = command("shell", "pidof", package, check=False)
     if processes.stdout.strip() or processes.returncode not in (0, 1) or processes.stderr.strip():

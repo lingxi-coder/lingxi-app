@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
@@ -13,7 +14,8 @@ let ordinaryReads = 0;
 async function fixture(client) {
   if (!['ios', 'android', 'web', 'desktop'].includes(client)) throw new Error('Invalid fixture client');
   if (fixtures.has(client)) return fixtures.get(client);
-  const uid = `cache-user-${client}`, teamId = `sdk-cache-team-${client}`, conversationId = `sdk-cache-chat-${client}`;
+  // Keep the same team through a client restart, never reuse read marks from a prior emulator run.
+  const uid = `cache-user-${client}`, teamId = `sdk-cache-team-${client}-${randomUUID()}`, conversationId = `sdk-cache-chat-${client}`;
   const root = db.doc(`teams/${teamId}`), conversation = root.collection('conversations').doc(conversationId);
   const batch = db.batch();
   batch.set(root, { state: 'active', name: 'SDK Cache Fixture' });

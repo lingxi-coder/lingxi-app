@@ -60,7 +60,7 @@ class LocalAppDistributionChannelTest {
         val apps = UnifiedLocalApps.get(context)
         val source = apps.hostFile(com.lingxi.code.project.MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/channel-${UUID.randomUUID()}")
         check(source.mkdirs())
-        source.resolve("lingxi-app.json").writeText("""{"schema":2,"name":"Channel refusal fixture","entry":{"type":"server","process":"api"},"targets":[{"platform":"android","environment":"mobile-linux","channels":["direct"],"capabilities":["process"]}],"capabilities":["process"],"processes":[{"name":"api","command":"python3 server.py","ready":{"path":"/","timeoutMs":1000}}]}""")
+        source.resolve("lingxi-app.json").writeText("""{"schema":2,"name":"Channel refusal fixture","entry":{"type":"server","process":"api"},"targets":[{"platform":"android","environment":"mobile-linux","channels":["full"],"capabilities":["process"]}],"capabilities":["process"],"processes":[{"name":"api","command":"python3 server.py","ready":{"path":"/","timeoutMs":1000}}]}""")
         source.resolve("server.py").writeText("raise RuntimeError('restricted channel must never execute this')")
         var id: String? = null
         try {

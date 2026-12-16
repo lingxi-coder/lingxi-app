@@ -10,7 +10,7 @@
       "platform": "android",
       "environment": "mobile-linux",
       "channels": [
-        "direct"
+        "full"
       ]
     },
     {

@@ -16,8 +16,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 
-/** Two-stage real host SIGKILL acceptance. The external runner kills only the
- * recorded target PID after prepare; force-stop would mask PRoot orphan leaks.
+/** The instrumented host terminates itself after the runner verifies this build.
+ * Package-wide force-stop would mask orphaned guest processes.
  */
 @RunWith(AndroidJUnit4::class)
 class UnifiedLocalAppProcessDeathTest {
@@ -104,7 +104,13 @@ class UnifiedLocalAppProcessDeathTest {
                         .put("buildPid", build.getInt("pid")).put("buildStartTicks", build.getString("startTicks"))
                         .put("buildStarts", build.getInt("starts")).toString())
                     android.util.Log.i("LocalAppAcceptance", "OWNER_DEATH_READY hostPid=${android.os.Process.myPid()} appId=${record.id} runId=${launch.run.runId}")
-                    withTimeout(120_000) { awaitCancellation() }
+                    val interrupt = File(source, "interrupt-${android.os.Process.myPid()}")
+                    withTimeout(120_000) {
+                        while (!interrupt.isFile) delay(100)
+                        assertTrue(processIsRunning(build.getInt("pid"), build.getString("startTicks")))
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                        awaitCancellation()
+                    }
                 } finally {
                     withContext(NonCancellable) { apps.remove(record.id); source.deleteRecursively(); receipt.delete() }
                 }

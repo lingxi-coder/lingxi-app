@@ -242,6 +242,14 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   const entries = useMemo(() => parseEntries(snapshot), [snapshot]);
   const scopes = snapshot.scopes ?? [];
   const approval = snapshot.approval ?? {};
+  const { enabled, disabled, byName } = useMemo(() => {
+    const byName = new Map<string, McpRuntimeServer>();
+    for (const row of snapshot.runtime_servers ?? []) {
+      if (!byName.has(row.name)) byName.set(row.name, row);
+    }
+    return { byName, enabled: new Set(asStringArray(snapshot.approval?.enabled_servers)),
+      disabled: new Set(asStringArray(snapshot.approval?.disabled_servers)) };
+  }, [snapshot]);
   const appliedLink = useRef<string>();
   const [selection, setSelection] = useState<Selection>({ kind: 'list' });
   const [catalogTab, setCatalogTab] = useExtensionCatalogView(extensionScopes, 'public');
@@ -545,7 +553,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
               <ExtensionRecommendationGroups items={filteredPublicMcpItems}>{(item) => {
                 const action = decidePublicMcpDirectoryAction(item, entries, newServerScope);
                 const configured = action.kind === 'configured' ? action.entry : undefined;
-                const runtime = configured && snapshot.runtime_servers?.find((server) => server.name === configured.name);
+                const runtime = configured && byName.get(configured.name);
                 const status = configured ? [tr('desktop_extension_configured'), runtime && (mcpRuntimeStatusLabel(runtime.status) ?? tr('desktop_extension_mcp_status_unknown'))].filter(Boolean).join(' · ') : undefined;
                 return <ExtensionRecommendationCard key={item.id} item={item} status={status}
                   onOpen={() => requestSelection({ kind: 'directory', id: item.id })}
@@ -563,10 +571,10 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
               <div className="extension-hub-group-title">{tr('desktop_extension_servers')}</div>
               <div className="extension-hub-list">
                 {filtered.map((entry) => {
-                  const rejected = asStringArray(approval.disabled_servers).includes(entry.name);
-                  const approved = approval.enable_all_project_servers || asStringArray(approval.enabled_servers).includes(entry.name);
+                  const rejected = disabled.has(entry.name);
+                  const approved = approval.enable_all_project_servers || enabled.has(entry.name);
                   const allowed = approved && !rejected;
-                  const runtime = (snapshot.runtime_servers ?? []).find((server) => server.name === entry.name);
+                  const runtime = byName.get(entry.name);
                   return <div key={entry.id} className="extension-hub-row configuration-entry">
                     <span className="extension-hub-icon"><ExtensionGlyph name="mcp" size={18} color={t.text3} /></span>
                     <button type="button" className="extension-hub-row-copy extension-hub-row-open" onClick={() => requestSelection({ kind: 'server', id: entry.id })}>

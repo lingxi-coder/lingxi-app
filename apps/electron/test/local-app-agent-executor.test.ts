@@ -248,7 +248,9 @@ test('catalog caches native model eligibility but observes configuration edits b
  await executor.catalog(); await executor.catalog(); assert.equal(children.length, 1);
  await fs.writeFile(join(root, 'settings.json'), '{"model":"updated"}');
  await executor.catalog(); assert.equal(children.length, 2, 'a settings mutation invalidates the private catalog immediately');
- executor.invalidateCatalog(); await executor.catalog(); assert.equal(children.length, 3);
+ await fs.writeFile(join(root, 'catalog', '.mcp.json'), '{"mcpServers":{}}');
+ await executor.catalog(); assert.equal(children.length, 3, 'project MCP edits invalidate the cached catalog');
+ executor.invalidateCatalog(); await executor.catalog(); assert.equal(children.length, 4);
 });
 
 test('catalog and execution use the native global config path, and its edits invalidate the catalog', async t => {

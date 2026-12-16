@@ -713,7 +713,7 @@ fn desktop_import_skips_cross_scope_conflicts_without_overwriting() {
     .unwrap();
     std::fs::write(
         desktop,
-        r#"{"mcpServers":{"shared":{"command":"overwrite-me"},"fresh":{"command":"new-server"}}}"#,
+        r#"{"mcpServers":{"shared":{"command":"overwrite-me"},"fresh":{"command":"new-server"},"second":{"command":"second-server"}}}"#,
     )
     .unwrap();
 
@@ -735,6 +735,11 @@ fn desktop_import_skips_cross_scope_conflicts_without_overwriting() {
         .unwrap()
         .values()
         .all(|project| { project["mcpServers"].get("shared").is_none() }));
+    assert!(stored["projects"]
+        .as_object()
+        .unwrap()
+        .values()
+        .any(|p| p["mcpServers"]["second"]["command"] == "second-server"));
     assert_eq!(
         stored["projects"]
             .as_object()
@@ -827,4 +832,54 @@ fn concurrent_mcp_project_adds_keep_both_servers() {
     for name in ["first", "second"] {
         assert_eq!(value["mcpServers"][name]["command"], "echo");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_list_probes_approved_servers_together_in_order_and_skips_pending() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = isolated_command(&temp);
+    let peer = temp.path().join("peer.py");
+    std::fs::write(&peer,r#"
+import json, sys, time
+from pathlib import Path
+root=Path(__file__).parent
+name=sys.argv[1]
+(root/name).touch()
+until=time.monotonic()+4
+while not all((root/n).exists() for n in ('alpha','beta')):
+    if time.monotonic()>until: sys.exit(2)
+    time.sleep(.01)
+if name=='alpha': time.sleep(.1)
+for line in sys.stdin:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    result={'protocolVersion':msg['params']['protocolVersion'],'capabilities':{},'serverInfo':{'name':name,'version':'1'}} if msg['method']=='initialize' else {}
+    print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}),flush=True)
+"#).unwrap();
+    let config = |name: &str| json!({"command":"python3","args":[peer,name]});
+    std::fs::write(
+        temp.path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        json!({"mcpServers":{"alpha":config("alpha"),"beta":config("beta")}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("project/.mcp.json"),
+        json!({"mcpServers":{"pending":config("pending")}}).to_string(),
+    )
+    .unwrap();
+    let output = command
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy")
+        .args(["mcp", "list"])
+        .output()
+        .unwrap();
+    let rows = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{rows}");
+    assert_eq!(rows.matches("✔ Connected").count(), 2, "{rows}");
+    assert!(rows.find("alpha:").unwrap() < rows.find("beta:").unwrap());
+    assert!(rows.contains("Pending approval"), "{rows}");
+    assert!(!temp.path().join("pending").exists());
 }

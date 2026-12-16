@@ -30,11 +30,17 @@ internal fun McpConfigurationPage(
     var config by remember(state.generation, initialName, initialScope, initialConfigJson, directoryConfigJson) { mutableStateOf(initialConfigJson ?: "{}") }
     var error by remember { mutableStateOf<String?>(null) }
     var deleteRequested by remember { mutableStateOf(false) }
-    val snapshot = runCatching { JSONObject(state.catalogs["mcp"] ?: "{}") }.getOrDefault(JSONObject())
-    val scopes = snapshot.optJSONArray("scopes")?.records().orEmpty()
-    val current = scopes.firstOrNull { it.optString("scope") == scope }
-    val raw = runCatching { JSONObject(current?.optString("raw_json") ?: "{}") }.getOrDefault(JSONObject())
-    val servers = raw.optJSONObject("mcpServers") ?: JSONObject()
+    val document = state.catalogs["mcp"]
+    val snapshot = remember(state.generation, document) {
+        runCatching { JSONObject(document ?: "{}") }.getOrDefault(JSONObject())
+    }
+    val scopes = remember(snapshot) { snapshot.optJSONArray("scopes")?.records().orEmpty() }
+    val current = remember(snapshot, scope) { scopes.firstOrNull { it.optString("scope") == scope } }
+    val servers = remember(current) {
+        runCatching { JSONObject(current?.optString("raw_json") ?: "{}").optJSONObject("mcpServers") }
+            .getOrNull() ?: JSONObject()
+    }
+    val serverNames = remember(servers) { servers.keys().asSequence().toList().sorted() }
     val publicNameCollision = publicMcpNameConflicts(
         name = name,
         scope = scope,
@@ -105,7 +111,7 @@ internal fun McpConfigurationPage(
         Text(settingsLabel("mcp_scope_${scope}_desc"))
         current?.optString("path")?.let { Text(it) }
         if (current == null) Text(settingsLabel("Waiting for this scope's configuration…"))
-        servers.keys().asSequence().toList().sorted().forEach { server ->
+        serverNames.forEach { server ->
             TextButton(onClick = { name = server; config = prettyJsonValue(servers.opt(server)); revisionAtEdit = currentRevision }) { Text(server) }
         }
         TextButton(onClick = { name = ""; config = "{}"; revisionAtEdit = currentRevision }) { Text(settingsLabel("New server")) }

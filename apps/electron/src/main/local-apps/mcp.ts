@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { CallToolResultSchema, ErrorCode, McpError, ToolListChangedNotificationSchema, type CallToolRequest, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { DesktopAppManifest, LocalAppMcpServer, LocalAppMcpStatus } from '../../shared/localApps.js';
@@ -21,7 +19,8 @@ export interface LocalAppMcpLifecycle {
   stop(appId: string, runId: string): Promise<void>;
   status(appId: string, runId?: string): LocalAppMcpStatus[];
 }
-interface Channel { client: Client; close(): Promise<void> }
+interface Channel { client: Client; refreshing?: Promise<void>; dirty?: boolean; close(): Promise<void> }
+interface Entry { name: string; server: ServerState; tool: Tool; channel: Channel }
 interface ServerState {
   name: string; spec: LocalAppMcpServer; owner: RunState; channel?: Channel;
   tools: Tool[]; phase: LocalAppMcpStatus['state']; attempt?: Promise<void>;
@@ -41,9 +40,31 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
   private readonly closing = new Map<string, Promise<void>>();
   private readonly listeners = new Set<() => void>();
   private closed = false;
+  private catalog?: Map<string, Entry>;
+  private connecting = 0;
+  private readonly waiters = new Set<() => void>();
+
+  private async acquire(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.connecting < 4) { this.connecting++; return; }
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => { this.waiters.delete(start); reject(signal.reason); };
+      const start = () => {
+        this.waiters.delete(start);
+        signal.removeEventListener('abort', abort);
+        resolve();
+      };
+      this.waiters.add(start);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+  private release(): void {
+    const next = this.waiters.values().next().value;
+    if (next) next(); else this.connecting--;
+  }
   constructor(private readonly options: LocalAppMcpOptions = {}) {}
   onChanged(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  private changed(): void { this.options.changed?.(); for (const listener of this.listeners) listener(); }
+  private changed(): void { this.catalog = undefined; this.options.changed?.(); for (const listener of this.listeners) listener(); }
   private live(owner: RunState): boolean { return !this.closed && !owner.controller.signal.aborted && !owner.run.signal.aborted && this.runs.get(key(owner.run.appId, owner.run.runId)) === owner; }
   async prepare(run: LocalAppMcpRun): Promise<void> {
     run.signal.throwIfAborted();
@@ -74,9 +95,13 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
   }
   private async open(server: ServerState): Promise<Channel> {
     const { run } = server.owner;
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    let terminate: (() => Promise<void>) | undefined;
     const client = new Client({ name: 'lingxi-local-app-host', version: '1.0.0' });
     let transport: Transport, child: ChildProcess | undefined;
     if (server.spec.type === 'stdio') {
+      const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
+      server.owner.controller.signal.throwIfAborted();
       child = await run.spawn(server.name, server.spec);
       if (!child.stdout || !child.stdin) { await run.stop(child); throw new Error('MCP process has no stdio channel'); }
       // The SDK codec is bidirectional; the runtime owns spawning, process groups and parent-death cleanup.
@@ -86,7 +111,8 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
       const base = run.service(server.spec.process);
       if (!base) throw new Error('MCP service is unavailable');
       const url = new URL(server.spec.path, base);
-      transport = new StreamableHTTPClientTransport(url, {
+      const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+      const http = new StreamableHTTPClientTransport(url, {
         requestInit: { headers: { Authorization: `Bearer ${run.token}` }, redirect: 'error' },
         reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
         fetch: (input, init) => {
@@ -95,12 +121,14 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
           return fetch(input, { ...init, redirect: 'error', signal: init?.method === 'DELETE' ? AbortSignal.timeout(2000) : AbortSignal.any([server.owner.controller.signal, ...(init?.signal ? [init.signal] : [])]) });
         },
       });
+      transport = http;
+      terminate = () => http.terminateSession();
     }
     let closing: Promise<void> | undefined;
     const channel: Channel = { client, close: () => closing ??= (async () => {
       // Terminate a live HTTP session before closing its GET stream. A dead backend
       // cannot acknowledge DELETE; its owning runtime still stops the process.
-      if (transport instanceof StreamableHTTPClientTransport) await transport.terminateSession().catch(() => undefined);
+      await terminate?.().catch(() => undefined);
       const results = await Promise.allSettled([client.close(), ...(child ? [run.stop(child)] : [])]);
       const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
       if (errors.length) throw new AggregateError(errors, 'MCP channel cleanup failed');
@@ -123,28 +151,65 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
   private connect(server: ServerState): Promise<void> {
     if (server.attempt) return server.attempt;
     server.attempt = (async () => {
-      if (!this.live(server.owner)) throw new Error('Local App MCP run ended');
-      await this.closeRetired(server);
-      if (!this.live(server.owner)) throw new Error('Local App MCP run ended');
-      const channel = await this.open(server);
-      if (!this.live(server.owner) || server.channel !== channel) { await channel.close(); throw new Error('Local App MCP connection changed'); }
-      server.phase = 'connected'; server.retry = 0;
-      server.owner.run.log(`MCP ${server.name} connected (${server.tools.length} tools)`);
-      this.heartbeat(server, channel); this.changed();
+      await this.acquire(server.owner.controller.signal);
+      try {
+        if (!this.live(server.owner)) throw new Error('Local App MCP run ended');
+        await this.closeRetired(server);
+        if (!this.live(server.owner)) throw new Error('Local App MCP run ended');
+        const channel = await this.open(server);
+        if (!this.live(server.owner) || server.channel !== channel) { await channel.close(); throw new Error('Local App MCP connection changed'); }
+        server.phase = 'connected'; server.retry = 0;
+        server.owner.run.log(`MCP ${server.name} connected (${server.tools.length} tools)`);
+        this.heartbeat(server, channel); this.changed();
+      } finally { this.release(); }
     })().finally(() => { server.attempt = undefined; });
     return server.attempt;
   }
-  private async refresh(server: ServerState, channel: Channel): Promise<void> {
+  private refresh(server: ServerState, channel: Channel): Promise<void> {
+    if (server.channel !== channel) return Promise.resolve();
+    if (channel.refreshing) {
+      channel.dirty = true;
+      return channel.refreshing;
+    }
+    channel.refreshing = this.loadCatalog(server, channel).catch(error => {
+      // A newer change supersedes this failed refresh. Give the pending
+      // snapshot one chance before retiring an established connection.
+      if (!channel.dirty || server.phase !== 'connected') throw error;
+    }).finally(() => {
+      channel.refreshing = undefined;
+      if (channel.dirty && server.channel === channel && this.live(server.owner)) {
+        channel.dirty = false;
+        void this.refresh(server, channel).catch(() => this.disconnected(server, channel));
+      }
+    });
+    return channel.refreshing;
+  }
+  private async loadCatalog(server: ServerState, channel: Channel): Promise<void> {
     const generation = ++server.catalogGeneration;
-    const tools: Tool[] = [], cursors = new Set<string>();
+    const tools: Tool[] = [], cursors = new Set<string>(), names = new Set<string>();
+    const budget = this.options.timeoutMs ?? 10_000;
+    const deadline = performance.now() + budget;
+    const signal = AbortSignal.any([server.owner.controller.signal, AbortSignal.timeout(budget)]);
     let cursor: string | undefined;
+    let pages = 0, bytes = 0;
     if (channel.client.getServerCapabilities()?.tools) do {
-      const page = await channel.client.listTools(cursor ? { cursor } : undefined, { signal: server.owner.controller.signal, timeout: this.options.timeoutMs ?? 10_000 });
-      tools.push(...page.tools); cursor = page.nextCursor;
-      if (tools.length > 256 || (cursor && cursors.has(cursor))) throw new Error('MCP tool catalog exceeds limits');
+      const timeout = Math.ceil(deadline - performance.now());
+      if (++pages > 256 || timeout <= 0) throw new Error('MCP tool catalog exceeds limits');
+      const page = await channel.client.listTools(cursor ? { cursor } : undefined, { signal, timeout });
+      signal.throwIfAborted();
+      if (server.channel !== channel || !this.live(server.owner)) return;
+      if (tools.length + page.tools.length > 256) throw new Error('MCP tool catalog exceeds limits');
+      bytes += Buffer.byteLength(JSON.stringify(page));
+      if (bytes > 2 * 1024 * 1024 || performance.now() > deadline) throw new Error('MCP tool catalog exceeds limits');
+      for (const tool of page.tools) {
+        if (names.has(tool.name)) throw new Error('Invalid MCP tool catalog');
+        names.add(tool.name);
+        tools.push(tool);
+      }
+      cursor = page.nextCursor;
+      if (cursor && cursors.has(cursor)) throw new Error('MCP tool catalog exceeds limits');
       if (cursor) cursors.add(cursor);
     } while (cursor);
-    if (new Set(tools.map(tool => tool.name)).size !== tools.length || JSON.stringify(tools).length > 2 * 1024 * 1024) throw new Error('Invalid MCP tool catalog');
     if (this.live(server.owner) && server.channel === channel && server.catalogGeneration === generation) {
       // This gateway advertises synchronous tools only, not MCP task execution.
       server.tools = tools.filter(tool => tool.execution?.taskSupport !== 'required').map(({ execution: _execution, ...tool }) => tool);
@@ -179,26 +244,43 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
     server.timer = setTimeout(() => {
       server.timer = undefined;
       void this.connect(server).catch(() => this.retry(server));
-    }, wait);
+    }, Math.ceil(wait * (0.75 + Math.random() * 0.25)));
     server.timer.unref();
   }
   private publicName(server: ServerState, tool: Tool): string {
     return `app_${createHash('sha256').update(JSON.stringify([server.owner.run.appId, server.name, tool.name])).digest('hex')}`;
   }
-  private entries(allowed?: LocalAppFilter): Array<{ name: string; server: ServerState; tool: Tool; channel: Channel }> {
-    return [...this.runs.values()].filter(owner => owner.published && this.live(owner) && (allowed?.(owner.run.appId) ?? true)).flatMap(owner => owner.servers.flatMap(server =>
-      server.channel && server.phase === 'connected' ? server.tools.map(tool => ({ name: this.publicName(server, tool), server, tool, channel: server.channel! })) : []));
+  private index(): Map<string, Entry> {
+    if (this.catalog) return this.catalog;
+    const entries = new Map<string, Entry>();
+    for (const owner of this.runs.values()) {
+      if (!owner.published || !this.live(owner)) continue;
+      for (const server of owner.servers) {
+        if (!server.channel || server.phase !== 'connected') continue;
+        for (const tool of server.tools) {
+          const name = this.publicName(server, tool);
+          entries.set(name, { name, server, tool, channel: server.channel });
+        }
+      }
+    }
+    return this.catalog = entries;
+  }
+  private definition({ name, server, tool }: Entry): Tool {
+    return { ...tool, name, title: `${server.owner.run.manifest.name} / ${server.name} / ${tool.title ?? tool.name}`,
+      inputSchema: { ...tool.inputSchema, $comment: `LingXi application release: ${server.owner.run.releaseDigest}. ${typeof tool.inputSchema.$comment === 'string' ? tool.inputSchema.$comment : ''}` },
+      description: `${server.owner.run.manifest.name} / ${server.name} / ${tool.name}\n${tool.description ?? ''}` };
   }
   tools(allowed?: LocalAppFilter): Tool[] {
-    return this.entries(allowed).map(({ name, server, tool }) => ({ ...tool, name, title: `${server.owner.run.manifest.name} / ${server.name} / ${tool.title ?? tool.name}`,
-      inputSchema: { ...tool.inputSchema, $comment: `LingXi application release: ${server.owner.run.releaseDigest}. ${typeof tool.inputSchema.$comment === 'string' ? tool.inputSchema.$comment : ''}` },
-      description: `${server.owner.run.manifest.name} / ${server.name} / ${tool.name}\n${tool.description ?? ''}` })).sort((a, b) => a.name.localeCompare(b.name));
+    return [...this.index().values()].filter(({server}) => this.live(server.owner) && (allowed?.(server.owner.run.appId) ?? true))
+      .map(entry => this.definition(entry)).sort((a, b) => a.name.localeCompare(b.name));
   }
   /** `allowed` is asked again when the tool answers: a client that lost the application meanwhile gets no result, and the application's connection is left alone. */
   async call(params: CallToolRequest['params'], signal: AbortSignal, discoveredDefinition: string | undefined, allowed?: LocalAppFilter): Promise<CallToolResult> {
     if (params.task) throw new McpError(ErrorCode.InvalidParams, 'Application MCP gateway supports synchronous tools only.');
-    const entry = this.entries(allowed).find(entry => entry.name === params.name);
-    if (!entry || !discoveredDefinition || JSON.stringify(this.tools(allowed).find(tool => tool.name === params.name)) !== discoveredDefinition)
+    const entry = this.index().get(params.name);
+    if (!entry || !this.live(entry.server.owner) || entry.server.channel !== entry.channel
+      || (allowed && !allowed(entry.server.owner.run.appId)) || !discoveredDefinition
+      || JSON.stringify(this.definition(entry)) !== discoveredDefinition)
       throw new McpError(ErrorCode.InvalidParams, 'The application tool is unavailable or changed. Refresh the tool list and review its permissions.');
     const { server, channel, tool } = entry;
     try {
@@ -206,8 +288,9 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
         signal: AbortSignal.any([signal, server.owner.controller.signal, server.owner.run.signal]), timeout: 120_000,
       });
       if (allowed && !allowed(server.owner.run.appId)) throw new McpError(ErrorCode.InvalidParams, 'The application tool is unavailable or changed. Refresh the tool list and review its permissions.');
-      if (!this.live(server.owner) || !server.owner.published || server.channel !== channel
-        || JSON.stringify(this.tools().find(tool => tool.name === params.name)) !== discoveredDefinition) throw new Error('Application authorization changed');
+      const current = this.index().get(params.name);
+      if (!this.live(server.owner) || !server.owner.published || server.channel !== channel || current?.channel !== channel
+        || JSON.stringify(this.definition(current)) !== discoveredDefinition) throw new Error('Application authorization changed');
       return CallToolResultSchema.parse(result);
     } catch (error) {
       if (error instanceof McpError && error.code !== ErrorCode.ConnectionClosed && error.code !== ErrorCode.RequestTimeout) throw error;

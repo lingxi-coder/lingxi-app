@@ -1260,7 +1260,17 @@ export class TeamConnector implements LocalTeamHost {
         chat.latest = Math.max(chat.latest, task.messageSeq);
         if (canBeSuperseded(task)) chat.unasked.push(task.messageSeq);
         // An unasked task is judged a moment after it arrives, once a burst of messages has settled; one its round has chosen starts at once.
-        if (task.optional === true && !task.resume && task.round !== 'won' && task.round !== 'promoted' && !this.deferred.has(task.taskId)) { this.defer(task.taskId, b, SETTLE_MS); setTimeout(() => this.wake(),SETTLE_MS).unref(); continue; }
+        if (task.optional === true && !task.resume && task.round !== 'won' && task.round !== 'promoted' && !this.deferred.has(task.taskId)) {
+          // An open round starts at message admission. Queue discovery can already
+          // consume the entire settling interval. Keep retries on the monotonic clock.
+          const age = task.round === 'open' ? Math.max(0, this.now() - task.createdAt) : 0;
+          const remaining = SETTLE_MS - age;
+          if (remaining > 0) {
+            this.defer(task.taskId, b, remaining);
+            setTimeout(() => this.wake(), remaining).unref();
+            continue;
+          }
+        }
         // A Bot that has bid waits for the service's word, which wakes it.
         if (task.round === 'open' && this.bids.has(task.taskId)) continue;
         if ((this.deferred.get(task.taskId)?.until ?? 0) <= this.elapsedNow()) candidates.push({key,binding:b,task,snapshot,bot:{name:card.name,description:card.description}});

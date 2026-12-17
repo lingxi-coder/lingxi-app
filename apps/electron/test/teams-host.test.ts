@@ -2220,6 +2220,29 @@ function roundFixture(t:any,options:Parameters<typeof autoFixture>[1]={}){
  return {...f,round,settle,answer:(outcome:string)=>{said=outcome;},refuse:(code:string,status=409)=>{refused=[code,status];}};
 }
 const bidOfFirst=(f:ReturnType<typeof roundFixture>)=>{const {tier,score,source}=f.sent('bidReply')[0].payload;return {tier,score,source};};
+test('reply round: a settled message bids on discovery without another queue poll', async t => {
+  const wall = Date.now();
+  const f = roundFixture(t, { decision: decisionOf(0.9), more: { now: () => wall, monotonicNow: () => 100 } });
+  await f.connector.publishLocalBot('owner', f.input);
+  f.mock.tasks.push(f.round(1, { createdAt: wall - 3000 }));
+  f.mock.wake();
+  await waitFor(() => f.sent('bidReply').length === 1);
+  assert.equal(f.sent('startTask').length, 0);
+});
+
+test('reply round: only the unelapsed part of the burst window is deferred', async t => {
+  const wall = Date.now();
+  const f = roundFixture(t, { more: { now: () => wall, monotonicNow: () => 100 } });
+  await f.connector.publishLocalBot('owner', f.input);
+  const task = f.round(1, { createdAt: wall - 1800 });
+  f.mock.tasks.push(task);
+  f.mock.wake();
+  const deferred = (f.connector as any).deferred;
+  await waitFor(() => deferred.has(task.taskId));
+  assert.equal(deferred.get(task.taskId).until, 800);
+  assert.equal(f.sent('bidReply').length, 0);
+});
+
 test('reply round: the verdict is a bid sent once, and the task does not start until the round has chosen it',async t=>{
  const seen:unknown[]=[],f=roundFixture(t,{decision:decisionOf(0.9,true,seen)});await f.connector.publishLocalBot('owner',f.input);
  f.mock.tasks.push(f.round(1));f.mock.wake();await waitFor(()=>f.sent('bidReply').length===1);

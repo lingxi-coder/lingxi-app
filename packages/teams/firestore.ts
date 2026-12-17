@@ -311,7 +311,7 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
         if (!mark.metadata.fromCache) personal.delete(conversationId);
         return;
       }
-      const value={personalConfirmed: !mark.metadata.fromCache, unreadCount:count(row.unreadCount)??0,manualUnread:row.manualUnread===true,
+      const value={unreadSourceCursor:count(row.sourceCursor),personalConfirmed: !mark.metadata.fromCache, unreadCount:count(row.unreadCount)??0,manualUnread:row.manualUnread===true,
         unreadSourceRevision:count(row.sourceRevision)??0,unreadStateRevision:count(row.stateRevision)??0,
         manualUnreadRevision:count(row.manualUnreadRevision)??0,pendingActionRevision:count(row.pendingActionRevision),failureRevision:count(row.failureRevision)};
       personal.set(conversationId,value);

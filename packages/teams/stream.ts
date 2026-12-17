@@ -105,6 +105,11 @@ export function formatPostTime(value: string | null | undefined, now: number, lo
 
 const sameAuthor = (a: TeamMessage['author'], b: TeamMessage['author']) => authorIdentity(a) === authorIdentity(b);
 
+export function botReadGaps(messages: readonly TeamMessage[], uid: string): number[] {
+  return messages.filter(message => message.recalled || (message.author.kind === 'user' && message.author.uid === uid))
+    .map(message => message.seq);
+}
+
 /** The first unread message written by someone else: where the "new messages" divider goes. */
 export function firstUnreadMessage(messages: readonly TeamMessage[], lastReadSeq: number, uid: string): TeamMessage | undefined {
   return messages.find(message => message.seq > lastReadSeq && !message.recalled && !(message.author.kind === 'user' && message.author.uid === uid));

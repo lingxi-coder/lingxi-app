@@ -2,6 +2,7 @@ import { browserInboxStorage, type InboxStorage } from './storage.js';
 /** Source-order cursor. A higher visible row cannot acknowledge an unseen intervening row. */
 export class VisibleReadFrontier {
   private confirmed: Array<[number, number]> = [];
+  private skippable = new Set<number>();
   private sent: number;
   private lastWrite = -Infinity;
   private timer?: ReturnType<typeof setTimeout>;
@@ -37,8 +38,17 @@ export class VisibleReadFrontier {
     this.confirmed = mergeRanges([...this.confirmed, ...ranges], this.through);
     this.advanceConfirmed();
   }
+  /** Non-counting rows may bridge a gap only up to a real exposure. Never skip unloaded rows. */
+  setSkippable(sequences: number[]) {
+    if (this.closed) return;
+    this.skippable = new Set(sequences);
+    this.advanceConfirmed();
+  }
   private advanceConfirmed() {
-    while (this.confirmed[0] && this.confirmed[0]![0] <= this.through + 1) {
+    while (this.confirmed[0]) {
+      let next = this.through + 1;
+      while (next < this.confirmed[0][0] && this.skippable.has(next)) next++;
+      if (next < this.confirmed[0][0]) break;
       this.through = Math.max(this.through, this.confirmed.shift()![1]);
     }
     clearTimeout(this.timer);

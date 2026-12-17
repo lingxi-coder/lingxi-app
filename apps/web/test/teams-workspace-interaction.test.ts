@@ -1937,3 +1937,170 @@ scenario('Message avatar opens only the matching Team member and never submits a
   assert.match(textOf(page.oneByClass('tw-context')), /Three/);
   assert.equal(fake.commands.filter(command => command.action === 'submit').length, 0);
 });
+
+scenario('read-only Bot maintainer can mark their own chat read from the header without sending', async context => {
+  const admitted: number[] = [];
+  const { workspace, snapshot, fake } = await open(context, fake => {
+    fake.bots = [botCard({ maintainer: { uid, generation: 1 } })];
+    fake.conversations.get('team-aaaa')![0] = conversation('observed', { kind: 'bot_dm', lastSeq: 31,
+      participants: ['user:bob', 'shared_bot:assistant-fixture'], readers: [uid, 'bob'],
+      unreadCount: 31, unreadSourceCursor: 31, manualUnreadRevision: 0 });
+    fake.threads.set('observed', Array.from({ length: 31 }, (_, i) => message(i + 1)));
+    fake.api.readVisible = async (_scope, _id, through) => { admitted.push(through); };
+  });
+  workspace.selectConversation('observed');
+  await until(() => snapshot().messages.length === 31);
+  const page = await mount(workspace, conversationView(workspace)); context.after(() => page.unmount());
+  assert.match(page.text(), /only participants can send messages/);
+  const total = snapshot().totalUnread;
+  await page.click(page.button('Mark as read'));
+  assert.deepEqual(admitted, [31]);
+  assert.equal(snapshot().conversation?.unreadCount, 31);
+  const watch = fake.open('team-aaaa', 'observed')[0]!;
+  fake.emit(watch, { kind: 'read', conversationId: 'observed', lastReadSeq: 31 });
+  await settle();
+  assert.equal(snapshot().conversation?.unreadCount, 0);
+  assert.equal(snapshot().totalUnread, total - 31);
+  assert.equal(page.has('Mark as read'), false);
+  assert.deepEqual(mutations(fake), []);
+});
+
+scenario('Bot chat loads the first unread page directly and does not acknowledge the skipped head', async context => {
+  const requested: number[] = [];
+  const { workspace, snapshot, fake } = await open(context, fake => {
+    fake.conversations.get('team-aaaa')![0] = conversation('deep', { kind: 'bot_dm', lastSeq: 800, lastReadSeq: 10,
+      participants: ['user:bob', 'shared_bot:assistant-fixture'], unreadCount: 31, manualUnreadRevision: 0 });
+    fake.threads.set('deep', Array.from({ length: 50 }, (_, i) => message(751 + i)));
+    fake.api.historyPage = async (_, _id, before) => {
+      requested.push(before);
+      return Array.from({ length: 50 }, (_, i) => message(before - 50 + i));
+    };
+  });
+  workspace.selectConversation('deep');
+  await until(() => snapshot().messages[0]?.seq === 751);
+  const page = await mount(workspace, conversationView(workspace)); context.after(() => page.unmount());
+  await until(() => snapshot().messages[0]?.seq === 11);
+  assert.deepEqual(requested, [61]);
+  assert.equal(page.find(node => node.props['data-unread-divider'] !== undefined).length, 1);
+  assert.deepEqual(commandsOf(fake, 'read'), []);
+  await page.click(page.oneByClass('tw-jump'));
+  await until(() => snapshot().messages.at(-1)?.seq === 800);
+  assert.deepEqual(requested, [61]);
+  assert.deepEqual(commandsOf(fake, 'read'), []);
+});
+
+scenario('Bot automatic reads use the viewer identity, wait for the personal revision and preserve unseen human rows', async context => {
+  const visibility = loadTeamsModule<typeof import('../../../packages/inbox/visibility')>('../inbox/visibility');
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: class {} });
+  context.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'IntersectionObserver', descriptor);
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+  });
+  const commits: unknown[][] = [];
+  const readers = new Map<string, InstanceType<typeof visibility.VisibleReadFrontier>>();
+  context.mock.method(visibility, 'durableReadFrontier', (account: string, key: string, generation: number,
+    through: number, revision: number, commit: (n: number, r: number) => void) => {
+    assert.equal(account, uid);
+    assert.equal(generation, 1);
+    const reader = new visibility.VisibleReadFrontier(through, revision, commit);
+    readers.set(key, reader);
+    return reader;
+  });
+  context.mock.method(visibility, 'observeTranscript', (_node: unknown, frontier: { close(): void }) => () => frontier.close());
+  const { workspace, fake } = await open(context, fake => {
+    fake.api.readVisible = async (_, ...args) => { commits.push(args); };
+    const chats = ['observed', 'own'].map(id => conversation(id, { kind: 'bot_dm', lastSeq: 3,
+      participants: [id === 'own' ? 'user:alice' : 'user:bob', 'shared_bot:assistant-fixture'] }));
+    fake.conversations.set('team-aaaa', chats);
+    for (const chat of chats) fake.threads.set(chat.id, [
+      message(1, { author: { kind: 'user', uid: chat.id === 'own' ? uid : 'bob' } }),
+      message(2, { recalled: true }),
+      message(3, { author: { kind: 'shared_bot', sharedBotId: 'assistant-fixture', displayName: 'Fixture' } }),
+    ]);
+  });
+  workspace.selectConversation('observed');
+  const page = await mount(workspace, conversationView(workspace)); context.after(() => page.unmount());
+  for (const id of ['observed', 'own']) {
+    if (id === 'own') await page.during(() => workspace.selectConversation(id));
+    const key = 'team:team-aaaa:' + id;
+    assert.equal(readers.has(key), false);
+    const watch = fake.open('team-aaaa', id)[0]!;
+    await page.during(() => fake.emit(watch, { kind: 'read', conversationId: id, lastReadSeq: 0, unreadCount: 2,
+      manualUnreadRevision: 7, personalConfirmed: true, pendingActionRevision: 4, failureRevision: 5 }));
+    const reader = readers.get(key)!;
+    await page.during(() => reader.confirm([3]));
+    if (id === 'observed') {
+      assert.deepEqual(commits, []);
+      await page.during(() => reader.confirm([1]));
+    }
+    assert.deepEqual(commits.pop(), [id, 3, 7, 4, 5]);
+  }
+});
+
+const botPage = (before: number) => Array.from({ length: 50 }, (_, i) => message(before - 50 + i));
+
+async function openBotHistory(context: TestContext, load: (before: number) => Promise<ReturnType<typeof botPage>>) {
+  const requests: number[] = [];
+  const { workspace, snapshot, fake } = await open(context, fake => {
+    fake.conversations.get('team-aaaa')![0] = conversation('history', { kind: 'bot_dm', lastSeq: 800, lastReadSeq: 100,
+      participants: ['user:bob', 'shared_bot:assistant-fixture'], unreadCount: 99, unreadSourceCursor: 800, manualUnreadRevision: 0 });
+    fake.threads.set('history', botPage(801));
+    fake.api.historyPage = async (_, _id, before) => { requests.push(before); return load(before); };
+  });
+  workspace.selectConversation('history');
+  await until(() => snapshot().messages[0]?.seq === 751);
+  const page = await mount(workspace, conversationView(workspace));
+  context.after(() => page.unmount());
+  const receipt = (lastReadSeq: number) => page.during(() => fake.emit(fake.open('team-aaaa', 'history')[0]!,
+    { kind: 'read', conversationId: 'history', lastReadSeq }));
+  return { page, requests, receipt, snapshot, fake };
+}
+
+scenario('a remote receipt supersedes a slow Bot unread lookup and a late response cannot replace the newer page', async context => {
+  let release!: (rows: ReturnType<typeof botPage>) => void;
+  const { page, requests, receipt, snapshot } = await openBotHistory(context, async before =>
+    before === 151 ? new Promise(resolve => { release = resolve; }) : botPage(before));
+  await receipt(200);
+  assert.deepEqual(requests, [151, 251]);
+  assert.equal(snapshot().messages[0]?.seq, 201);
+  await page.during(() => release(botPage(151)));
+  assert.equal(snapshot().messages[0]?.seq, 201);
+  await receipt(800);
+  assert.equal(snapshot().conversation?.unreadCount, 0);
+  assert.equal(snapshot().messages.at(-1)?.seq, 800);
+});
+
+scenario('a sparse Bot history page leaves the live head intact and offers retry', async context => {
+  let sparse = true;
+  const { page, requests, snapshot, fake } = await openBotHistory(context, async before =>
+    botPage(before).filter(row => !sparse || row.seq !== 102));
+  assert.equal(snapshot().messages[0]?.seq, 751);
+  sparse = false;
+  await page.click(page.button(testingLocales.en.common_retry));
+  assert.deepEqual(requests, [151, 151]);
+  assert.equal(snapshot().messages[0]?.seq, 101);
+  assert.equal(snapshot().messages[1]?.seq, 102);
+  assert.deepEqual(commandsOf(fake, 'read'), []);
+});
+
+scenario('Show earlier wins over an in-flight Bot unread seek', async context => {
+  let release!: (rows: ReturnType<typeof botPage>) => void;
+  const { page, requests, snapshot } = await openBotHistory(context, async before =>
+    before === 151 ? new Promise(resolve => { release = resolve; }) : botPage(before));
+  await page.click(page.button('Show earlier messages'));
+  assert.deepEqual(requests, [151, 751]);
+  await page.during(() => release(botPage(151)));
+  assert.equal(snapshot().messages[0]?.seq, 701);
+  assert.equal(snapshot().messages.at(-1)?.seq, 800);
+});
+
+scenario('reading through a Bot page after looking back continues at the next message', async context => {
+  const { page, requests, receipt, snapshot } = await openBotHistory(context, async before => botPage(before));
+  await page.click(page.button('Show earlier messages'));
+  assert.equal(snapshot().messages[0]?.seq, 51);
+  await receipt(150);
+  assert.deepEqual(requests, [151, 101, 201]);
+  assert.equal(snapshot().messages.at(-1)?.seq, 200);
+  assert.equal(snapshot().messages.find(row => row.seq === 151)?.id, 'message-151');
+});

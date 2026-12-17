@@ -30,7 +30,7 @@ import { retainPostPages, updatePost, type CachedPostPage, type PostPage } from 
 import { isImage, type MessageAttachment } from './attachments.js';
 import { executionCommand, visibleTaskMessageIds } from './execution.js';
 import { canEditMessage, canRetryBotHostError, channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, supportsChatSchedules, type TeamConversation, type TeamMessage,
-  type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
+  botReadDelivery, type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
 import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
 import { VisualizationMessage } from './VisualizationMessage.js';
@@ -43,7 +43,7 @@ import { maintainsBot, triageBots } from './triage-log.js';
 import { HeldReplyCard } from './HeldReplyCard';
 import { useHeldReplies } from './held-hooks.js';
 import { heldReplyBots, placeHeld, type HeldRow } from './held-replies.js';
-import { buildStreamRows, formatClock, formatPostTime, placeTasks, visibleStart, WINDOW_SIZE, type StreamRow } from './stream.js';
+import { botReadGaps, buildStreamRows, formatClock, formatPostTime, placeTasks, visibleStart, WINDOW_SIZE, type StreamRow } from './stream.js';
 import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformNotice, useDocumentShown, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
 import { conversationLabel, unreadCount, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
@@ -648,6 +648,41 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
   const loadingMessages = !messages.length && conversation.lastSeq > 0;
 
   // ── Scrolling: open at the first unread message (else the newest), follow the newest while at the bottom ──
+  const seek = useRef<number>();
+  const pendingSeek = useRef<AbortController>();
+  useEffect(() => () => {
+    pendingSeek.current?.abort();
+    seek.current = undefined;
+  }, [model]);
+  const [navigation, setNavigation] = useState<'unread' | 'earlier' | 'latest'>('unread');
+  const [seekError, setSeekError] = useState<number>();
+  const firstSeq = messages[0]?.seq;
+  const through = conversation.lastReadSeq;
+  const personalReady = conversation.personalConfirmed !== false &&
+    (conversation.manualUnreadRevision !== undefined || !!conversation.personalMissing);
+  const readReady = personalReady || (!channel && !(botChat && workspace.api.readVisible));
+  const hasLater = tail !== undefined && tail.seq < conversation.lastSeq;
+  const needsPage = botChat && !snapshot.offline && !!workspace.api.historyPage && unread > 0 &&
+    through < conversation.lastSeq && firstSeq !== undefined && tail !== undefined &&
+    (navigation === 'unread' ? firstSeq > through + 1 || tail.seq <= through :
+      navigation === 'earlier' && tail.seq === through && !loadingEarlier);
+  const seekUnread = useCallback(() => {
+    pendingSeek.current?.abort();
+    const controller = pendingSeek.current = new AbortController();
+    seek.current = through;
+    setSeekError(undefined);
+    void model.openBotUnread(conversation.id, through, controller.signal).catch(() => {
+      if (!controller.signal.aborted && seek.current === through) setSeekError(through);
+    });
+  }, [through, model, conversation.id]);
+  useEffect(() => {
+    if (!needsPage || !readReady) {
+      pendingSeek.current?.abort();
+      seek.current = undefined;
+    } else if (seek.current !== through && !requestingEarlier.current) {
+      seekUnread();
+    }
+  }, [needsPage, readReady, through, seekUnread]);
   const toBottom = () => { const node = scroller.current; if (node && !sharedPostId) node.scrollTop = node.scrollHeight; };
   const measure = () => {
     const node = scroller.current;
@@ -660,29 +695,44 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
   };
   useIsoLayoutEffect(() => {
     const node = scroller.current;
-    if (!node || placed.current || !rows.length) return;
+    if (seek.current !== undefined && firstSeq !== undefined && firstSeq <= seek.current + 1 &&
+        tail && tail.seq > seek.current) {
+      placed.current = false;
+      seek.current = undefined;
+    }
+    if (!node || placed.current || !rows.length || (botChat && !readReady)) return;
     placed.current = true;
     const divider = node.querySelector<HTMLElement>('[data-unread-divider]');
     if (divider) {
-      if (typeof CSS === 'undefined' || !CSS.supports('scroll-initial-target', 'nearest'))
+      if (botChat || typeof CSS === 'undefined' || !CSS.supports('scroll-initial-target', 'nearest'))
         node.scrollTop = Math.max(0, node.scrollTop + divider.getBoundingClientRect().top - node.getBoundingClientRect().top - 56);
     } else toBottom();
     measure();
-  // Placed once, when the first rows arrive.
+  // Place the first rows and each requested unread page without following unrelated updates.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows.length]);
-  const hasLater = tail !== undefined && tail.seq < conversation.lastSeq;
+  }, [rows.length, firstSeq, tail?.seq, botChat, readReady]);
   const jumpToLatest = () => {
+    setNavigation('latest');
+    seek.current = undefined;
+    pendingSeek.current?.abort();
     scroller.current?.focus({ preventScroll: true });
     pinnedRef.current = true;
     setPinned(true);
     if (hasLater) model.select(conversation.id);
     toBottom();
   };
+  // An explicit read to the end can finish while the pane still displays an older page.
+  useEffect(() => {
+    if (botChat && navigation === 'unread' && hasLater && !snapshot.offline &&
+        (conversation.confirmedReadSeq ?? 0) >= conversation.lastSeq) {
+      setNavigation('latest');
+      model.select(conversation.id);
+    }
+  }, [botChat, navigation, hasLater, snapshot.offline, conversation.confirmedReadSeq, conversation.lastSeq, model, conversation.id]);
   useIsoLayoutEffect(() => {
     const grew = snapshot.pending.length > pendingCount.current;
     pendingCount.current = snapshot.pending.length;
-    if (placed.current && (pinnedRef.current || grew || (tail && isMine(tail) && tail.seq > seen))) toBottom();
+    if (placed.current && (pinnedRef.current || grew || (!botChat && tail && isMine(tail) && tail.seq > seen))) toBottom();
   // A new newest message or a new pending one.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tail?.id, snapshot.pending.length]);
@@ -710,19 +760,23 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
   useIsoLayoutEffect(() => {
     shownRevisions.current = { pending: conversation.pendingActionRevision, failure: conversation.failureRevision };
   }, [conversation.pendingActionRevision, conversation.failureRevision]);
-  // Channel read fences can arrive after the directory. Capture the first confirmed personal
+  // Personal read fences can arrive after the directory. Capture the first confirmed personal
   // revision of this admission, without consuming later manual flags from another device.
   const initialReadRevision = useRef<number>();
-  const readReady = !channel || (conversation.personalConfirmed !== false
-    && (conversation.manualUnreadRevision !== undefined || !!conversation.personalMissing));
+  const delivery = useMemo(() => botReadDelivery(setReadError), [model, conversation.id]);
   useEffect(()=>{
     const node=scroller.current;
     if(!readReady || !node || typeof IntersectionObserver==='undefined')return;
     initialReadRevision.current ??= conversation.manualUnreadRevision ?? 0;
     const frontier=durableReadFrontier(uid,'team:'+team.id+':'+conversation.id,team.generation,conversation.lastReadSeq,initialReadRevision.current,
-      (through,revision)=>{const shown=shownRevisions.current;void model.visibleRead(conversation.id,through,revision,shown.pending,shown.failure).then(()=>setReadError(false)).catch(()=>setReadError(true));},()=>setReadError(true));
+      (through, revision) => {
+        const shown = shownRevisions.current;
+        const send = () => model.visibleRead(conversation.id, through, revision, shown.pending, shown.failure);
+        if (botChat) delivery.submit(through, send);
+        else void send().then(() => setReadError(false)).catch(() => setReadError(true));
+      }, () => setReadError(true));
     readFrontier.current=frontier;
-    return observeTranscript(node,frontier, {
+    const stop = observeTranscript(node,frontier, {
       isForeground: () => foreground.current,
       ...(notifications ? {
         isNotificationCandidate: (row: HTMLElement) => row.dataset.notificationCandidate === 'true',
@@ -731,8 +785,15 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
       } : {}),
       onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
     });
-  },[model,conversation.id,notifications,readReady]);
-  useEffect(()=>readFrontier.current?.advance(conversation.lastReadSeq),[conversation.lastReadSeq]);
+    return () => { stop(); delivery.cancel(); readFrontier.current = undefined; };
+  }, [model, conversation.id, notifications, readReady, botChat, delivery]);
+  useEffect(() => {
+    if (botChat) readFrontier.current?.setSkippable(botReadGaps(messages, uid));
+  }, [botChat, messages, uid, notifications, readReady, delivery]);
+  useEffect(() => {
+    delivery.acknowledge(conversation.confirmedReadSeq ?? 0);
+    readFrontier.current?.advance(through);
+  }, [through, conversation.confirmedReadSeq, delivery]);
   useEffect(() => {
     const node = content.current, box = scroller.current;
     if (!node || !box || typeof ResizeObserver === 'undefined') return;
@@ -744,6 +805,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
   }, []);
   const showEarlier = async () => {
     if (requestingEarlier.current) return;
+    setNavigation('earlier');
+    seek.current = undefined;
+    pendingSeek.current?.abort();
     const preservePosition = (targetId: string) => {
       const node = scroller.current;
       if (!node || !content.current) return;
@@ -809,9 +873,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
   const openIdentity = botChat ? undefined : friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
   const detailsLabel = t(channel ? onOpenConversationSettings ? 'tw_channel_details' : 'tw_channel_details_settings' : 'teams_conversation_details');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
+  const markRead = (unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className="tw-head-action" aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
+      disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null;
   const tools = <>
-    {(unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className={botChat ? undefined : "tw-head-action"} aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
-      disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
+    {!botChat && markRead}
     {link ? <ShareLinkButton showLabel={botChat} link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
     {friend?.actions}
     {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
@@ -887,7 +952,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
       </div>
       <div className="tw-head-actions">
         {hasTopbar && friend ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend /> : null}
-        {!botChat && tools}
+        {botChat ? markRead : tools}
         {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn"
           data-conversation-details={onOpenConversationSettings ? '' : undefined}
           aria-expanded={!!detailsOpen} aria-controls={detailsOpen ? panelId : undefined}
@@ -899,6 +964,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
     </header></ChatTopbarHeader>
     {botChat && onToggleDetails && botPanel && detailsOpen ? createPortal(botDetails, botPanel.target) : null}
     {botChat && !onToggleDetails && localDetails ? <Dialog title={label} closeLabel={t('common_close')} onClose={() => setLocalDetails(false)}>{botDetails}</Dialog> : null}
+    {needsPage && seekError === through && <p role="alert">
+      {messageErrorText('MESSAGE_GAP', locale)} <button type="button" onClick={seekUnread}>{t('common_retry')}</button>
+    </p>}
     {readError?<p role="status">{locale.startsWith('zh')?'已读状态暂时无法同步':'Read status could not sync'}</p>:null}
     {friend && !hasTopbar && (snapshot.messagingError
       ? <div className="tw-banner" role="alert" data-kind="error"><span>{messageErrorText(snapshot.messagingError, locale)}</span><button type="button" className="tw-link" onClick={() => workspace.reconnect()}>{t('teams_reconnect')}</button></div>

@@ -28,6 +28,8 @@ export interface ConversationReadState {
   pendingActionRevision?: number;
   failureRevision?: number;
   unreadSourceRevision?: number;
+  unreadSourceCursor?: number;
+  confirmedReadSeq?: number;
   unreadStateRevision?: number;
 }
 export interface TeamConversation extends ConversationReadState {
@@ -197,11 +199,12 @@ export const emptyProjection = (uid: string, scope: MessageScope): MessageProjec
 const sameLastMessage = (a: TeamConversation['lastMessage'], b: TeamConversation['lastMessage']) => a === b || (!!a && !!b && a.id === b.id && a.seq === b.seq && a.at === b.at
   && a.preview === b.preview && a.recalled === b.recalled && a.author.displayName === b.author.displayName && authorIdentity(a.author) === authorIdentity(b.author));
 export const sameReadState = (a: ConversationReadState, b: ConversationReadState) =>
+  a.confirmedReadSeq === b.confirmedReadSeq && a.unreadSourceCursor === b.unreadSourceCursor &&
   a.lastReadSeq === b.lastReadSeq && a.unreadCount === b.unreadCount && a.personalMissing === b.personalMissing && a.manualUnread === b.manualUnread &&
   a.personalConfirmed === b.personalConfirmed && a.manualUnreadRevision === b.manualUnreadRevision && a.pendingActionRevision === b.pendingActionRevision &&
   a.failureRevision === b.failureRevision && a.unreadSourceRevision === b.unreadSourceRevision && a.unreadStateRevision === b.unreadStateRevision;
 
-function mergeReadState(old: ConversationReadState, next: ConversationReadState): ConversationReadState {
+function mergeReadState(old: TeamConversation, next: ConversationReadState, source = old): ConversationReadState {
   // The read document and the Inbox projection arrive independently. Only the Inbox knows which
   // messages counted for this recipient. Source folds and user actions each have their own revision.
   const stale = (next.unreadSourceRevision ?? -1) < (old.unreadSourceRevision ?? -1)
@@ -210,9 +213,20 @@ function mergeReadState(old: ConversationReadState, next: ConversationReadState)
     || (next.unreadSourceRevision === undefined && next.unreadStateRevision === undefined &&
       (old.personalMissing || next.lastReadSeq < old.lastReadSeq));
   const personal = next.personalMissing || (next.unreadCount !== undefined && !stale) ? next : old;
+  // A queue admission is not a receipt. Only a confirmed source read can supersede
+  // the entire counted range. For partial reads only the recipient projection knows the count.
+  const confirmedReadSeq = Math.max(old.confirmedReadSeq ?? 0, next.confirmedReadSeq ?? 0) || undefined;
+  // Edits and recalls advance the change revision without advancing message sequence numbers.
+  // A legacy projection without a cursor can only be bounded by a directory at least as new.
+  const upper = personal.unreadSourceCursor ?? ((personal.unreadSourceRevision ?? 0) <= Math.max(old.lastChangeSeq, source.lastChangeSeq)
+    ? Math.max(old.lastSeq, source.lastSeq) : undefined);
+  const covered = old.kind === 'bot_dm' && confirmedReadSeq !== undefined && personal.unreadCount !== undefined &&
+    upper !== undefined && confirmedReadSeq >= upper;
   return {
+    confirmedReadSeq,
+    unreadSourceCursor: personal.unreadSourceCursor,
     lastReadSeq: Math.max(old.lastReadSeq, next.lastReadSeq),
-    unreadCount: personal.unreadCount,
+    unreadCount: covered ? 0 : personal.unreadCount,
     personalMissing: personal.personalMissing,
     personalConfirmed: personal.personalConfirmed,
     manualUnread: personal.manualUnread,
@@ -224,7 +238,8 @@ function mergeReadState(old: ConversationReadState, next: ConversationReadState)
   };
 }
 export function mergeConversationRead(row: TeamConversation, read: ConversationReadState): TeamConversation {
-  const next = mergeReadState(row, read);
+  const next = mergeReadState(row, row.kind === 'bot_dm' && 'fromCache' in read && read.fromCache === false
+    ? { ...read, confirmedReadSeq: read.lastReadSeq } : read);
   return sameReadState(row, next) ? row : { ...row, ...next };
 }
 export function mergeConversation(old: TeamConversation | undefined, value: TeamConversation): TeamConversation {
@@ -233,7 +248,8 @@ export function mergeConversation(old: TeamConversation | undefined, value: Team
   const keepPrevious = previous && (!incoming || previous.seq > incoming.seq || (previous.seq === incoming.seq &&
     (old.lastChangeSeq > value.lastChangeSeq || (previous.recalled && !incoming.recalled))));
   const lastMessage = keepPrevious ? previous : incoming;
-  const merged = { ...value, ...mergeReadState(old, value), lastSeq: Math.max(old.lastSeq, value.lastSeq), lastChangeSeq: Math.max(old.lastChangeSeq, value.lastChangeSeq),
+  const lastSeq = Math.max(old.lastSeq, value.lastSeq);
+  const merged = { ...value, ...mergeReadState(old, value), lastSeq, lastChangeSeq: Math.max(old.lastChangeSeq, value.lastChangeSeq),
     ...(lastMessage ? { lastMessage } : {}) };
   if (old.kind === merged.kind && old.title === merged.title
     && sameReadState(old, merged) && old.lastSeq === merged.lastSeq && old.lastChangeSeq === merged.lastChangeSeq
@@ -297,6 +313,43 @@ const PREFETCH_TIMEOUT_MS = 1500;
 const PREFETCH_MIN_INTERVAL_MS = 750;
 const PREFETCH_COOLDOWN_MS = 30_000;
 const CREATION_ECHO_MS = 30_000;
+/** Retry failed admissions only. Transport after durable admission belongs to the Inbox outbox. */
+export function botReadDelivery(report: (failed: boolean) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let version = 0, pending = 0;
+  function cancel() {
+    version++;
+    clearTimeout(timer);
+    pending = 0;
+  }
+  return {
+    cancel,
+    acknowledge(through: number) {
+      if (pending && through >= pending) { cancel(); report(false); }
+    },
+    submit(through: number, send: () => Promise<unknown>) {
+      cancel();
+      const ticket = version;
+      pending = through;
+      let delay = 1000;
+      const attempt = async () => {
+        try {
+          await send();
+          if (ticket === version) { pending = 0; report(false); }
+        } catch (error) {
+          if (ticket !== version) return;
+          report(true);
+          if (isRevokedAccessError(error) || isMissingConversation(error) || isPermanentMessageError(error) ||
+              error instanceof Error && ['SOURCE_ACCESS_REQUIRED', 'INVALID_READ_CURSOR'].includes(error.message)) return;
+          timer = setTimeout(attempt, delay);
+          delay = Math.min(30000, delay * 2);
+        }
+      };
+      void attempt();
+    },
+  };
+}
+
 /** Persist command identities before transport; Firestore owns message history. */
 export class TeamMessaging {
   state: MessageProjection;
@@ -743,6 +796,47 @@ export class TeamMessaging {
       this.emit();
     } catch(error) {if(revision===this.pageRevision){this.error=error instanceof Error?error.message:'MESSAGE_LISTENER_FAILED';this.emit();}}
     finally {if (revision===this.pageRevision) { this.pageBusy=false; this.pageChanges=undefined; }}
+  }
+  /** Seek directly to the unread boundary, including when it is far outside the live head. */
+  async openBotUnread(id: string, through: number, signal: AbortSignal) {
+    const row = this.state.conversations.find(value => value.id === id);
+    if (signal.aborted || this.closed || this.selected !== id || row?.kind !== 'bot_dm' || !this.api.historyPage ||
+        through !== row.lastReadSeq || through >= row.lastSeq) return;
+    if (this.pageBusy) throw new Error('MESSAGE_LISTENER_FAILED');
+    const revision = ++this.pageRevision;
+    const changes = this.pageChanges = new Map<string, TeamMessage | null>();
+    this.pageBusy = true;
+    // The bridge cannot abort a history query. Release its slot immediately and ignore its late result.
+    const release = () => {
+      if (revision !== this.pageRevision) return;
+      this.pageRevision++;
+      this.pageBusy = false;
+      this.pageChanges = undefined;
+    };
+    signal.addEventListener('abort', release, { once: true });
+    try {
+      const before = Math.min(row.lastSeq, through + 50) + 1;
+      const page = await this.api.historyPage(this.scope, id, before);
+      if (this.closed || this.pageRevision !== revision) return;
+      const current = this.state.conversations.find(value => value.id === id);
+      if (!current || current.lastReadSeq !== through) return;
+      const messages = reconcileHistory(page, changes);
+      const unread = messages.filter(message => message.seq > through);
+      if (unread.length !== before - through - 1 || unread.some((message, i) => message.seq !== through + i + 1))
+        throw new Error('MESSAGE_GAP');
+      const previous = this.state.threads[id]?.messages;
+      const first = previous?.[0]?.seq;
+      const prepend = first !== undefined && first <= before && first > through;
+      const append = previous?.at(-1)?.seq === through;
+      this.state = applyMessageSnapshot(this.state, { kind: 'messages', uid: this.uid, ...this.scope,
+        conversationId: id, fromCache: false, messages, replace: !prepend && !append, older: prepend });
+      this.historicalWindow = (this.state.threads[id]?.messages.at(-1)?.seq ?? 0) < current.lastSeq;
+      release();
+      this.emit();
+    } finally {
+      signal.removeEventListener('abort', release);
+      release();
+    }
   }
   async visibleRead(id:string,through:number,revision:number,pendingRevision?:number,failureRevision?:number) {
     if(this.closed || this.selected!==id)return;

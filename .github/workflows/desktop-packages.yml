@@ -207,10 +207,13 @@ jobs:
       - name: Install macOS test search tool
         if: matrix.platform == 'darwin'
         timeout-minutes: 10
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
+        shell: bash
         run: |
-          if ! command -v rg >/dev/null; then brew install ripgrep; fi
+          # Homebrew can rebuild OpenSSL from source on the Intel runner.
+          tools="$RUNNER_TEMP/test-search"
+          cargo install --locked --version 14.1.1 ripgrep --root "$tools" --jobs 3
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          export PATH="$tools/bin:$PATH"
           rg --version
 
       - name: Install Windows test search tool

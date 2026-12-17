@@ -1,3 +1,4 @@
+import { tr } from '../i18n/locale';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { BotsApi, BotUi, BotSkillUi } from '../../shared/bots';
 import type {
@@ -94,7 +95,7 @@ export function BotMarketPanel({
         },
       });
       if (!result || !('manifest' in result))
-        throw new Error('Bot package preview unavailable');
+        throw new Error(tr('bots_market_no_preview'));
       setPreview(result);
       setConfirmed(false);
     });
@@ -125,13 +126,13 @@ export function BotMarketPanel({
       );
       setStatus(
         action === 'publish' && result && 'status' in result
-          ? `Submitted: ${result.status}. Your release stays in your library until its audience is explicitly enabled.`
-          : 'Reviewed Bot package export completed.',
+          ? tr('bots_market_submitted', result.status)
+          : tr('bots_market_exported'),
       );
     });
   return (
     <section className="bots-market" aria-labelledby={titleId}>
-      <header className="bots-settings-card bots-market-header">
+      <header className="bots-market-header">
         <div className="bots-market-actions">
           <button
             type="button"
@@ -142,7 +143,7 @@ export function BotMarketPanel({
               })
             }
           >
-            Browse Bot market
+            {tr('bots_market_browse')}
           </button>
           <button
             type="button"
@@ -153,19 +154,17 @@ export function BotMarketPanel({
               })
             }
           >
-            My publications
+            {tr('bots_market_published')}
           </button>
         </div>
-        <p className="bots-detail-description">
-          Package your Bot’s role and selected text Skills. Private memory,
-          conversations, model credentials and resource bindings stay in your Bot.
+        <p className="bots-hint">
+          {tr('bots_market_intro')}
         </p>
       </header>
-      {bot.marketOrigin ? <section className="bots-market-card" aria-labelledby={`${id}-installed`}>
-        <h3 id={`${id}-installed`}>Installed release</h3>
+      {bot.marketOrigin ? <section className="bots-market-section" aria-labelledby={`${id}-installed`}>
+        <h3 id={`${id}-installed`}>{tr('bots_market_installed')}</h3>
         <p className="bots-hint">
-          {bot.marketOrigin.releaseId}. Configure your model in General and authorize
-          your read-only resources in the Team publication flow before sharing.
+          {bot.marketOrigin.releaseId}. {tr('bots_market_install_hint')}
         </p>
         <div className="bots-market-actions">
           <button
@@ -184,13 +183,13 @@ export function BotMarketPanel({
                   onInstalled(result);
                   setCopyIntent(crypto.randomUUID());
                   setStatus(
-                    `Created ${result.name}. Choose its own bindings before sharing.`,
+                    tr('bots_market_copied', result.name),
                   );
                 }
               })
             }
           >
-            Download as another personal Bot
+            {tr('bots_market_copy')}
           </button>
           {!upgrade ? (
             <button
@@ -204,11 +203,11 @@ export function BotMarketPanel({
                   });
                   if (plan && 'kind' in plan && plan.kind === 'upgrade')
                     setUpgrade(plan);
-                  else setStatus('This Bot is on the newest release.');
+                  else setStatus(tr('bots_market_latest'));
                 })
               }
             >
-              Check for a new release
+              {tr('bots_market_check')}
             </button>
           ) : null}
         </div>
@@ -219,7 +218,7 @@ export function BotMarketPanel({
             onDecline={() => {
               setUpgrade(undefined);
               setStatus(
-                `This Bot stays on version ${upgrade.from.version}. Nothing was changed.`,
+                tr('bots_market_keep', upgrade.from.version),
               );
             }}
             onUpgrade={(choices, approveAccess) =>
@@ -236,13 +235,13 @@ export function BotMarketPanel({
                   });
                   if (result && 'revision' in result) onInstalled(result);
                   setUpgrade(undefined);
-                  setStatus(`Updated to version ${upgrade.to.version}.`);
+                  setStatus(tr('bots_market_updated', upgrade.to.version));
                 } catch (cause) {
                   // The Bot or the release changed since the review: it is shown again, and nothing was written.
                   if (/BOT_UPGRADE_CHANGED/.test(String(cause))) {
                     setUpgrade(undefined);
                     throw new Error(
-                      'This Bot or the release changed after you looked. Check for a new release again.',
+                      tr('bots_market_changed'),
                     );
                   }
                   throw cause;
@@ -261,25 +260,25 @@ export function BotMarketPanel({
           }}
         >
           <div className="bots-market-grid">
-            <section className="bots-market-card" aria-labelledby={`${id}-details`}>
-              <h3 ref={stepHeading} tabIndex={-1} id={`${id}-details`}>Version &amp; license</h3>
+            <section className="bots-market-section" aria-labelledby={`${id}-details`}>
+              <h3 ref={stepHeading} tabIndex={-1} id={`${id}-details`}>{tr('bots_market_license')}</h3>
               <label className="bots-field">
-                <span className="bots-label">Version</span>
+                <span className="bots-label">{tr('bots_market_version')}</span>
                 <input name="version" required spellCheck={false} value={version} onChange={(event) => setVersion(event.target.value)} disabled={busy} />
               </label>
               <label className="bots-field">
-                <span className="bots-label">License identifier</span>
+                <span className="bots-label">{tr('bots_market_identifier')}</span>
                 <input name="license" required spellCheck={false} placeholder="LicenseRef-Author-Defined" value={license} onChange={(event) => setLicense(event.target.value)} disabled={busy} />
               </label>
               <label className="bots-field">
-                <span className="bots-label">License text</span>
+                <span className="bots-label">{tr('bots_market_text')}</span>
                 <textarea name="licenseText" rows={4} required value={licenseText} onChange={(event) => setLicenseText(event.target.value)} disabled={busy} />
               </label>
             </section>
-            <section className="bots-market-card" aria-labelledby={`${id}-contents`}>
-              <h3 id={`${id}-contents`}>Package contents</h3>
+            <section className="bots-market-section" aria-labelledby={`${id}-contents`}>
+              <h3 id={`${id}-contents`}>{tr('bots_market_contents')}</h3>
               <fieldset className="bots-market-skills" disabled={busy}>
-                <legend className="bots-label">Text Skills to include</legend>
+                <legend className="bots-label">{tr('bots_market_skills')}</legend>
                 {skills?.length ? (
                   <div className="bots-market-skill-list">
                     {skills.map((skill) => (
@@ -299,18 +298,18 @@ export function BotMarketPanel({
                     ))}
                   </div>
                 ) : (
-                  <p className="bots-muted">{skills ? 'No text Skills available.' : 'Loading Skills…'}</p>
+                  <p className="bots-muted">{skills ? tr('bots_market_empty') : tr('bots_market_loading')}</p>
                 )}
               </fieldset>
               <div className="bots-field">
-                <label className="bots-label" htmlFor={`${id}-resources`}>Required read-only resources</label>
+                <label className="bots-label" htmlFor={`${id}-resources`}>{tr('bots_market_required')}</label>
                 <textarea id={`${id}-resources`} name="resources" aria-describedby={`${id}-resources-hint`} rows={2} spellCheck={false} placeholder="travel-notes" value={resources} onChange={(event) => setResources(event.target.value)} disabled={busy} />
-                <p className="bots-hint" id={`${id}-resources-hint`}>Enter one public alias per line.</p>
+                <p className="bots-hint" id={`${id}-resources-hint`}>{tr('bots_market_aliases')}</p>
               </div>
               <div className="bots-field">
-                <label className="bots-label" htmlFor={`${id}-examples`}>Examples</label>
+                <label className="bots-label" htmlFor={`${id}-examples`}>{tr('bots_market_examples')}</label>
                 <textarea id={`${id}-examples`} name="examples" aria-describedby={`${id}-examples-hint`} rows={2} value={examples} onChange={(event) => setExamples(event.target.value)} disabled={busy} />
-                <p className="bots-hint" id={`${id}-examples-hint`}>Enter one example per line.</p>
+                <p className="bots-hint" id={`${id}-examples-hint`}>{tr('bots_market_examples_hint')}</p>
               </div>
             </section>
           </div>
@@ -325,20 +324,20 @@ export function BotMarketPanel({
                   if (recovered && 'manifest' in recovered) {
                     setPreview(recovered);
                     setConfirmed(false);
-                  } else setStatus('No prepared publication is available for this account.');
+                  } else setStatus(tr('bots_market_missing'));
                 })
               }
             >
-              Recover reviewed publication
+              {tr('bots_market_recover')}
             </button>
-            <button type="submit" data-variant="primary" disabled={busy}>Review package contents</button>
+            <button type="submit" data-variant="primary" disabled={busy}>{tr('bots_market_review')}</button>
           </footer>
         </form>
       ) : (
         <>
-          <section className="bots-market-card" aria-labelledby={`${id}-review`}>
-            <h3 ref={stepHeading} tabIndex={-1} id={`${id}-review`}>Review package contents</h3>
-            <p className="bots-detail-description">
+          <section className="bots-market-section" aria-labelledby={`${id}-review`}>
+            <h3 ref={stepHeading} tabIndex={-1} id={`${id}-review`}>{tr('bots_market_review')}</h3>
+            <p className="bots-hint">
               {preview.manifest.name} · {preview.manifest.version} · {preview.manifest.license}
             </p>
             <div className="bots-market-files">
@@ -357,12 +356,11 @@ export function BotMarketPanel({
                 disabled={busy}
               />
               <span>
-                I reviewed every file, removed private information, and have permission
-                to distribute these contents under the selected license.
+                {tr('bots_market_confirm')}
               </span>
             </label>
             <label className="bots-field">
-              <span className="bots-label">Market summary</span>
+              <span className="bots-label">{tr('bots_market_summary')}</span>
               <input
                 required
                 value={summary}
@@ -382,7 +380,7 @@ export function BotMarketPanel({
                 setConfirmed(false);
               }}
             >
-              Change selection
+              {tr('bots_market_change')}
             </button>
             <div className="bots-market-actions">
               <button
@@ -390,7 +388,7 @@ export function BotMarketPanel({
                 disabled={busy || !confirmed}
                 onClick={() => void complete('export')}
               >
-                Export ZIP
+                {tr('bots_market_export')}
               </button>
               <button
                 type="button"
@@ -398,13 +396,13 @@ export function BotMarketPanel({
                 disabled={busy || !confirmed || !summary.trim()}
                 onClick={() => void complete('publish')}
               >
-                Publish to my library
+                {tr('bots_market_publish')}
               </button>
             </div>
           </footer>
         </>
       )}
-      {busy ? <p role="status" className="bots-muted">Working…</p> : null}
+      {busy ? <p role="status" className="bots-muted">{tr('bots_market_working')}</p> : null}
       {status ? <p role="status" className="bots-muted">{status}</p> : null}
       {error ? (
         <p role="alert" className="bots-problem">

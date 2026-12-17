@@ -238,7 +238,7 @@ test('the editor is unsaved while the setting differs from the Bot, cannot be sa
 
 test('the tab says what each setting is for, and shows the ones the Bot has', () => {
   const html = render(React.createElement(BotAutoReplyField, { draft: draftFromBot(bot(SET_REPLY), ''), problems: {}, onChange: noop }));
-  assert.match(html, /In chats where a member turns it on, this Bot answers on its own when it judges a reply is wanted\./);
+  assert.match(html, /These rules apply in chats with auto-reply enabled\./);
   assert.match(html, /<label class="bots-label"[^>]*>When should this Bot reply on its own\?<\/label>/);
   assert.match(html, /<textarea[^>]*>Answer questions about billing\.<\/textarea>/);
   assert.match(html, new RegExp(`Only the first ${BOT_REPLY_POLICY_USED_CHARS} characters are used\\.`));
@@ -263,7 +263,7 @@ test('the tab says what each setting is for, and shows the ones the Bot has', ()
 test('a Bot with the defaults shows an empty policy, no keywords, the quiet hours off with no time to pick, and no cooldown', () => {
   const html = render(React.createElement(BotAutoReplyField, { draft: draftFromBot(bot(), ''), problems: {}, onChange: noop }));
   assert.match(html, /<textarea[^>]*><\/textarea>/);
-  assert.match(html, /No keywords\. The Decision service judges every message\./);
+  assert.match(html, /Matching words bypass the Decision service\./);
   assert.ok(!html.includes('bots-chip'));
   assert.match(html, /role="switch"[^>]*aria-checked="false"[^>]*aria-label="Quiet hours"/);
   assert.ok(!html.includes('type="time"'));
@@ -286,11 +286,11 @@ test('the tab asks whether the owner reads a reply before it is posted, says wha
   for (const approval of ['never', 'uncertain', 'always'] as const) {
     const html = view(approval), hints = ['never', 'uncertain', 'always'].filter((other) => html.includes(approvalText(other as never).hint));
     assert.deepEqual(hints, [approval], 'only the hint of the choice that is made is shown');
-    assert.match(html, /A reply that waits for your approval is posted only once you approve it in Teams\. It is dropped after 10 minutes or, if nobody asked the Bot, as soon as someone writes in the chat again\./);
+    assert.equal(html.includes('A reply that waits for your approval is posted only once you approve it in Teams.'), approval !== 'never');
     assert.ok(!/assistant/i.test(html), 'a Bot is never called an assistant');
   }
   assert.ok(view('never').indexOf('How sure the Decision service must be') < view('never').indexOf('Approval before posting'), 'after the thresholds');
-  assert.ok(view('never').indexOf('Approval before posting') < view('never').indexOf('A Bot that is @mentioned'), 'before the note on mentions');
+  assert.ok(view('never').indexOf('Cooldown (seconds)') < view('never').indexOf('A Bot that is @mentioned'), 'the exceptions follow the timing rules');
   const locked = render(React.createElement(BotAutoReplyField, { draft: draftFromBot(bot(), ''), problems: {}, disabled: true, onChange: noop }));
   assert.match(locked, /<select[^>]*disabled=""[^>]*><option value="never" selected="">Never/);
 });

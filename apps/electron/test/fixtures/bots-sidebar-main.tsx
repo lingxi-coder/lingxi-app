@@ -1,6 +1,7 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotTaskUi, type BotUi } from '../../src/shared/bots';
 import type { BotMarketRequest } from '../../src/shared/botMarket';
+import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
@@ -46,7 +47,7 @@ const calls: unknown[][] = [];
 (window as any).fixtureCalls = calls;
 const settings: any = {
   version: 1, projects: [projectPath], activeProject: projectPath, activeSession: { projectPath, sessionId: 'project-session' },
-  pinnedSessions: [], archivedSessions: [], theme: 'dark',
+  pinnedSessions: [], archivedSessions: [], theme: params.get('theme') === 'light' ? 'light' : 'dark',
   ...(params.get('saved') === 'bots' ? { sidebar: { organization: 'project', chatSort: 'updated', manualSessionOrder: {}, mode: 'bots' } } : {}),
 };
 let activeSession: { projectPath: string; sessionId: string; mode: 'code'; projectId: string | null } = { projectPath, sessionId: 'project-session', mode: 'code', projectId: projectPath };
@@ -89,6 +90,13 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
     availability: async () => botsOn ? { available: true, sandbox: { available: true } } : { available: false, reason: 'Fixture: Bots are off.' },
     list: async () => botsOn ? structuredClone(bots) : [],
     get: async (botId: string) => structuredClone(bots.find((bot) => bot.botId === botId)),
+    update: async (botId: string, expected: number, patch: Partial<BotUi>) => {
+      const bot = bots.find(entry => entry.botId === botId)!;
+      if (expected !== bot.revision) throw new Error('stale fixture revision');
+      calls.push(['updateBot', botId, expected, patch]);
+      Object.assign(bot, patch, { revision: expected + 1 });
+      return structuredClone(bot);
+    },
     delete: async (botId: string) => { calls.push(['delete', botId]); bots.splice(bots.findIndex((bot) => bot.botId === botId), 1); },
     listSessions: async (botId: string) => { calls.push(['listSessions', botId]); return { sessions: structuredClone(chats[botId] ?? []) }; },
     openSession: async (botId: string, sessionId?: string, transcriptPath?: string) => {
@@ -101,7 +109,7 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
     },
     onSessionShown: () => () => {}, onPromptSent: () => () => {},
     persona: { get: async () => '', set: async () => {} },
-    memory: { list: async () => [], read: async () => '', write: async () => {}, delete: async () => {} },
+    memory: { list: async () => [{ name: 'notes.md', description: 'Keep the weekly outline concise', modifiedAt: now - 10 * MINUTE }], read: async () => 'Keep the weekly outline concise.', write: async () => {}, delete: async () => {} },
     skills: { list: async () => [{ name: 'weekly-notes' }, { name: 'meeting-summary' }, { name: 'project-handbook' }], delete: async () => {}, importFromUser: async () => ({ name: '', active: { received: 0, sent: 0 } }), listImportable: async () => [] },
     market: async (request: BotMarketRequest) => {
       calls.push(['market', request]);
@@ -115,5 +123,32 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
     workspaceRequests: { list: async () => [], decide: async () => { throw new Error('Fixture: no request to answer.'); }, onChanged: () => () => {} },
     loginItem: { status: async () => ({ available: false, enabled: false, needsApproval: false }), set: async () => ({ available: false, enabled: false, needsApproval: false }), openSettings: async () => {} },
   },
+};
+// Install account-scoped readers only while exercising the settings dialog.
+(window as any).settingsLanguage = setLanguagePreference;
+(window as any).fixtureScope = () => {
+  const host = (window as any)[DESKTOP_BRIDGE_GLOBAL];
+  const uid = 'owner', teamId = 'team0001', sharedBotId = 'published01';
+  host.account = { onChanged: () => () => {}, request: async () => ({ user: { uid } }) };
+  host.localApps = { onChanged: () => () => {}, list: async () => [{ id: 'fixture-notes', name: 'Notes' }] };
+  host.teams = {
+    onChanged: () => () => {}, onMessagesChanged: () => () => {},
+    list: async () => ({ teams: [{ id: teamId, generation: 2 }] }),
+    triageTargets: async () => [{ teamId, teamName: 'Design', sharedBotId }],
+    triageLog: async () => ({ items: [] }),
+    messages: async () => ({ bots: [{ sharedBotId, instanceId: 'alpha', state: 'published',
+      maintainer: { uid, generation: 2 }, scope: { localApps: [], datasets: [{ dataset: 'briefs', write: false, reportReview: false }] } }] }),
+    watchMessages: (_uid: string, scope: object, conversationId: string, next: (snapshot: unknown) => void) => {
+      calls.push(['directory', conversationId]);
+      next({ ...scope, uid, fromCache: false, kind: 'directory',
+        conversations: [{ id: 'channel01', title: 'weekly', kind: 'channel', participants: ['user:owner', 'shared_bot:' + sharedBotId] }] });
+      return () => calls.push(['closeDirectory']);
+    },
+    datasets: async (_uid: string, { dataset, command }: { dataset: string; command: { action: string } }) => {
+      if (command.action === 'discover') return { cursor: null, resources: [{ reference: { kind: 'dataset', dataset: 'briefs' }, via: null, access: 'edit' }] };
+      if (command.action === 'describe') return { reference: { kind: 'dataset', dataset }, schema: { title: 'Weekly briefs' } };
+      throw new Error('Unexpected dataset action');
+    },
+  };
 };
 createRoot(document.getElementById('root')!).render(<App />);

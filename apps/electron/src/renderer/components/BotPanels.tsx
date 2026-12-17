@@ -55,7 +55,7 @@ export function BotMemoryPanel({ controller }: { controller: BotMemoryController
         </div>
         <div className="bots-row-actions">
           <button type="button" data-variant="quiet" aria-label={`${tr('bots_memory_view')}: ${entry.name}`} onClick={() => void controller.open(entry.name)}>{tr('bots_memory_view')}</button>
-          <button type="button" data-variant="quiet" aria-label={`${tr('common_delete')}: ${entry.name}`} onClick={() => controller.askDelete(entry.name)}>{tr('common_delete')}</button>
+          <button type="button" data-variant="danger" aria-label={`${tr('common_delete')}: ${entry.name}`} onClick={() => controller.askDelete(entry.name)}>{tr('common_delete')}</button>
         </div>
       </li>)}
     </ul> : null}
@@ -102,7 +102,7 @@ export function BotSkillsPanel({ controller }: { controller: BotSkillsController
           {skill.description ? <span className="bots-row-text">{skill.description}</span> : null}
         </div>
         <div className="bots-row-actions">
-          <button type="button" data-variant="quiet" aria-label={`${tr('common_delete')}: ${skill.name}`} onClick={() => controller.askDelete(skill.name)}>{tr('common_delete')}</button>
+          <button type="button" data-variant="danger" aria-label={`${tr('common_delete')}: ${skill.name}`} onClick={() => controller.askDelete(skill.name)}>{tr('common_delete')}</button>
         </div>
       </li>)}
     </ul> : null}

@@ -1,3 +1,4 @@
+import { tr } from '../i18n/locale';
 import { useState } from 'react';
 import type { BotUpgradeFile, BotUpgradePlan } from '../../shared/botMarket';
 
@@ -5,19 +6,8 @@ export type BotUpgradeChoices = Record<string, 'mine' | 'theirs'>;
 
 /** What a file of the plan is called and what happens to it, as the owner reads it. */
 export function upgradeFileLine(file: BotUpgradeFile): string {
-  const what = file.kind === 'role' ? 'Role' : `Skill “${file.name}”`;
-  switch (file.state) {
-    case 'update':
-      return `${what}: updated to the new release`;
-    case 'add':
-      return `${what}: added by the new release`;
-    case 'remove':
-      return `${what}: removed by the new release`;
-    case 'kept':
-      return `${what}: you changed it and the release did not. Yours stays`;
-    case 'conflict':
-      return `${what}: you and the new release both changed it`;
-  }
+  const what = file.kind === 'role' ? tr('bots_upgrade_role') : tr('bots_upgrade_skill', file.name);
+  return tr('bots_upgrade_' + file.state, what);
 }
 
 /** Whether the plan can be carried out with these answers: a choice for every conflict, and agreement where the release reads more. */
@@ -51,14 +41,14 @@ export function BotUpgradeReview({
   const [choices, setChoices] = useState<BotUpgradeChoices>({});
   const [approved, setApproved] = useState(false);
   const text = (value: string | null | undefined) =>
-    value === null || value === undefined ? '(not in this version)' : value;
+    value === null || value === undefined ? tr('bots_upgrade_absent') : value;
   return (
-    <section className="bots-panel" aria-label="New release">
+    <section className="bots-panel" aria-label={tr('bots_upgrade_release')}>
       <h3>
-        Version {plan.to.version} is available (this Bot is on {plan.from.version})
+        {tr('bots_upgrade_available', plan.to.version, plan.from.version)}
       </h3>
       {plan.files.length === 0 ? (
-        <p className="bots-hint">No role or Skill of this Bot changes.</p>
+        <p className="bots-hint">{tr('bots_upgrade_same')}</p>
       ) : (
         <ul className="bots-hint-list">
           {plan.files.map((file) => (
@@ -73,7 +63,7 @@ export function BotUpgradeReview({
                       checked={choices[file.key] === 'mine'}
                       onChange={() => setChoices({ ...choices, [file.key]: 'mine' })}
                     />{' '}
-                    Keep mine
+                    {tr('bots_upgrade_mine')}
                   </label>
                   <pre className="bots-hint">{text(file.mine)}</pre>
                   <label>
@@ -83,7 +73,7 @@ export function BotUpgradeReview({
                       checked={choices[file.key] === 'theirs'}
                       onChange={() => setChoices({ ...choices, [file.key]: 'theirs' })}
                     />{' '}
-                    Use the new release’s
+                    {tr('bots_upgrade_theirs')}
                   </label>
                   <pre className="bots-hint">{text(file.theirs)}</pre>
                 </fieldset>
@@ -94,25 +84,23 @@ export function BotUpgradeReview({
       )}
       {plan.license ? (
         <p className="bots-hint">
-          License changes from {plan.license.from} to {plan.license.to}.
+          {tr('bots_upgrade_license', plan.license.from, plan.license.to)}
         </p>
       ) : null}
       {plan.tools.removed.length || plan.resources.removed.length ? (
         <p className="bots-hint">
-          No longer used: {[...plan.tools.removed, ...plan.resources.removed].join(', ')}.
+          {tr('bots_upgrade_removed', [...plan.tools.removed, ...plan.resources.removed].join(', '))}
         </p>
       ) : null}
       {plan.resources.nowRequired.length ? (
         <p className="bots-hint">
-          Now required before sharing: {plan.resources.nowRequired.join(', ')}.
+          {tr('bots_upgrade_required', plan.resources.nowRequired.join(', '))}
         </p>
       ) : null}
       {plan.expands ? (
         <label className="bots-field">
           <span>
-            The new release reads more than this Bot does now:{' '}
-            {[...plan.tools.added, ...plan.resources.added].join(', ')}. Nothing is authorized by updating; you still
-            choose your own resources when you share the Bot.
+            {tr('bots_upgrade_expands', [...plan.tools.added, ...plan.resources.added].join(', '))}
           </span>
           <span>
             <input
@@ -121,13 +109,12 @@ export function BotUpgradeReview({
               disabled={busy}
               onChange={(event) => setApproved(event.target.checked)}
             />{' '}
-            I agree to this Bot using them
+            {tr('bots_upgrade_agree')}
           </span>
         </label>
       ) : null}
       <p className="bots-hint">
-        Conversations, memory, your model, your own Skills and what you already shared with a Team stay as they are. A
-        Team keeps the version it was shared with until you share the Bot again.
+        {tr('bots_upgrade_retained')}
       </p>
       <div className="bots-detail-actions">
         <button
@@ -135,10 +122,10 @@ export function BotUpgradeReview({
           disabled={busy || !upgradeReady(plan, choices, approved)}
           onClick={() => onUpgrade(choices, approved)}
         >
-          Update to {plan.to.version}
+          {tr('bots_upgrade_do_update', plan.to.version)}
         </button>
         <button type="button" disabled={busy} onClick={onDecline}>
-          Stay on {plan.from.version}
+          {tr('bots_upgrade_stay', plan.from.version)}
         </button>
       </div>
     </section>

@@ -6,7 +6,8 @@
  * page cannot tell (no account, no connection) it says so and shows what the Bot has as it is.
  */
 
-import { discoverRequest } from '../../../../../packages/teams/dataset-workspace-model';
+import { datasetRequest, discoverRequest, IMPORT_CONCURRENCY, inBatches, LIST_LIMIT, validId, type Described } from '../../../../../packages/teams/dataset-workspace-model';
+import { discoveredDataset } from '../../../../../packages/teams/provider-model';
 import type { BotDatasetScopeUi, BotScopeUi } from '../../shared/bots';
 import type { LingxiApi } from './lingxi';
 import { ipcErrorMessage } from './botForm';
@@ -16,6 +17,13 @@ import { ObservableState } from './observableState';
 export interface VisibleDataSet {
   dataset: string;
   access: 'read' | 'edit' | 'manage';
+  title?: string;
+  provider?: string;
+}
+
+interface DatasetDirectory {
+  items: readonly VisibleDataSet[];
+  complete: boolean;
 }
 
 /** Where the page learns what the owner has. */
@@ -24,7 +32,8 @@ export interface BotScopeSources {
   localApps(): Promise<ReadonlyArray<{ id: string; name: string }>>;
   /** The datasets the owner can reach; absent without an account or a data service. */
   data?: {
-    datasets(): Promise<readonly VisibleDataSet[]>;
+    datasets(): Promise<DatasetDirectory>;
+    title?(id: string): Promise<string | undefined>;
   };
 }
 
@@ -36,24 +45,46 @@ export function desktopScopeSources(host: Pick<LingxiApi, 'localApps' | 'teams'>
       if (!host?.localApps) throw new Error('The Local App host is unavailable.');
       return (await host.localApps.list()).map(({ id, name }) => ({ id, name }));
     },
-    ...(uid !== undefined && teams?.datasets !== undefined ? { data: { datasets: () => ownDatasets(teams.datasets.bind(teams), uid) } } : {}),
+    ...(uid !== undefined && teams?.datasets !== undefined ? { data: {
+      datasets: () => ownDatasets(teams.datasets.bind(teams), uid),
+      async title(id: string) {
+        const result = await teams.datasets<Described>(uid, datasetRequest(id, 'describe'));
+        const title = result.schema?.title;
+        return result.reference?.kind === 'dataset' && result.reference.dataset === id && typeof title === 'string' ? title.trim() : undefined;
+      },
+    } } : {}),
   };
 }
 
 /** The datasets the signed-in person owns, read page by page from Dataset v2; `edit` where they can write, `read` otherwise. */
-async function ownDatasets(send: (uid: string, request: Record<string, unknown>) => Promise<unknown>, uid: string): Promise<VisibleDataSet[]> {
+async function ownDatasets(send: (uid: string, request: Record<string, unknown>) => Promise<unknown>, uid: string): Promise<DatasetDirectory> {
   const found = new Map<string, VisibleDataSet>();
+  const cursors = new Set<string>();
+  type Resource = Parameters<typeof discoveredDataset>[0] & { access?: unknown };
   let after: string | null = null;
   for (let page = 0; page < OWN_DATASET_PAGES; page += 1) {
-    const answer = await send(uid, discoverRequest(after)) as { resources?: Array<{ reference?: { kind?: string; dataset?: string }; access?: string }>; cursor?: string | null };
-    for (const { reference, access } of answer.resources ?? []) {
-      if (reference?.kind !== 'dataset' || typeof reference.dataset !== 'string' || found.get(reference.dataset)?.access === 'edit') continue;
-      found.set(reference.dataset, { dataset: reference.dataset, access: access === 'edit' ? 'edit' : 'read' });
+    const answer = await send(uid, discoverRequest(after)) as { resources?: Resource[]; cursor?: unknown };
+    if (!Array.isArray(answer?.resources)) throw new Error('Invalid dataset directory');
+    for (const resource of answer.resources) {
+      if (typeof resource?.reference?.kind !== 'string') throw new Error('Invalid dataset reference');
+      // Same ownership boundary as the Datasets workspace. Chat grants, reports and
+      // individual records are not personal datasets that can be assigned to a Bot.
+      if (resource.reference.kind !== 'dataset' || resource.via) continue;
+      const own = discoveredDataset(resource);
+      if (!own || !validId(own.dataset)) throw new Error('Invalid dataset ID');
+      if (found.get(own.dataset)?.access === 'edit') continue;
+      found.set(own.dataset, {
+        dataset: own.dataset, access: resource.access === 'edit' ? 'edit' : 'read',
+        ...(own.provider ? { provider: own.provider.name } : {}),
+      });
     }
-    after = answer.cursor ?? null;
-    if (after === null) break;
+    if (answer.cursor === null) return { items: [...found.values()], complete: true };
+    if (typeof answer.cursor !== 'string' || !answer.cursor || cursors.has(answer.cursor)) throw new Error('Invalid dataset cursor');
+    after = answer.cursor;
+    cursors.add(after);
   }
-  return [...found.values()];
+  // A truncated catalog cannot tell us which saved IDs have disappeared.
+  return { items: [...found.values()], complete: false };
 }
 
 const OWN_DATASET_PAGES = 40;
@@ -63,7 +94,7 @@ export interface BotScopeChoices {
   apps: ReadonlyArray<{ id: string; name: string }> | undefined;
   appsError: string | undefined;
   /** `unavailable`: there is no account or the data service could not be reached, so nothing is known of the datasets. */
-  data: 'idle' | 'loading' | 'ready' | 'unavailable';
+  data: 'idle' | 'loading' | 'ready' | 'partial' | 'unavailable';
   datasets: readonly VisibleDataSet[];
 }
 
@@ -79,9 +110,11 @@ export class BotScopeChoicesController extends ObservableState<BotScopeChoices> 
   async load(): Promise<void> {
     const request = ++this.request;
     const where = this.sources();
-    this.update({ appsError: undefined, data: where.data === undefined ? 'unavailable' : 'loading', ...(where.data === undefined ? { datasets: [] } : {}) });
+    this.set({ apps: undefined, appsError: undefined, data: where.data === undefined ? 'unavailable' : 'loading', datasets: [] });
     await Promise.all([this.loadApps(request, where), this.loadData(request, where)]);
   }
+
+  close(): void { this.request++; }
 
   private async loadApps(request: number, where: BotScopeSources): Promise<void> {
     try {
@@ -96,8 +129,20 @@ export class BotScopeChoicesController extends ObservableState<BotScopeChoices> 
     const { data } = where;
     if (data === undefined) return;
     try {
-      const datasets = await data.datasets();
-      if (request === this.request) this.update({ data: 'ready', datasets });
+      const { items: datasets, complete } = await data.datasets();
+      if (request !== this.request) return;
+      this.update({ data: complete ? 'ready' : 'partial', datasets });
+      // Show IDs immediately. Resolve names like the workspace, with bounded work
+      // per visit. Descriptions never change the editable scope or its permissions.
+      const title = data.title;
+      if (title) await inBatches(datasets.slice(0, LIST_LIMIT), IMPORT_CONCURRENCY, async ({ dataset }, index) => {
+        if (request !== this.request) return;
+        const name = await title(dataset).catch(() => undefined);
+        if (!name || name === dataset || request !== this.request) return;
+        const named = [...this.getSnapshot().datasets];
+        named[index] = { ...named[index], title: name };
+        this.update({ datasets: named });
+      });
     } catch {
       if (request === this.request) this.update({ data: 'unavailable', datasets: [] });
     }
@@ -106,14 +151,13 @@ export class BotScopeChoicesController extends ObservableState<BotScopeChoices> 
 
 export interface ScopeAppRow { id: string; name: string; chosen: boolean }
 
-export interface ScopeDatasetRow {
-  dataset: string;
+export interface ScopeDatasetRow extends Pick<VisibleDataSet, 'dataset' | 'title' | 'provider'> {
   /** What the owner can do with it; absent when the datasets could not be read. */
   access: VisibleDataSet['access'] | undefined;
   chosen: boolean;
   write: boolean;
   reportReview: boolean;
-  /** The Bot was given it and the owner no longer has it. */
+  /** A saved ID absent from a complete personal directory. */
   gone: boolean;
 }
 
@@ -137,12 +181,12 @@ export function scopeView(choices: BotScopeChoices, scope: BotScopeUi): ScopeVie
     .map((id) => ({ id, status: installed === undefined ? 'unverified' as const : 'missing' as const }));
   const given = (entry: BotDatasetScopeUi, gone: boolean): ScopeDatasetRow => ({ dataset: entry.dataset, access: undefined, chosen: true, write: entry.write, reportReview: entry.reportReview, gone });
   // Until the datasets are read nothing is called gone: what the Bot has is shown as it is.
-  if (choices.data !== 'ready') return { apps, otherApps, datasets: scope.datasets.map((entry) => given(entry, false)) };
+  if (choices.data !== 'ready' && choices.data !== 'partial') return { apps, otherApps, datasets: scope.datasets.map((entry) => given(entry, false)) };
   const rows = choices.datasets.map((listed): ScopeDatasetRow => {
     const entry = scope.datasets.find((candidate) => candidate.dataset === listed.dataset);
-    return { dataset: listed.dataset, access: listed.access, chosen: entry !== undefined, write: entry?.write ?? false, reportReview: entry?.reportReview ?? false, gone: false };
+    return { ...listed, chosen: entry !== undefined, write: entry?.write ?? false, reportReview: entry?.reportReview ?? false, gone: false };
   });
-  const unlisted = scope.datasets.filter((entry) => !rows.some((row) => row.dataset === entry.dataset)).map((entry) => given(entry, true));
+  const unlisted = scope.datasets.filter((entry) => !rows.some((row) => row.dataset === entry.dataset)).map((entry) => given(entry, choices.data === 'ready'));
   return { apps, otherApps, datasets: [...rows, ...unlisted] };
 }
 

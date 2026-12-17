@@ -9,7 +9,7 @@ import {
 } from '../src/renderer/bridge/botForm';
 import {
   BotScopeChoicesController, desktopScopeSources, scopeView, withApp, withDataset, withDatasetAccess,
-  type BotScopeChoices, type BotScopeSources,
+  type BotScopeChoices, type BotScopeSources, type VisibleDataSet,
 } from '../src/renderer/bridge/botScope';
 import { problemText } from '../src/renderer/components/BotFields';
 import { BotScopeField } from '../src/renderer/components/BotScopeField';
@@ -167,10 +167,12 @@ test('while the datasets cannot be read, what the Bot has is shown as it is and 
 
 // ---- Reading what the owner has ----
 
-function fakeSources(overrides: Partial<{ apps: () => Promise<Array<{ id: string; name: string }>>; datasets: () => Promise<unknown> }> = {}) {
+function fakeSources(overrides: Partial<{ apps: () => Promise<Array<{ id: string; name: string }>>; datasets: () => Promise<VisibleDataSet[]> }> = {}) {
   const sources: BotScopeSources = {
     localApps: overrides.apps ?? (async () => [{ id: 'sales', name: 'Sales Board' }]),
-    data: { datasets: (overrides.datasets ?? (async () => [{ dataset: 'orders', access: 'edit' }])) as never },
+    data: { datasets: async () => ({
+      items: overrides.datasets ? await overrides.datasets() : [{ dataset: 'orders', access: 'edit' }], complete: true,
+    }) },
   };
   return { sources };
 }
@@ -236,7 +238,7 @@ test('the desktop sources are the Local App host and the datasets of the signed-
   };
   const sources = desktopScopeSources(host as never, 'u1');
   assert.deepEqual(await sources.localApps(), [{ id: 'sales', name: 'Sales Board' }], 'an id and a name; nothing else leaves the page');
-  assert.deepEqual(await sources.data!.datasets(), [{ dataset: 'ds_1', access: 'edit' }, { dataset: 'ds_2', access: 'read' }],
+  assert.deepEqual(await sources.data!.datasets(), { items: [{ dataset: 'ds_1', access: 'edit' }, { dataset: 'ds_2', access: 'read' }], complete: true },
     'a person\'s own datasets are Dataset v2\'s, paged to the end');
   assert.deepEqual(calls, [
     ['datasets', 'u1', { protocol: 5, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } }],
@@ -246,6 +248,98 @@ test('the desktop sources are the Local App host and the datasets of the signed-
   assert.equal(desktopScopeSources(host as never, undefined).data, undefined, 'no account, no data');
   assert.equal(desktopScopeSources({ localApps: host.localApps } as never, 'u1').data, undefined, 'no data service on this host');
   await assert.rejects(() => desktopScopeSources(undefined, 'u1').localApps(), /unavailable/);
+});
+
+test('Scope requests only the personal directory and owned dataset descriptions, falling back to IDs', async () => {
+  const requests: string[] = [];
+  const host = {
+    localApps: { list: async () => [] },
+    teams: {
+      async datasets(uid: string, request: { dataset: string; command: { action: string; scope?: unknown } }) {
+        assert.equal(uid, 'owner');
+        const { dataset, command } = request;
+        requests.push(command.action + '/' + dataset);
+        if (command.action === 'discover') {
+          assert.deepEqual(command.scope, { kind: 'mine' });
+          return { cursor: null, resources: [
+            { reference: { kind: 'dataset', dataset: 'orders' }, access: 'edit', via: null },
+            { reference: { kind: 'dataset', dataset: 'refunds' }, access: 'live', mode: 'live', provider: { id: 'store', name: 'Store', plane: 'desktop' } },
+            { reference: { kind: 'dataset', dataset: 'shared' }, access: 'edit', via: 'chat-grant' },
+            { reference: { kind: 'report', dataset: 'fixed' }, access: 'pinned' },
+          ] };
+        }
+        if (dataset === 'orders') return { reference: { kind: 'dataset', dataset }, schema: { title: 'Orders by week' } };
+        throw new Error('title unavailable');
+      },
+    },
+  };
+  const controller = new BotScopeChoicesController(() => desktopScopeSources(host as never, 'owner'));
+  await controller.load();
+  assert.deepEqual(requests, ['discover/', 'describe/orders', 'describe/refunds']);
+  const choices = controller.getSnapshot();
+  assert.deepEqual(choices.datasets, [
+    { dataset: 'orders', title: 'Orders by week', access: 'edit' },
+    { dataset: 'refunds', provider: 'Store', access: 'read' },
+  ]);
+  const html = field({ localApps: [], datasets: [] }, choices);
+  assert.match(html, /Orders by week/);
+  assert.match(html, /refunds · Store/);
+  assert.ok(!html.includes('chat-grant'));
+  assert.deepEqual(withDataset({ localApps: [], datasets: [] }, 'orders', true).datasets, [ORDERS]);
+});
+
+test('malformed pages, broken cursors and partial reads never mean empty or deleted', async () => {
+  for (const answer of [{}, { resources: [] }, { resources: null, cursor: null }, { resources: [{}], cursor: null },
+    { resources: [{ reference: { kind: 'dataset' } }], cursor: null }, { resources: [], cursor: 'loop' }]) {
+    const host = { localApps: { list: async () => [] }, teams: { datasets: async () => answer } };
+    const controller = new BotScopeChoicesController(() => desktopScopeSources(host as never, 'owner'));
+    await controller.load();
+    const choices = controller.getSnapshot();
+    assert.equal(choices.data, 'unavailable');
+    const scope = { localApps: [], datasets: [ORDERS, REFUNDS] };
+    const html = field(scope, choices);
+    assert.ok(!html.includes('data-gone') && !html.includes('No personal datasets'));
+    const flags = switches(html).filter(s => s.label.startsWith('May '));
+    assert.deepEqual(flags.map(s => [s.on, s.disabled]), [[false, true], [false, true], [true, false], [false, true]],
+      'unverified access can only be reduced');
+  }
+});
+
+test('a later account cannot receive titles that resolved after the switch', async () => {
+  let finish!: (title: string) => void;
+  const pending = new Promise<string>(resolve => { finish = resolve; });
+  let current: BotScopeSources = {
+    localApps: async () => [],
+    data: { datasets: async () => ({ items: [{ dataset: 'orders', access: 'read' }], complete: true }), title: async () => pending },
+  };
+  const controller = new BotScopeChoicesController(() => current);
+  const before = controller.load();
+  await Promise.resolve();
+  assert.equal(controller.getSnapshot().data, 'ready');
+  current = { localApps: async () => [] };
+  await controller.load();
+  finish('Private title');
+  await before;
+  assert.equal(controller.getSnapshot().data, 'unavailable');
+  assert.deepEqual(controller.getSnapshot().datasets, []);
+});
+
+test('a capped directory keeps the known entries without marking a saved dataset on a later page as gone', async () => {
+  let count = 0;
+  const host = { localApps: { list: async () => [] }, teams: {
+    async datasets(_uid: string, { command }: { command: { action: string } }) {
+      if (command.action === 'describe') throw new Error('no title');
+      return { resources: [{ reference: { kind: 'dataset', dataset: 'orders' }, access: 'edit' }], cursor: 'page' + ++count };
+    },
+  } };
+  const controller = new BotScopeChoicesController(() => desktopScopeSources(host as never, 'owner'));
+  await controller.load();
+  const choices = controller.getSnapshot();
+  assert.equal(choices.data, 'partial');
+  const rows = scopeView(choices, { localApps: [], datasets: [REFUNDS] }).datasets;
+  assert.deepEqual(rows.map(row => [row.dataset, row.chosen, row.gone, row.access]), [
+    ['orders', false, false, 'edit'], ['refunds', true, false, undefined],
+  ]);
 });
 
 // ---- The page ----
@@ -263,7 +357,7 @@ function switches(html: string): Array<{ label: string; on: boolean; disabled: b
 
 test('the Scope tab lists the installed apps with their first letter and a switch each, on for the ones the Bot was given', () => {
   const html = field({ localApps: ['notes'], datasets: [] }, ready());
-  assert.match(html, /The most this Bot can use of your Local Apps and datasets\./);
+  assert.match(html, /Set resource limits for this Bot\./);
   assert.match(html, /<legend class="bots-label">Local Apps<\/legend>/);
   assert.match(html, /<span class="bots-scope-avatar" aria-hidden="true">S<\/span><span class="bots-row-title">Sales Board<\/span>/);
   assert.match(html, /<span class="bots-scope-avatar" aria-hidden="true">N<\/span><span class="bots-row-title">Notes<\/span>/);
@@ -288,7 +382,7 @@ test('while the apps cannot be told, the Bot\'s apps are shown as they are, not 
 test('the page says plainly that the Bot cannot reach the datasets by itself yet, and a dataset taken has what it may do beside it', () => {
   const html = field({ localApps: [], datasets: [{ ...ORDERS, write: true }] }, ready());
   assert.match(html, /<legend class="bots-label">Datasets<\/legend>/);
-  assert.match(html, /On this computer the Bot cannot reach datasets by itself yet\. For now this only records what it may be given\./);
+  assert.match(html, /Local chats have no direct access\. Routines need separate approval\. Team tasks require publishing and a chat grant\./);
   assert.deepEqual(switches(html).filter((entry) => !['Sales Board', 'Notes'].includes(entry.label)).map((entry) => [entry.label, entry.on, entry.disabled]), [
     ['May write: orders', true, false],
     ['May open review cases: orders', false, false],
@@ -308,7 +402,7 @@ test('what the owner can only read cannot be written to or opened for review thr
 
 test('a dataset the owner no longer has is greyed with a way to remove it', () => {
   const html = field({ localApps: [], datasets: [{ dataset: 'archived', write: false, reportReview: false }] }, ready());
-  assert.match(html, /<li class="bots-row" data-gone=""><div class="bots-row-main"><span class="bots-row-title">archived<\/span><span class="bots-row-text">No longer available\.<\/span>/);
+  assert.match(html, /<li class="bots-row" data-gone=""><div class="bots-row-main"><span class="bots-row-title">archived<\/span><span class="bots-row-text">Not listed in this account.s personal datasets\. Saved settings kept\.<\/span>/);
   assert.match(html, /aria-label="Remove archived"/);
   assert.ok(!switches(html).some((entry) => entry.label.includes('archived')), 'what is gone has no switches');
 });
@@ -322,7 +416,7 @@ test('the page says when the datasets are loading, cannot be read or are none, a
   assert.match(unavailable, /<span class="bots-row-title">orders<\/span><span class="bots-row-text">Could not check whether it still exists\.<\/span>/);
   assert.ok(!unavailable.includes('data-gone'));
   assert.deepEqual(switches(unavailable).filter((entry) => entry.label === 'orders').map((entry) => entry.on), [true], 'it can still be switched off');
-  assert.match(field({ localApps: [], datasets: [] }, ready({ datasets: [] })), /You have no datasets yet\./);
+  assert.match(field({ localApps: [], datasets: [] }, ready({ datasets: [] })), /No personal datasets to choose from in this account\./);
 });
 
 test('too many entries is said as an alert, and while the Bot is saving every control is off', () => {

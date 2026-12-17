@@ -1,7 +1,9 @@
+import { botMarketCatalog } from './botMarketCatalog';
 import { botCreationCatalog } from './botCreationCatalog';
 
 export const botsCatalog: Record<string, Record<string, string>> = {
   ...botCreationCatalog,
+  ...botMarketCatalog,
   "bots_title": {
     "zh-Hans": "Bot",
     "zh-Hant": "Bot",
@@ -1396,11 +1398,109 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "최대 64개의 Bot을 선택할 수 있습니다."
   },
   "bots_scope_intro": {
-    "zh-Hans": "这个 Bot 最多可以使用你的哪些本地应用和数据集。没有选中的，它都用不到。",
-    "zh-Hant": "這個 Bot 最多可以使用你的哪些本機應用程式和資料集。沒有選取的，它都用不到。",
-    "en": "The most this Bot can use of your Local Apps and datasets. What you leave out is not available to it.",
-    "ja": "この Bot が使えるローカルアプリとデータセットの上限です。選ばなかったものは、この Bot には使えません。",
-    "ko": "이 Bot이 사용할 수 있는 로컬 앱과 데이터세트의 최대 범위입니다. 선택하지 않은 것은 이 Bot이 사용할 수 없습니다."
+    "zh-Hans": "选择 Bot 最多能使用的资源。请在 Teams 中管理频道成员和发布范围。",
+    "zh-Hant": "選擇 Bot 最多能使用的資源。請在 Teams 中管理頻道成員與發佈範圍。",
+    "en": "Set resource limits for this Bot. Manage channel membership and publishing in Teams.",
+    "ja": "Bot が使えるリソースの上限を設定します。チャンネルの参加と公開は Teams で管理します。",
+    "ko": "Bot이 사용할 수 있는 리소스 범위를 설정하세요. 채널 참여와 게시는 Teams에서 관리합니다."
+  },
+  "bots_scope_channels": {
+    "zh-Hans": "团队频道",
+    "zh-Hant": "團隊頻道",
+    "en": "Team channels",
+    "ja": "チームのチャンネル",
+    "ko": "팀 채널"
+  },
+  "bots_scope_channels_signed_out": {
+    "zh-Hans": "登录后可查看你和 Bot 共同加入的频道。",
+    "zh-Hant": "登入後可查看你和 Bot 共同加入的頻道。",
+    "en": "Sign in to see channels you share with this Bot.",
+    "ja": "サインインすると、この Bot と一緒に参加しているチャンネルを確認できます。",
+    "ko": "로그인하면 이 Bot과 함께 참여한 채널을 볼 수 있습니다."
+  },
+  "bots_scope_channels_loading": {
+    "zh-Hans": "正在核对频道…",
+    "zh-Hant": "正在核對頻道…",
+    "en": "Checking channels…",
+    "ja": "チャンネルを確認中…",
+    "ko": "채널 확인 중…"
+  },
+  "bots_scope_channels_unavailable": {
+    "zh-Hans": "部分频道信息无法核实，请刷新重试。",
+    "zh-Hant": "部分頻道資訊無法核實，請重新整理。",
+    "en": "Some channel information couldn't be verified. Refresh to try again.",
+    "ja": "一部のチャンネル情報を確認できません。更新して再試行してください。",
+    "ko": "일부 채널 정보를 확인하지 못했습니다. 새로고침해 주세요."
+  },
+  "bots_scope_channels_unpublished": {
+    "zh-Hans": "当前账号在这台电脑上没有这个 Bot 的团队发布记录。",
+    "zh-Hant": "目前帳號在這台電腦上沒有這個 Bot 的團隊發佈記錄。",
+    "en": "No Team publication for this Bot on this computer under the current account.",
+    "ja": "このコンピュータの現在のアカウントでは、この Bot のチームへの公開情報はありません。",
+    "ko": "현재 계정으로 이 컴퓨터에서 팀에 게시한 Bot 기록이 없습니다."
+  },
+  "bots_scope_channels_empty": {
+    "zh-Hans": "目录中没有你和这个 Bot 共同加入的频道。",
+    "zh-Hant": "目錄中沒有你和這個 Bot 共同加入的頻道。",
+    "en": "No channels in the directory include both you and this Bot.",
+    "ja": "一覧にあなたとこの Bot が一緒に参加しているチャンネルはありません。",
+    "ko": "목록에 이 Bot과 함께 참여한 채널이 없습니다."
+  },
+  "bots_scope_channels_limited": {
+    "zh-Hans": "每个团队最多检查 50 个会话，可能有频道未列出。",
+    "zh-Hant": "每個團隊最多檢查 50 個對話，可能有頻道未列出。",
+    "en": "Only 50 conversations per Team can be checked. Some channels may be missing.",
+    "ja": "チームごとに確認できる会話は最大 50 件です。一部のチャンネルは表示されない場合があります。",
+    "ko": "팀마다 대화 50개까지 확인하므로 일부 채널이 누락될 수 있습니다."
+  },
+  "bots_scope_channels_hint": {
+    "zh-Hans": "仅显示你和 Bot 共同加入的频道。发布范围内的数据集仍受本机设置和有效授权限制。",
+    "zh-Hant": "僅顯示你和 Bot 共同加入的頻道。發佈範圍內的資料集仍受本機設定與有效授權限制。",
+    "en": "Channels you share with this Bot. Published datasets still require local permission and a valid channel grant.",
+    "ja": "この Bot と一緒に参加中のチャンネルです。公開データセットにはローカルの許可と有効なチャンネル権限が必要です。",
+    "ko": "이 Bot과 함께 참여한 채널입니다. 게시된 데이터세트에는 로컬 허용과 유효한 채널 권한이 필요합니다."
+  },
+  "bots_scope_channels_datasets": {
+    "zh-Hans": "发布范围内的数据集为 %1$s",
+    "zh-Hant": "發佈範圍內的資料集為 %1$s",
+    "en": "Published datasets · %1$s",
+    "ja": "公開範囲内のデータセット · %1$s",
+    "ko": "게시 범위의 데이터세트 · %1$s"
+  },
+  "bots_scope_channels_paused": {
+    "zh-Hans": "已暂停",
+    "zh-Hant": "已暫停",
+    "en": "Paused",
+    "ja": "一時停止中",
+    "ko": "일시 중지됨"
+  },
+  "bots_scope_apps_failed": {
+    "zh-Hans": "无法读取本地应用列表，请刷新重试。",
+    "zh-Hant": "無法讀取本機應用程式清單，請重新整理。",
+    "en": "Couldn't load Local Apps. Refresh to try again.",
+    "ja": "ローカルアプリを読み込めません。更新して再試行してください。",
+    "ko": "로컬 앱을 불러오지 못했습니다. 새로고침해 주세요."
+  },
+  "bots_scope_data_signed_out": {
+    "zh-Hans": "登录后可查看你的个人数据集。",
+    "zh-Hant": "登入後可查看你的個人資料集。",
+    "en": "Sign in to see your personal datasets.",
+    "ja": "サインインすると個人のデータセットを確認できます。",
+    "ko": "로그인하면 개인 데이터세트를 볼 수 있습니다."
+  },
+  "bots_scope_data_partial": {
+    "zh-Hans": "仅列出部分个人数据集。其余已选项目将按原样保留。",
+    "zh-Hant": "僅列出部分個人資料集。其餘已選項目會保留原設定。",
+    "en": "Only part of your personal directory is shown. Other saved selections are preserved.",
+    "ja": "一部のデータセットのみ表示しています。ほかの選択は維持されます。",
+    "ko": "개인 목록의 일부만 표시됩니다. 기존 선택은 유지됩니다."
+  },
+  "bots_scope_data_review_hint": {
+    "zh-Hans": "团队任务只能读取已授权的报告。允许写入并开启复核后，可创建复核单，不能修改数据记录。",
+    "zh-Hant": "團隊任務只能讀取獲授權的報告。允許寫入並開啟複核後，可建立複核單，無法修改資料記錄。",
+    "en": "Team tasks can read authorized reports. Both options below are required to open review cases. They don’t allow editing records.",
+    "ja": "チームタスクは許可されたレポートを読み取れます。レビューの作成には両方の許可が必要です。レコードは編集できません。",
+    "ko": "팀 작업은 허용된 보고서를 읽을 수 있습니다. 검토 건을 열려면 두 옵션이 모두 필요합니다. 레코드 수정은 허용되지 않습니다."
   },
   "bots_scope_apps_hint": {
     "zh-Hans": "在这台电脑上的对话里，这个 Bot 可以使用你选中的应用。",
@@ -1445,11 +1545,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "데이터세트"
   },
   "bots_scope_data_hint": {
-    "zh-Hans": "这个 Bot 在这台电脑上还不能自行访问数据集。目前这里只是记录它最多可以获得哪些数据集。",
-    "zh-Hant": "這個 Bot 在這台電腦上還不能自行存取資料集。目前這裡只是記錄它最多可以取得哪些資料集。",
-    "en": "On this computer the Bot cannot reach datasets by itself yet. For now this only records what it may be given.",
-    "ja": "このコンピュータでは、Bot はまだ自分でデータセットにアクセスできません。今のところ、ここでは Bot に渡せるデータセットを記録するだけです。",
-    "ko": "이 컴퓨터에서 Bot은 아직 스스로 데이터세트에 접근할 수 없습니다. 지금은 Bot에 줄 수 있는 데이터세트를 기록해 두기만 합니다."
+    "zh-Hans": "仅可选择你拥有的个人数据集。本机聊天不能直接访问数据集。定时任务需另行批准，团队任务还需发布并获得会话授权。",
+    "zh-Hant": "僅可選擇你擁有的個人資料集。本機對話無法直接存取資料集。排程任務需另行核准，團隊任務還需發佈並取得對話授權。",
+    "en": "Only personal datasets you own are listed. Local chats have no direct access. Routines need separate approval. Team tasks require publishing and a chat grant.",
+    "ja": "自分が所有するデータセットのみ選べます。ローカルチャットでは直接利用できません。定期タスクは別途承認が必要で、チームのタスクには公開とチャットの権限が必要です。",
+    "ko": "소유한 개인 데이터세트만 선택할 수 있습니다. 로컬 채팅에서는 직접 접근할 수 없습니다. 예약 작업에는 별도 승인이, 팀 작업에는 게시와 채팅 권한이 필요합니다."
   },
   "bots_scope_data_loading": {
     "zh-Hans": "正在加载你的数据集。",
@@ -1466,11 +1566,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "데이터세트를 읽지 못했습니다. 이 Bot에 선택한 항목은 그대로 표시됩니다."
   },
   "bots_scope_data_empty": {
-    "zh-Hans": "你还没有数据集。",
-    "zh-Hant": "你還沒有資料集。",
-    "en": "You have no datasets yet.",
-    "ja": "データセットはまだありません。",
-    "ko": "아직 데이터세트가 없습니다."
+    "zh-Hans": "当前账号的个人目录中没有可选数据集。",
+    "zh-Hant": "目前帳號的個人目錄中沒有可選資料集。",
+    "en": "No personal datasets to choose from in this account.",
+    "ja": "このアカウントには選択できる個人データセットがありません。",
+    "ko": "이 계정에서 선택할 수 있는 개인 데이터세트가 없습니다."
   },
   "bots_scope_data_read_only": {
     "zh-Hans": "你对这个数据集只有读取权限。",
@@ -1494,11 +1594,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "검토 건 열기 허용"
   },
   "bots_scope_data_gone": {
-    "zh-Hans": "已不存在。",
-    "zh-Hant": "已不存在。",
-    "en": "No longer available.",
-    "ja": "もう利用できません。",
-    "ko": "더 이상 사용할 수 없습니다."
+    "zh-Hans": "未在当前个人目录中找到，已保留原设置。",
+    "zh-Hant": "未在目前個人目錄中找到，已保留原設定。",
+    "en": "Not listed in this account’s personal datasets. Saved settings kept.",
+    "ja": "現在の個人一覧にありません。保存済みの設定は維持されます。",
+    "ko": "현재 개인 목록에 없습니다. 저장된 설정은 유지됩니다."
   },
   "bots_scope_data_unchecked": {
     "zh-Hans": "无法确认它是否仍然存在。",
@@ -1676,11 +1776,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "자동 답장"
   },
   "bots_reply_intro": {
-    "zh-Hans": "在成员开启的会话中，这个 Bot 会在判断需要时自主回复。下面的设置决定它何时回复。",
-    "zh-Hant": "在成員開啟的對話中，這個 Bot 會在判斷需要時自主回覆。以下設定決定它何時回覆。",
-    "en": "In chats where a member turns it on, this Bot answers on its own when it judges a reply is wanted. These settings decide when.",
-    "ja": "メンバーがオンにしたチャットでは、この Bot は返信が必要と判断したときに自分から返信します。以下の設定で、そのタイミングを決めます。",
-    "ko": "멤버가 켠 채팅에서 이 Bot은 답장이 필요하다고 판단하면 스스로 답장합니다. 아래 설정으로 그 시점을 정합니다."
+    "zh-Hans": "仅在已开启自动回复的会话中生效。",
+    "zh-Hant": "僅在已開啟自動回覆的對話中生效。",
+    "en": "These rules apply in chats with auto-reply enabled.",
+    "ja": "自動返信が有効なチャットに適用されます。",
+    "ko": "자동 답장이 켜진 채팅에 적용됩니다."
   },
   "bots_reply_policy_title": {
     "zh-Hans": "这个 Bot 什么时候该自主回复？",
@@ -1690,11 +1790,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "이 Bot은 언제 스스로 답장해야 하나요?"
   },
   "bots_reply_policy_hint": {
-    "zh-Hans": "用你自己的话描述，例如“回答账单相关的问题；日程安排的讨论留给人来处理。”留空则由 Bot 自行判断是否需要回复。只会使用前 %1$d 个字符。",
-    "zh-Hant": "用你自己的話描述，例如「回答帳單相關的問題；行程安排的討論留給人來處理。」留空則由 Bot 自行判斷是否需要回覆。只會使用前 %1$d 個字元。",
-    "en": "Describe it in your own words, for example “Answer questions about billing; leave scheduling talk to people.” Leave it empty and the Bot judges for itself whether a reply is wanted. Only the first %1$d characters are used.",
-    "ja": "自分の言葉で書いてください。例：「請求に関する質問には答える。日程の相談は人に任せる。」空欄のままにすると、返信が必要かどうかは Bot 自身が判断します。使われるのは先頭の %1$d 文字だけです。",
-    "ko": "직접 쓴 말로 설명해 주세요. 예: “결제 관련 질문에는 답하고, 일정 논의는 사람에게 맡긴다.” 비워 두면 답장이 필요한지는 Bot이 스스로 판단합니다. 앞의 %1$d자만 사용됩니다."
+    "zh-Hans": "留空时由 Bot 自行判断。只使用前 %1$d 个字符。",
+    "zh-Hant": "留空時由 Bot 自行判斷。只使用前 %1$d 個字元。",
+    "en": "Leave blank to let the Bot decide. Only the first %1$d characters are used.",
+    "ja": "空欄の場合は Bot が判断します。先頭の %1$d 文字のみ使用されます。",
+    "ko": "비워 두면 Bot이 판단합니다. 첫 %1$d자만 사용합니다."
   },
   "bots_problem_reply_policy_too_long": {
     "zh-Hans": "说明最多 %1$d 个字符。",
@@ -1702,6 +1802,13 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "en": "The description can be at most %1$d characters.",
     "ja": "説明は最大 %1$d 文字までです。",
     "ko": "설명은 최대 %1$d자까지 입력할 수 있습니다."
+  },
+  "bots_reply_policy_example": {
+    "zh-Hans": "例如，回答账单问题，把日程安排留给成员。",
+    "zh-Hant": "例如，回答帳單問題，把行程安排留給成員。",
+    "en": "Answer billing questions. Leave scheduling to the team.",
+    "ja": "例：請求の質問に答え、日程調整はメンバーに任せる。",
+    "ko": "예를 들어 결제 질문에만 답하고 일정 조율은 팀에 맡깁니다."
   },
   "bots_reply_keywords_title": {
     "zh-Hans": "关键词",
@@ -1718,11 +1825,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "이 단어 중 하나가 들어 있는 메시지에는 Decision 서비스에 묻지 않고 답장합니다. 대소문자와 전각·반각은 구분하지 않습니다."
   },
   "bots_reply_keywords_empty": {
-    "zh-Hans": "没有关键词。每条消息都由判断服务来判断。",
-    "zh-Hant": "沒有關鍵字。每則訊息都由判斷服務來判斷。",
-    "en": "No keywords. The Decision service judges every message.",
-    "ja": "キーワードはありません。すべてのメッセージを Decision サービスが判断します。",
-    "ko": "키워드가 없습니다. 모든 메시지를 Decision 서비스가 판단합니다."
+    "zh-Hans": "命中关键词后直接回复，忽略大小写和全角半角。留空时由判断服务决定。",
+    "zh-Hant": "符合關鍵字時直接回覆，忽略大小寫和全形半形。留空時由判斷服務決定。",
+    "en": "Matching words bypass the Decision service. Matching ignores case and character width.",
+    "ja": "キーワードが一致すると判断サービスを通さずに返信します。大文字と小文字、全角と半角は区別しません。",
+    "ko": "키워드가 일치하면 판단 서비스 없이 바로 답장합니다. 대소문자와 전각·반각을 구분하지 않습니다."
   },
   "bots_reply_keyword_placeholder": {
     "zh-Hans": "添加关键词",

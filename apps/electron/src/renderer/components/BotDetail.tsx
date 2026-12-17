@@ -57,7 +57,7 @@ function tabLabel(tab: BotTab): string {
     case 'sandbox': return tr('bots_tab_sandbox');
     case 'scope': return tr('bots_tab_scope');
     case 'autoreply': return tr('bots_tab_autoreply');
-    case 'market': return 'Package & Market';
+    case 'market': return tr('bots_market_tab');
   }
 }
 
@@ -155,7 +155,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
     const measure = () => {
       const vertical = getComputedStyle(tabs).flexDirection === 'column';
       setOrientation(vertical ? 'vertical' : 'horizontal');
-      tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -165,7 +165,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
-    tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   }, [tab]);
 
   // A request that comes after the page is up asks the question too; one already being answered is not asked again.
@@ -240,68 +240,60 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
 
   return <>
     <Dialog className="tw-settings-dialog bots-settings-dialog" title={tr('bots_sidebar_settings')}
-      subtitle={name} icon={<span aria-hidden="true"><AgentAvatar agentId={botId} size={40} /></span>} closeLabel={tr('common_close')} guarded={dirty} closeDisabled={closeDisabled} onClose={() => guard.leave(onClose)}>
+      subtitle={name} icon={<span aria-hidden="true"><AgentAvatar agentId={botId} size={32} /></span>} closeLabel={tr('common_close')} guarded={dirty} closeDisabled={closeDisabled} onClose={() => guard.leave(onClose)}>
       <div className="tw-settings-dialog-body bots-page bots-page--settings" style={style}>
-        <div className="bots-settings-layout">
-          <div className="bots-settings-nav">
-            <div ref={tabsRef} className="bots-tabs" role="tablist" aria-label={tr('bots_sections_label')} aria-orientation={orientation} onKeyDown={tabKey}>
-              {TABS.map((id) => <button key={id} type="button" role="tab" id={`${tabsId}-tab-${id}`} aria-selected={tab === id} data-autofocus={tab === id ? true : undefined} aria-controls={`${tabsId}-panel`} tabIndex={tab === id ? 0 : -1}
-                data-section-start={id === 'general' || id === 'market' ? '' : undefined} onClick={() => setTab(id)}>
-                <span className="bots-tab-icon" aria-hidden="true"><SettingsIcon name={TAB_ICONS[id]} size={16} /></span>{tabLabel(id)}
-                {id === 'folders' && waiting > 0 ? <span className="bots-tab-badge" role="img" aria-label={tr('bots_requests_waiting', waiting)}>{waiting}</span> : null}
-              </button>)}
-            </div>
+        <div className="bots-settings-nav">
+          <div ref={tabsRef} className="bots-tabs" role="tablist" aria-label={tr('bots_sections_label')} aria-orientation={orientation} onKeyDown={tabKey}>
+            {TABS.map((id) => <button key={id} type="button" role="tab" id={`${tabsId}-tab-${id}`} aria-selected={tab === id} data-autofocus={tab === id ? true : undefined} aria-controls={`${tabsId}-panel`} tabIndex={tab === id ? 0 : -1}
+              data-section-start={id === 'general' || id === 'folders' || id === 'market' ? '' : undefined} onClick={() => setTab(id)}>
+              <span className="bots-tab-icon" aria-hidden="true"><SettingsIcon name={TAB_ICONS[id]} size={16} /></span>{tabLabel(id)}
+              {id === 'folders' && waiting > 0 ? <span className="bots-tab-badge" role="img" aria-label={tr('bots_requests_waiting', waiting)}>{waiting}</span> : null}
+            </button>)}
           </div>
-          <div className="bots-settings-content">
-            <div className="bots-tabpanel" role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-tab-${tab}`} tabIndex={0}>
-              <div className="bots-settings-heading">
-                <h2 className="bots-detail-section-title" id={`${tabsId}-title`}>{tabLabel(tab)}</h2>
-                <div className="bots-detail-actions">
-                  <button type="button" data-variant="quiet" disabled={opening !== undefined || sessionLoading || state.phase === 'failed' || state.save.kind === 'saving'} aria-busy={opening === 'new' || undefined} onClick={() => startChat(() => void open())}>
-                    {opening === 'new' ? tr('bots_chat_opening') : tr('bots_new_chat')}
-                  </button>
-                  {tab === 'general' ? <button type="button" className="bots-detail-delete" data-variant="danger" disabled={state.save.kind === 'saving'} onClick={() => setDeleting({ busy: false, error: '' })}>{tr('bots_delete')}</button> : null}
-                </div>
+        </div>
+        <div className="bots-settings-content">
+          <div className="bots-tabpanel" role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-tab-${tab}`} tabIndex={0}>
+            <div className="bots-settings-heading">
+              <h2 className="bots-detail-section-title" id={`${tabsId}-title`}>{tabLabel(tab)}</h2>
+              <div className="bots-detail-actions">
+                <button type="button" data-variant="quiet" disabled={opening !== undefined || sessionLoading || state.phase === 'failed' || state.save.kind === 'saving'} aria-busy={opening === 'new' || undefined} onClick={() => startChat(() => void open())}>
+                  {opening === 'new' ? tr('bots_chat_opening') : tr('bots_new_chat')}
+                </button>
               </div>
-              <div className="bots-settings-scroll" ref={scrollRef}>
-                {tab === 'general' && state.phase !== 'ready' && description ? <p className="bots-detail-description">{description}</p> : null}
-                {unisolated ? <p role="alert" className="bots-problem">{tr('bots_sandbox_unavailable')} {tr('bots_sandbox_unavailable_hint')}
-                  {tab !== 'sandbox' ? <button type="button" onClick={() => setTab('sandbox')}>{tr('bots_sandbox_open_settings')}</button> : null}</p> : null}
-                {openError && !(openError.sandbox && unisolated) ? <p role="alert" className="bots-problem">{openError.message}
-                  {openError.sandbox && tab !== 'sandbox' ? <button type="button" onClick={() => setTab('sandbox')}>{tr('bots_sandbox_open_settings')}</button> : null}</p> : null}
-                {state.phase === 'failed' ? <p role="alert" className="bots-problem">{tr('bots_detail_failed', state.loadError ?? '')} <button type="button" onClick={() => void editor.load()}>{tr('common_retry')}</button></p> : null}
-                {state.phase === 'loading' ? <p role="status" className="bots-muted">{tr('bots_detail_loading')}</p> : null}
-                {tab === 'routines' ? <BotRoutinesPanel controller={routines} scopeId={routineScope} onNew={scope => guard.leave(() => onNewRoutine(scope))} onOpen={(scope, id) => guard.leave(() => onOpenRoutine(scope, id))} /> : null}
-                {tab === 'tasks' ? <BotTasksPanel controller={tasks} opening={opening} disabled={sessionLoading}
-                  onOpen={(task) => startChat(() => void openWith(task.taskId, () => onOpenTaskChat(task.botId, task.sessionId)))} /> : null}
-                {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
-                {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
-                {tab === 'skills' ? <BotSkillsPanel controller={skills} /> : null}
-                {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
-                {showDraft ? <>
-                  {tab === 'general' ? <BotGeneralFields draft={state.draft} problems={problems} models={models} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
-                  {tab === 'persona' ? <BotPersonaField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
-                  {tab === 'folders' ? <div className="bots-settings-card">
-                    <BotFoldersField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} pickFolder={pickFolder} saved={state.bot?.workspaces}
-                      chatDisabled={opening !== undefined || sessionLoading} onNewChat={(workspaceId) => startChat(() => void openIn(workspaceId))} onChange={(change) => editor.setDraft(change)} />
-                  </div> : null}
-                  {tab === 'permissions' ? <>
-                    <div className="bots-settings-card bots-access-settings">
-                      <BotPermissionField draft={state.draft} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
-                      <BotRemoteField draft={state.draft} availability={remoteAvailability} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
-                    </div>
-                    <div className="bots-settings-card">
-                      <BotAcceptField draft={state.draft} problems={problems} peers={peers === undefined ? undefined : known.bots.filter((bot) => bot.botId !== botId)} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
-                    </div>
-                  </> : null}
-                  {tab === 'sandbox' && sandbox ? <BotSandboxField draft={state.draft} problems={problems} availability={sandbox} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
-                  {tab === 'scope' ? <BotScopeTab draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
-                  {tab === 'autoreply' ? <BotAutoReplyTab botId={botId} draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+            </div>
+            <div className="bots-settings-scroll" ref={scrollRef}>
+              {tab === 'general' && state.phase !== 'ready' && description ? <p className="bots-detail-description">{description}</p> : null}
+              {unisolated ? <p role="alert" className="bots-problem">{tr('bots_sandbox_unavailable')} {tr('bots_sandbox_unavailable_hint')}
+                {tab !== 'sandbox' ? <button type="button" onClick={() => setTab('sandbox')}>{tr('bots_sandbox_open_settings')}</button> : null}</p> : null}
+              {openError && !(openError.sandbox && unisolated) ? <p role="alert" className="bots-problem">{openError.message}
+                {openError.sandbox && tab !== 'sandbox' ? <button type="button" onClick={() => setTab('sandbox')}>{tr('bots_sandbox_open_settings')}</button> : null}</p> : null}
+              {state.phase === 'failed' ? <p role="alert" className="bots-problem">{tr('bots_detail_failed', state.loadError ?? '')} <button type="button" onClick={() => void editor.load()}>{tr('common_retry')}</button></p> : null}
+              {state.phase === 'loading' ? <p role="status" className="bots-muted">{tr('bots_detail_loading')}</p> : null}
+              {tab === 'routines' ? <BotRoutinesPanel controller={routines} scopeId={routineScope} onNew={scope => guard.leave(() => onNewRoutine(scope))} onOpen={(scope, id) => guard.leave(() => onOpenRoutine(scope, id))} /> : null}
+              {tab === 'tasks' ? <BotTasksPanel controller={tasks} opening={opening} disabled={sessionLoading}
+                onOpen={(task) => startChat(() => void openWith(task.taskId, () => onOpenTaskChat(task.botId, task.sessionId)))} /> : null}
+              {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
+              {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
+              {tab === 'skills' ? <BotSkillsPanel controller={skills} /> : null}
+              {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
+              {showDraft ? <>
+                {tab === 'general' ? <BotGeneralFields draft={state.draft} problems={problems} models={models} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'persona' ? <BotPersonaField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'folders' ? <BotFoldersField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} pickFolder={pickFolder} saved={state.bot?.workspaces}
+                  chatDisabled={opening !== undefined || sessionLoading} onNewChat={(workspaceId) => startChat(() => void openIn(workspaceId))} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'permissions' ? <>
+                  <BotPermissionField draft={state.draft} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
+                  <BotRemoteField draft={state.draft} availability={remoteAvailability} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
+                  <BotAcceptField draft={state.draft} problems={problems} peers={peers === undefined ? undefined : known.bots.filter((bot) => bot.botId !== botId)} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
                 </> : null}
-              </div>
+                {tab === 'sandbox' && sandbox ? <BotSandboxField draft={state.draft} problems={problems} availability={sandbox} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'scope' ? <BotScopeTab botId={botId} draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'autoreply' ? <BotAutoReplyTab botId={botId} draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+              </> : null}
+              {tab === 'general' ? <button type="button" className="bots-detail-delete" data-variant="danger" disabled={state.save.kind === 'saving'} onClick={() => setDeleting({ busy: false, error: '' })}>{tr('bots_delete')}</button> : null}
             </div>
-            {showSaveBar ? <BotSaveBar state={state} dirty={dirty} problems={hasBotDraftProblems(problems)} onSave={() => void editor.save()} onReload={() => void editor.load()} /> : null}
           </div>
+          {showSaveBar ? <BotSaveBar state={state} dirty={dirty} problems={hasBotDraftProblems(problems)} onSave={() => void editor.save()} onReload={() => void editor.load()} /> : null}
         </div>
       </div>
     </Dialog>

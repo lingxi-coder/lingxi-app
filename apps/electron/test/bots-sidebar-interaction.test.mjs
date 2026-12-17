@@ -17,7 +17,7 @@ test('the Bots mode of the sidebar works in the whole window: rail, chats, menus
   const vite = await createServer({ root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, hmr: false }, plugins: [react()],
     optimizeDeps: { entries: ['bots-sidebar-fixture.html'] },
-    resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe: ['react', 'react-dom'] } });
+    resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] } });
   let child;
   try {
     await vite.listen();
@@ -29,12 +29,12 @@ test('the Bots mode of the sidebar works in the whole window: rail, chats, menus
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { errors += chunk; });
     await new Promise((resolveResult, reject) => {
-      const timeout = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`Bots sidebar timed out\n${errors}`)); }, 60_000);
+      const timeout = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`Bots sidebar timed out\n${output}\n${errors}`)); }, Number(process.env.LINGXI_BOT_SETTINGS_TIMEOUT_MS) || 60_000);
       child.once('error', error => { clearTimeout(timeout); reject(error); });
       child.once('exit', code => { clearTimeout(timeout); code === 0 ? resolveResult() : reject(new Error(`Bots sidebar exited ${code}\n${errors}`)); });
     });
     const result = JSON.parse(output.trim().split('\n').at(-1));
-    for (const name of ['railGroups', 'botsMode', 'chatsListed', 'rowKeys', 'chatOpens', 'appsWorkspace', 'pageKeepsMode', 'viewMenu', 'botPageFromTitle', 'menus', 'deleteAsksFirst', 'homeAgain', 'restored', 'dirtyGuard', 'unavailable']) assert.equal(result[name], true, name);
+    for (const name of ['railGroups', 'botsMode', 'chatsListed', 'rowKeys', 'chatOpens', 'appsWorkspace', 'pageKeepsMode', 'viewMenu', 'botPageFromTitle', 'menus', 'deleteAsksFirst', 'homeAgain', 'restored', 'savedSettings', 'dirtyGuard', 'unavailable']) assert.equal(result[name], true, name);
   } finally {
     if (child && child.exitCode === null) child.kill('SIGTERM');
     await vite.close();

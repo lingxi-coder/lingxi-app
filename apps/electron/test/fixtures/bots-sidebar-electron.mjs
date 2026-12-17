@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { app, BrowserWindow } from 'electron';
 
@@ -44,10 +46,22 @@ const settings = 'dialog.bots-settings-dialog:modal';
 const settingsName = `${settings} .tw-dialog-heading-text p`;
 const closeSettings = `${settings} .tw-dialog-heading [aria-label="Close"]`;
 const prompt = 'dialog.bots-prompt:modal';
+async function snapshot(name) {
+  if (!process.env.LINGXI_BOT_SETTINGS_SHOTS) return;
+  await delay(100);
+  const rect = await run(`(() => {
+    const r = document.querySelector('${settings}').getBoundingClientRect();
+    return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+  })()`);
+  const image = await win.webContents.capturePage(rect);
+  await writeFile(join(process.env.LINGXI_BOT_SETTINGS_SHOTS, name + '.png'), image.resize({ width: rect.width }).toPNG());
+}
 const result = {};
 try {
   // The window opens to Projects.
-  await win.loadURL(url);
+  const start = new URL(url);
+  if (process.env.LINGXI_BOT_SETTINGS_LIGHT) start.searchParams.set('theme', 'light');
+  await win.loadURL(start.href);
   await wait(`document.querySelector('${rail('Bots')}')`);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
     ['Private chats', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
@@ -185,40 +199,66 @@ try {
     const nav = document.querySelector('.bots-settings-nav').getBoundingClientRect();
     const title = document.querySelector('.bots-detail-section-title').getBoundingClientRect();
     const body = document.querySelector('.bots-settings-scroll');
-    const card = body.querySelector('.bots-general-group, .bots-settings-card, :scope > .bots-panel, :scope > .bots-requests, :scope > .bots-fields:not(.bots-general-fields)');
-    if (!card) throw new Error('Missing settings card for ' + document.querySelector('.bots-detail-section-title').textContent);
-    const { x, width } = card.getBoundingClientRect();
-    return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, cardX: x, cardWidth: width, padding: getComputedStyle(card).padding };
+    const section = body.firstElementChild;
+    if (!section) throw new Error('Missing settings content for ' + document.querySelector('.bots-detail-section-title').textContent);
+    const { x, width } = section.getBoundingClientRect();
+    const css = getComputedStyle(section);
+    return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, x, width,
+      overflow: body.scrollWidth > body.clientWidth, border: css.borderInlineStartWidth, padding: css.paddingInlineStart };
   })()`);
-  await wait(`document.querySelector('.bots-general-group')`);
+  await wait(`document.querySelector('.bots-general-fields')`);
   assert.equal(await run(`(() => {
     const panel = document.querySelector('.bots-tabpanel').getBoundingClientRect();
     const footer = document.querySelector('.bots-savebar').getBoundingClientRect();
-    const description = document.querySelector('.bots-general-group textarea').getBoundingClientRect();
+    const description = document.querySelector('.bots-general-fields textarea').getBoundingClientRect();
     return footer.top >= panel.bottom - 1 && description.height < 140;
   })()`), true, 'the description fits its configured rows and Save stays below the scroll area');
   const general = await layout();
+  assert.equal(general.x, general.titleX, 'content starts at the page heading');
+  assert.equal(general.border, '0px');
+  assert.equal(general.padding, '0px');
+  assert.equal(general.overflow, false);
   await selectSettingsTab('Tasks');
   await wait(`document.querySelectorAll('.bots-task').length === 16`);
   assert.equal(await run(`(() => { const page = document.querySelector('.bots-settings-scroll'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
-  assert.deepEqual(await layout(), general, 'the Tasks scrollbar and card keep the General layout');
+  assert.deepEqual(await layout(), general, 'the Tasks scrollbar and list keep the General layout');
   await run(`document.querySelector('.bots-settings-scroll').scrollTop = 120`);
   assert.equal(await run(`document.querySelector('.bots-settings-scroll').scrollTop`), 120);
   assert.equal((await layout()).navY, general.navY, 'scrolling Tasks keeps the navigation anchored');
   await selectSettingsTab('General');
   assert.deepEqual(await layout(), general, 'switching back from scrolled Tasks restores the common inset');
-  for (const [width, direction] of [[1280, 'vertical'], [760, 'horizontal']]) {
+  await run('window.fixtureScope()');
+  for (const [width, direction] of [[1280, 'vertical'], [760, 'horizontal'], [430, 'horizontal']]) {
     win.setSize(width, 850);
     await wait(orientation(direction));
     await selectSettingsTab('General');
     const sharedLayout = await layout();
+    assert.equal(sharedLayout.overflow, false);
+    assert.equal(sharedLayout.x, sharedLayout.titleX);
     for (const name of expectedTabs) {
       await selectSettingsTab(name);
+      if (name === 'Scope') {
+        await wait(`document.querySelector('.bots-scope')?.textContent.includes('Weekly briefs') && document.querySelector('.bots-scope')?.textContent.includes('#weekly')`);
+        assert.equal(await run(`document.querySelector('.bots-scope section').querySelectorAll('button, input').length`), 0);
+      }
+      await snapshot(width + '-' + name);
+      assert.equal(await run(`document.querySelector('.bots-settings-scroll').scrollTop`), 0, name);
       assert.deepEqual(await layout(), sharedLayout, `${direction} layout for ${name}`);
     }
   }
   win.setSize(1280, 850);
   await wait(orientation('vertical'));
+  await selectSettingsTab('General');
+  // Exercise localization without selecting sections by translated display text.
+  await run("window.settingsLanguage('zh-Hans')");
+  await wait(`document.querySelector('.bots-detail-section-title')?.textContent !== 'General'`);
+  for (const [index, name] of expectedTabs.entries()) {
+    await run(`document.querySelectorAll('${tabs}')[${index}].click()`);
+    if (name === 'Scope') await wait(`document.querySelector('.bots-scope')?.textContent.includes('Weekly briefs')`);
+    assert.equal((await layout()).overflow, false, name);
+    await snapshot('zh-' + name);
+  }
+  await run("window.settingsLanguage('en')");
   await selectSettingsTab('General');
   await win.webContents.removeInsertedCSS(scrollbarStyle);
 
@@ -284,6 +324,54 @@ try {
   assert.equal(await shown('.bots-page'), false);
   assert.equal(await run(`document.activeElement?.getAttribute('aria-label')`), 'Open Bot');
   result.botPageFromTitle = true;
+  assert.ok((await calls()).filter(call => call[0] === 'directory').every(call => call[1] === ''));
+  // The Teams workspace also watches its own directory. Check the change relative to that baseline.
+  const directoryCount = async () => (await calls()).reduce((n, [key]) => n + (key === 'directory' ? 1 : key === 'closeDirectory' ? -1 : 0), 0);
+  const beforeScope = await directoryCount();
+
+  // Channel names are read-only. Scope and Auto-reply still commit together, with the original revision.
+  await click('[aria-label="Open Bot"]');
+  await wait(`document.querySelector('.bots-general-fields')`);
+  await selectSettingsTab('Scope');
+  const briefs = '.bots-scope [role="switch"][aria-label^="Weekly briefs"]';
+  await wait(`document.querySelector('${briefs}')`);
+  assert.equal(await directoryCount(), beforeScope + 1);
+  await click(briefs);
+  await click('.bots-scope [aria-label="May open review cases: briefs"]');
+  await click('.bots-scope-summary button');
+  await wait(`document.querySelector('${briefs}')?.getAttribute('aria-checked') === 'true'`);
+  await selectSettingsTab('Auto-reply');
+  assert.equal(await directoryCount(), beforeScope);
+  const inputValue = (selector, value) => run(`(() => {
+    const field = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, ${JSON.stringify(value)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await inputValue('.bots-reply-add input', 'billing');
+  await click('.bots-reply-add button');
+  await click('.bots-reply-quiet [role="switch"]');
+  await wait(`document.querySelectorAll('.bots-reply-times input').length === 2`);
+  await inputValue('.bots-reply-number', 'invalid');
+  await wait(`document.querySelector('.bots-reply [role="alert"]') && document.querySelector('.bots-savebar button').disabled`);
+  await inputValue('.bots-reply-number', '15');
+  await run(`document.querySelector('.bots-reply-approval select').value = 'always';
+    document.querySelector('.bots-reply-approval select').dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('.bots-settings-scroll').scrollTop = 9999;`);
+  await snapshot('Auto-reply-log');
+  await selectSettingsTab('Tasks');
+  assert.equal((await calls()).filter(call => call[0] === 'updateBot').length, 0);
+  await click('.bots-savebar button');
+  await wait(`!document.querySelector('${settings}')`);
+  const updates = (await calls()).filter(call => call[0] === 'updateBot');
+  assert.equal(updates.length, 1);
+  const [, id, revision, patch] = updates[0];
+  assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope']]);
+  assert.deepEqual(patch.scope, { localApps: [], datasets: [{ dataset: 'briefs', write: true, reportReview: true }] });
+  assert.deepEqual(patch.autoReply.keywords, ['billing']);
+  assert.ok(patch.autoReply.quietHours);
+  assert.equal(patch.autoReply.cooldownSec, 15);
+  assert.equal(patch.autoReply.approval, 'always');
+  result.savedSettings = true;
 
   // A right click on a Bot: its menu, the arrow keys, Escape and where the focus goes back to.
   await rightClick(botRow('Alpha'));
@@ -458,8 +546,17 @@ try {
   result.unavailable = true;
 
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify(result));
-  win.destroy(); app.exit(0);
-} catch (error) { console.error(error, '\nconsole errors:', errors); win.destroy(); app.exit(1); }
+  return result;
+} catch (error) {
+  console.error('Renderer errors:', errors);
+  throw error;
+} finally {
+  win.destroy();
 }
-void main().catch(error => { console.error(error); app.exit(1); });
+}
+main().then(async result => {
+  await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+  app.exit(0);
+}, error => {
+  process.stderr.write(String(error.stack || error) + '\n', () => app.exit(1));
+});

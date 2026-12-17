@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BOT_REPLY_POLICY_USED_CHARS, BOT_REPLY_KEYWORD_CHARS_MAX, type BotReplyApprovalUi } from '../../shared/bots';
 import type { ApprovalOutcome, TaskDelegation, TaskRound, TriageAction, TriageReason } from '../../../../../packages/teams/execution';
 import { tr } from '../i18n/locale';
@@ -31,13 +31,12 @@ interface ReplyFieldProps {
 export function BotAutoReplyTab({ botId, ...props }: ReplyFieldProps & { botId: string }) {
   const { state, readError } = useAccountState();
   const uid = state?.user?.uid;
-  const uidRef = useRef(uid);
-  uidRef.current = uid;
-  const [log] = useState(() => new BotTriageLogController(() => desktopTriageSources(desktopHost(), uidRef.current, botId)));
+  // Never carry the previous maintainer's log into a new account.
+  const log = useMemo(() => new BotTriageLogController(() => desktopTriageSources(desktopHost(), uid, botId)), [uid, botId]);
   const logState = useObservable(log);
   // Whether there is an account is not known until the account has answered: asking before would say that nobody is signed in for a moment.
   const settled = desktopHost()?.account === undefined || state !== null || readError !== '';
-  useEffect(() => { if (settled) void log.load(); }, [log, settled, uid]);
+  useEffect(() => { if (settled) void log.load(); }, [log, settled]);
   return <>
     <BotAutoReplyField {...props} />
     <BotTriageLog state={logState} onRefresh={() => void log.load()} onMore={(section) => void log.more(section.target)} />
@@ -50,7 +49,7 @@ export function BotAutoReplyField({ draft, problems, disabled = false, onChange 
   return <div className="bots-fields bots-reply">
     <p className="bots-hint">{tr('bots_reply_intro')}</p>
     <Field label={tr('bots_reply_policy_title')} hint={tr('bots_reply_policy_hint', BOT_REPLY_POLICY_USED_CHARS)} problem={problems.replyPolicy ? problemText(problems.replyPolicy) : undefined}>
-      {(control) => <textarea {...control} rows={5} value={reply.policy} disabled={disabled} onChange={(event) => replace({ ...reply, policy: event.target.value })} />}
+      {(control) => <textarea {...control} rows={3} placeholder={tr('bots_reply_policy_example')} value={reply.policy} disabled={disabled} onChange={(event) => replace({ ...reply, policy: event.target.value })} />}
     </Field>
     <BotReplyKeywords reply={reply} problems={problems} disabled={disabled} replace={replace} />
     <BotReplyQuietHours reply={reply} problems={problems} disabled={disabled} replace={replace} />
@@ -58,9 +57,9 @@ export function BotAutoReplyField({ draft, problems, disabled = false, onChange 
       {(control) => <input {...control} className="bots-reply-number" inputMode="numeric" autoComplete="off" value={reply.cooldown} disabled={disabled}
         onChange={(event) => replace({ ...reply, cooldown: event.target.value })} />}
     </Field>
+    <p className="bots-hint">{tr('bots_reply_mention_note')}</p>
     <BotReplyThresholds reply={reply} problems={problems} disabled={disabled} replace={replace} />
     <BotReplyApproval reply={reply} disabled={disabled} replace={replace} />
-    <p className="bots-hint">{tr('bots_reply_mention_note')}</p>
   </div>;
 }
 
@@ -94,13 +93,12 @@ export function BotReplyKeywords({ reply, problems, disabled, replace }: PartPro
   };
   return <fieldset className="bots-fields bots-reply-keywords" disabled={disabled}>
     <legend className="bots-label">{tr('bots_reply_keywords_title')}</legend>
-    <p className="bots-hint">{tr('bots_reply_keywords_hint')}</p>
     {keywords.length > 0 ? <ul className="bots-chips">
       {keywords.map((keyword) => <li key={keyword} className="bots-chip">
         <span>{keyword}</span>
         <button type="button" data-variant="quiet" aria-label={tr('bots_reply_keyword_remove', keyword)} onClick={() => replace({ ...reply, keywords: keywords.filter((known) => known !== keyword) })}><Icon name="x" size={12} /></button>
       </li>)}
-    </ul> : <p className="bots-empty-line">{tr('bots_reply_keywords_empty')}</p>}
+    </ul> : null}
     <div className="bots-reply-add">
       <input value={text} placeholder={tr('bots_reply_keyword_placeholder')} aria-label={tr('bots_reply_keyword_placeholder')} autoComplete="off" spellCheck={false}
         aria-invalid={problem ? true : undefined}
@@ -109,6 +107,7 @@ export function BotReplyKeywords({ reply, problems, disabled, replace }: PartPro
         onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } }} />
       <button type="button" disabled={text.trim() === ''} onClick={add}>{tr('bots_reply_keyword_add')}</button>
     </div>
+    <p className="bots-hint">{tr(keywords.length ? 'bots_reply_keywords_hint' : 'bots_reply_keywords_empty')}</p>
     {problem ? <p className="bots-problem" role="alert">{keywordProblemText(problem)}</p> : null}
     {problems.replyKeywords ? <p className="bots-problem" role="alert">{problemText(problems.replyKeywords)}</p> : null}
   </fieldset>;
@@ -118,16 +117,14 @@ export function BotReplyKeywords({ reply, problems, disabled, replace }: PartPro
 export function BotReplyQuietHours({ reply, problems, disabled, replace }: PartProps) {
   const quiet = reply.quietHours;
   return <div className="bots-fields bots-reply-quiet">
-    <ul className="bots-rows">
-      <li className="bots-row">
-        <div className="bots-row-main">
-          <span className="bots-row-title">{tr('bots_reply_quiet_title')}</span>
-          <span className="bots-row-text">{tr('bots_reply_quiet_hint')}</span>
-        </div>
-        <Toggle value={quiet !== undefined} disabled={disabled} label={tr('bots_reply_quiet_title')}
-          onChange={(on) => replace(withQuietHours(reply, on ? startingQuietHours() : undefined))} />
-      </li>
-    </ul>
+    <div className="bots-row">
+      <div className="bots-row-main">
+        <span className="bots-row-title">{tr('bots_reply_quiet_title')}</span>
+        <span className="bots-row-text">{tr('bots_reply_quiet_hint')}</span>
+      </div>
+      <Toggle value={quiet !== undefined} disabled={disabled} label={tr('bots_reply_quiet_title')}
+        onChange={(on) => replace(withQuietHours(reply, on ? startingQuietHours() : undefined))} />
+    </div>
     {quiet ? <>
       <div className="bots-reply-times">
         <Field label={tr('bots_reply_quiet_from')}>
@@ -173,7 +170,7 @@ export function BotReplyApproval({ reply, disabled, replace }: Pick<PartProps, '
         {APPROVALS.map((approval) => <option key={approval} value={approval}>{approvalText(approval).label}</option>)}
       </select>}
     </Field>
-    <p className="bots-hint">{tr('bots_reply_approval_note')}</p>
+    {reply.approval !== 'never' ? <p className="bots-hint">{tr('bots_reply_approval_note')}</p> : null}
   </div>;
 }
 

@@ -122,7 +122,6 @@ export function BotGeneralFields({ draft, problems, models, disabled = false, on
   const groups = groupModelReferences(models.references);
   const remaining = BOT_DESCRIPTION_MAX - draft.description.trim().length;
   return <div className="bots-fields bots-general-fields">
-    <div className="bots-general-group">
     <Field label={tr('bots_field_name')} problem={problems.name ? problemText(problems.name) : undefined}>
       {(control) => <input {...control} value={draft.name} disabled={disabled} autoComplete="off" onChange={(event) => onChange({ name: event.target.value })} />}
     </Field>
@@ -130,8 +129,6 @@ export function BotGeneralFields({ draft, problems, models, disabled = false, on
       problem={problems.description ? problemText(problems.description) : undefined}>
       {(control) => <textarea {...control} rows={3} value={draft.description} disabled={disabled} onChange={(event) => onChange({ description: event.target.value })} />}
     </Field>
-    </div>
-    <div className="bots-general-group">
     <Field label={tr('bots_field_model')} hint={tr('bots_model_hint')}>
       {(control) => <select {...control} value={draft.model} disabled={disabled} onChange={(event) => onChange({ model: event.target.value })}>
         <option value="">{tr('bots_model_default')}</option>
@@ -145,7 +142,6 @@ export function BotGeneralFields({ draft, problems, models, disabled = false, on
         {draft.model && !models.references.includes(draft.model) ? <option value={draft.model}>{tr('bots_model_unavailable', draft.model)}</option> : null}
       </select>}
     </Field>
-    </div>
   </div>;
 }
 
@@ -240,7 +236,7 @@ function BotSandboxHosts({ draft, problems, disabled, onChange }: Pick<FieldsPro
       <input value={text} placeholder={tr('bots_sandbox_host_placeholder')} aria-label={tr('bots_sandbox_host_label')} autoComplete="off" spellCheck={false}
         aria-invalid={problem ? true : undefined}
         onChange={(event) => { setText(event.target.value); setProblem(undefined); }}
-        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); add(); } }} />
+        onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } }} />
       <button type="button" disabled={text.trim() === ''} onClick={add}>{tr('bots_sandbox_host_add')}</button>
     </div>
     {problem ? <p className="bots-problem" role="alert">{hostProblemText(problem)}</p> : null}

@@ -49,19 +49,24 @@ type Watch = (change: (snapshot?: NotificationBadgeSnapshot) => void, error: (er
 export interface NotificationSnapshot {
   items: InboxNotice[];
   count: number;
+  sessionSummaryPending?: boolean;
   sessions?: NotificationCount['localSessions'];
   busy: boolean;
   loaded: boolean;
   hasMore: boolean;
   offline: boolean;
+  /** Only history and pagination failures belong in the load alert. */
+  loadError: string;
   error: string;
 }
 export const emptyNotifications: NotificationSnapshot = {
-  items: [], count: 0, busy: false, loaded: false, hasMore: false, offline: false, error: '',
+  items: [], count: 0, busy: false, loaded: false, hasMore: false, offline: false, loadError: '', error: '',
 };
 
 export class NotificationsController {
   private state = emptyNotifications;
+  private readonly failures: Partial<Record<'head' | 'more' | 'count' | 'items' | 'cache' | 'receipt' | 'observe', string>> = {};
+  private cacheRetry?: ReturnType<typeof setTimeout>;
   private readonly rows = new Map<string, CachedNotification>();
   private readonly pending = new Set<string>();
   private readonly confirming = new Map<string, number>();
@@ -83,6 +88,8 @@ export class NotificationsController {
   private countAt = 0;
   private revisions?: Record<string, number>;
   private liveCount = false;
+  // Only history knows which cursor (local or merged) can be continued.
+  private pageOffline?: boolean;
   private cacheChanges = new Map<string, CachedNotification | undefined>();
   private next: NotificationPage['next'];
   private localNext: NotificationPage['next'];
@@ -93,6 +100,8 @@ export class NotificationsController {
   private active = false;
   private headNeeded = false;
   private countNeeded = false;
+  private counting = false;
+  private countRetry?: ReturnType<typeof setTimeout>;
   private stopped?: () => void;
   private watchRetry?: ReturnType<typeof setTimeout>;
   private watchVersion = 0;
@@ -153,11 +162,17 @@ export class NotificationsController {
       ? Object.values(this.projection.sessions).filter(session => session.unread).length
       : Math.max(0, this.cloudCount + this.localCount - this.projection.locallySeen);
     const offline = patch.offline ?? this.state.offline;
-    const next = { ...this.state, ...patch, items: this.projection.items, offline, count, sessions: this.projection.sessions,
+    const loadError = this.failures.head || this.failures.more || '';
+    const error = loadError || this.failures.count || this.failures.items || this.failures.cache ||
+      this.failures.observe || this.failures.receipt || '';
+    const next = { ...this.state, ...patch, loadError, error, items: this.projection.items, offline, count, sessions: this.projection.sessions,
+      sessionSummaryPending: !!this.localPage && !this.cloudSessions,
       hasMore: Boolean(offline ? this.localNext : this.next) };
     if (next.items === this.state.items && next.count === this.state.count &&
         next.sessions === this.state.sessions && next.offline === this.state.offline &&
-        next.busy === this.state.busy && next.loaded === this.state.loaded && next.hasMore === this.state.hasMore && next.error === this.state.error) return;
+        next.busy === this.state.busy && next.loaded === this.state.loaded && next.hasMore === this.state.hasMore &&
+        next.sessionSummaryPending === this.state.sessionSummaryPending &&
+        next.error === this.state.error && next.loadError === this.state.loadError) return;
     this.state = next;
     this.listeners.forEach(fn => fn());
   }
@@ -177,13 +192,29 @@ export class NotificationsController {
       confirmingIds: this.confirming.size ? [...this.confirming.keys()] : undefined,
       invalidated: this.invalidated.size
         ? [...this.invalidated].map(([id, { local }]) => ({ id, local })) : undefined,
-    } }).then(() => true, error => {
+    } }).then(() => {
+      if (epoch === this.epoch && this.failures.cache && !this.cacheChanges.size) {
+        clearTimeout(this.cacheRetry);
+        this.cacheRetry = undefined;
+        delete this.failures.cache;
+        this.emit();
+      }
+      return true;
+    }, error => {
       if (this.closed || this.epoch !== epoch) return false;
       for (const row of upsert) this.cacheChanges.set(row.item.id, this.rows.get(row.item.id));
       for (const id of remove) this.cacheChanges.set(id, this.rows.get(id));
-      this.emit({ error: errCode(error) });
+      this.cacheFailed(error);
       return false;
     });
+  }
+  private cacheFailed(error: unknown) {
+    this.failures.cache = errCode(error);
+    this.emit();
+    if (!this.cacheRetry && !this.closed) this.cacheRetry = setTimeout(() => {
+      this.cacheRetry = undefined;
+      if (!this.closed) void this.saveCache();
+    }, 5000);
   }
   private keepUntil() {
     clearTimeout(this.expiry);
@@ -244,11 +275,13 @@ export class NotificationsController {
         this.localCount = cache.localCount;
         this.localSessions = cache.localSessions;
         this.projection = undefined;
-        this.emit({ offline: true, loaded: true });
+        // A background badge write also creates metadata without fetching history.
+        this.emit({ offline: true, loaded: this.rows.size > 0 });
         this.keepUntil();
       }
     } catch (error) {
-      this.emit({ error: errCode(error) });
+      this.failures.cache = errCode(error);
+      this.emit();
     }
     if (this.closed) return;
     this.ready = true;
@@ -265,6 +298,7 @@ export class NotificationsController {
     return this.request<T>(command, { signal: this.lifetime.signal });
   }
   private goOffline = () => {
+    this.pageOffline = undefined;
     this.liveCount = false;
     this.emit({ offline: true });
     this.expire();
@@ -274,6 +308,8 @@ export class NotificationsController {
     clearTimeout(this.watchRetry);
     this.watchRetry = undefined;
     this.subscribeWatch();
+    clearTimeout(this.countRetry);
+    this.countRetry = undefined;
     this.changed();
     if (this.pending.size) this.scheduleDrain(0);
   };
@@ -316,7 +352,7 @@ export class NotificationsController {
       this.changed();
     }, delay);
   }
-  private failed(error: unknown) {
+  private failed(error: unknown, source: 'head' | 'more' | 'receipt' = 'head') {
     if (this.closed) return;
     if (signedOut(error)) {
       if (authenticationRequired(error)) {
@@ -326,7 +362,13 @@ export class NotificationsController {
         this.drainRequested = false;
       }
       this.epoch++;
+      clearTimeout(this.countRetry);
+      this.countRetry = undefined;
+      this.countNeeded = false;
+      this.headNeeded = false;
       this.liveCount = false;
+      clearTimeout(this.cacheRetry);
+      this.cacheRetry = undefined;
       this.rows.clear();
       this.cacheChanges.clear();
       this.confirming.clear();
@@ -341,7 +383,10 @@ export class NotificationsController {
       this.emit({ loaded: false });
       void this.storage.cache(this.uid).catch(() => {});
     }
-    this.emit({ offline: !denied(error), busy: false, error: errCode(error) });
+    if (signedOut(error)) source = 'head';
+    this.failures[source] = errCode(error);
+    if (source === 'head') this.pageOffline = !denied(error);
+    this.emit(source === 'head' ? { busy: false, offline: this.pageOffline } : source === 'more' ? { busy: false } : {});
     this.expire();
   }
 
@@ -405,6 +450,7 @@ export class NotificationsController {
         (!this.cloudSessions || changedShards.some(key => key !== 'local'))) this.countNeeded = true;
     if (cloudGap || localGap) {
       this.epoch++;
+      this.countNeeded ||= !!this.localPage && this.counting;
       for (const [id, { local }] of this.invalidated)
         if (local ? localGap : cloudGap) this.invalidated.delete(id);
       for (const [id, row] of this.rows)
@@ -421,14 +467,17 @@ export class NotificationsController {
         this.countUnverified.clear();
         this.projection = undefined;
       }
-      if (!this.localPage) this.countNeeded = false;
+      if (!this.localPage) {
+        this.countNeeded = false;
+        delete this.failures.count;
+      }
       clearTimeout(this.countFallback);
       this.countFallback = undefined;
     } else {
       this.pollFallback();
     }
     if (countChanged || previous === undefined || cloudGap || localGap || this.live.size) this.saveCache();
-    this.emit({ offline: !!snapshot.partialOffline, error: '' });
+    this.emit({ offline: this.pageOffline ?? !!snapshot.partialOffline });
     this.expire();
     this.scheduleRefresh();
     this.clearLiveWhenIdle();
@@ -485,9 +534,13 @@ export class NotificationsController {
     return local || !this.localPage || !this.state.offline;
   }
 
+  private canCount() {
+    return this.countNeeded && !this.counting && !this.countRetry;
+  }
+
   private scheduleRefresh() {
     if (!this.ready || this.closed || this.reading || this.refreshTimer) return;
-    if (!this.countNeeded && !(this.active && (this.headNeeded ||
+    if (!this.canCount() && !(this.active && (this.headNeeded ||
         [...this.invalidated.values()].some(item => this.canRefreshItem(item))))) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
@@ -506,71 +559,131 @@ export class NotificationsController {
     if (!this.reading && !this.singleReads) this.live.clear();
   }
 
+  // A background tally can already be pending when the panel opens. It
+  // must neither hold the page lock nor impose its backoff on history.
+  private async refreshCount() {
+    this.countNeeded = false;
+    this.counting = true;
+    const epoch = this.epoch, sequence = this.sequence, badgeVersion = this.badgeVersion;
+    const superseded = () => this.localPage ? badgeVersion !== this.badgeVersion : this.liveCount;
+    let retry = false;
+    try {
+      const tally = await this.send<NotificationCount>({ action: 'notificationCount' });
+      if (this.closed || this.epoch !== epoch) return;
+      if (superseded()) {
+        this.countNeeded ||= !!this.localPage;
+        return;
+      }
+      if (!Number.isSafeInteger(tally.count) || tally.count < 0) throw new Error('NOTIFICATION_COUNT_INVALID');
+      this.setCount(tally);
+      for (const [id, confirmedAt] of this.confirming) {
+        if (confirmedAt <= sequence && (!tally.partialOffline || this.rows.get(id)?.local)) {
+          this.confirming.delete(id);
+          this.countUnverified.delete(id);
+        }
+      }
+      // An unpaired total may already include a read made by another device.
+      // Keep the optimistic row, and suspend its deduction until it can be reconciled.
+      for (const { item, local } of this.rows.values())
+        if (item.seenAt === null && (!tally.partialOffline || local) &&
+            (this.confirming.has(item.id) || this.awaiting(item, this.pending)))
+          this.countUnverified.add(item.id);
+      this.projection = undefined;
+      retry = !!tally.partialOffline;
+      if (!retry) delete this.failures.count;
+      this.saveCache();
+      this.emit({ offline: this.pageOffline ?? retry });
+      this.expire();
+    } catch (error) {
+      if (this.closed || this.epoch !== epoch) return;
+      if (signedOut(error)) return this.failed(error);
+      if (superseded()) {
+        this.countNeeded ||= !!this.localPage;
+        return;
+      }
+      retry = true;
+      this.failures.count = errCode(error);
+      this.emit();
+    } finally {
+      this.counting = false;
+      if (retry && !this.closed && epoch === this.epoch) {
+        this.countNeeded = true;
+        this.countRetry = setTimeout(() => {
+          this.countRetry = undefined;
+          if (this.countNeeded && !this.closed) void this.refreshCount();
+        }, 5000);
+      }
+      this.scheduleRefresh();
+    }
+  }
+
   private async refresh() {
     const head = this.active && this.headNeeded;
     const ids = this.active || this.countNeeded
       ? [...this.invalidated].filter(([, item]) => this.canRefreshItem(item)).slice(0, INBOX_PAGE_SIZE).map(([id]) => id)
       : [];
-    const count = this.countNeeded;
-    const badgeVersion = this.badgeVersion;
+    if (this.canCount()) void this.refreshCount();
     const epoch = this.epoch, sequence = this.sequence;
     if (head) this.headNeeded = false;
-    if (count) this.countNeeded = false;
+    this.nextReadAt = 0;
+    const current = () => !this.closed && this.epoch === epoch;
+    let previewPending = head;
     if (head && this.localPage) void this.localPage().then(page => {
-      if (!this.closed && this.epoch === epoch && this.reading) {
+      if (current() && previewPending && page.items.length) {
         this.applyPage(page, sequence, false);
-        this.emit();
+        this.emit({ loaded: true });
       }
     }).catch(() => {});
-    try {
-      const [tally, page, updates] = await Promise.all([
-        count ? this.send<NotificationCount>({ action: 'notificationCount' }) : undefined,
-        head ? this.send<NotificationPage>({ action: 'notices' }) : undefined,
-        ids.length ? this.send<NotificationItems>({ action: 'notificationItems', ids }) : undefined,
-      ]);
-      if (this.closed || this.epoch !== epoch) return;
-      this.nextReadAt = 0;
-      if (page) this.applyPage(page, sequence, false);
-      if (updates) {
+
+    // Each source owns its result and retry. A session tally may take much
+    // longer than the page, and a local-only page is not a cloud recovery.
+    const retry = (source: 'head' | 'items') => {
+      this.nextReadAt = Date.now() + 5000;
+      if (source === 'head') this.headNeeded = true;
+    };
+    const run = async <T extends NotificationItems>(
+      source: 'head' | 'items', command: InboxCommand, apply: (value: T) => void,
+    ) => {
+      try {
+        const value = await this.send<T>(command);
+        if (!current()) return;
+        if (!Array.isArray(value.items)) throw new Error('NOTIFICATION_PAGE_INVALID');
+        if (source === 'head') previewPending = false;
+        else if (pageRequest) {
+          // Details override the matching history row regardless of response order.
+          await pageRequest;
+          if (!current()) return;
+        }
+        apply(value);
+        if (value.partialOffline) retry(source);
+        else delete this.failures[source];
+        this.saveCache();
+        if (source === 'head') this.pageOffline = !!value.partialOffline;
+        this.emit(source === 'head' ? { loaded: true, offline: this.pageOffline } : {});
+        this.expire();
+      } catch (error) {
+        if (!current()) return;
+        if (signedOut(error)) return this.failed(error);
+        retry(source);
+        if (source === 'head') this.failed(error);
+        else {
+          this.failures[source] = errCode(error);
+          this.emit();
+        }
+      }
+    };
+    const pageRequest = head && run<NotificationPage>('head', { action: 'notices' }, page => this.applyPage(page, sequence, false));
+    await Promise.all([
+      pageRequest,
+      ids.length && run<NotificationItems>('items', { action: 'notificationItems', ids }, updates => {
         this.applyItems(updates, sequence, ids);
         for (const id of ids) {
           const item = this.invalidated.get(id);
           if (item && item.sequence <= sequence && (!updates.partialOffline || item.local)) this.invalidated.delete(id);
         }
-      }
-      if (tally && this.localPage && badgeVersion !== this.badgeVersion) this.countNeeded = true;
-      if (tally && (this.localPage ? badgeVersion === this.badgeVersion : !this.liveCount)) {
-        this.setCount(tally);
-        for (const [id, confirmedAt] of this.confirming) {
-          if (confirmedAt <= sequence && (!tally.partialOffline || this.rows.get(id)?.local)) {
-            this.confirming.delete(id);
-            this.countUnverified.delete(id);
-          }
-        }
-        // An unpaired total may already include a read made by another device.
-        // Keep the optimistic row, and suspend its deduction until it can be reconciled.
-        for (const { item, local } of this.rows.values())
-          if (item.seenAt === null && (!tally.partialOffline || local) &&
-              (this.confirming.has(item.id) || this.awaiting(item, this.pending)))
-            this.countUnverified.add(item.id);
-        this.projection = undefined;
-      }
-      if (page || updates || tally) {
-        this.saveCache();
-        this.emit({ offline: !!(page?.partialOffline || updates?.partialOffline || tally?.partialOffline),
-          busy: false, loaded: !!page || this.state.loaded, error: '' });
-        this.expire();
-      }
-    } catch (error) {
-      if (!this.closed && this.epoch === epoch) {
-        if (!signedOut(error)) {
-          this.nextReadAt = Date.now() + 5000;
-          this.headNeeded ||= head;
-          this.countNeeded ||= count && (!!this.localPage || !this.liveCount);
-        }
-        this.failed(error);
-      }
-    }
+      }),
+    ]);
+    previewPending = false;
   }
 
   private insert(item: InboxNotice, local: boolean, sequence: number) {
@@ -585,6 +698,10 @@ export class NotificationsController {
       item = { ...item, result: previous.result };
     if (!item.route && previous?.route && item.key === previous.key && item.generation === previous.generation)
       item = { ...item, route: previous.route };
+    // The fallback total can arrive before a queued receipt's row. Apply
+    // the same reconciliation as refreshCount when the order is reversed.
+    if (!previous && !this.localPage && !this.liveCount && this.countAt && item.seenAt === null &&
+        this.awaiting(item, this.pending)) this.countUnverified.add(item.id);
     const row = { item, local, verifiedAt: Date.now() };
     this.rows.set(item.id, row);
     this.cacheChanges.set(item.id, row);
@@ -613,7 +730,11 @@ export class NotificationsController {
     }
     for (const item of page.items) this.insert(item, local.has(item.id), sequence);
     if (page.partialOffline) this.localNext = page.next;
-    else if (append || !this.paged || !page.next) this.next = page.next;
+    else if (append || !this.paged || !page.next) {
+      if (!page.next || page.next.key !== this.next?.key || page.next.lastActivityAt !== this.next?.lastActivityAt)
+        delete this.failures.more;
+      this.next = page.next;
+    }
     if (append && !page.partialOffline) this.paged = true;
   }
 
@@ -631,10 +752,16 @@ export class NotificationsController {
         if (this.closed || epoch !== this.epoch) { this.emit({ busy: false }); return; }
         this.applyPage(page, sequence, true);
         this.saveCache();
-        this.emit({ busy: false, offline: !!page.partialOffline, error: '' });
+        if (local || !page.partialOffline) delete this.failures.more;
+        this.pageOffline = !!page.partialOffline;
+        if (!local && page.partialOffline) {
+          this.headNeeded = true;
+          this.nextReadAt = Date.now() + 5000;
+        }
+        this.emit({ busy: false, offline: this.pageOffline });
         this.expire();
       } catch (error) {
-        if (epoch === this.epoch) this.failed(error);
+        if (epoch === this.epoch) this.failed(error, 'more');
       }
     })());
   };
@@ -790,7 +917,8 @@ export class NotificationsController {
       }
     } catch (error) {
       if (!this.closed) {
-        this.emit({ error: errCode(error) });
+        this.failures.observe = errCode(error);
+        this.emit();
         this.observationRetry = setTimeout(() => {
           this.observationRetry = undefined;
           void this.persistObservations();
@@ -798,6 +926,10 @@ export class NotificationsController {
       }
     } finally {
       this.savingObservations = false;
+      if (!this.observations.size && this.failures.observe) {
+        delete this.failures.observe;
+        this.emit();
+      }
     }
   }
   private async admit(intents: NotificationIntent[]) {
@@ -885,13 +1017,15 @@ export class NotificationsController {
               'auth/network-request-failed'].includes(code) || (error instanceof Error && error.name === 'TimeoutError')) {
               retry = 5000;
               this.pageRetryAt = Date.now() + retry;
-              this.emit({ offline: true, error: code });
+              this.failures.receipt = code;
+              this.emit({ offline: true });
               break;
             }
             if (!['SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'NOTICE_MISSING', 'PERMISSION_DENIED',
               'permission-denied'].includes(code)) {
               console.warn('Notification receipt page discarded:', code);
-              this.emit({ error: code });
+              this.failures.receipt = code;
+              this.emit();
             }
             await this.storage.finish(this.uid, this.owner, [first.id]);
             this.pending.delete(first.id);
@@ -927,7 +1061,7 @@ export class NotificationsController {
         } catch (error) {
           if (this.closed || !denied(error)) {
             if (!this.closed) {
-              this.failed(error);
+              this.failed(error, 'receipt');
               if (!signedOut(error)) retry = 5000;
             }
             break;
@@ -947,11 +1081,12 @@ export class NotificationsController {
         completed = true;
       }
     } catch (error) {
-      if (!this.closed) { this.emit({ error: errCode(error) }); retry = 5000; }
+      if (!this.closed) { this.failures.receipt = errCode(error); retry = 5000; }
     } finally {
       try { await this.storage.finish(this.uid, this.owner); }
-      catch (error) { this.emit({ error: errCode(error) }); retry = 5000; }
+      catch (error) { this.failures.receipt = errCode(error); retry = 5000; }
       this.draining = false;
+      if (completed && retry === undefined) delete this.failures.receipt;
       this.emit();
       if (retry !== undefined) this.scheduleDrain(retry);
       else if (this.drainRequested) this.scheduleDrain(0);
@@ -971,7 +1106,9 @@ export class NotificationsController {
     clearTimeout(this.countFallback);
     clearTimeout(this.expiry);
     clearTimeout(this.drainTimer);
+    clearTimeout(this.countRetry);
     clearTimeout(this.observationRetry);
+    clearTimeout(this.cacheRetry);
     this.observations.clear();
     globalThis.removeEventListener?.('online', this.reconnect);
     globalThis.removeEventListener?.('offline', this.goOffline);

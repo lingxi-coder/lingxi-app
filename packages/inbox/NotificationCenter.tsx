@@ -176,10 +176,10 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
         <button type="button" disabled={!!opening} onClick={() => void open(cachedItem.id, cached.replace)}>{t('common_retry')}</button>
         <button type="button" onClick={() => { intent.current++; setCached(undefined); setOpening(undefined); }}>{t('common_close')}</button>
       </article> : <>
-        {snapshot.error ? <p className="lx-notification-feedback" role="alert">{t('tw_notifications_load_failed')}</p> : null}
+        {snapshot.loadError ? <p className="lx-notification-feedback" role="alert">{t('tw_notifications_load_failed')}</p> : null}
         {snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('remote_offline')}</p> : null}
-        {!snapshot.loaded && !snapshot.error && !snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('teams_loading')}</p> : null}
-        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.error && !snapshot.offline ? (
+        {!snapshot.loaded && !snapshot.loadError && !snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('teams_loading')}</p> : null}
+        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.loadError && !snapshot.offline ? (
           <p className="lx-notification-empty">
             {emptyIcon ? <span className="lx-notification-empty-icon" aria-hidden="true">{emptyIcon}</span> : null}
             {t('notifications_empty')}
@@ -191,7 +191,7 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
             if (!sessions || notice.offerId) return <NotificationGroup key={group.key} items={group.items} locale={locale} row={notice => row(notice)} />;
             if (seenSessions.has(notice.key)) return null;
             seenSessions.add(notice.key);
-            return row(notice, sessions[notice.key] ?? { unread: false, pending: [] });
+            return row(notice, sessions[notice.key] ?? (snapshot.sessionSummaryPending ? undefined : { unread: false, pending: [] }));
           })}
         </ul> : null}
         {snapshot.hasMore ? <button className="lx-notification-more" type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>

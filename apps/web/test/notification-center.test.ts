@@ -305,7 +305,7 @@ test('the center separates loading, failure and empty, and opens an offline firs
   const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
   const { act, create } = reactTestRenderer();
   const notice = { ...row(1), title: 'Cached first open' };
-  let state = { items: [] as InboxNotice[], count: 0, busy: false, loaded: false, hasMore: false, offline: false, error: '' };
+  let state = { items: [] as InboxNotice[], count: 0, busy: false, loaded: false, hasMore: false, offline: false, error: '', loadError: '' };
   const listeners = new Set<() => void>();
   const controller = {
     getSnapshot: () => state, getCount: () => state.count, setActive() {},
@@ -323,10 +323,11 @@ test('the center separates loading, failure and empty, and opens an offline firs
   await act(() => {});
   assert.match(body(), /読み込み中/);
   assert.doesNotMatch(body(), /通知はありません/);
-  await update({ error: 'INBOX_REQUEST_FAILED' });
+  await update({ loadError: 'INBOX_REQUEST_FAILED' });
   assert.match(body(), /通知を読み込めませんでした/);
   assert.doesNotMatch(body(), /通知はありません/);
-  await update({ error: '', loaded: true });
+  await update({ loadError: '', loaded: true, error: 'CACHE_FAILED' });
+  assert.doesNotMatch(body(), /通知を読み込めませんでした/);
   assert.match(body(), /通知はありません/);
   await update({ items: [notice], count: 1, offline: true });
   await act(() => screen.root.findByProps({ className: 'lx-notification-row' }).props.onClick());
@@ -334,4 +335,81 @@ test('the center separates loading, failure and empty, and opens an offline firs
   assert.match(body(), /保存済みの通知です/);
   await update({ items: [], count: 0 });
   assert.equal(screen.root.findAllByType('article').length, 0, 'revocation removes the saved summary');
+});
+
+test('the real center keeps cached unread history through a failed refresh and clears the alert on recovery', async t => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  const cached = { ...row(1), title: 'Saved history' };
+  const fresh = { ...row(2), title: 'Recovered history' };
+  const storage: NotificationStorage = {
+    async read() {
+      return { queue: [], cache: { rows: [{ item: cached, verifiedAt: Date.now() }], paged: false,
+        cloudCount: 1, localCount: 0, countAt: Date.now(), revisions: {} } };
+    },
+    async cache() { throw new Error('QUOTA'); },
+    async admit() { assert.fail('loading must not admit a receipt'); },
+    async claim() { return { items: [] }; },
+    async finish() {},
+  };
+  let recover = false;
+  const calls: string[] = [];
+  const controller = new NotificationsController('fixture', async <T>(command: InboxCommand) => {
+    calls.push(command.action);
+    if (command.action === 'notificationCount') return { count: 1 } as T;
+    if (!recover) throw new Error('INBOX_REQUEST_FAILED');
+    return { items: [fresh] } as T;
+  }, receive => {
+    receive({ count: 1, shards: {} });
+    return () => {};
+  }, storage);
+  t.after(() => controller.close());
+  await controller.start();
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'en', onOpen() {} }));
+  t.after(() => screen.unmount());
+  const body = () => JSON.stringify(screen.toJSON());
+  await act(async () => { await until(() => !!controller.getSnapshot().loadError); });
+  assert.match(body(), /Could not load notifications/);
+  assert.match(body(), /Saved history/);
+  assert.equal(controller.getCount(), 1);
+  recover = true;
+  await act(async () => {
+    controller.changed();
+    await until(() => controller.getSnapshot().items[0]?.id === fresh.id);
+  });
+  assert.match(body(), /Recovered history/);
+  assert.doesNotMatch(body(), /Could not load notifications|Saved history/);
+  assert.equal(controller.getSnapshot().error, 'QUOTA');
+  assert.equal(controller.getCount(), 1);
+  assert.equal(screen.root.findAllByProps({ className: 'lx-notification-dot' }).length, 1);
+  assert.deepEqual(calls, ['notices', 'notificationCount', 'notices']);
+});
+
+test('Desktop shows the row unread until the first cloud session summary confirms it is read', async t => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const controller = new NotificationsController('desktop', async <T>(command: InboxCommand) => {
+    if (command.action === 'notices') return { items: [row(1)] } as T;
+    if (command.action !== 'notificationCount') assert.fail(command.action);
+    await slow;
+    return { count: 0, localSessions: {}, cloudSessions: {} } as T;
+  }, receive => {
+    receive({ count: 1, localSessions: {}, shards: {} });
+    return () => {};
+  }, {
+    async read() { return { queue: [] }; }, async cache() {},
+    async admit() { assert.fail('unexpected receipt'); }, async claim() { return {}; }, async finish() {},
+  }, async () => ({ items: [], partialOffline: true }));
+  t.after(() => controller.close());
+  await controller.start();
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'en', onOpen() {} }));
+  t.after(() => screen.unmount());
+  const dots = () => screen.root.findAllByProps({ className: 'lx-notification-dot' }).length;
+  await act(async () => { await until(() => controller.getSnapshot().loaded); });
+  assert.equal(dots(), 1);
+  await act(async () => { release(); await slow; });
+  assert.equal(dots(), 0);
+  assert.equal(controller.getCount(), 0);
 });

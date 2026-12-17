@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createInboxRequest } from '../../../packages/inbox/client';
-import type { InboxCommand, InboxNotice, InboxRequest, NotificationBadgeSnapshot } from '../../../packages/inbox/contracts';
+import type { InboxCommand, InboxNotice, InboxRequest, NotificationCount, NotificationBadgeSnapshot } from '../../../packages/inbox/contracts';
 import type { NotificationCache, NotificationIntent, NotificationStorage } from '../../../packages/inbox/notification-storage';
 import { NotificationsController } from '../../../packages/inbox/notifications';
 
@@ -819,4 +819,243 @@ test('offline page retries after backoff and listener churn cannot bypass it', a
   await settled(() => attempts.length === 2);
   assert.ok(attempts[1]! - attempts[0]! >= 4900);
   assert.deepEqual((await storage.read()).queue, []);
+});
+
+test('history renders before a slow tally, retries only the failed tally and preserves unread rows', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const calls: string[] = [];
+  let rejectTally!: (error: Error) => void;
+  const tally = new Promise<NotificationCount>((_, reject) => { rejectTally = reject; });
+  const items = rows(2);
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    calls.push(command.action);
+    if (command.action === 'notices') return { items } as T;
+    return (calls.length === 1 ? await tally : { count: 2 }) as T;
+  }, undefined, accounts());
+  t.after(() => model.close());
+  await model.start();
+  t.mock.timers.tick(55);
+  await flush();
+  assert.deepEqual(calls, ['notificationCount']);
+  model.setActive(true);
+  t.mock.timers.tick(55);
+  await flush();
+  assert.deepEqual(model.getSnapshot().items, items);
+  assert.equal(model.getSnapshot().error, '');
+  rejectTally(new Error('COUNT_FAILED'));
+  await flush();
+  assert.equal(model.getSnapshot().loadError, '');
+  assert.equal(model.getSnapshot().error, 'COUNT_FAILED');
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual(calls, ['notificationCount', 'notices', 'notificationCount']);
+  assert.equal(model.getCount(), 2);
+  assert.equal(model.getSnapshot().error, '');
+  assert.deepEqual(model.getSnapshot().items, items);
+});
+
+test('a live badge cannot clear failed history and a partial desktop retry cannot end recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const items = rows(1);
+  const local = { items: [] as InboxNotice[], partialOffline: true };
+  let attempts = 0;
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') return { count: 1, localSessions: {}, cloudSessions: { [key]: { unread: true, pending: [] } } } as T;
+    if (++attempts === 1) throw new Error('HISTORY_FAILED');
+    return (attempts === 2 ? local : { items }) as T;
+  }, receive => {
+    receive({ count: 1, localSessions: {}, shards: {} });
+    return () => {};
+  }, accounts(), async () => local);
+  t.after(() => model.close());
+  await model.start();
+  model.setActive(true);
+  t.mock.timers.tick(55);
+  await flush();
+  model.changed({ count: 1, localSessions: {}, shards: {} });
+  assert.equal(model.getSnapshot().error, 'HISTORY_FAILED');
+  assert.equal(model.getCount(), 1);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(model.getSnapshot().offline, true);
+  model.changed({ count: 1, localSessions: {}, shards: {} });
+  assert.equal(model.getSnapshot().offline, true);
+  assert.equal(model.getSnapshot().error, 'HISTORY_FAILED');
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual(model.getSnapshot().items, items);
+  assert.equal(model.getSnapshot().error, '');
+  assert.equal(model.getCount(), 1);
+});
+
+test('late cache failure is separate from history and dirty rows persist on recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const store = accounts(), save = store.cache, items = rows(1);
+  let failed = false;
+  store.cache = async (uid, patch) => {
+    if (patch?.upsert.length && !failed) {
+      failed = true;
+      throw new Error('CACHE_FAILED');
+    }
+    await save(uid, patch);
+  };
+  const model = new NotificationsController('uid', async <T>() => ({ items }) as T, receive => {
+    receive({ count: 1, shards: {} });
+    return () => {};
+  }, store);
+  t.after(() => model.close());
+  await model.start();
+  model.setActive(true);
+  t.mock.timers.tick(55);
+  await flush();
+  assert.equal(model.getSnapshot().loaded, true);
+  assert.equal(model.getSnapshot().loadError, '');
+  assert.equal(model.getSnapshot().error, 'CACHE_FAILED');
+  assert.equal(model.getCount(), 1);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(model.getSnapshot().error, '');
+  assert.deepEqual((await store.read()).cache?.rows.map(row => row.item), items);
+});
+
+test('a count-only cache is not empty history and a late local preview cannot undo a full page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const store = accounts(), items = rows(2);
+  await store.seed({ rows: [], paged: false, cloudCount: 1, localCount: 0, countAt: Date.now(), revisions: {} });
+  let preview!: () => void, release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const local = new Promise<void>(resolve => { preview = resolve; });
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') return { count: 1, localSessions: {},
+      cloudSessions: { [key]: { unread: true, pending: [] } } } as T;
+    await slow;
+    return { items } as T;
+  }, undefined, store, async () => {
+    await local;
+    return { items: [rows(3)[0]!], partialOffline: true };
+  });
+  t.after(() => model.close());
+  await model.start();
+  model.setActive(true);
+  t.mock.timers.tick(55);
+  await flush();
+  assert.equal(model.getSnapshot().loaded, false);
+  assert.equal(model.getSnapshot().error, '');
+  assert.equal(model.getCount(), 1);
+  release();
+  await flush();
+  preview();
+  await flush();
+  assert.deepEqual(model.getSnapshot().items, items);
+  assert.equal(model.getSnapshot().loaded, true);
+});
+
+test('pagination failure retains the cursor and a successful retry clears its own error', async t => {
+  const items = rows(2);
+  let pages = 0;
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action !== 'notices') assert.fail(command.action);
+    if (!command.after) return { items: [items[0]], next: { key: items[0]!.id, lastActivityAt: 2 } } as T;
+    if (++pages === 1) throw new Error('NEXT_PAGE_FAILED');
+    return { items: [items[1]] } as T;
+  }, receive => {
+    receive({ count: 2, shards: {} });
+    return () => {};
+  }, accounts());
+  t.after(() => model.close());
+  await model.start();
+  model.setActive(true);
+  await settled(() => model.getSnapshot().loaded);
+  await model.more();
+  assert.equal(model.getSnapshot().hasMore, true);
+  assert.equal(model.getSnapshot().loadError, 'NEXT_PAGE_FAILED');
+  await model.more();
+  assert.equal(model.getSnapshot().loadError, '');
+  assert.deepEqual(model.getSnapshot().items, items);
+  assert.equal(model.getCount(), 2);
+});
+
+test('an HTTP tally arriving before a pending read row does not deduct the same receipt twice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const [item] = rows(1), store = accounts();
+  await store.admit('uid', [{ id: 'seen/' + item!.id, action: 'notificationSeen', noticeId: item!.id }]);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') return { count: 8 } as T;
+    if (command.action === 'notices') return { items: [item] } as T;
+    if (command.action === 'notificationSeen') {
+      await pending;
+      return { seen: [{ id: item!.id, seenAt: 123 }] } as T;
+    }
+    assert.fail(command.action);
+  }, undefined, store);
+  t.after(() => { model.close(); release(); });
+  await model.start();
+  t.mock.timers.tick(55);
+  await flush();
+  assert.equal(model.getCount(), 8);
+  model.setActive(true);
+  t.mock.timers.tick(55);
+  await flush();
+  assert.equal(model.getSnapshot().items[0]?.seenAt, 0);
+  assert.equal(model.getCount(), 8);
+  release();
+  await flush();
+  assert.equal(model.getSnapshot().items[0]?.seenAt, 123);
+  assert.equal(model.getCount(), 8);
+});
+
+test('late partial tally and badge cannot replace a successful cloud cursor', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const items = rows(2);
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') {
+      await slow;
+      return { count: 0, localSessions: {}, partialOffline: true } as T;
+    }
+    if (command.action !== 'notices') assert.fail(command.action);
+    return (command.after ? { items: [items[1]] } :
+      { items: [items[0]], next: { key: items[0]!.id, lastActivityAt: 2 } }) as T;
+  }, undefined, accounts(), async () => ({ items: [], partialOffline: true }));
+  t.after(() => model.close());
+  await model.start();
+  model.setActive(true);
+  t.mock.timers.tick(55);
+  await flush();
+  release();
+  await flush();
+  assert.equal(model.getSnapshot().offline, false);
+  model.changed({ count: 0, localSessions: {}, shards: {}, partialOffline: true });
+  assert.equal(model.getSnapshot().hasMore, true);
+  await model.more();
+  assert.deepEqual(model.getSnapshot().items, items);
+});
+
+test('a replacement first page retires the failed cursor without discarding the new cursor', async t => {
+  const items = rows(3);
+  let index = 1;
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action !== 'notices') assert.fail(command.action);
+    if (command.after) throw new Error('PAGE_FAILED');
+    const item = items[index]!;
+    return { items: [item], next: { key: item.id, lastActivityAt: item.lastActivityAt } } as T;
+  }, receive => {
+    receive({ count: 3, shards: {} });
+    return () => {};
+  }, accounts());
+  t.after(() => model.close());
+  await model.start();
+  model.setActive(true);
+  await settled(() => model.getSnapshot().loaded);
+  await model.more();
+  assert.equal(model.getSnapshot().loadError, 'PAGE_FAILED');
+  model.setActive(false);
+  index = 0;
+  model.setActive(true);
+  await settled(() => model.getSnapshot().items[0]?.id === items[0]!.id);
+  assert.equal(model.getSnapshot().loadError, '');
+  assert.equal(model.getSnapshot().hasMore, true);
 });

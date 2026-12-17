@@ -64,6 +64,12 @@ def android_direct_apps():
     for apk in ("direct/debug/app-direct-debug.apk", "androidTest/direct/debug/app-direct-debug-androidTest.apk"):
         subprocess.run([*adb, "install", "-t", str(apks / apk)], check=True, timeout=180)
     failed = []
+    # MainActivity requests notification access on first launch. The system
+    # dialog pauses the host before the foreground service test can start.
+    sdk = int(subprocess.check_output([*adb, "shell", "getprop", "ro.build.version.sdk"], text=True, timeout=30))
+    if sdk >= 33:
+        subprocess.run([*adb, "shell", "pm", "grant", "com.lingxi.code.direct.debug",
+                        "android.permission.POST_NOTIFICATIONS"], check=True, timeout=30)
     # Run the release lifecycle first, as it activates the bundled rootfs.
     for case in DIRECT_APPS:
         result = subprocess.run([

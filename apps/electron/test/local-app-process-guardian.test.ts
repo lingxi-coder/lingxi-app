@@ -9,13 +9,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { guardedProcessArguments } from '../src/main/local-apps/processGuardian.ts';
 
 test('guardian preserves command status and closes with the command', { skip: process.platform === 'win32', timeout: 10000 }, async t => {
-  const child = spawn('/bin/bash', guardedProcessArguments('printf "completed"; exit 17'), { detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
-  // A failed assertion or timeout must release the test-owned liveness pipe.
-  // Keep it open until then so the normal exit path still has to finish unaided.
-  t.after(() => { child.stdio[3]?.destroy(); });
-  let text = ''; child.stdout!.on('data', chunk => { text += chunk; });
-  assert.equal(await new Promise(resolve => child.once('close', resolve)), 17);
-  assert.equal(text, 'completed');
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const child = spawn('/bin/bash', guardedProcessArguments('printf "completed"; exit 17'), { detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+    // A failed assertion or timeout must release the test-owned liveness pipe.
+    // Keep it open until then so the normal exit path still has to finish unaided.
+    t.after(() => { child.stdio[3]?.destroy(); });
+    let text = ''; child.stdout!.on('data', chunk => { text += chunk; });
+    assert.equal(await new Promise(resolve => child.once('close', resolve)), 17);
+    assert.equal(text, 'completed');
+  }
 });
 
 test('guardian reaps only its app process group after abrupt host death', { skip: process.platform === 'win32', timeout: 15000 }, async t => {

@@ -1,3 +1,4 @@
+import { settleFixtureAnimations } from './electron-test-environment.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -210,7 +211,7 @@ try {
     .bots-settings-dialog .bots-settings-scroll::-webkit-scrollbar { width: 12px; }
   `);
   const selectSettingsTab = name => run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent.trim() === ${JSON.stringify(name)}).click()`);
-  const layout = () => run(`(() => {
+  const measureLayout = () => run(`(() => {
     const nav = document.querySelector('.bots-settings-nav').getBoundingClientRect();
     const title = document.querySelector('.bots-detail-section-title').getBoundingClientRect();
     const body = document.querySelector('.bots-settings-scroll');
@@ -221,6 +222,10 @@ try {
     return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, x, width,
       overflow: body.scrollWidth > body.clientWidth, border: css.borderInlineStartWidth, padding: css.paddingInlineStart };
   })()`);
+  const layout = async () => {
+    await settleFixtureAnimations(win.webContents, '.bots-tabpanel');
+    return measureLayout();
+  };
   await wait(`document.querySelector('.bots-general-fields')`);
   assert.equal(await run(`(() => {
     const panel = document.querySelector('.bots-tabpanel').getBoundingClientRect();

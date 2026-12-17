@@ -94,7 +94,13 @@ async function main() {
     const buttonClosed = await run(`!document.querySelector('.image-viewer')`);
     window.setSize(1440, 960); await delay(100);
     await open('landscape'); const landscape = await inspect(); await screenshot('landscape-desktop');
-    await key('1'); window.setSize(768, 600); await delay(100); const resized = await inspect();
+    await key('1');
+    const originalWidth = await run('window.innerWidth');
+    window.setSize(768, 600);
+    // A resize reaches the renderer before ResizeObserver restores fit mode.
+    await waitForFixture(wc, `window.innerWidth < ${originalWidth} &&
+      document.querySelector('.image-viewer-percentage').textContent !== '100%'`);
+    const resized = await inspect();
     wc.sendInputEvent({ type: 'mouseDown', x: 3, y: 300, button: 'left', clickCount: 1 });
     wc.sendInputEvent({ type: 'mouseUp', x: 3, y: 300, button: 'left', clickCount: 1 }); await delay(50);
     const backdropClosed = await run(`!document.querySelector('.image-viewer')`);

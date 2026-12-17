@@ -1,3 +1,4 @@
+import { teamAudioApi } from './DesktopTeamVoice';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { TeamDictation, type DictationProps } from '../../../../../packages/teams/VoiceComposer';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../../shared/generatedAudioConfiguration';
@@ -105,7 +106,7 @@ function DesktopDictation({ disabled, captureSelection, onBusy }: DictationProps
   }
 
   if (listening) return <div className="tw-dictation">
-    <DictationRecorderBar audio={window.lingxi?.audio} onCancel={cancel} onFinish={finish} />
+    <DictationRecorderBar audio={teamAudioApi()} onCancel={cancel} onFinish={finish} />
   </div>;
   return <>
     {guide && <div className="tw-dictation"><AudioSetupGuide guidance={guide} onOpenSettings={onSettings} onDismiss={() => setGuide(null)} /></div>}

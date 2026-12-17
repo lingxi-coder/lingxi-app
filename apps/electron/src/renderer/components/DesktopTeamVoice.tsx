@@ -2,8 +2,12 @@ import type { ReactNode } from 'react';
 import { TeamVoiceCapture } from '../../../../../packages/teams/VoiceComposer';
 import { limitTeamVoiceWav, startBrowserTeamVoice, type StartTeamVoice } from '../../../../../packages/teams/voice-capture';
 
+export function teamAudioApi() {
+  return typeof window === 'undefined' ? undefined : window.lingxi?.audio;
+}
+
 const startDesktopTeamVoice: StartTeamVoice = async signal => {
-  const audio = window.lingxi?.audio;
+  const audio = teamAudioApi();
   if (!audio) return startBrowserTeamVoice(signal);
   signal.throwIfAborted();
   const started = await audio.execute({ type: 'start_recording', sample_rate_hz: 16_000, format: 'wav' });

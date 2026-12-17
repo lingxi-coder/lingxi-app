@@ -9,7 +9,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1000, height: 800, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await window.loadURL(process.argv.find(arg => arg.startsWith('http://')));
-    await configureFixtureWindow(window);
+    await configureFixtureWindow(window, { measureFrames: true });
     const run = source => window.webContents.executeJavaScript(source);
     await waitForFixture(window.webContents, 'Boolean(window.activityFixture)');
     const sample = `(() => { const stage = document.querySelector('.desktop-stage');

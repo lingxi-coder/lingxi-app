@@ -45,7 +45,7 @@ async function main() {
     await waitForFixture(window.webContents, "document.querySelector('[data-message-role=\"assistant\"]')?.textContent.includes('Custom provider verified.')");
     const paintBlock = await window.webContents.insertCSS('main.desktop-main { content-visibility: hidden; }');
     await waitForFixture(window.webContents, `window.coldRestoreFixture?.().itemCount === 2 && document.visibilityState === 'hidden' && !document.body.innerText.includes('Custom provider verified.')`);
-    const skipped = await run(`({ scenario: 'skipped-paint', ...window.coldRestoreFixture(),
+    const skipped = await run(`({ scenario: 'skipped-paint', ...window.coldRestoreFixture(), nativeFocus: document.hasFocus(),
       textContent: document.body.textContent.includes('Custom provider verified.'), innerText: document.body.innerText.includes('Custom provider verified.'),
       contentVisibility: getComputedStyle(document.querySelector('[data-message-role="assistant"] .transcript-run-item')).contentVisibility })`);
     assert.equal(skipped.textContent, true);

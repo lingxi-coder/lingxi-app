@@ -48,7 +48,12 @@ test('cold replay reaches real Stage through retries, skipped paint and native a
     assert.equal(skipped.textContent, true);
     assert.equal(skipped.innerText, false);
     assert(skipped.legacyTimeoutMs >= 20_000);
-    assert(skipped.samples.some(sample => sample.phase === 'renderer_visibility' && sample.visibility === 'hidden' && sample.focused === true));
+    // A hidden native window can lose focus on X11. Compare the event to
+    // Chromium's own focus state for the same hidden document.
+    assert.equal(typeof skipped.nativeFocus, 'boolean');
+    const visibility = skipped.samples.filter(sample => sample.phase === 'renderer_visibility').at(-1);
+    assert.equal(visibility?.visibility, 'hidden');
+    assert.equal(visibility.focused, skipped.nativeFocus);
     console.log(`Cold restore evidence: ${JSON.stringify(results)}`);
   } finally {
     if (child && child.exitCode === null) child.kill('SIGTERM');

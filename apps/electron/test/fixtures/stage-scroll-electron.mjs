@@ -11,7 +11,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1000, height: 800, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await window.loadURL(url);
-    await configureFixtureWindow(window);
+    await configureFixtureWindow(window, { measureFrames: true });
     const run = (script) => window.webContents.executeJavaScript(script);
     const settle = () => delay(100);
     const deadline = Date.now() + 6000;

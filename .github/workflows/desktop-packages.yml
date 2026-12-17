@@ -55,7 +55,8 @@ jobs:
             arch: x64
     runs-on: ${{ matrix.runner }}
     # Cold native builds and the full Electron suite share this job.
-    timeout-minutes: 150
+    # The Intel runner can spend over 150 minutes in the cold Rust build alone.
+    timeout-minutes: ${{ matrix.runner == 'macos-15-intel' && 300 || 150 }}
     env:
       RUST_MIN_STACK: "16777216"
 
@@ -135,7 +136,18 @@ jobs:
       - name: Remap build-machine paths
         shell: bash
         run: |
-          echo "RUSTFLAGS=--remap-path-prefix=${GITHUB_WORKSPACE}=/workspace --remap-path-prefix=${CARGO_HOME}=/cargo" >> "$GITHUB_ENV"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          cargo_target="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          rustflags="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$GITHUB_WORKSPACE=/workspace --remap-path-prefix=$cargo_home=/cargo"
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            # Native dependency diagnostics also embed __FILE__ in the sidecar.
+            source apps/electron/scripts/native-path-remapping.sh
+            configure_native_path_remapping "$GITHUB_WORKSPACE" "$cargo_home" "$rustup_home" "$cargo_target"
+            rustflags+=" --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$cargo_target=/cargo-target"
+            printf 'CFLAGS=%s\nCXXFLAGS=%s\n' "$CFLAGS" "$CXXFLAGS" >> "$GITHUB_ENV"
+          fi
+          printf 'RUSTFLAGS=%s\n' "$rustflags" >> "$GITHUB_ENV"
 
       - name: Install shared SDK
         working-directory: packages/bridge-client

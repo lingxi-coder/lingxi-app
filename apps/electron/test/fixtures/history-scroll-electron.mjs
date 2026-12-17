@@ -13,7 +13,7 @@ async function main() {
   const run = source => win.webContents.executeJavaScript(source);
   try {
     await win.loadURL(url);
-    await configureFixtureWindow(win);
+    await configureFixtureWindow(win, { measureFrames: true });
     await waitForFixture(win.webContents, 'Boolean(window.stageScrollFixture && document.querySelector(".desktop-stage"))');
     await run('window.stageScrollFixture.setAncestorHeight(700)');
     await run(`document.querySelector('.desktop-stage').addEventListener('wheel', event => {

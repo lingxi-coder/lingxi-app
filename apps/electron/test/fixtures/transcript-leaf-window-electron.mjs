@@ -33,7 +33,7 @@ async function main() {
   };
   try {
     await win.loadURL(url);
-    await configureFixtureWindow(win);
+    await configureFixtureWindow(win, { measureFrames: true });
     await waitForFixture(win.webContents, 'Boolean(window.leafFixture && document.querySelector(".desktop-stage"))');
     await settle();
     assert.equal(await run('document.querySelector(".desktop-stage-feed").dataset.windowed'), undefined, 'the large activity is below the outer threshold');

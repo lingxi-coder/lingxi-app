@@ -11,7 +11,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1000, height: 760, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await window.loadURL(url);
-    await configureFixtureWindow(window);
+    await configureFixtureWindow(window, { measureFrames: true });
     await waitForFixture(window.webContents, 'Boolean(window.transcriptFixture && document.querySelector(".desktop-stage"))');
     const run = script => {
       let timeout;

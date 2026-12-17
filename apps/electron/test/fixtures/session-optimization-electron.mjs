@@ -39,7 +39,7 @@ async function main() {
     })()`);
   }
   try {
-    await win.loadURL(url); await configureFixtureWindow(win);
+    await win.loadURL(url); await configureFixtureWindow(win, { measureFrames: true });
     await wait(`${fixture}?.state().ready`); await settle();
     const stages = [];
     for (const stage of ['empty', 'pending', 'authoritative']) {

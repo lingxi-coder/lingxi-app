@@ -7,11 +7,11 @@ import { classifyDesktopError, type ActionableError } from '../bridge/errors';
 import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
 
-export function ErrorBanner({ bridge, presentation }: { bridge: Pick<UseBridge, 'error' | 'clearError'>; presentation?: ActionableError }) {
-  return bridge.error ? <ErrorNotification key={bridge.error} message={bridge.error} presentation={presentation} onDismiss={bridge.clearError} /> : null;
+export function ErrorBanner({ bridge, presentation, action }: { bridge: Pick<UseBridge, 'error' | 'clearError'>; action?: React.ReactNode; presentation?: ActionableError }) {
+  return bridge.error ? <ErrorNotification key={bridge.error} message={bridge.error} presentation={presentation} action={action} onDismiss={bridge.clearError} /> : null;
 }
 
-function ErrorNotification({ message, presentation, onDismiss }: { message: string; presentation?: ActionableError; onDismiss: () => void }) {
+function ErrorNotification({ message, presentation, onDismiss, action }: { message: string; action?: React.ReactNode; presentation?: ActionableError; onDismiss: () => void }) {
   const t = useT();
   useI18n();
   const [hovered, setHovered] = useState(false);
@@ -48,6 +48,7 @@ function ErrorNotification({ message, presentation, onDismiss }: { message: stri
         <div className="desktop-notification-content">
           <strong className="desktop-notification-title">{compactRejected ? tr('desktop_misc_compact_during_turn') : error.title}</strong>
           {!compactRejected && <p className="desktop-notification-detail" tabIndex={0} aria-label={tr("desktop_ui_notifications")}>{error.detail}</p>}
+          {action}
           {error.technicalDetail && (
             <details className="desktop-notification-diagnostics" onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
               <summary>{tr("desktop_ui_technical")}</summary>

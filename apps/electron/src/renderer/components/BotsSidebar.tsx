@@ -10,6 +10,7 @@ import type { UseBridge } from '../bridge/bridgeTypes';
 import { attachPopupMenu } from '../bridge/popupMenu';
 import type { UseBots } from '../bridge/useBots';
 import { useT } from '../theme/ThemeContext';
+import { ErrorBanner } from './ErrorBanner';
 import { AgentAvatar } from './AgentAvatar';
 import { SessionRow } from './BetaDesktop';
 import { activityLabel } from './BotStateChip';
@@ -128,7 +129,8 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
   const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set());
   const [opening, setOpening] = useState<string>();
   /** Why a chat could not be opened; `sandboxOf` names the Bot whose sandbox settings are the way on, when that is why. */
-  const [problem, setProblem] = useState<{ message: string; sandboxOf?: string }>();
+  const [problem, setProblem] = useState<{ botId: string; message: string; sandboxOf?: string }>();
+  const dismissProblem = useCallback(() => setProblem(undefined), []);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** The row that last had the focus: the one Tab comes back to. */
   const [focusedRow, setFocusedRow] = useState<string>();
@@ -168,11 +170,10 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
     onLeave(async () => {
       const key = openingKey(botId, sessionId, workspaceId);
       setOpening(key);
-      setProblem(undefined);
       const outcome = await startBotChat(() => bridge.openBotSession(botId, sessionId, transcriptPath, workspaceId));
       setOpening((current) => current === key ? undefined : current);
-      if (outcome.ok) onOpenChat();
-      else setProblem({ message: outcome.message, ...(outcome.sandbox ? { sandboxOf: botId } : {}) });
+      if (outcome.ok) { dismissProblem(); onOpenChat(); }
+      else setProblem({ botId, message: outcome.message, ...(outcome.sandbox ? { sandboxOf: botId } : {}) });
     });
   };
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -229,10 +230,6 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
           </div>
         </div>
 
-        {problem !== undefined ? <p role="alert" className="bots-sidebar-note" data-tone="danger">
-          {problem.message}
-          {sandboxBot !== undefined ? <> <button type="button" className="bots-sidebar-link" onClick={() => onOpenBot(sandboxBot, 'sandbox')}>{tr('bots_sandbox_open_settings')}</button></> : null}
-        </p> : null}
         {loading ? <p role="status" className="bots-sidebar-note">{tr('bots_loading')}</p> : null}
         {state.error !== undefined ? <p role="alert" className="bots-sidebar-note" data-tone="danger">
           {tr('bots_load_failed')} {state.error} <button type="button" className="bots-sidebar-link" onClick={() => void controller.reload()}>{tr('common_retry')}</button>
@@ -343,6 +340,12 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
         })}
       </section>
 
+      {problem && createPortal(<ErrorBanner
+        bridge={{ error: problem.message, clearError: dismissProblem }}
+        presentation={{ title: state.bots.find(bot => bot.botId === problem.botId)?.name ?? tr('bots_title'), detail: problem.message }}
+        action={sandboxBot ? <button type="button" className="bots-sidebar-link" style={{ color: t.accent }}
+          onClick={() => { dismissProblem(); onOpenBot(sandboxBot, 'sandbox'); }}>{tr('bots_sandbox_open_settings')}</button> : undefined}
+      />, document.querySelector('.desktop-main') ?? document.body)}
       {menu ? <RowMenu menu={menu} onClose={closeMenu}>
         <MenuItems target={menu.target} busy={busy} danger={t.danger}
           onNewChat={(botId, workspaceId) => { closeMenu(); void openChat(botId, undefined, undefined, workspaceId); }}

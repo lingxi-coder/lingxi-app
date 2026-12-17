@@ -210,9 +210,15 @@ fake.execute = async command => {
 
 const desktopTeams = {
   inviteProjectId: 'demo-team-loading',
-  localBots: async () => [],
+  localBots: async () => teamBotUi ? [{ instanceId: 'local-trip', name: 'Trip planner', description: '', model: 'Test model' }] : [],
   selectSharedFiles: async () => [],
-  publishLocalBot: async () => { throw new Error('unexpected publication'); },
+  publishLocalBot: async (_uid: string, input: import('../../../../packages/teams/execution').PublishLocalBotInput) => {
+    if (!teamBotUi) throw new Error('unexpected publication');
+    calls.push(['publishLocalBot', input]);
+    fake.bots.push(botCard({ name: 'Trip planner', sharedBotId: input.sharedBotId, instanceId: input.instanceId,
+      maintainer: { uid: 'alice', generation: 1 }, usePolicy: input.usePolicy }));
+    return { sharedBotId: input.sharedBotId, revision: 1 };
+  },
   openBotMarket: async () => { throw new Error('unexpected marketplace navigation'); },
   hostStatus: async () => ({
     bots: teamBotUi ? [{ teamId: 'team-aaaa', sharedBotId: ownerBot.sharedBotId, state: 'ready', running: 0 }] : [],

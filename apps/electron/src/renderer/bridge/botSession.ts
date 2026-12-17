@@ -92,7 +92,12 @@ export async function startBotChat(open: () => Promise<unknown>): Promise<BotOut
   try { await open(); return { ok: true }; }
   catch (cause) {
     if (isBotSandboxUnavailable(cause)) return { ok: false, message: tr('bots_sandbox_unavailable'), sandbox: true };
-    return { ok: false, message: tr('bots_chat_start_failed', ipcErrorMessage(cause)) };
+    const detail = ipcErrorMessage(cause);
+    if (detail.includes('.lingxi-bot-managed.json')) {
+      return { ok: false, message: tr(detail.includes('Unsupported denyWrite rules.')
+        ? 'bots_managed_write_incompatible' : 'bots_managed_unreadable') };
+    }
+    return { ok: false, message: tr('bots_chat_start_failed', detail) };
   }
 }
 

@@ -288,6 +288,8 @@
   "bots_chats_loading": "チャットを読み込み中…",
   "bots_chats_failed": "チャットを読み込めませんでした：%1$s",
   "bots_chat_opening": "開いています…",
+  "bots_managed_write_incompatible": "チャットを開けません。このバージョンは .lingxi-bot-managed.json の denyWrite に未対応です。Bot フォルダをバックアップし、settings.json の書き込み制限を確認してください。ファイルは削除しないでください。",
+  "bots_managed_unreadable": "チャットを開けません。.lingxi-bot-managed.json を読み取れません。Bot フォルダをバックアップし、このファイルと settings.json を確認してください。削除しないでください。",
   "bots_chat_start_failed": "Bot がチャットを開始できませんでした：%1$s",
   "bots_chat_badge": "Bot チャット",
   "bots_chat_open_bot": "Bot を開く",

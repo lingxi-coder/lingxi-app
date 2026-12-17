@@ -27,6 +27,52 @@ async function open(context: Parameters<Parameters<typeof scenario>[1]>[0], over
 }
 const directory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots });
 const friendDirectory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots, friend: 'Bob' });
+const settingsDirectory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) =>
+  createElement(BotDirectory, { ...directory(workspace)(s).props, inTeamSettings: true, actionError: s.actionError });
+
+scenario('Add Bot shows local results even if host status is pending and keeps the draft on close', async context => {
+  const { workspace } = await open(context, {
+    hostStatus: () => new Promise<never>(() => undefined),
+    localBots: async () => [{ instanceId: 'local-new', name: 'Travel', description: '' }],
+    selectSharedFiles: async () => [],
+    publishLocalBot: async () => assert.fail('no consent'),
+  });
+  const page = await mount(workspace, settingsDirectory(workspace));
+  context.after(() => page.unmount());
+  await page.click(page.button('Add Bot'));
+  assert.match(page.text(), /Choose a Bot/);
+  assert.equal(workspace.getSnapshot().messageBusy, false);
+  await page.type(page.find(n => n.type === 'select')[0], 'local-new');
+  await page.type(page.find(n => n.type === 'textarea')[0], 'My draft');
+  await page.click(page.oneByLabel('Close'));
+  assert.equal(page.find(n => n.type === 'form').length, 0);
+  await page.click(page.button('Add Bot'));
+  assert.equal(page.find(n => n.type === 'textarea')[0].props.value, 'My draft');
+});
+
+scenario('Add Bot drops obsolete file bindings when a retained resource already satisfies the requirement', async context => {
+  const sent: unknown[] = [];
+  const { workspace } = await open(context, {
+    localBots: async () => [{ instanceId: 'local-fixture', name: 'Travel', description: '', requiredResources: ['guide'] }],
+    publishedKnowledge: async (_team, sharedBotId) => ({ sharedBotId, revision: 1, role: 'Trip role', documents: [
+      { resourceId: 'guide-doc', name: 'guide: guide.txt', revision: 1, kind: 'file', bytes: 5, sha256: 'a'.repeat(64) },
+    ] }),
+    selectSharedFiles: async () => [{ token: 'extra-file', kind: 'file', name: 'extra.txt', bytes: 5, sha256: 'b'.repeat(64), mediaType: 'text/plain' }],
+    publishLocalBot: async input => { sent.push(input.resourceBindings); return { sharedBotId: input.sharedBotId, revision: 2 }; },
+  });
+  const page = await mount(workspace, settingsDirectory(workspace));
+  context.after(() => page.unmount());
+  await page.click(page.button('Add Bot'));
+  await page.type(page.find(n => n.type === 'select')[0], 'local-fixture');
+  await page.click(page.button('Select read-only files / SKILL.md'));
+  await page.type(page.find(n => n.type === 'select')[1], 'extra-file');
+  await page.click(page.oneByClass('tw-add-bot-dialog').findAllByType('button').find((node: any) => textOf(node) === 'Remove'));
+  await page.submit();
+  await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1));
+  await page.click(page.button('Publish Bot'));
+  assert.deepEqual(sent, [{}]);
+});
+
 scenario('Team settings loads local Bots on demand, retries an empty list and publishes only after consent', async context => {
   let loads = 0, sends = 0;
   const { fake, workspace } = await open(context, {
@@ -42,11 +88,12 @@ scenario('Team settings loads local Bots on demand, retries an empty list and pu
       return { sharedBotId: input.sharedBotId, revision: 1 };
     },
   });
-  const page = await mount(workspace, s => createElement(BotDirectory, { ...directory(workspace)(s).props, inTeamSettings: true }));
+  const page = await mount(workspace, settingsDirectory(workspace));
   context.after(() => page.unmount());
   assert.equal(loads, 0);
   await page.click(page.button('Add Bot'));
-  assert.match(page.text(), /No local Bots available/);
+  assert.equal(page.button('Add Bot').props['aria-haspopup'], 'dialog');
+  assert.match(textOf(page.oneByClass('tw-add-bot-dialog')), /No local Bots available/);
   await page.click(page.button('Retry'));
   assert.doesNotMatch(page.text(), /Published role/);
   await page.type(page.find(n => n.type === 'select')[0], 'local-new');
@@ -58,9 +105,80 @@ scenario('Team settings loads local Bots on demand, retries an empty list and pu
   await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1));
   await page.click(page.button('Publish Bot'));
   assert.equal(sends, 1);
-  assert.equal(page.button('Add Bot').props['aria-expanded'], false);
+  assert.equal(page.find(n => n.type === 'dialog').length, 0);
   assert.match(page.text(), /Travel/);
 });
+scenario('Add Bot keeps the confirmed request on a failed attempt and retries without duplicating the publication', async context => {
+  const attempts: unknown[] = [];
+  const { workspace } = await open(context, {
+    localBots: async () => [{ instanceId: 'local-trip', name: 'Planner', description: '' }],
+    selectSharedFiles: async () => [],
+    publishLocalBot: async input => {
+      attempts.push(input);
+      if (attempts.length === 1) throw new Error('SERVICE_UNAVAILABLE');
+      return { sharedBotId: input.sharedBotId, revision: 1 };
+    },
+  });
+  const page = await mount(workspace, settingsDirectory(workspace));
+  context.after(() => page.unmount());
+  await page.click(page.button('Add Bot'));
+  await page.type(page.find(n => n.type === 'select')[0], 'local-trip');
+  assert.equal(page.button('Review publication').props.disabled, true);
+  await page.type(page.find(n => n.type === 'textarea')[0], 'Plan trips');
+  await page.type(page.find(n => n.type === 'input' && n.props.type === 'number')[0], '50');
+  await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox')[0]);
+  await page.submit();
+  await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1));
+  await page.click(page.button('Publish Bot'));
+  assert.equal(page.find(n => n.props.role === 'alert').length, 1);
+  assert.match(page.text(), /Plan trips/);
+  await page.click(page.button('Publish Bot'));
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(page.find(n => n.type === 'dialog').length, 0);
+});
+
+scenario('Remove is scoped to the current maintainer membership and requires a stable, confirmed revision', async context => {
+  const { fake, workspace } = await open(context);
+  const mine = botCard({ maintainer: { uid: 'alice', generation: 1 } });
+  fake.bots = [mine, botCard({ sharedBotId: 'old-member', maintainer: { uid: 'alice', generation: 2 } }),
+    botCard({ sharedBotId: 'other-bot', maintainer: { uid: 'bob', generation: 1 } })];
+  await workspace.refreshBots();
+  const calls: Extract<MessageCommand, { action: 'deleteSharedBot' }>[] = [], messages = fake.messages;
+  fake.messages = async <T>(command: MessageCommand) => {
+    if (command.action !== 'deleteSharedBot') return messages<T>(command);
+    calls.push(command);
+    if (calls.length === 1) throw new Error('SERVICE_UNAVAILABLE');
+    fake.bots = fake.bots.filter(bot => bot.sharedBotId !== command.payload.sharedBotId);
+    return { sharedBotId: mine.sharedBotId, revision: 3 } as T;
+  };
+  const page = await mount(workspace, settingsDirectory(workspace));
+  context.after(() => page.unmount());
+  const buttons = () => page.byClass('tw-team-bot-remove');
+  assert.deepEqual(buttons().map(n => n.props.disabled), [false, true, true]);
+  await page.click(buttons()[0]);
+  assert.match(page.text(), /original Bot on its computer will stay/);
+  assert.equal(page.button('Cancel').props['data-autofocus'], true);
+  await page.click(page.button('Cancel'));
+  assert.equal(calls.length, 0);
+  await page.click(buttons()[0]);
+  fake.bots[0] = { ...mine, revision: 2 };
+  await page.during(() => workspace.refreshBots());
+  assert.equal(page.oneByClass('tw-danger-btn').props.disabled, true);
+  await page.click(page.button('Cancel'));
+  await page.click(buttons()[0]);
+  await page.click(page.oneByClass('tw-danger-btn'));
+  assert.equal(buttons().length, 3);
+  assert.equal(page.find(n => n.props.role === 'alert').length, 1);
+  await page.click(page.oneByClass('tw-danger-btn'));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0]?.teamId, 'team-test');
+  assert.deepEqual(calls[0]?.payload, { sharedBotId: mine.sharedBotId, expectedRevision: 2 });
+  assert.equal(buttons().length, 2);
+  assert.match(page.text(), /Removed “Fixture Bot” from this team/);
+});
+
 scenario('Team Bot settings show host information and let the maintainer confirm deletion and retry a failed request', async context => {
   const { fake, workspace } = await open(context);
   fake.bots = [

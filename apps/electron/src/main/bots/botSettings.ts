@@ -176,9 +176,11 @@ function writeIfChanged(path: string, text: string): void {
   if (readText(path) !== text) writeFileAtomic(path, text);
 }
 
-function parseManaged(text: string, path: string): ManagedSettings {
+function parseManaged(text: string): ManagedSettings {
+  let legacyWriteRestrictions = false;
   try {
     const input = plainObject(JSON.parse(text), 'managed settings');
+    legacyWriteRestrictions = input['v'] === 1 && Object.hasOwn(input, 'denyWrite');
     if (input['v'] !== 1 || Object.keys(input).some((key) => !['v', 'model', 'defaultMode', 'autoMemoryDirectory', 'sandbox', 'additionalDirectories', 'allow', 'deny', 'denyRead', 'allowedDomains'].includes(key))) {
       throw new Error('unsupported');
     }
@@ -198,7 +200,9 @@ function parseManaged(text: string, path: string): ManagedSettings {
     };
   } catch {
     // Guessing which entries are ours could leave a removed grant in place.
-    throw new Error(`${path} is unreadable. Remove it to let LingXi write the Bot's settings again.`);
+    // Never expose private paths or suggest deleting the record of managed permissions.
+    const reason = legacyWriteRestrictions ? 'Unsupported denyWrite rules.' : 'Invalid or unsupported format.';
+    throw new Error(`${MANAGED_FILE} is unreadable. ${reason} Back up the Bot folder and review settings.json before recovery. Do not delete either file.`);
   }
 }
 
@@ -288,7 +292,7 @@ export function writeBotSettings(store: BotStore, record: BotRecord): { bound: B
   const settingsPath = join(store.homeDir(record.bot_id), 'settings.json');
   const managedPath = join(store.homeDir(record.bot_id), MANAGED_FILE);
   const managedText = readText(managedPath);
-  const previous = managedText === undefined ? undefined : parseManaged(managedText, managedPath);
+  const previous = managedText === undefined ? undefined : parseManaged(managedText);
   const settingsText = readText(settingsPath);
   let existing: Record<string, unknown> = {};
   if (settingsText !== undefined && settingsText.trim() !== '') {

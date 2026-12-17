@@ -25,7 +25,7 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
   /** Take the person to a Chat, from the replies of their Bot that wait there. Without it the list of those replies does not offer the Chat. */
   onOpenChat?(conversationId: string): void;
   renderAvatar?: RenderAvatar;
-  /** Team settings uses compact cards and inline publishing without host management. */
+  /** Team settings uses compact cards and modal publishing without host management. */
   inTeamSettings?: boolean;
   actionError?: string;
 }) {
@@ -95,40 +95,58 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
     replacedResources: Object.fromEntries(carried.filter(doc => !dropped.includes(doc.resourceId) && swaps[doc.resourceId]).map(doc => [doc.resourceId, swaps[doc.resourceId]!.token])) } : {};
   const boundNow = (id: string) => carried.some(doc => !dropped.includes(doc.resourceId) && doc.name.startsWith(`${id}: `));
   const missingBindings = requiredResources.some(id => !boundNow(id) && !files.some(file => file.token === resourceBindings[id]));
-  const bindingInput = requiredResources.length ? { resourceBindings } : {};
+  // Only tokens still included in this publication are valid on the host.
+  const bindingInput = requiredResources.length ? { resourceBindings: Object.fromEntries(
+    Object.entries(resourceBindings).filter(([, token]) => files.some(file => file.token === token)),
+  ) } : {};
   const owner = (id: string) => members.find(member => member.uid === id)?.displayName ?? id;
   const changed = draft && draft.revision !== (existing?.revision ?? 0);
   const [adding, setAdding] = useState(false);
+  const [hostCheck, setHostCheck] = useState(0);
   const native = api.localBots && api.selectSharedFiles && api.publishLocalBot;
   /** Whether this computer can isolate the Bots it publishes. Unknown until the host has said; a computer that cannot has no Bot to publish from, and says why. */
   const [isolation, setIsolation] = useState<boolean>();
   useEffect(() => {
-    if (!native || !api.hostStatus) return undefined;
+    if (!native || !api.hostStatus || (inTeamSettings && !adding)) return;
     let current = true;
-    void api.hostStatus().then(value => { if (current) setIsolation(value.isolationAvailable); }, () => undefined);
+    void api.hostStatus().then(value => {
+      if (!current) return;
+      setIsolation(value.isolationAvailable);
+      if (inTeamSettings) {
+        setDecisionReady(value.decisionConfigured === true);
+        if (!value.isolationAvailable) { setReview(undefined); setConfirmed(false); }
+      }
+    }, () => undefined);
     return () => { current = false; };
-  }, [api, native, uid, team.id, team.generation]);
+  }, [api, native, uid, team.id, team.generation, inTeamSettings, adding, hostCheck]);
   const reviewCurrent = !!review && JSON.stringify({ role, examples: exampleInput, fileTokens: files.map(file => file.token), usePolicy: audience, quotas, ...bindingInput, ...listInput, ...knowledgeInput, ...autoInput, ...scopeInput, ...delegationInput }) === JSON.stringify({ role: review.role, examples: review.examples ?? [], fileTokens: review.fileTokens, usePolicy: review.usePolicy, quotas: review.quotas, ...(review.resourceBindings ? { resourceBindings: review.resourceBindings } : {}), ...(review.sharedList ? { sharedList: review.sharedList } : {}), ...(review.keptResources ? { keptResources: review.keptResources } : {}), ...(review.replacedResources ? { replacedResources: review.replacedResources } : {}), ...(review.autoReply ? { autoReply: review.autoReply } : {}), ...(review.scope ? { scope: review.scope } : {}), ...(review.acceptDelegation ? { acceptDelegation: review.acceptDelegation } : {}), ...(review.acceptFrom ? { acceptFrom: review.acceptFrom } : {}), ...(review.delegateTo ? { delegateTo: review.delegateTo } : {}), ...(review.delegation ? { delegation: review.delegation } : {}) });
   const publish = async () => {
-    if (!review || !draft || !confirmed || !selected || changed || !reviewCurrent || missingBindings || listMissing || delegationMissing || examplesInvalid) throw new Error('PUBLICATION_CONFIRMATION_REQUIRED');
+    if (isolation === false || !review || !draft || !confirmed || !selected || changed || !reviewCurrent || missingBindings || listMissing || delegationMissing || examplesInvalid) throw new Error('PUBLICATION_CONFIRMATION_REQUIRED');
     await api.publishLocalBot!(review);
     if (inTeamSettings) { setAdding(false); setLocal(undefined); }
     setReview(undefined); setConfirmed(false); setInstanceId(''); setRole(''); setExamples(['', '', '']); setFiles([]); setResourceBindings({}); setCurrent(undefined); setDropped([]); setSwaps({}); setDraft(undefined); setListOn(false); setListTitle(''); setListAbout(''); setListAsk(false); setAutoOn(false); setAutoDaily(20); setScopeApps([]); setScopeData({}); setAcceptMode('none'); setAcceptFrom([]); setDelegateTo([]); setDelegationDaily(10); await onChanged();
   };
+  const askRemove = (bot: SharedBotCard) => {
+    if (friend || busy || !maintainsBot(bot, uid, team.generation)) return;
+    setDeleteError('');
+    setDeleting({ bot, commandId: crypto.randomUUID() });
+  };
+  const removalTarget = visibleBots.find(bot => bot.sharedBotId === deleting?.bot.sharedBotId);
+  const removalChanged = !!deleting && (!removalTarget || !maintainsBot(removalTarget, uid, team.generation)
+    || removalTarget.revision !== deleting.bot.revision || removalTarget.name !== deleting.bot.name);
   const deleteBot = async () => {
-    if (!deleting) return;
-    const { commandId } = deleting;
-    // The Bot as the directory shows it now: a refresh after a conflict carries its new revision.
-    const bot = bots.find(value => value.sharedBotId === deleting.bot.sharedBotId) ?? deleting.bot;
+    if (!deleting || removalChanged || friend) return;
+    const { commandId, bot } = deleting;
     setDeleteError('');
     try {
       await api.messages(executionCommand({ teamId: team.id, generation: team.generation }, 'deleteSharedBot',
         { sharedBotId: bot.sharedBotId, expectedRevision: bot.revision }, commandId));
     } catch (error) {
       setDeleteError(messageErrorText(error instanceof Error ? error.message : 'UNKNOWN', locale));
-      if (error instanceof Error && error.message === 'BOT_REVISION_CONFLICT') {
-        // The refused command is spent; the next confirmation is a new one, against the refreshed revision.
-        setDeleting(current => current && { ...current, commandId: crypto.randomUUID() });
+      if (error instanceof Error && ['BOT_REVISION_CONFLICT', 'MAINTAINER_REQUIRED'].includes(error.message)) {
+        // The user must review the current row and confirm a new command.
+        setDeleting(undefined);
+        setDetailsId(undefined);
         await onChanged();
       }
       return;
@@ -140,13 +158,16 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
   };
   const loadLocal = () => void attempt(async () => {
     const token = ++request.current;
-    const [bots, host] = await Promise.all([api.localBots!(), api.hostStatus?.().catch(() => undefined)]);
+    // A slow optional host probe must not hold the workspace action lock.
+    const bots = await api.localBots!();
+    const host = inTeamSettings ? undefined : await api.hostStatus?.().catch(() => undefined);
     if (!live.current || request.current !== token) return;
     setLocal(bots);
-    setDecisionReady(host?.decisionConfigured === true);
+    if (!inTeamSettings) setDecisionReady(host?.decisionConfigured === true);
     if (host) setIsolation(host.isolationAvailable);
   });
-  const publicationForm = local?.length && isolation !== false ? <form className="tw-form" onSubmit={event => { event.preventDefault(); setConfirmed(false); if (draft && !examplesInvalid && (!listOn || supportsList)) setReview({ teamId: team.id, generation: team.generation, publicationId: crypto.randomUUID(), sharedBotId: draft.sharedBotId, instanceId, expectedRevision: draft.revision, role, examples: exampleInput, fileTokens: files.map(file => file.token), usePolicy: audience, quotas, ...bindingInput, ...listInput, ...knowledgeInput, ...autoInput, ...scopeInput, ...delegationInput }); }}>
+  const canReview = !!selected && !!draft && !busy && !!role.trim() && !changed && !missingBindings && !listMissing && !delegationMissing && !examplesInvalid;
+  const publicationForm = local?.length && isolation !== false ? <form className="tw-form" onSubmit={event => { event.preventDefault(); setConfirmed(false); if (draft && canReview) setReview({ teamId: team.id, generation: team.generation, publicationId: crypto.randomUUID(), sharedBotId: draft.sharedBotId, instanceId, expectedRevision: draft.revision, role, examples: exampleInput, fileTokens: files.map(file => file.token), usePolicy: audience, quotas, ...bindingInput, ...listInput, ...knowledgeInput, ...autoInput, ...scopeInput, ...delegationInput }); }}>
       <label>{t('tw_botdir_local_bot_model')}<select required disabled={busy} value={instanceId} onChange={event => { const token = ++request.current; const id = event.target.value, bot = visibleBots.find(value => value.maintainer.uid === uid && value.instanceId === id); setInstanceId(id); setExamples(Array.from({ length: 3 }, (_, index) => (bot?.examples ?? local.find(value => value.instanceId === id)?.examples ?? [])[index] ?? '')); setReview(undefined); setConfirmed(false); setFiles([]); setResourceBindings({}); setRole(''); setCurrent(undefined); setDropped([]); setSwaps({}); setMode(bot?.usePolicy.mode ?? 'listed'); setUids(bot?.usePolicy.mode === 'listed' ? bot.usePolicy.members.map(member => member.uid) : []); setQuotas(bot?.quotas ?? { team: 100, member: 20, bot: 100 }); setDraft({ sharedBotId: bot?.sharedBotId ?? crypto.randomUUID(), revision: bot?.revision ?? 0 });
         // A list the Bot already has is carried into the new publication unless its maintainer switches it off.
         setAutoOn(!!bot?.autoReply); setAutoDaily(bot?.autoReply?.daily ?? 20);
@@ -215,30 +236,31 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
           </div> : null}</div>; })}</fieldset> : null}
         {outside.length ? <p className="teams-hint">{t('tw_botdir_scope_lost_fmt', outside.join(', '))}</p> : null}</fieldset> : null}
       <p className="teams-hint">{t(scoped ? 'tw_botdir_host_hint_scope' : 'tw_botdir_host_hint')}</p>
-      {changed ? <p role="alert">{t('tw_botdir_changed_elsewhere')}</p> : null}<button disabled={busy || !instanceId || !role.trim() || !!changed || missingBindings || listMissing || delegationMissing || examplesInvalid}>{t('tw_botdir_review')}</button>
+      {changed ? <p role="alert">{t('tw_botdir_changed_elsewhere')}</p> : null}<button className="tw-primary" disabled={!canReview}>{t('tw_botdir_review')}</button>
       </> : null}
     </form> : null;
   const isolationHint = isolation === false ? <p id={`${exampleId}-isolation`} className="teams-hint">{t('tw_error_isolation')}</p> : null;
+  const errorNotice = actionError ? <p role="alert" className="tw-error">{messageErrorText(actionError, locale)}</p> : null;
   const publication = native ? inTeamSettings ? <>
-    <button type="button" className="tw-add-local-bot" aria-expanded={adding}
-      disabled={!adding && (busy || isolation === false)} aria-describedby={isolationHint ? `${exampleId}-isolation` : undefined}
+    <button type="button" className="tw-add-local-bot" aria-haspopup="dialog" disabled={busy && !adding}
       onClick={() => {
-        if (!adding && !local?.length) loadLocal();
-        setAdding(!adding);
+        setAdding(true);
+        if (!instanceId) { setLocal(undefined); loadLocal(); }
       }}><Icon name="plus" size={15} />{t('tw_botdir_add')}</button>
-    {isolationHint}
-    {adding && isolation !== false ? publicationForm ?? <div>
-      {busy ? <p role="status">{t('teams_bots_loading')}</p> : <>
-        {local ? <p className="teams-hint" role="status">{t('tw_botdir_no_local')}</p> : null}
-        <button type="button" onClick={loadLocal}>{t('common_retry')}</button>
-      </>}
-    </div> : null}
+    {adding ? <Dialog className="tw-add-bot-dialog" guarded title={t('tw_botdir_add')} closeLabel={t('common_close')}
+      onClose={() => setAdding(false)}>
+      {!review ? errorNotice : null}
+      {isolationHint ?? publicationForm ?? (busy ? <p role="status">{t('teams_bots_loading')}</p> :
+        local ? <p className="teams-hint" role="status">{t('tw_botdir_no_local')}</p> : null)}
+      {!publicationForm && !busy ? <div className="tw-dialog-actions">
+        <button type="button" onClick={() => { setHostCheck(n => n + 1); loadLocal(); }}>{t('common_retry')}</button>
+      </div> : null}
+    </Dialog> : null}
   </> : <details className={friend ? undefined : 'tw-team-add-bot'}>
     <summary>{friend ? null : <Icon name="plus" size={14} />}{friend ? t('friends_share_bot_with_fmt', friend) : t('tw_botdir_publish_title')}</summary>
     <button disabled={busy || isolation === false} aria-describedby={isolationHint ? `${exampleId}-isolation` : undefined} onClick={loadLocal}>{t('tw_botdir_load_local')}</button>
     {isolationHint}{publicationForm}
   </details> : friend ? <p className="teams-hint">{t('friends_bots_share_hint')}</p> : null;
-  const errorNotice = actionError ? <p role="alert" className="tw-error">{messageErrorText(actionError, locale)}</p> : null;
   const botActions = (bot: SharedBotCard) => {
     const maintains = bot.maintainer.uid === uid;
     const manages = maintainsBot(bot, uid, team.generation);
@@ -264,8 +286,8 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
       {!bot.transfer ? handover(bot) : null}
       {canDelete || canStop ? <div className="teams-row-actions tw-bot-management">
         {canStop ? <button type="button" disabled={busy} onClick={() => setPausing(bot)}>{t('friends_share_bot_stop')}</button> : null}
-        {canDelete ? <button type="button" className="tw-bot-delete" disabled={busy} onClick={() => { setDeleteError(''); setDeleting({ bot, commandId: crypto.randomUUID() }); }}>
-          <Icon name="trash" size={14} />{t('tw_bot_delete')}
+        {canDelete ? <button type="button" className="tw-bot-delete" disabled={busy} onClick={() => askRemove(bot)}>
+          <Icon name="trash" size={14} />{inTeamSettings ? t('tw_bot_remove') : t('tw_bot_delete')}
         </button> : null}
       </div> : null}
     </div>;
@@ -274,10 +296,11 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
     className={friend ? 'team-bots' : 'team-bots tw-team-bot-settings'} aria-label={friend ? t('friends_bots_title') : t('teams_bots_title')}>
     {friend ? null : <p className="teams-hint">{t('tw_botdir_intro')}</p>}
     {status ? <p role="status">{status}</p> : null}
-    {lastDeleted ? <p className="tw-bot-deleted" role="status">{t('tw_bot_deleted_fmt', lastDeleted.name)}</p> : null}
+    {!deleting && deleteError ? <p role="alert" className="tw-error">{deleteError}</p> : null}
+    {lastDeleted ? <p className="tw-bot-deleted" role="status">{t(inTeamSettings ? 'tw_bot_removed_fmt' : 'tw_bot_deleted_fmt', lastDeleted.name)}</p> : null}
     {friend ? null : publication}
     {visibleBots.length ? <ul className="team-bot-grid" role="list">{visibleBots.map(bot => inTeamSettings
-      ? <li key={bot.sharedBotId}>
+      ? <li key={bot.sharedBotId} className="tw-team-bot-item">
         <button type="button" className="tw-team-bot-row" aria-label={bot.name} aria-haspopup="dialog" onClick={event => {
           event.currentTarget.focus({ preventScroll: true });
           setDetailsId(bot.sharedBotId);
@@ -289,6 +312,11 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
           </span>
           <Icon name="chevronRight" size={14} />
         </button>
+        <button type="button" className="tw-team-bot-remove" aria-haspopup="dialog"
+          disabled={busy || !maintainsBot(bot, uid, team.generation)}
+          title={maintainsBot(bot, uid, team.generation) ? undefined : t('tw_bot_remove_permission')}
+          aria-label={t('tw_bot_remove_title_fmt', bot.name)}
+          onClick={() => askRemove(bot)}>{t('tw_bot_remove')}</button>
       </li>
       : <li key={bot.sharedBotId} className="bot-card-surface team-directory-card">
         <SharedBotCardSummary bot={bot} maintainer={owner(bot.maintainer.uid)} locale={locale} renderAvatar={renderAvatar} compact showComputer={!friend} />
@@ -308,15 +336,15 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
       {botActions(detailsBot)}
       {detailsBot.transfer ? handover(detailsBot) : null}
       {botDetails(detailsBot)}
-    </Dialog> : review ? null : errorNotice}
+    </Dialog> : review || adding ? null : errorNotice}
     {!visibleBots.length && !status ? <p className={friend ? undefined : 'tw-team-bot-empty'}>{friend ? t('friends_bots_none') : t('tw_botdir_empty')}</p> : null}
     {friend ? <p className="teams-hint">{note}</p> : null}
     {!inTeamSettings && !friend && !native ? <p className="teams-hint tw-bot-desktop-hint">{t('tw_botdir_open_desktop')}</p> : null}
     {!inTeamSettings && api.openBotMarket && !friend ? <button type="button" disabled={busy} onClick={() => void attempt(() => api.openBotMarket!())}>{t('tw_botdir_market')}</button> : null}
     {!inTeamSettings && api.hostStatus ? <SharedHostPanel api={api} teamId={team.id} bots={visibleBots.filter(bot => bot.maintainer.uid === uid && bot.state === 'published')} locale={locale} busy={busy} attempt={attempt} /> : null}
     {friend ? publication : null}
-    {review && selected ? <Dialog title={t('tw_botdir_confirm')} onClose={() => setReview(undefined)}><div className="tw-form">{errorNotice}<h3>{selected.name}</h3><p>{t('tw_botdir_host_this')} · {selected.model ?? t('tw_botdir_model')}</p><blockquote>{review.role}</blockquote>{review.examples?.length ? <><h4>{t('tw_botdir_examples_title')}</h4><ul>{review.examples.map((example, index) => <li key={index}>{example}</li>)}</ul></> : null}<ul>{carried.map(doc => { const swap = swaps[doc.resourceId]; return <li key={doc.resourceId}>{dropped.includes(doc.resourceId) ? `${doc.name} · ${t('tw_botdir_will_stop')}`
-          : swap ? `${doc.name} → ${swap.name} · ${doc.kind} · ${t('tw_botdir_revision_fmt', doc.revision + 1)} · ${swap.sha256}` : `${doc.name} · ${doc.kind} · ${t('tw_unchanged')}`}</li>; })}{files.map(file => <li key={file.token}>{file.name} · {file.kind} · {file.sha256}</li>)}</ul><p>{friend ? t('tw_botdir_audience_fmt', friend) : mode === 'all' ? t('tw_botdir_audience_all') : `${t('tw_botdir_audience')}: ${[owner(uid), ...uids.map(owner)].join(', ')}`}</p>{friend ? <p>{note}</p> : null}{requiredResources.length ? <ul>{requiredResources.map(id => <li key={id}>{id}: {files.find(file => file.token === resourceBindings[id])?.name}</li>)}</ul> : null}<p>{t('tw_botdir_quotas_summary')}: {quotas.team} / {quotas.member} / {quotas.bot}</p>{review.autoReply ? <p>{t('tw_auto_reply_review_fmt', review.autoReply.daily)}</p> : null}{review.acceptDelegation === 'team_bots' ? <p>{t('tw_botdir_review_accepts_team')}</p> : review.acceptFrom ? <p>{t('tw_botdir_review_accepts_fmt', review.acceptFrom.map(nameOf).join(', '))}</p> : null}{review.delegateTo && review.delegation ? <p>{t('tw_botdir_review_asks_fmt', review.delegateTo.map(nameOf).join(', '), review.delegation.daily)}</p> : null}{review.scope || existing?.scope ? <BotScopeSummary scope={review.scope ?? emptyBotScope()} locale={locale} /> : null}{review.sharedList ? <p>{t('teams_list_open')}: {review.sharedList.title}{review.sharedList.approval === 'requester' ? ` · ${t('tw_botdir_asks_before')}` : ''}</p> : null}<label className="team-party"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{t(review.scope ? 'tw_botdir_consent_scope' : 'tw_botdir_consent')}</label>{!reviewCurrent ? <p role="alert">{t('tw_botdir_inputs_changed')}</p> : null}<button disabled={busy || !confirmed || !!changed || !reviewCurrent || missingBindings || examplesInvalid} onClick={() => void attempt(publish)}>{t('tw_botdir_publish')}</button></div></Dialog> : null}
+    {review && selected ? <Dialog title={t('tw_botdir_confirm')} closeLabel={t('common_close')} closeDisabled={busy} onClose={() => setReview(undefined)}><div className="tw-form">{errorNotice}<h3>{selected.name}</h3><p>{t('tw_botdir_host_this')} · {selected.model ?? t('tw_botdir_model')}</p><blockquote>{review.role}</blockquote>{review.examples?.length ? <><h4>{t('tw_botdir_examples_title')}</h4><ul>{review.examples.map((example, index) => <li key={index}>{example}</li>)}</ul></> : null}<ul>{carried.map(doc => { const swap = swaps[doc.resourceId]; return <li key={doc.resourceId}>{dropped.includes(doc.resourceId) ? `${doc.name} · ${t('tw_botdir_will_stop')}`
+          : swap ? `${doc.name} → ${swap.name} · ${doc.kind} · ${t('tw_botdir_revision_fmt', doc.revision + 1)} · ${swap.sha256}` : `${doc.name} · ${doc.kind} · ${t('tw_unchanged')}`}</li>; })}{files.map(file => <li key={file.token}>{file.name} · {file.kind} · {file.sha256}</li>)}</ul><p>{friend ? t('tw_botdir_audience_fmt', friend) : mode === 'all' ? t('tw_botdir_audience_all') : `${t('tw_botdir_audience')}: ${[owner(uid), ...uids.map(owner)].join(', ')}`}</p>{friend ? <p>{note}</p> : null}{requiredResources.length ? <ul>{requiredResources.map(id => <li key={id}>{id}: {files.find(file => file.token === resourceBindings[id])?.name}</li>)}</ul> : null}<p>{t('tw_botdir_quotas_summary')}: {quotas.team} / {quotas.member} / {quotas.bot}</p>{review.autoReply ? <p>{t('tw_auto_reply_review_fmt', review.autoReply.daily)}</p> : null}{review.acceptDelegation === 'team_bots' ? <p>{t('tw_botdir_review_accepts_team')}</p> : review.acceptFrom ? <p>{t('tw_botdir_review_accepts_fmt', review.acceptFrom.map(nameOf).join(', '))}</p> : null}{review.delegateTo && review.delegation ? <p>{t('tw_botdir_review_asks_fmt', review.delegateTo.map(nameOf).join(', '), review.delegation.daily)}</p> : null}{review.scope || existing?.scope ? <BotScopeSummary scope={review.scope ?? emptyBotScope()} locale={locale} /> : null}{review.sharedList ? <p>{t('teams_list_open')}: {review.sharedList.title}{review.sharedList.approval === 'requester' ? ` · ${t('tw_botdir_asks_before')}` : ''}</p> : null}<label className="team-party"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{t(review.scope ? 'tw_botdir_consent_scope' : 'tw_botdir_consent')}</label>{!reviewCurrent ? <p role="alert">{t('tw_botdir_inputs_changed')}</p> : null}<button className="tw-primary" disabled={busy || isolation === false || !confirmed || !!changed || !reviewCurrent || missingBindings || examplesInvalid} onClick={() => void attempt(publish)}>{t('tw_botdir_publish')}</button></div></Dialog> : null}
     {listOf ? <SharedListDialog api={api} scope={{ teamId: team.id, generation: team.generation }} bot={listOf} uid={uid} members={members} locale={locale} onClose={() => setListOf(undefined)} /> : null}
     {triageOf ? <TriageLogDialog api={api} scope={{ teamId: team.id, generation: team.generation }} bots={[triageOf]} locale={locale} onClose={() => setTriageOf(undefined)} onDenied={id => { setDenied(old => [...old, id]); setTriageOf(undefined); }} /> : null}
     {pausing ? <Dialog title={t('teams_bot_stop_title_fmt', pausing.name)} role="alertdialog"
@@ -329,12 +357,14 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
           try { await api.messages(executionCommand({ teamId: team.id, generation: team.generation }, 'pauseSharedBot', { sharedBotId: bot.sharedBotId, expectedRevision: bot.revision })); }
           catch (error) { if (error instanceof Error && error.message === 'BOT_REVISION_CONFLICT') await onChanged(); throw error; }
           setPausing(undefined); await onChanged(); })}>{t('friends_share_bot_stop')}</button></div></Dialog> : null}
-    {deleting ? <Dialog title={t('tw_bot_delete_title_fmt', deleting.bot.name)} role="alertdialog"
-      description={t('tw_bot_delete_detail')} onClose={() => { if (!busy) setDeleting(undefined); }}>
+    {deleting ? <Dialog title={t(inTeamSettings ? 'tw_bot_remove_title_fmt' : 'tw_bot_delete_title_fmt', deleting.bot.name)} role="alertdialog"
+      description={t(inTeamSettings ? 'tw_bot_remove_detail' : 'tw_bot_delete_detail')} closeDisabled={busy}
+      onClose={() => { setDeleteError(''); setDeleting(undefined); }}>
+      {removalChanged ? <p role="alert" className="tw-error">{t('tw_team_remove_bot_changed')}</p> : null}
       {deleteError ? <p role="alert" className="tw-error">{deleteError}</p> : null}
       <div className="tw-dialog-actions">
-        <button type="button" data-autofocus disabled={busy} onClick={() => setDeleting(undefined)}>{t('common_cancel')}</button>
-        <button type="button" className="tw-danger-btn" disabled={busy} onClick={() => void attempt(deleteBot)}>{t('tw_bot_delete')}</button>
+        <button type="button" data-autofocus disabled={busy} onClick={() => { setDeleteError(''); setDeleting(undefined); }}>{t('common_cancel')}</button>
+        <button type="button" className="tw-danger-btn" disabled={busy || removalChanged} onClick={() => void attempt(deleteBot)}>{inTeamSettings ? t('tw_bot_remove') : t('tw_bot_delete')}</button>
       </div>
     </Dialog> : null}
   </section>;

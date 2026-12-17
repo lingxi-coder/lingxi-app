@@ -125,6 +125,21 @@ try {
   assert.equal(await run(`Boolean(document.querySelector('.beta-rich-prompt'))`), true);
   result.chatOpens = true;
 
+  const failedChat = `${sidebar} [data-session-id="a-5"]`;
+  const rowTop = () => run(`document.querySelector('${failedChat}').getBoundingClientRect().top`);
+  const beforeFailure = await rowTop();
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await click(failedChat);
+    await wait(`document.querySelector('.desktop-main .desktop-notification[role="alert"]')?.innerText.includes('denyWrite')`);
+    assert.equal(await rowTop(), beforeFailure);
+    assert.equal(await run(`document.querySelectorAll('.desktop-notification[role="alert"]').length`), 1);
+    assert.equal(await run(`document.querySelector('${sidebar}').innerText.includes('denyWrite')`), false);
+    assert.doesNotMatch(await run(`document.querySelector('.desktop-notification').innerText`), /private|test-bot|Remove it/);
+  }
+  await wait(`window.fixtureCalls.filter(call => call[0] === 'openSession' && call[2] === 'a-5').length === 2`);
+  await click('.desktop-notification-close');
+  await wait(`!document.querySelector('.desktop-notification')`);
+
   // Apps owns a separate workspace with its own sidebar; the existing Bot chat remains in the Bots tree.
   await click(rail('Apps'));
   await wait(`document.querySelector('${rail('Apps')}[data-active]')`);

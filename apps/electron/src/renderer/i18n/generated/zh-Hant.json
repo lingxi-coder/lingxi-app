@@ -322,6 +322,8 @@
   "bots_chats_loading": "正在載入對話…",
   "bots_chats_failed": "無法載入對話：%1$s",
   "bots_chat_opening": "正在開啟…",
+  "bots_managed_write_incompatible": "無法開啟對話。此版本不支援 .lingxi-bot-managed.json 中的 denyWrite。請先備份 Bot 資料夾，再核對 settings.json 的寫入限制。請勿刪除檔案。",
+  "bots_managed_unreadable": "無法開啟對話。無法讀取 .lingxi-bot-managed.json。請先備份 Bot 資料夾，再檢查該檔案和 settings.json。請勿刪除檔案。",
   "bots_chat_start_failed": "Bot 無法開始對話：%1$s",
   "bots_chat_badge": "Bot 對話",
   "bots_chat_open_bot": "開啟 Bot",

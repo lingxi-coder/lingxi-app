@@ -456,6 +456,34 @@ test('a file that is not what the engine needs is reported and left as it was', 
   assert.equal(settingsOf(f, bot).sandbox.enabled, true, 'an empty file is as good as none');
 });
 
+test('v1 denyWrite blocks startup without mutating either file, and an isolated reviewed copy retains every restriction', t => {
+  const f = botFixture(t);
+  const bot = makeBot(f, { name: 'Legacy fixture', permissionMode: 'auto' });
+  const path = join(f.store.homeDir(bot.bot_id), MANAGED_FILE);
+  const { sandbox: _sandbox, allowedDomains: _domains, autoMemoryDirectory: _memory, ...compatible } = JSON.parse(readFileSync(path, 'utf8'));
+  const denyWrite = Array.from({ length: 63 }, (_, i) => '/fixture/protected-' + i);
+  const legacy = JSON.stringify({ ...compatible, denyWrite });
+  const settings = settingsOf(f, bot);
+  settings.sandbox.filesystem.denyWrite = [...denyWrite, '/fixture/user-rule'];
+  const before = JSON.stringify(settings);
+  writeFileSync(path, legacy);
+  writeFileSync(settingsPath(f, bot), before);
+  assert.throws(() => writeBotSettings(f.store, bot), (error: Error) => {
+    assert.match(error.message, /Unsupported denyWrite/);
+    assert.doesNotMatch(error.message, /Remove it|fixture|[/]/);
+    return true;
+  });
+  assert.equal(readFileSync(path, 'utf8'), legacy);
+  assert.equal(readFileSync(settingsPath(f, bot), 'utf8'), before);
+  // Simulate a reviewed migration on this disposable fixture only, never on startup.
+  assert.ok(denyWrite.every(rule => settings.sandbox.filesystem.denyWrite.includes(rule)));
+  writeFileSync(path, JSON.stringify(compatible));
+  writeBotSettings(f.store, bot);
+  writeBotSettings(f.store, bot);
+  assert.deepEqual(settingsOf(f, bot).sandbox.filesystem.denyWrite, settings.sandbox.filesystem.denyWrite);
+  assert.equal(settingsOf(f, bot).permissions.defaultMode, 'auto');
+});
+
 test('a list of what was written that cannot be read stops the regeneration instead of guessing', (t) => {
   const f = botFixture(t);
   const bot = makeBot(f, { name: 'Guessing' });

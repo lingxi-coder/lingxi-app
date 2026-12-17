@@ -861,7 +861,28 @@
 .tw-team-bot-settings > button.tw-add-local-bot:is(:focus-visible, :enabled:active) {
   background: var(--tw-accent); color: var(--tw-accent-fg);
 }
-.tw-add-local-bot[aria-expanded="true"] .tw-icon { rotate: 45deg; }
+.tw-dialog.tw-add-bot-dialog { max-width: 34rem; border-radius: 1rem; }
+.tw-add-bot-dialog > .tw-dialog-panel { padding: 0; gap: 0; }
+.tw-add-bot-dialog .tw-dialog-heading {
+  position: sticky; inset-block-start: 0; z-index: 1; align-items: center;
+  padding: 1rem 1.25rem; background: var(--tw-surface);
+}
+.tw-add-bot-dialog .tw-dialog-heading .tw-icon-btn { order: -1; border-radius: 50%; background: var(--tw-hover); }
+.tw-add-bot-dialog .tw-dialog-panel > :not(.tw-dialog-heading) { margin: 0; padding: 0 1.25rem 1.25rem; }
+.tw-add-bot-dialog .tw-form { gap: .875rem; overflow-wrap: anywhere; }
+.tw-add-bot-dialog :is(fieldset, label, select, input, textarea) { min-inline-size: 0; max-inline-size: 100%; }
+.tw-add-bot-dialog fieldset { margin: 0; padding: .75rem; border: 1px solid var(--tw-line); border-radius: .75rem; }
+.tw-add-bot-dialog fieldset > label + label { margin-block-start: .375rem; }
+.tw-add-bot-dialog :is(select, input, textarea, button):focus-visible { background-color: var(--tw-selected); color: var(--tw-fg); }
+.tw-add-bot-dialog .tw-form > .tw-primary { min-block-size: 2.25rem; }
+.tw-team-bot-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.tw-scope button.tw-team-bot-remove {
+  margin-inline-end: .5rem; padding-inline: .625rem; min-block-size: 2rem;
+  border: 0; background: transparent; color: var(--tw-muted); font-size: .92em;
+}
+.tw-scope button.tw-team-bot-remove:enabled:is(:hover, :focus-visible, :active) {
+  background: var(--tw-hover); color: var(--tw-danger);
+}
 .tw-team-bot-settings > .tw-team-add-bot {
   border: 1px solid var(--tw-line); border-radius: 10px; padding: 0 10px;
 }

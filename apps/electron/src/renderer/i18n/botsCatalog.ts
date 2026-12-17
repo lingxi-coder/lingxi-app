@@ -375,6 +375,20 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "開いています…",
     "ko": "여는 중…"
   },
+  "bots_managed_write_incompatible": {
+    "zh-Hans": "无法打开对话。此版本不支持 .lingxi-bot-managed.json 中的 denyWrite。请先备份 Bot 文件夹，再核对 settings.json 中的写入限制。请勿删除文件。",
+    "zh-Hant": "無法開啟對話。此版本不支援 .lingxi-bot-managed.json 中的 denyWrite。請先備份 Bot 資料夾，再核對 settings.json 的寫入限制。請勿刪除檔案。",
+    "en": "Chat couldn’t open. This version can’t read denyWrite in .lingxi-bot-managed.json. Back up the Bot folder and check the write restrictions in settings.json. Keep both files.",
+    "ja": "チャットを開けません。このバージョンは .lingxi-bot-managed.json の denyWrite に未対応です。Bot フォルダをバックアップし、settings.json の書き込み制限を確認してください。ファイルは削除しないでください。",
+    "ko": "채팅을 열 수 없습니다. 이 버전은 .lingxi-bot-managed.json의 denyWrite를 지원하지 않습니다. Bot 폴더를 백업하고 settings.json의 쓰기 제한을 확인하세요. 두 파일을 모두 보관하세요."
+  },
+  "bots_managed_unreadable": {
+    "zh-Hans": "无法打开对话。无法读取 .lingxi-bot-managed.json。请先备份 Bot 文件夹，再检查该文件和 settings.json。请勿删除文件。",
+    "zh-Hant": "無法開啟對話。無法讀取 .lingxi-bot-managed.json。請先備份 Bot 資料夾，再檢查該檔案和 settings.json。請勿刪除檔案。",
+    "en": "Chat couldn’t open. LingXi can’t read .lingxi-bot-managed.json. Back up the Bot folder, then check that file and settings.json. Keep both files.",
+    "ja": "チャットを開けません。.lingxi-bot-managed.json を読み取れません。Bot フォルダをバックアップし、このファイルと settings.json を確認してください。削除しないでください。",
+    "ko": "채팅을 열 수 없습니다. .lingxi-bot-managed.json을 읽을 수 없습니다. Bot 폴더를 백업한 다음 이 파일과 settings.json을 확인하세요. 두 파일을 모두 보관하세요."
+  },
   "bots_chat_start_failed": {
     "zh-Hans": "Bot 无法开始对话：%1$s",
     "zh-Hant": "Bot 無法開始對話：%1$s",

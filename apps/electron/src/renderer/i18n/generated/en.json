@@ -322,6 +322,8 @@
   "bots_chats_loading": "Loading chats…",
   "bots_chats_failed": "Chats could not be loaded: %1$s",
   "bots_chat_opening": "Opening…",
+  "bots_managed_write_incompatible": "Chat couldn’t open. This version can’t read denyWrite in .lingxi-bot-managed.json. Back up the Bot folder and check the write restrictions in settings.json. Keep both files.",
+  "bots_managed_unreadable": "Chat couldn’t open. LingXi can’t read .lingxi-bot-managed.json. Back up the Bot folder, then check that file and settings.json. Keep both files.",
   "bots_chat_start_failed": "The Bot could not start the chat: %1$s",
   "bots_chat_badge": "Bot chat",
   "bots_chat_open_bot": "Open Bot",

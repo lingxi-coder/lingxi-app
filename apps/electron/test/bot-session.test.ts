@@ -81,6 +81,17 @@ test('a chat that cannot start is reported in words, with the reason the host ga
   assert.deepEqual(refused, { ok: false, message: "The Bot could not start the chat: The Bot's folder is missing." });
 });
 
+test('managed settings failures hide private paths and replace destructive legacy advice', async () => {
+  for (const detail of ['Unsupported denyWrite rules.', 'Remove it to let LingXi write the settings again.', 'Invalid or unsupported format.']) {
+    const outcome = await startBotChat(async () => { throw new Error('/private/bot-id/home/.lingxi-bot-managed.json is unreadable. ' + detail); });
+    assert.ok(!outcome.ok);
+    assert.match(outcome.message, /Back up the Bot folder/);
+    assert.match(outcome.message, /settings.json/);
+    assert.doesNotMatch(outcome.message, /private|bot-id|Remove it/);
+    assert.equal(outcome.message.includes('denyWrite'), detail.includes('denyWrite'));
+  }
+});
+
 test('a chat that cannot start for want of a sandbox says so, and points to the Bot\'s sandbox settings', async () => {
   for (const error of [new Error(BOT_SANDBOX_UNAVAILABLE_MESSAGE), new Error(`Error invoking remote method 'lingxi:bots:sessions:open': Error: ${BOT_SANDBOX_UNAVAILABLE_MESSAGE}`)]) {
     assert.deepEqual(await startBotChat(async () => { throw error; }), { ok: false, message: "This device can't isolate this Bot.", sandbox: true });

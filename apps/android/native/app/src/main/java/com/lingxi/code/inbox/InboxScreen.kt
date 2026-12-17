@@ -50,6 +50,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import com.lingxi.code.components.UiTags
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -164,7 +165,7 @@ internal fun InboxScreenContent(
                             menu = false
                             onNewChat()
                         })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.session_details_workspace)) }, onClick = {
+                        DropdownMenuItem(modifier = Modifier.testTag(UiTags.INBOX_WORKSPACE_ACTION), text = { Text(stringResource(R.string.session_details_workspace)) }, onClick = {
                             menu = false
                             onOpenWorkspace()
                         })

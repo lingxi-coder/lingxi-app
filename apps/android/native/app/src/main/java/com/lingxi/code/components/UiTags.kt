@@ -12,6 +12,7 @@ package com.lingxi.code.components
  */
 object UiTags {
     /** The conversation top-bar hamburger that opens the drawer. */
+    const val INBOX_WORKSPACE_ACTION = "inbox.workspaceAction"
     const val OPEN_DRAWER = "tag.openDrawer"
 
     /** The composer's camera affordance that triggers an on-device photo capture. */

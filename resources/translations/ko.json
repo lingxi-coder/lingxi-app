@@ -3591,6 +3591,8 @@
   "tw_botdir_empty": "아직 게시된 Bot이 없습니다.",
   "tw_botdir_market": "마켓에서 Bot 찾기",
   "tw_botdir_publish_title": "Desktop Bot 게시",
+  "tw_botdir_add": "Bot 추가",
+  "tw_botdir_no_local": "사용 가능한 로컬 Bot이 없습니다. 이 컴퓨터에서 Bot을 만든 후 다시 시도하세요.",
   "tw_botdir_load_local": "로컬 Bot 불러오기",
   "tw_botdir_local_bot_model": "로컬 Bot과 모델",
   "tw_botdir_choose_bot": "Bot 선택",

@@ -3591,6 +3591,8 @@
   "tw_botdir_empty": "まだ公開されている Bot はありません。",
   "tw_botdir_market": "マーケットで Bot を探す",
   "tw_botdir_publish_title": "Desktop の Bot を公開",
+  "tw_botdir_add": "Bot を追加",
+  "tw_botdir_no_local": "利用できるローカル Bot がありません。このコンピュータで Bot を作成してから、もう一度お試しください。",
   "tw_botdir_load_local": "ローカルの Bot を読み込む",
   "tw_botdir_local_bot_model": "ローカルの Bot とモデル",
   "tw_botdir_choose_bot": "Bot を選択",

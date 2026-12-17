@@ -3606,6 +3606,8 @@
   "tw_botdir_empty": "No Bots are published yet.",
   "tw_botdir_market": "Find Bots in the market",
   "tw_botdir_publish_title": "Publish a Desktop Bot",
+  "tw_botdir_add": "Add Bot",
+  "tw_botdir_no_local": "No local Bots available. Create a Bot on this computer, then retry.",
   "tw_botdir_load_local": "Load local Bots",
   "tw_botdir_local_bot_model": "Local Bot and model",
   "tw_botdir_choose_bot": "Choose a Bot",

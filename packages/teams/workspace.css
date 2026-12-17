@@ -852,6 +852,16 @@
 .tw-embed .tw-team-bot-settings {
   display: grid; gap: 10px; min-inline-size: 0;
 }
+.tw-team-bot-settings > button.tw-add-local-bot {
+  justify-self: start; display: inline-flex; align-items: center; gap: .375rem;
+  min-block-size: 2rem; padding-inline: .625rem; border: 0; border-radius: .625rem;
+  color: var(--tw-accent-text); background: var(--tw-hover); font-weight: 600;
+}
+.tw-team-bot-settings > button.tw-add-local-bot:enabled:hover { background: var(--tw-selected); }
+.tw-team-bot-settings > button.tw-add-local-bot:is(:focus-visible, :enabled:active) {
+  background: var(--tw-accent); color: var(--tw-accent-fg);
+}
+.tw-add-local-bot[aria-expanded="true"] .tw-icon { rotate: 45deg; }
 .tw-team-bot-settings > .tw-team-add-bot {
   border: 1px solid var(--tw-line); border-radius: 10px; padding: 0 10px;
 }

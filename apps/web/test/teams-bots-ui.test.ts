@@ -27,6 +27,40 @@ async function open(context: Parameters<Parameters<typeof scenario>[1]>[0], over
 }
 const directory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots });
 const friendDirectory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots, friend: 'Bob' });
+scenario('Team settings loads local Bots on demand, retries an empty list and publishes only after consent', async context => {
+  let loads = 0, sends = 0;
+  const { fake, workspace } = await open(context, {
+    localBots: async () => ++loads === 1 ? [] : [{ instanceId: 'local-new', name: 'Travel', description: '' }],
+    selectSharedFiles: async () => [],
+    publishLocalBot: async input => {
+      sends++;
+      assert.equal(input.teamId, 'team-test');
+      assert.equal(input.instanceId, 'local-new');
+      assert.equal(input.expectedRevision, 0);
+      assert.equal(input.role, 'Trip role');
+      fake.bots = [botCard({ sharedBotId: input.sharedBotId, name: 'Travel', instanceId: input.instanceId })];
+      return { sharedBotId: input.sharedBotId, revision: 1 };
+    },
+  });
+  const page = await mount(workspace, s => createElement(BotDirectory, { ...directory(workspace)(s).props, inTeamSettings: true }));
+  context.after(() => page.unmount());
+  assert.equal(loads, 0);
+  await page.click(page.button('Add Bot'));
+  assert.match(page.text(), /No local Bots available/);
+  await page.click(page.button('Retry'));
+  assert.doesNotMatch(page.text(), /Published role/);
+  await page.type(page.find(n => n.type === 'select')[0], 'local-new');
+  await page.type(page.find(n => n.type === 'textarea')[0], 'Trip role');
+  await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox')[0]);
+  await page.submit();
+  assert.equal(page.button('Publish Bot').props.disabled, true);
+  assert.equal(sends, 0);
+  await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1));
+  await page.click(page.button('Publish Bot'));
+  assert.equal(sends, 1);
+  assert.equal(page.button('Add Bot').props['aria-expanded'], false);
+  assert.match(page.text(), /Travel/);
+});
 scenario('Team Bot settings show host information and let the maintainer confirm deletion and retry a failed request', async context => {
   const { fake, workspace } = await open(context);
   fake.bots = [

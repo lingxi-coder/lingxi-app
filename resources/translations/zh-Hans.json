@@ -3591,6 +3591,8 @@
   "tw_botdir_empty": "尚未发布 Bot。",
   "tw_botdir_market": "在市场发现 Bot",
   "tw_botdir_publish_title": "发布 Desktop Bot",
+  "tw_botdir_add": "添加 Bot",
+  "tw_botdir_no_local": "暂无可用的本机 Bot。请先在这台电脑上创建 Bot，再重试。",
   "tw_botdir_load_local": "加载本机 Bot",
   "tw_botdir_local_bot_model": "本机 Bot 与模型",
   "tw_botdir_choose_bot": "选择 Bot",

@@ -110,10 +110,11 @@ test('a record with accept_from survives being read and written back', (t) => {
   assert.deepEqual(f.store.get(target.bot_id), updated);
 });
 
-function setupUi(t: { after(fn: () => void): void }) {
+function setupUi(t: { after(fn: () => void): void }, platform: NodeJS.Platform) {
   const f = botFixture(t);
   const service = new BotService({
     store: f.store,
+    platform,
     sandbox: () => ({ available: true }),
     runtimes: { newSession: async (projectPath) => ({ projectPath, sessionId: '11111111-2222-4333-8444-555555555555' }), openSession: async () => ({}), closeProject: async () => undefined },
     catalogFor: () => ({ list: async () => ({ sessions: [] }), find: async () => undefined, workspaceSettings: async () => ({ environment: {}, configHome: '/unused' }), invalidate: () => undefined }),
@@ -123,7 +124,7 @@ function setupUi(t: { after(fn: () => void): void }) {
 }
 
 test('the window can set who may delegate to a Bot, and reads it back', async (t) => {
-  const s = setupUi(t);
+  const s = setupUi(t, 'darwin');
   const one = await s.call(CH_BOTS_CREATE, { name: 'One' });
   assert.equal('acceptFrom' in one, false, 'absent for a Bot that accepts none');
   const target = await s.call(CH_BOTS_CREATE, { name: 'Target', acceptFrom: [one.botId] });
@@ -137,7 +138,7 @@ test('the window can set who may delegate to a Bot, and reads it back', async (t
 });
 
 test('what the window sends for acceptFrom is checked before it reaches a record', async (t) => {
-  const s = setupUi(t);
+  const s = setupUi(t, 'darwin');
   const target = await s.call(CH_BOTS_CREATE, { name: 'Target' });
   for (const bad of ['Bot0000000000000000001', [1], ['x'], null, {}, [[]]]) {
     await assert.rejects(s.call(CH_BOTS_UPDATE, target.botId, 1, { acceptFrom: bad }), /invalid accept list/);
@@ -146,4 +147,12 @@ test('what the window sends for acceptFrom is checked before it reaches a record
   await assert.rejects(s.call(CH_BOTS_UPDATE, target.botId, 1, { acceptFrom: [OTHER] }), /does not exist/);
   await assert.rejects(s.call(CH_BOTS_UPDATE, target.botId, 1, { accept_from: [] }), /unsupported fields/);
   assert.equal(s.service.get(target.botId).revision, 1);
+});
+
+test('the Windows window refuses to create a Bot with delegation permissions', async (t) => {
+  const s = setupUi(t, 'win32');
+  const sender = s.store.create({ name: 'Sender' });
+  await assert.rejects(s.call(CH_BOTS_CREATE, { name: 'Target', acceptFrom: [sender.bot_id] }),
+    /Bots are not available on Windows/);
+  assert.deepEqual(s.store.list().map(bot => bot.bot_id), [sender.bot_id]);
 });

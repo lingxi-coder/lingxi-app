@@ -802,8 +802,7 @@
 .tw-invite-list small { color: var(--tw-muted); }
 
 /* ── Cards of the existing Bot components, shown inside the workspace ── */
-.tw-embed { margin: 6px 0; font-size: 13px; }
-.tw-embed:empty { display: none; }
+.tw-embed:not(:empty) { margin: 6px 0; font-size: 13px; }
 .tw-embed button { font: inherit; color: var(--tw-fg); background: transparent; border: 1px solid var(--tw-border); border-radius: 8px; min-height: 28px; padding: 3px 10px; cursor: pointer; }
 .tw-embed button:hover:enabled { background: var(--tw-hover); }
 .tw-embed button:disabled { opacity: 0.5; cursor: default; }

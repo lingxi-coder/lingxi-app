@@ -7,6 +7,7 @@ import type { HostPermissionRequest } from '../../shared/permission.js';
 import { emptyConversation } from './conversation.js';
 import type { ConversationState } from './conversation.js';
 import { emptyDesktopState } from './desktopState.js';
+import { availableCatalogEntry } from '../../shared/fusionAvailability.js';
 import type { DesktopState } from './desktopState.js';
 import type { BootstrapState, ConnectionState, SessionRef, WorkspaceMetadata } from './lingxi.js';
 import { emptyRuntimeCenterState } from './runtimeCenterState.js';
@@ -256,7 +257,7 @@ export function updateSharedDesktopCache(
         models: cache?.models ?? [],
         modelDetails: cache?.modelDetails ?? [],
         providerModelCatalog: cache?.providerModelCatalog ?? [],
-        slashCommands: [...event.commands],
+        slashCommands: event.commands.filter(availableCatalogEntry),
       };
     default:
       return cache;
@@ -272,7 +273,7 @@ export function seedDesktopFromCache(state: DesktopState, cache: SharedDesktopCa
     providerModelCatalog: state.providerModelCatalog.length > 0
       ? state.providerModelCatalog
       : [...cache.providerModelCatalog],
-    slashCommands: state.slashCommands.length > 0 ? state.slashCommands : [...cache.slashCommands],
+    slashCommands: state.slashCommands.length > 0 ? state.slashCommands : cache.slashCommands.filter(availableCatalogEntry),
   };
 }
 

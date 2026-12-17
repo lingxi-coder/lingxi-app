@@ -194,6 +194,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         advertised: true,
         run: ChatWidget::cmd_worktree,
     },
+    #[cfg(lingxi_fusion)]
     SlashCommand {
         // LingXi project-specific. Desktop composition-root command, not in
         // command-api's locked 108-name table. Explicit per-run even when
@@ -1195,6 +1196,16 @@ mod tests {
         );
     }
 
+    #[cfg(not(lingxi_fusion))]
+    #[test]
+    fn fusion_is_absent_even_on_an_exact_match() {
+        assert!(resolve("/fusion setup").is_none());
+        assert!(command_items("/fusion").is_empty());
+        assert!(!advertised().any(|cmd| cmd.name == "/fusion"));
+        assert!(resolve("/worktree status").is_some());
+    }
+
+    #[cfg(lingxi_fusion)]
     #[test]
     fn fusion_command_is_advertised_with_prompt_hint() {
         let (command, args) = resolve("/fusion review the plan").expect("registered");

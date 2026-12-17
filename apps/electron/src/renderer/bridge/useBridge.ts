@@ -1,3 +1,4 @@
+import { FUSION_AVAILABLE, unavailableFusionCommand } from '../../shared/fusionAvailability.js';
 import type { SessionMetadataSelection } from '../../shared/sessionWorkspace.js';
 import { EMPTY_TRANSCRIPT_HISTORY, initialHistory, recentTranscript, type SessionHistoryPreview, type SessionResumePreview } from '../../shared/sessionHistory.js';
 import { prependHistory } from './conversation.js';
@@ -1199,7 +1200,7 @@ export function useBridge(): UseBridge {
         if (event.type === 'skill_catalog') setSkillCatalogEvent(event);
         if (event.type === 'skill_document') setSkillDocumentEvent(event);
         if (event.type === 'mcp_configuration_snapshot') setMcpConfigurationSnapshotEvent(event);
-        if (event.type === 'fusion_catalog') setFusionCatalogEvent(event);
+        if (event.type === 'fusion_catalog' && FUSION_AVAILABLE) setFusionCatalogEvent(event);
         if (event.type === 'plugin_catalog') setPluginCatalogEvent(event);
         if (event.type === 'configuration_operation') {
           setConfigurationOperations((previous) => ({ ...previous, [event.domain]: event }));
@@ -1436,7 +1437,7 @@ export function useBridge(): UseBridge {
       host.command(activeSessionId, { type: 'refresh_listings', which: [{ type: 'mcp' }, { type: 'skills' }] }),
       host.command(activeSessionId, { type: 'skill_admin', command: { action: 'get_catalog' } }),
       host.command(activeSessionId, { type: 'mcp_admin', command: { action: 'get_snapshot' } }),
-      host.command(activeSessionId, { type: 'fusion_admin', command: { action: 'get_catalog' } }),
+      FUSION_AVAILABLE && host.command(activeSessionId, { type: 'fusion_admin', command: { action: 'get_catalog' } }),
       host.command(activeSessionId, { type: 'plugin_admin', command: { action: 'get_catalog' } }),
       host.command(activeSessionId, { type: 'hook_admin', command: { action: 'get_document' } }),
       host.command(activeSessionId, { type: 'list_sessions', limit: 100 }),
@@ -1595,6 +1596,7 @@ export function useBridge(): UseBridge {
 
   const runSlashCommand = useCallback(async (raw: string, images: ImageRefDto[], onTerminal?: (result: SlashCommandTerminalResult) => void): Promise<boolean> => {
     const command = raw.trim();
+    if (unavailableFusionCommand(command)) return false;
     const sessionId = activeSessionIdRef.current;
     if (sessionLoadingRef.current || !host || !sessionId || !command.startsWith('/')) return false;
     const catalog = runtimeStatesRef.current.get(sessionId)?.desktop.slashCommands ?? [];
@@ -2418,7 +2420,7 @@ export function useBridge(): UseBridge {
       command({ type: 'refresh_listings', which: [{ type: 'mcp' }, { type: 'skills' }] }),
       command({ type: 'skill_admin', command: { action: 'get_catalog' } }),
       command({ type: 'mcp_admin', command: { action: 'get_snapshot' } }),
-      command({ type: 'fusion_admin', command: { action: 'get_catalog' } }),
+      FUSION_AVAILABLE && command({ type: 'fusion_admin', command: { action: 'get_catalog' } }),
       command({ type: 'plugin_admin', command: { action: 'get_catalog' } }),
       command({ type: 'hook_admin', command: { action: 'get_document' } }),
     ]);
@@ -2979,7 +2981,9 @@ export function useBridge(): UseBridge {
     [runConfigurationAdmin],
   );
   const fusionAdmin = useCallback(
-    (adminCommand: FusionAdminCommandDto) => runConfigurationAdmin('fusion', { type: 'fusion_admin', command: adminCommand }),
+    (adminCommand: FusionAdminCommandDto) => FUSION_AVAILABLE
+      ? runConfigurationAdmin('fusion', { type: 'fusion_admin', command: adminCommand })
+      : Promise.reject(new Error('This command is unavailable.')),
     [runConfigurationAdmin],
   );
   const pluginAdmin = useCallback(

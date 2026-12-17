@@ -10,8 +10,9 @@ import {
   rolesFromFusionObject,
   routeOf,
 } from '../src/renderer/components/settings/pages/Fusion';
-import { SETTINGS_NAV } from '../src/renderer/components/settings/nav';
-import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
+import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
+import { PAGE_CONTENT, resolveInitialPage } from '../src/renderer/components/settings/SettingsScreen';
+import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
 
 
 const originalLanguageStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -41,8 +42,17 @@ function model(id: string, overrides: Partial<ModelDetailsDto> = {}): ModelDetai
   } as ModelDetailsDto;
 }
 
-test('the Fusion page owns its three-scope filter and is registered', () => {
+test('Fusion availability controls navigation, search and stale settings links', () => {
   const page = SETTINGS_NAV.find((entry) => entry.id === 'fusion');
+  if (!FUSION_AVAILABLE) {
+    assert.equal(page, undefined);
+    assert.equal(PAGE_CONTENT.fusion, undefined);
+    assert.equal(resolveInitialPage('fusion'), 'general');
+    for (const term of ['fusion', '合议', 'panelModels', 'analystModel']) {
+      assert.deepEqual(searchNav(term), []);
+    }
+    return;
+  }
   assert.ok(page, 'the nav must declare the Fusion page');
   assert.equal(page.layered, false, 'Fusion presents all scopes and must not show a second outer scope switcher');
   assert.equal(page.needsEngine, true, 'the model pickers read the live provider catalog');

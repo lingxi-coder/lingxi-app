@@ -8,6 +8,7 @@ import { BridgeClient, SessionMetadataUnconfirmedError } from '@lingxi/bridge-cl
 import type { ClientEvent, SetWorkingDirectoryRequest } from '@lingxi/bridge-client';
 
 import { SessionRuntime } from '../src/main/bridge';
+import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
 import { isRuntimeRemovedState } from '../src/renderer/bridge/bridgeRuntimeState';
 import type { WorkspaceLaunchSettings } from '../src/main/bridgeTypes';
 import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager';
@@ -978,7 +979,7 @@ test('a wrong-session reconnect roster cannot release an admitted slash lease', 
   assert.equal(manager.size, 2);
 });
 
-test('Fusion transfers its slash lease to the authoritative background roster', async (t) => {
+test('Fusion transfers its slash lease to the authoritative background roster', { skip: !FUSION_AVAILABLE }, async (t) => {
   const manager = new SessionRuntimeManager({ maxCachedRuntimes: 1,
     launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }) });
   t.after(() => manager.dispose());
@@ -1017,7 +1018,7 @@ test('Fusion transfers its slash lease to the authoritative background roster', 
   assert.equal(manager.get(sessionId), undefined, 'a finished task releases the cache lease');
 });
 
-test('Fusion retains its lease after a failed roster and releases it after a successful retry', async (t) => {
+test('Fusion retains its lease after a failed roster and releases it after a successful retry', { skip: !FUSION_AVAILABLE }, async (t) => {
   const manager = new SessionRuntimeManager({ maxCachedRuntimes: 1,
     launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }) });
   t.after(() => manager.dispose());

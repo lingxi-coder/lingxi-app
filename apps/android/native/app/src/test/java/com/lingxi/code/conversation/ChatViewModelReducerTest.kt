@@ -923,6 +923,13 @@ class ChatViewModelReducerTest {
 
         vm.send("/fusion compare approaches")
         runCurrent()
+        if (!com.lingxi.code.BuildConfig.FUSION_AVAILABLE) {
+            assertFalse(vm.admitComposerSend("/FUSION setup", false))
+            assertEquals(1, source.slashRequests.size)
+            assertTrue(source.submitted.isEmpty())
+            assertTrue(vm.state.value.messages.isEmpty())
+            return@runTest
+        }
         val turn = source.slashRequests.last().second
         vm.reduce(ReplyEvent.CommandOutput("Fusion started", false, turn.toULong()))
         assertEquals(listOf("/fusion compare approaches", "Fusion started"), vm.state.value.messages.map { it.text })

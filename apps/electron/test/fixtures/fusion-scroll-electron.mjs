@@ -1,10 +1,12 @@
 import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
+import fusionEnabled from '../../../../config/fusion-enabled.json' with { type: 'json' };
 import { writeFileSync } from 'node:fs';
 import { configureFixtureWindow } from './electron-test-environment.mjs';
 const url = process.argv.find((argument) => argument.startsWith('http://'));
 if (!url || !process.env.LINGXI_TEST_USER_DATA) throw new Error('fixture URL and isolated user data required');
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
+app.commandLine.appendSwitch('disable-gpu');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   await app.whenReady();
@@ -18,6 +20,15 @@ async function main() {
       while (Date.now() < deadline) { if (await run(expression)) return; await delay(20); }
       throw new Error(`Timed out: ${expression}\n${await run('document.body.innerText')}`);
     };
+    if (!fusionEnabled) {
+      await wait(`Boolean(document.querySelector('[data-nav-page="general"][aria-current="page"]'))`);
+      const state = await run(`({
+        hidden: !document.querySelector('[data-nav-page="fusion"]') && !/Fusion|多模型合议/.test(document.body.innerText),
+        commands: window.fusionFixture.commands,
+      })`);
+      await new Promise(resolve => process.stdout.write(JSON.stringify(state) + '\n', resolve));
+      return;
+    }
     const trigger = `document.querySelector('button[aria-label="选择模型"]')`;
     const key = async (keyCode) => {
       window.webContents.sendInputEvent({ type: 'keyDown', keyCode });
@@ -202,7 +213,9 @@ async function main() {
     result.sessionRemountsEditor = await run(`!document.querySelector('[aria-label="策略名称"]') && Boolean(document.querySelector('[aria-label="Fusion 策略列表"]'))`);
     result.closeCount = await run('window.fusionFixture.closes');
     process.stderr.write('fixture: complete\n');
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  } finally { window.destroy(); app.quit(); }
+    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+  } finally { if (!window.isDestroyed()) window.destroy(); }
 }
-main().catch((error) => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+main().then(() => app.exit(0), (error) => {
+  process.stderr.write(`${error.stack ?? error}\n`, () => app.exit(1));
+});

@@ -278,7 +278,8 @@ struct SettingsHost: View {
         }
     }
 
-    private func navigationPage(for page: SettingsPage) -> some View {
+    private func navigationPage(for requestedPage: SettingsPage) -> some View {
+        let page = requestedPage == .fusion && !FusionAvailability.enabled ? SettingsPage.main : requestedPage
         let drawerRoot = page == .main && navigation.settingsOrigin == nil
         return pageContent(for: page)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())

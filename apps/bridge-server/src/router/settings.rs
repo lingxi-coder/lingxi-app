@@ -49,6 +49,14 @@ impl EngineCommandRouter {
         command: client::protocol::commands::FusionAdminCommandDto,
         sink: &dyn ClientEventSink,
     ) {
+        if !super::FUSION_AVAILABLE {
+            sink.emit(ClientEvent::Error {
+                kind: ErrorKindDto::Protocol,
+                message: "This configuration action is unavailable.".into(),
+            })
+            .await;
+            return;
+        }
         // Main-process credential preparation can fail before slash dispatch.
         // This private action records the already failed invocation and never
         // retries resolution or execution against a potentially changed default.
@@ -228,6 +236,14 @@ impl EngineCommandRouter {
             }
         };
 
+        if !super::FUSION_AVAILABLE && patch.iter().any(|(key, _)| key == "fusion") {
+            sink.emit(ClientEvent::Error {
+                kind: ErrorKindDto::Protocol,
+                message: "This setting is unavailable.".into(),
+            })
+            .await;
+            return;
+        }
         if patch
             .iter()
             .any(|(key, _)| matches!(key.as_str(), "providers" | "routing" | "providerRegion"))

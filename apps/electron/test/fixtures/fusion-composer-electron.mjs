@@ -1,8 +1,10 @@
 import { app, BrowserWindow } from 'electron';
+import fusionEnabled from '../../../../config/fusion-enabled.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 const url = process.argv.find((argument) => argument.startsWith('http://'));
 if (!url || !process.env.LINGXI_TEST_USER_DATA) throw new Error('fixture URL and isolated user data required');
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
+app.commandLine.appendSwitch('disable-gpu');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   await app.whenReady();
@@ -26,6 +28,18 @@ async function main() {
     const send = () => run(`document.querySelector('[aria-label="Send prompt"]').click()`);
     await wait(`Boolean(window.__composerDraftTest && document.querySelector('[aria-label="Prompt"]'))`);
     await prompt('/fusion inspect the code');
+    if (!fusionEnabled) {
+      await run('window.__composerDraftTest.setFusionDefault(true)');
+      await delay(60);
+      assert.equal(await run(`Boolean(document.querySelector('[aria-label="Fusion strategy"]'))`), false);
+      await send();
+      await delay(100);
+      assert.deepEqual(await run('window.__composerDraftTest.slashCommands()'), []);
+      assert.deepEqual(await run('window.__composerDraftTest.openedSettings()'), []);
+      assert.equal(await run(`document.querySelector('[aria-label="Prompt"]').textContent`), '/fusion inspect the code');
+      await new Promise(resolve => process.stdout.write('Fusion composer interactions passed\n', resolve));
+      return;
+    }
     await wait(`Boolean(document.querySelector('[aria-label="Fusion strategy"]'))`);
     assert.deepEqual(await run(`[...document.querySelector('[aria-label="Fusion strategy"]').options].map(option => option.textContent)`), ['Choose strategy…', '代码审查 · User', '代码审查 · Project', '代码审查 · Local · Strategy unavailable']);
     assert.equal(await run(`document.querySelector('[aria-label="Fusion strategy"] option[value="local:shared"]').disabled`), true);
@@ -59,7 +73,9 @@ async function main() {
     await prompt('/fusion settings');
     await run(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Manage strategies').click()`);
     assert.deepEqual(await run('window.__composerDraftTest.openedSettings()'), ['fusion']);
-    process.stdout.write('Fusion composer interactions passed\n');
-  } finally { window.destroy(); app.quit(); }
+    await new Promise(resolve => process.stdout.write('Fusion composer interactions passed\n', resolve));
+  } finally { if (!window.isDestroyed()) window.destroy(); }
 }
-main().catch((error) => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+main().then(() => app.exit(0), (error) => {
+  process.stderr.write(`${error.stack ?? error}\n`, () => app.exit(1));
+});

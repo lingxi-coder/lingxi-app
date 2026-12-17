@@ -685,6 +685,8 @@ mod session_transition_slash_tests {
     }
 }
 
+pub(crate) const FUSION_AVAILABLE: bool = include!("../../../config/fusion-enabled.json");
+
 pub(crate) fn source_text_eq_ascii(source: &Utf16JsonProjection, expected: &str) -> bool {
     source
         .string_units("")
@@ -2655,9 +2657,21 @@ impl CommandRouter for EngineCommandRouter {
                 authority_events: Vec::new(),
             });
         }
+        let parsed = parse_slash_command(&raw);
+        if !FUSION_AVAILABLE
+            && parsed
+                .as_ref()
+                .is_some_and(|command| source_text_eq_ascii_ignore_case(&command.name, "fusion"))
+        {
+            return Some(SlashDispatchOutcome {
+                result: lingxi_core::host::SlashDispatchResult::Failed {
+                    diagnostic: "This command is unavailable.".into(),
+                },
+                authority_events: Vec::new(),
+            });
+        }
         let before = self.capture_slash_authority().await;
-        let is_cd = parse_slash_command(&raw)
-            .is_some_and(|parsed| source_text_eq_ascii(&parsed.name, "cd"));
+        let is_cd = parsed.is_some_and(|parsed| source_text_eq_ascii(&parsed.name, "cd"));
         let result = match self.dispatch_desktop_slash(&raw).await {
             Some(result) => result,
             None => self.dispatcher.as_ref()?.dispatch(raw, cancellation).await,

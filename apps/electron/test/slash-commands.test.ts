@@ -13,6 +13,9 @@ import {
   slashNavigationDirection,
 } from '../src/renderer/bridge/slashCommands';
 import { DESKTOP_UNAVAILABLE_BUILTIN_COMMANDS } from '../src/renderer/bridge/desktopCommands';
+import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
+import { emptyDesktopState, reduceDesktopEvent } from '../src/renderer/bridge/desktopState';
+import { seedDesktopFromCache, updateSharedDesktopCache } from '../src/renderer/bridge/bridgeRuntimeState';
 
 const commands = [
   { name: 'model', description: 'Switch the active model', source: 'builtin' },
@@ -20,6 +23,29 @@ const commands = [
   { name: 'review-pr', description: 'Review the current pull request', source: 'project' },
   { name: 'commit', description: 'Create a git commit', source: 'plugin' },
 ];
+
+test('old engine catalogs cannot surface a disabled Fusion command or agent', () => {
+  const old = [...commands, { name: 'fusion', description: 'Fusion', source: 'builtin' }];
+  for (const type of ['slash_command_catalog', 'commands_changed'] as const) {
+    const state = reduceDesktopEvent(emptyDesktopState(), { type, commands: old });
+    assert.deepEqual(state.slashCommands, FUSION_AVAILABLE ? old : commands);
+    const cache = updateSharedDesktopCache(undefined, { type, commands: old })!;
+    assert.deepEqual(cache.slashCommands, state.slashCommands);
+    assert.deepEqual(seedDesktopFromCache(emptyDesktopState(), { ...cache, slashCommands: old }).slashCommands, state.slashCommands);
+  }
+  const agents = [{ name: 'fusion', description: 'Fusion', tools_allowed: [] }];
+  assert.deepEqual(reduceDesktopEvent(emptyDesktopState(), { type: 'agents', agents }).agents, FUSION_AVAILABLE ? agents : []);
+  assert.equal(renderDesktopSlashHelp(old).includes('/fusion'), FUSION_AVAILABLE);
+  assert.equal(filterSlashCommands(old, 'fusion').length, Number(FUSION_AVAILABLE));
+});
+
+test('a stale Fusion task is hidden without losing ordinary tasks', () => {
+  const task = { task_id: 'a', task_type: 'local_agent', status: { type: 'running' }, description: 'Existing task' } as const;
+  const state = reduceDesktopEvent(emptyDesktopState(), { type: 'task_row', task });
+  const next = reduceDesktopEvent(state, { type: 'task_row', task: { ...task, task_id: 'f', task_type: 'local_fusion' } });
+  assert.deepEqual(Object.keys(next.tasks), FUSION_AVAILABLE ? ['a', 'f'] : ['a']);
+  assert.deepEqual(Object.keys(state.tasks), ['a']);
+});
 
 test('slash completion opens only for a line-leading command token', () => {
   assert.deepEqual(activeSlashCommand('/', 1), { start: 0, end: 1, query: '' });

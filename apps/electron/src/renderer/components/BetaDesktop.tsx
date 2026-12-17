@@ -35,6 +35,7 @@ import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
 import { ContextWindow } from './ContextWindow';
 import { FusionStrategyPicker } from './FusionStrategyPicker';
+import { FUSION_AVAILABLE, unavailableFusionCommand } from '../../shared/fusionAvailability';
 import { chooseFusionStrategy, fusionInvocation } from '../../shared/fusionStrategy';
 import { parseFusionCatalog } from './settings/pages/FusionCatalog';
 import {
@@ -1934,8 +1935,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   imageAttachmentsRef.current = imageAttachments;
   const activeSessionId = bridge.activeSession?.sessionId ?? null;
   const selectedFusion = fusionChoice?.sessionId === activeSessionId ? fusionChoice.reference : null;
-  const fusionDraft = /^\s*\/fusion(?:\s|$)/i.test(text) && !/^\s*\/fusion\s+(?:setup|clean)\s*$/i.test(text);
+  const fusionDraft = FUSION_AVAILABLE && /^\s*\/fusion(?:\s|$)/i.test(text) && !/^\s*\/fusion\s+(?:setup|clean)\s*$/i.test(text);
   const typedFusion = useMemo(() => {
+    if (!FUSION_AVAILABLE) return undefined;
     try { return fusionInvocation(text)?.strategy; } catch { return undefined; }
   }, [text]);
   const audio = nativeAudioApi();
@@ -2997,7 +2999,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       notifySendFailure(tr('desktop_chat_pending_images'));
       return;
     }
-    if (isSlashCommand) {
+    if (isSlashCommand && unavailableFusionCommand(slashCommand)) {
+      notifySendFailure(tr('desktop_chat_command_unavailable'));
+      return;
+    }
+    if (isSlashCommand && FUSION_AVAILABLE) {
       try {
         const invocation = fusionInvocation(slashCommand);
         if (invocation && !invocation.strategy) {

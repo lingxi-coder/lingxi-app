@@ -6,6 +6,7 @@
  * The reconciliation test (`test/slash-registry-reconciliation.test.ts`) is
  * what keeps this table honest against the engine's registry.
  */
+import { FUSION_AVAILABLE } from '../../shared/fusionAvailability';
 import { parseRemoteToggleArg } from './remoteControl';
 import type { DesktopCommand, DesktopCommandContext } from './slashDispatch';
 
@@ -181,7 +182,7 @@ export const DESKTOP_ONLY_COMMANDS: Readonly<Record<string, string>> = {
 export const DESKTOP_ENGINE_BUILTIN_COMMANDS = [
   'agents', 'auto-mode-setup', 'autocompact', 'brief', 'btw', 'commit',
   'commit-push-pr', 'connect', 'context', 'diff', 'doctor', 'export', 'files',
-  'fork', 'fusion', 'goal', 'hooks', 'ide', 'init', 'init-verifiers', 'insights',
+  'fork', ...(FUSION_AVAILABLE ? ['fusion'] : []), 'goal', 'hooks', 'ide', 'init', 'init-verifiers', 'insights',
   'keybindings', 'mcp', 'memory', 'output-style', 'plan', 'powerup', 'recap',
   'release-notes', 'reload-skills', 'rename', 'security-review', 'skill-doctor',
   'skills', 'status',

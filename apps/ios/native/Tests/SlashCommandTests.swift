@@ -449,6 +449,14 @@ import XCTest
             XCTAssertEqual(source.model.commandResult?.text, "Unavailable")
             XCTAssertEqual(source.model.commandResult?.isError, true)
             let fusionSent = await source.send("/fusion compare")
+            if !FusionAvailability.enabled {
+                XCTAssertNil(fusionSent)
+                XCTAssertFalse(source.model.slashCommands.contains { $0.name == "fusion" })
+                XCTAssertTrue(source.model.messages.isEmpty)
+                XCTAssertTrue(FusionAvailability.blocks(" /FUSION setup"))
+                XCTAssertFalse(FusionAvailability.blocks("/fusion-other"))
+                return
+            }
             let fusionToken = try XCTUnwrap(fusionSent)
             await flushTasks()
             XCTAssertNil(source.model.commandResult)

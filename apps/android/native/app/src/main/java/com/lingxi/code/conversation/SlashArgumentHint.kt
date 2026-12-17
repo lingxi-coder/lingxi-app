@@ -1,6 +1,10 @@
 package com.lingxi.code.conversation
 
 import com.lingxi.code.bindings.client.slashCommandArgumentCount
+import com.lingxi.code.BuildConfig
+
+internal fun unavailableFusionCommand(text: String): Boolean =
+    !BuildConfig.FUSION_AVAILABLE && text.trimStart().takeWhile { !it.isWhitespace() }.equals("/fusion", ignoreCase = true)
 
 /** Presentation metadata stays independent from native FFI loading in the editor. */
 data class ConversationSlashCommand(

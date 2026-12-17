@@ -4,7 +4,8 @@ import { RouteLink } from '../components/RouteLink';
 import { DocCodeBlock } from '../components/DocCodeBlock';
 import { DocsSearch } from '../components/DocsSearch';
 import { DocsLayout } from '../layouts/DocsLayout';
-import { docGroups, docMarkdown, docPages, getDocPage, userDocGroupIds } from '../data/docs';
+import { docGroups, docMarkdown, visibleDocPages as docPages, getDocPage, userDocGroupIds } from '../data/docs';
+import { visibleApiEntries, visibleDocSource } from '../data/docs/availability';
 import { DocPage, DocSection } from '../data/docs/types';
 import { docsBaseline, resolveDocSources, type ResolvedDocSource } from '../data/docs/sources';
 import { Locale, Region } from '../utils/locale';
@@ -65,7 +66,8 @@ function loadApiCatalog(): Promise<IndexedApiCatalog> {
       return response.json() as Promise<ApiCatalog>;
     }).then((data) => {
       if (!Array.isArray(data.entries)) throw new Error('Invalid API index');
-      return { ...data, haystacks: data.entries.map((entry) => `${entry.name} ${entry.signature} ${entry.summary} ${entry.file}`.toLowerCase()) };
+      const entries = visibleApiEntries(data.entries);
+      return { ...data, entries, haystacks: entries.map((entry) => `${entry.name} ${entry.signature} ${entry.summary} ${entry.file}`.toLowerCase()) };
     }).catch((error: unknown) => { apiCatalogPromise = undefined; throw error; });
   }
   return apiCatalogPromise;
@@ -93,7 +95,7 @@ export function DocSourceItem({ source, locale }: { source: ResolvedDocSource; l
 }
 
 function DocSources({ page, locale }: { page: DocPage; locale: Locale }) {
-  const sources = resolveDocSources(page);
+  const sources = resolveDocSources(page).filter(source => visibleDocSource(source.path));
   const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
   return <div className="developer-doc-sources"><h2>{t('Source attribution', '源码依据')}</h2><p>{t('These files establish this page’s workspace baseline. File links require content matching a published commit.', '以下文件构成本页的工作区基线。仅当文件内容与已发布提交匹配时，才提供源码链接。')}</p>{sources.length ? <ul>{sources.map((source) => <DocSourceItem key={`${source.repo}/${source.path}`} source={source} locale={locale} />)}</ul> : <a href={page.sourceUrl} target="_blank" rel="noreferrer">{t('Browse repository', '查看仓库')} ↗</a>}</div>;
 }
@@ -142,7 +144,7 @@ function DocArticle({ page, locale }: { page: DocPage; locale: Locale }) {
   const index = docPages.findIndex((candidate) => candidate.id === page.id);
   const previous = docPages[index - 1];
   const next = docPages[index + 1];
-  const copyPage = async () => { try { await navigator.clipboard.writeText(docMarkdown(page, locale)); setCopyStatus(t('Page copied', '已复制页面')); } catch { setCopyStatus(t('Select page text to copy manually', '请选中页面文字手动复制')); } };
+  const copyPage = async () => { try { await navigator.clipboard.writeText(docMarkdown(page, locale, 'clipboard')); setCopyStatus(t('Page copied', '已复制页面')); } catch { setCopyStatus(t('Select page text to copy manually', '请选中页面文字手动复制')); } };
   return <article className={`developer-article${page.id === 'overview' ? ' developer-overview' : ''}`}>
     <div className="developer-breadcrumb"><RouteLink href="/docs">{userGuide ? t('Docs', '文档') : t('Documentation', '开发者文档')}</RouteLink> <span>/</span> {page.packageName ?? docGroups.find((group) => group.id === page.group)?.title[locale]}</div>
     <div className="developer-title-row"><h1>{page.title[locale]}</h1><button type="button" className="developer-copy-page" onClick={copyPage}><IconCopy width={15} height={15} />{t('Copy page', '复制页面')}</button></div>

@@ -2627,7 +2627,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // writable strategy entries retain their individual source revisions.
     // Model candidates come from the live session catalog when setup opens.
     let plugin_archive_session = tui_build.runtime.plugin_archive_session.clone();
-    let fusion_admin_context = {
+    let fusion_admin_context = tui::fusion::AVAILABLE.then(|| {
         let lingxi_home = permission_paths.lingxi_home.clone();
         let project_dir = permission_paths.cwd.clone();
         std::sync::Arc::new(configuration_admin::settings_bridge::SettingsContext {
@@ -2641,13 +2641,14 @@ pub(crate) async fn run_ratatui_with_initial_state(
             managed: tui_build.managed_settings.clone(),
             managed_diagnostics: tui_build.managed_settings_diagnostics.clone(),
         })
-    };
-    let fusion_settings = std::sync::Arc::new(std::sync::Mutex::new(
-        load_fusion_setup_snapshot(&fusion_admin_context).unwrap_or_else(|error| {
+    });
+    let fusion_settings = fusion_admin_context.as_ref().map(|context| {
+        let snapshot = load_fusion_setup_snapshot(context).unwrap_or_else(|error| {
             tracing::warn!(%error, "Could not load Fusion strategies");
             Default::default()
-        }),
-    ));
+        });
+        std::sync::Arc::new(std::sync::Mutex::new(snapshot))
+    });
     // (/permissions) Preload the rule snapshot from the user/project/local
     // settings files into a shared slot.
     // `ChatWidget::cmd_permissions` reads a clone to seed the editor; the async
@@ -2806,9 +2807,9 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // configured session never sees it. On a `--resume` it goes to the top of
     // the feed, like the announcement, rather than below the replayed history
     // where it would read as part of the old conversation.
-    if let Some(body) =
-        lingxi_core::host::fusion_setup::startup_notice(&fusion_settings.lock().unwrap().roles)
-    {
+    if let Some(body) = fusion_settings.as_ref().and_then(|snapshot| {
+        lingxi_core::host::fusion_setup::startup_notice(&snapshot.lock().unwrap().roles)
+    }) {
         let notice = tui::RenderedMessage::SystemText {
             body,
             timestamp: 0,
@@ -3022,12 +3023,9 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // result is reported into the transcript.
     let fusion_settings_cb = fusion_settings.clone();
     let on_fusion_setup_action = move |action: tui::bottom_pane::FusionSetupAction| {
-        run_fusion_setup_action(
-            action,
-            &fusion_turn_tx,
-            &fusion_settings_cb,
-            &fusion_admin_context,
-        );
+        if let (Some(snapshot), Some(context)) = (&fusion_settings_cb, &fusion_admin_context) {
+            run_fusion_setup_action(action, &fusion_turn_tx, snapshot, context);
+        }
     };
     // (/connect async effects) The picker/
     // method/key views return a `ConnectAction` synchronously from the
@@ -3906,6 +3904,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             // selection stable without adding a second registry poller.
             let task_rows = records
                 .iter()
+                .filter(|record| tui_core::multiagent::poller::task_visible(record))
                 .map(tui_core::multiagent::task_row_from_record_ref)
                 .collect::<Vec<_>>();
             if task_rows != previous_tasks {
@@ -4293,7 +4292,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             Some(usage_accounts),
             Some(subscription),
             Some(status_line),
-            Some(fusion_settings),
+            fusion_settings,
             Some(permission_snapshot),
             Some(plugin_snapshot),
             resume_rows,
@@ -5021,6 +5020,9 @@ async fn described_tui_commands(
     let mut commands = registry.palette_commands();
     commands.sort_by(|left, right| left.name.string_units("").cmp(&right.name.string_units("")));
     for command in commands {
+        if !tui::fusion::AVAILABLE && command.name.string_at("") == Some("fusion") {
+            continue;
+        }
         let slash_name = command_source_slash_name(&command.name);
         if tui::command::BUILTIN.iter().any(|builtin| {
             builtin

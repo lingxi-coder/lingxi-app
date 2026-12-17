@@ -259,10 +259,16 @@ async fn runtime_snapshot_contains_all_live_task_kinds_and_terminal_rows() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(task_ids, vec!["shell", "workflow", "fusion", "done"]);
+    let available = crate::router::FUSION_AVAILABLE;
+    if available {
+        assert_eq!(task_ids, vec!["shell", "workflow", "fusion", "done"]);
+    } else {
+        assert_eq!(task_ids, vec!["shell", "workflow", "done"]);
+        assert_eq!(tasks.records.lock().unwrap().len(), 4);
+    }
     assert!(matches!(events.last(), Some(ClientEvent::TaskListComplete {
-        request_id, active_count: 3, error: None,
-    }) if request_id == "desktop-runtime-snapshot"));
+        request_id, active_count, error: None,
+    }) if request_id == "desktop-runtime-snapshot" && *active_count == 2 + u64::from(available)));
     tasks.records.lock().unwrap().clear();
     let empty = router.runtime_snapshot().await.unwrap();
     assert!(!empty

@@ -12,6 +12,15 @@ use lingxi_core::host::task_registry::{
 };
 use std::sync::Arc;
 
+const FUSION_AVAILABLE: bool = include!("../../../../../config/fusion-enabled.json");
+
+/// Keep task storage authoritative while hiding unavailable features in all
+/// three views (initial picker, refresh, and agent feed).
+#[must_use]
+pub fn task_visible(record: &TaskRecord) -> bool {
+    FUSION_AVAILABLE || record.task_type != "local_fusion"
+}
+
 fn client_text_from_projection(
     value: &lingxi_core::types::utf16_json::Utf16JsonProjection,
 ) -> ClientTextDto {
@@ -128,6 +137,7 @@ impl MultiAgentFeed for PollerFeed {
             .await
             .unwrap_or_default()
             .into_iter()
+            .filter(task_visible)
             .map(task_row_from_record)
             .collect::<Vec<_>>();
         vec![MultiAgentEvent::TasksRefreshed(rows)]
@@ -269,16 +279,21 @@ mod tests {
                 ..Default::default()
             },
         ]));
-        let feed = PollerFeed::new(stub);
+        let feed = PollerFeed::new(stub.clone());
         match feed.poll().await.as_slice() {
             [MultiAgentEvent::TasksRefreshed(rows)] => {
-                assert_eq!(rows.len(), 3);
+                assert_eq!(rows.len(), if FUSION_AVAILABLE { 3 } else { 2 });
                 assert_eq!(rows[0].task_id, "b00000001");
                 assert_eq!(rows[0].task_type, "local_bash");
                 assert_eq!(rows[1].status, "completed");
                 assert_eq!(rows[1].description.display(), "explore");
-                assert_eq!(rows[2].stage.as_deref(), Some("Running panels 2/3"));
-                assert_eq!(rows[2].error.as_deref(), Some("provider failed"));
+                assert_eq!(stub.rows.len(), 3);
+                let panel = task_row_from_record(stub.rows[2].clone());
+                assert_eq!(panel.stage.as_deref(), Some("Running panels 2/3"));
+                assert_eq!(panel.error.as_deref(), Some("provider failed"));
+                if FUSION_AVAILABLE {
+                    assert_eq!(rows[2].task_id, panel.task_id);
+                }
             }
             other => panic!("unexpected: {other:?}"),
         }

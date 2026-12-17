@@ -1,4 +1,5 @@
 import { bridgePages } from './bridge';
+import { searchableDocId, visibleDocPage } from './availability';
 import { collaborationPages } from './collaboration';
 import workflows from './product-workflows.json';
 import { harnessPages } from './harness';
@@ -136,8 +137,10 @@ const helpPage = productPages.filter((page) => page.id === 'help');
 
 export const docPages: DocPage[] = [overview, ...guidePages, ...cliPage, ...sessionPages, ...useAfterCli, ...customizePages, ...handbookReferencePages, ...collaborationPages, ...productBeforeHelp, ...extraProductPages, ...helpPage, reference, ...harnessPages, ...agentWorkflowPages, ...llmPages, ...mobilePages, ...bridgePages, ...runtimeSystemPages, ...llmServicePages, ...platformPages, ...operationsPages];
 
+export const visibleDocPages = docPages.map(visibleDocPage);
+
 export function getDocPage(id: string): DocPage | undefined {
-  return docPages.find((page) => page.id === id);
+  return visibleDocPages.find((page) => page.id === id);
 }
 
 function docSearchBlocks(page: DocPage, locale: 'en' | 'zh'): string[] {
@@ -156,7 +159,7 @@ const docSearchRecords: Record<'en' | 'zh', Array<{ page: DocPage; haystack: str
   zh: [],
 };
 for (const locale of ['en', 'zh'] as const) {
-  docSearchRecords[locale] = docPages.map((page) => {
+  docSearchRecords[locale] = visibleDocPages.map((page) => {
     const blocks = docSearchBlocks(page, locale);
     return {
       page,
@@ -189,7 +192,7 @@ const workflowSearch = workflows.flatMap(workflow =>
 
 export function searchDocs(query: string, locale: 'en' | 'zh'): DocSearchResult[] {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  if (!terms.length) return docPages.slice(0, 7).map((page) => ({ page, excerpt: page.description[locale] }));
+  if (!terms.length) return visibleDocPages.slice(0, 7).map((page) => ({ page, excerpt: page.description[locale] }));
   const question = workflowKey(query);
   const direct = workflowSearch.find(item => question.includes(item.phrase))?.workflow;
   const best = direct ?? workflows.find(workflow => workflow.contexts?.some(term => question.includes(workflowKey(term))));
@@ -209,7 +212,7 @@ export function searchDocs(query: string, locale: 'en' | 'zh'): DocSearchResult[
   }
   // A product page named by the query should precede pages that merely cite it.
   const titleQuery = query.toLowerCase().replace(/\s+/gu, '');
-  const titleMatch = (page: DocPage) => Number([page.id, page.title[locale]].some(title =>
+  const titleMatch = (page: DocPage) => Number([searchableDocId(page.id), page.title[locale]].some(title =>
     title.toLowerCase().replace(/\s+/gu, '').includes(titleQuery)));
   return results.sort((a, b) => titleMatch(b.page) - titleMatch(a.page));
 }

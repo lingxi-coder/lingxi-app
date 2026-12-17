@@ -521,7 +521,8 @@ class MainActivity : ComponentActivity() {
                         }
                         parts.first() == "settings" -> {
                             val pages = mapOf("general" to SettingsRoutes.GENERAL, "account" to SettingsRoutes.ACCOUNT, "appearance" to SettingsRoutes.APPEARANCE, "notifications" to SettingsRoutes.NOTIFICATIONS, "voice" to SettingsRoutes.VOICE, "custom-providers" to SettingsRoutes.CUSTOM_PROVIDERS, "fusion" to SettingsRoutes.FUSION, "permissions" to SettingsRoutes.ENGINE_PERMISSIONS, "tools-agent" to SettingsRoutes.TOOLS_AGENT, "skills" to SettingsRoutes.ENGINE_SKILLS, "mcp" to SettingsRoutes.ENGINE_MCP, "hooks" to SettingsRoutes.HOOKS, "plugins" to SettingsRoutes.PLUGINS, "diagnostics" to SettingsRoutes.DIAGNOSTICS, "about" to SettingsRoutes.ABOUT, "projects" to SettingsRoutes.PROJECTS, "archived-chats" to SettingsRoutes.ARCHIVED, "language" to SettingsRoutes.LANGUAGE, "input" to SettingsRoutes.INPUT, "privacy" to SettingsRoutes.PRIVACY, "permission-mode" to SettingsRoutes.PERMISSION_MODE, "open-source" to SettingsRoutes.OPEN_SOURCE, "linux-runtime" to SettingsRoutes.LINUX_RUNTIME, "typescript-lsp" to SettingsRoutes.TYPESCRIPT_LSP, "computer-use" to SettingsRoutes.COMPUTER_USE, "dream" to SettingsRoutes.DREAM, "provider-credentials" to SettingsRoutes.PROVIDER_ACCOUNTS)
-                            pages[id]?.let { tabState.openSettings(it) } ?: run { handled = false }
+                            pages[id]?.takeIf { it != SettingsRoutes.FUSION || BuildConfig.FUSION_AVAILABLE }
+                                ?.let { tabState.openSettings(it) } ?: run { handled = false }
                         }
                         parts.first() == "provider" -> tabState.openSettings(SettingsRoutes.providerEdit(ProviderKind.Llm.name, android.net.Uri.encode(id)))
                         parts.first() == "extensions" -> tabState.openSettings(

@@ -9,6 +9,7 @@ import { useT } from '../../theme/ThemeContext';
 import type { ThemeMode } from '../../theme/tokens';
 import { Icon } from '../Icon';
 import { SETTINGS_NAV, searchNav, navPageLabel, navGroupLabel, type NavPage } from './nav';
+import { FUSION_AVAILABLE } from '../../../shared/fusionAvailability';
 import { ExtensionGlyph } from './pages/ExtensionHubIcons';
 
 // renderToStaticMarkup cannot wait on import(). Node tests preload the ESM graph; the packaged renderer still loads a page when it is shown.
@@ -241,7 +242,7 @@ export const PAGE_CONTENT: Partial<Record<string, ComponentType<PageContentProps
   permissions: Permissions,
   'computer-use': ComputerUse,
   'tools-agent': ToolsAgent,
-  fusion: Fusion,
+  ...(FUSION_AVAILABLE && { fusion: Fusion }),
   skills: Skills,
   mcp: McpServers,
   hooks: Hooks,

@@ -2568,6 +2568,7 @@ final class EngineConversationSource: ConversationSource {
         images: [ImageRefDto],
         selectedSlashCommand: ConversationSlashCommand?
     ) async -> ConversationTurnToken? {
+        guard !FusionAvailability.blocks(text) else { return nil }
         if Self.isCompactSlash(text), model.streaming || model.slashCommandPending {
             model.compactRejectionID = UUID()
             return nil
@@ -5967,6 +5968,7 @@ final class EngineConversationSource: ConversationSource {
         let sideNameUnits = Array("side".utf16)
         let sideChatBuiltinNameUnits = ["help", "model", "compact"].map { Array($0.utf16) }
         model.slashCommands = commands.filter { command in
+            if !FusionAvailability.enabled && Self.displayText(command.name).lowercased() == "fusion" { return false }
             let nameUnits = command.name.codeUnits
             return !isSideChat || (
                 nameUnits != sideNameUnits

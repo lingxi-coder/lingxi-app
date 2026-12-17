@@ -4,7 +4,7 @@ import { Brand } from '../components/Brand';
 import { IconClose, IconSearch } from '../components/Icons';
 import { RouteLink } from '../components/RouteLink';
 import { ThemeToggle } from '../components/ThemeToggle';
-import { docGroups, docPages, userDocGroupIds } from '../data/docs';
+import { docGroups, visibleDocPages as docPages, userDocGroupIds } from '../data/docs';
 
 interface DocsLayoutProps extends PropsWithChildren {
   locale: Locale;

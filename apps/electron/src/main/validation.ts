@@ -1,3 +1,4 @@
+import { FUSION_AVAILABLE, unavailableFusionCommand } from '../shared/fusionAvailability.js';
 import type {
   ClientCommand,
   ComputerAccessResponseDto,
@@ -447,6 +448,7 @@ export function validateClientCommand(value: unknown, workspace?: string): Valid
     case 'run_slash_command': {
       exactKeys(input, ['type', 'raw', 'images', 'turn_id']);
       const raw = string(input['raw'], 'slash command raw', 4096);
+      if (unavailableFusionCommand(raw)) throw new Error('This command is unavailable.');
       if (!/^\/[^\s/]+(?:\s|$)/.test(raw)) throw new Error('invalid slash command raw');
       if (!Array.isArray(input['images'])) throw new Error('invalid slash command image attachments');
       const images = validateImageRefs(input['images']);
@@ -609,6 +611,7 @@ export function validateClientCommand(value: unknown, workspace?: string): Valid
         input['command'], 'mcp admin', ['get_snapshot'], ['save_server', 'remove_server', 'set_approval'],
       ) };
     case 'fusion_admin':
+      if (!FUSION_AVAILABLE) throw new Error('This configuration action is unavailable.');
       exactKeys(input, ['type', 'command']);
       return { type, command: validateAdminCommand<FusionAdminCommandDto>(
         input['command'], 'fusion admin', ['get_catalog'], ['save', 'delete', 'set_default', 'set_globals'],

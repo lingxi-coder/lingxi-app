@@ -4030,6 +4030,7 @@ struct RootView: View {
             guard projectStore.projects.contains(where: { $0.record.id == id }) else { return missingLinkedResource("project") }
             navigation.openProject(id)
         case "settings":
+            guard id != "fusion" || FusionAvailability.enabled else { return missingLinkedResource("settings page") }
             guard let entry = DesktopSettingsEntry.all.first(where: { $0.id == id }) else { return missingLinkedResource("settings page") }
             navigation.showSettings(entry.page)
         case "provider":

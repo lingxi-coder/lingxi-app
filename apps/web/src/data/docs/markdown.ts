@@ -1,4 +1,5 @@
 import type { DocPage, DocText } from './types';
+import { visibleDocSource } from './availability';
 import { codeLabel, docsBaseline, resolveDocSources, verificationLabels } from './sources';
 
 export function markdownHref(href: string): string {
@@ -20,7 +21,7 @@ function fenced(code: string, language: string): string {
   return `${fence}${language}\n${code}\n${fence}`;
 }
 
-export function docMarkdown(page: DocPage, locale: 'en' | 'zh'): string {
+export function docMarkdown(page: DocPage, locale: 'en' | 'zh', target: 'repository' | 'clipboard' = 'repository'): string {
   const tr = (value: DocText) => value[locale];
   const parts = [`# ${tr(page.title)}`, tr(page.description)];
   for (const section of page.sections) {
@@ -53,7 +54,7 @@ export function docMarkdown(page: DocPage, locale: 'en' | 'zh'): string {
       ? '动态声明目录见[生成的 API JSON](../../../apps/web/public/api-index.json)和[官网 API 搜索](https://lingxios.net/docs/api-reference)。官网发布内容可能落后于本地工作树；当前快照请启动本地官网后使用 `/docs/api-reference` 查询。源码注释保留原语言。完整类型与方法文档由 `npm run docs:rustdoc` 生成，官网只链接实际生成成功的配置。'
       : 'The dynamic declaration catalog is available in the [generated API JSON](../../../apps/web/public/api-index.json) and [published API search](https://lingxios.net/docs/api-reference). The published site may lag behind your working tree; start the local website and search `/docs/api-reference` for this snapshot. Source comments retain their original language. Generate compiler-resolved type and method documentation with `npm run docs:rustdoc`; the website links only successfully built profiles.');
   }
-  const sources = resolveDocSources(page);
+  const sources = resolveDocSources(page).filter(source => target === 'repository' || visibleDocSource(source.path));
   parts.push(`## ${locale === 'zh' ? '源码与文档基线' : 'Sources and documentation baseline'}`);
   parts.push(`[${locale === 'zh' ? '源码仓库' : 'Source repository'}](${page.sourceUrl})`);
   if (sources.length) parts.push(sources.map((source) => {

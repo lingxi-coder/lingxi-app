@@ -1,5 +1,6 @@
 import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
+import fusionEnabled from '../../../../config/fusion-enabled.json' with { type: 'json' };
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -1173,7 +1174,7 @@ async function runMacosEditors(window, webContents) {
   const theme = new URL(url).searchParams.get('theme') || 'light';
   window.setContentSize(760, 600);
   await run('window.__settingsScreenTest.setHasProject(true)');
-  for (const page of ['custom-providers', 'provider-credentials', 'fusion', 'mcp', 'hooks', 'skills']) {
+  for (const page of ['custom-providers', 'provider-credentials', ...(fusionEnabled ? ['fusion'] : []), 'mcp', 'hooks', 'skills']) {
     await run(`window.__settingsScreenTest.selectPage(${JSON.stringify(page)})`);
     await delay(50);
     if (page === 'skills') await run(`document.querySelector('[data-catalog-tab="personal"]')?.click()`);

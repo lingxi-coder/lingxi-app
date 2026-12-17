@@ -103,6 +103,16 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
     use harness_runtime::headless::HeadlessIo;
     use harness_runtime::headless::{HeadlessSignal, HeadlessSignals};
 
+    if !tui::fusion::AVAILABLE
+        && argv
+            .prompt
+            .as_deref()
+            .and_then(|raw| raw.split_whitespace().next())
+            .is_some_and(|name| name.eq_ignore_ascii_case("/fusion"))
+    {
+        eprintln!("This command is unavailable.");
+        return crate::exit_codes::RUNTIME_ERROR;
+    }
     let mut desktop = crate::init::resolve_desktop_config(argv, permission_mode);
     let session_start = match select_session_start(argv, &mut desktop).await {
         Ok(start) => start,

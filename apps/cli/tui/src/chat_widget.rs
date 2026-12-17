@@ -3164,6 +3164,15 @@ impl ChatWidget {
             }
             _ => return None,
         };
+        // A stale catalog or a typed command must not turn into a model prompt.
+        if !crate::fusion::AVAILABLE
+            && parsed
+                .name
+                .string_at("")
+                .is_some_and(|name| name.eq_ignore_ascii_case("fusion"))
+        {
+            return Some(self.show_system_text("This command is unavailable.", true));
+        }
         if self.bottom_pane.is_registry_command(&parsed.name) {
             let mut invoked_units = vec![b'/' as u16];
             invoked_units.extend(parsed.name.string_units("")?);
@@ -4445,6 +4454,7 @@ impl ChatWidget {
     /// where they are standing is worse than the question that fixes it. The
     /// typed prompt is NOT swallowed — it is echoed back so the operator can
     /// resubmit it once the wizard closes.
+    #[cfg(lingxi_fusion)]
     pub(crate) fn cmd_fusion(&mut self, args: &str) -> ChatOutcome {
         let args = args.trim();
         if args.eq_ignore_ascii_case("setup") {
@@ -4478,6 +4488,7 @@ impl ChatWidget {
     /// Whether every Fusion model role is configured. An unwired snapshot slot
     /// (headless, tests) reads as CONFIGURED so the wizard cannot hijack a
     /// dispatch on a host that simply never wired the settings read.
+    #[cfg(lingxi_fusion)]
     fn fusion_models_are_configured(&self) -> bool {
         self.fusion_settings.as_ref().is_none_or(|slot| {
             slot.lock()
@@ -4488,6 +4499,7 @@ impl ChatWidget {
 
     /// Open the `/fusion setup` wizard over the live catalog plus the persisted
     /// roles.
+    #[cfg(lingxi_fusion)]
     fn open_fusion_setup(&mut self) -> ChatOutcome {
         let settings = self
             .fusion_settings
@@ -4612,6 +4624,7 @@ impl ChatWidget {
             .block_on(registry.list(lingxi_core::host::task_registry::TaskListFilter::default()))
             .unwrap_or_default()
             .into_iter()
+            .filter(tui_core::multiagent::poller::task_visible)
             .map(tui_core::multiagent::task_row_from_record)
             .collect())
     }
@@ -10947,10 +10960,31 @@ mod tests {
         assert_eq!(shown, "/worktree remove --discard");
     }
 
+    #[cfg(not(lingxi_fusion))]
+    #[test]
+    fn disabled_fusion_cannot_open_setup_or_dispatch_a_turn() {
+        for raw in [
+            "/fusion setup",
+            "/fusion clean",
+            "/FUSION inspect",
+            "/fusion --strategy user:x test",
+        ] {
+            let mut widget = widget();
+            widget.set_fusion_settings(fusion_settings(true));
+            assert!(matches!(
+                widget.handle_slash(raw.into()),
+                Some(ChatOutcome::Continue)
+            ));
+            assert!(!setup_view_is_open(&widget));
+            assert!(!widget.turn_running());
+        }
+    }
+
     /// The static `/fusion` palette row must still execute through the live
     /// registry off-loop, preserving its exact argument tail for the desktop
     /// handler.
     #[test]
+    #[cfg(lingxi_fusion)]
     fn handle_slash_routes_fusion_builtin_to_registry_dispatch() {
         let mut widget = widget();
         let Some(ChatOutcome::DispatchSlash(input, _, _token)) =
@@ -10999,6 +11033,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(lingxi_fusion)]
     fn fusion_setup_opens_the_wizard_instead_of_dispatching_a_turn() {
         let mut widget = widget();
         widget.set_fusion_settings(fusion_settings(true));
@@ -11018,6 +11053,7 @@ mod tests {
     /// than the question that fixes it — but the typed prompt must not be
     /// silently eaten either.
     #[test]
+    #[cfg(lingxi_fusion)]
     fn an_unconfigured_fusion_run_opens_the_wizard_and_says_the_prompt_was_not_sent() {
         let mut widget = widget();
         widget.set_fusion_settings(fusion_settings(false));
@@ -11031,6 +11067,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(lingxi_fusion)]
     fn explicit_fusion_strategy_dispatches_even_without_a_default() {
         let mut widget = widget();
         widget.set_fusion_settings(fusion_settings(false));
@@ -11047,6 +11084,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(lingxi_fusion)]
     fn fusion_cleanup_and_publication_retry_do_not_require_a_strategy() {
         for input in [
             "/fusion clean",
@@ -11067,6 +11105,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(lingxi_fusion)]
     fn a_configured_fusion_run_still_dispatches_untouched() {
         let mut widget = widget();
         widget.set_fusion_settings(fusion_settings(true));

@@ -1,6 +1,16 @@
 import Foundation
 import SwiftUI
 
+enum FusionAvailability {
+    static let enabled = Bundle.main.url(forResource: "fusion-enabled", withExtension: "json")
+        .flatMap { try? Data(contentsOf: $0) }
+        .flatMap { try? JSONDecoder().decode(Bool.self, from: $0) } ?? false
+
+    static func blocks(_ text: String) -> Bool {
+        !enabled && text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() == "/fusion"
+    }
+}
+
 struct ConversationSlashCommand: Identifiable, Equatable, Hashable {
     let name: String
     /// Original catalog identity. `name` is only the display-safe projection.

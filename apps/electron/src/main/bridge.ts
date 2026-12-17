@@ -71,6 +71,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fusionInvocation, pinFusionStrategy } from '../shared/fusionStrategy.js';
+import { FUSION_AVAILABLE } from '../shared/fusionAvailability.js';
 import { REMOTE_STATE_EVENT_TYPES } from '../shared/clientCommands.js';
 import { watch, type FSWatcher } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -4064,7 +4065,7 @@ export class SessionRuntime {
     if ((validated.type === 'set_model' || validated.type === 'run_slash_command') && this.pendingModelSwitch) throw new Error('A model switch is already in progress.');
     assertCommandAllowedDuringTurn(validated, this.turnActive);
     let fusion: ReturnType<typeof fusionInvocation> = null;
-    if (validated.type === 'run_slash_command') {
+    if (FUSION_AVAILABLE && validated.type === 'run_slash_command') {
       try { fusion = fusionInvocation(validated.raw); }
       catch (cause) {
         this.recordFusionPreparationFailure(validated, cause, source);

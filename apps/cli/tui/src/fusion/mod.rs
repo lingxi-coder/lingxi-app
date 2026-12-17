@@ -8,3 +8,6 @@
 
 pub mod persist;
 pub mod setup;
+
+/// Controls registration independently of stored strategy preferences.
+pub const AVAILABLE: bool = cfg!(lingxi_fusion);

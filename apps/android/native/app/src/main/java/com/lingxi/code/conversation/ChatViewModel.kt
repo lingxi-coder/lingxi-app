@@ -954,7 +954,8 @@ class ChatViewModel(
                 }) }
             }
             is ClientEvent.SlashCommandCatalog -> _state.update { state ->
-                state.copy(slashCommands = event.commands.map { command ->
+                state.copy(slashCommands = event.commands.mapNotNull { command ->
+                    if (unavailableFusionCommand("/" + command.name.displayText())) return@mapNotNull null
                     ConversationSlashCommand(
                         name = command.name.displayText(),
                         aliases = command.aliases.map { it.displayText() },
@@ -3128,6 +3129,7 @@ class ChatViewModel(
      */
     /** Synchronous composer admission keeps rejected side commands editable. */
     fun admitComposerSend(text: String, hasImages: Boolean): Boolean {
+        if (unavailableFusionCommand(text)) return false
         val current = _state.value
         if (sessionOwnerRejected || !current.sessionReady || current.sessionTransitioning) return false
         if (!source.turnAdmissionReady) {
@@ -3170,7 +3172,7 @@ class ChatViewModel(
         onNotAdmitted: (() -> Unit)? = null,
     ) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) { onNotAdmitted?.invoke(); return }
+        if (trimmed.isEmpty() || unavailableFusionCommand(trimmed)) { onNotAdmitted?.invoke(); return }
         if (trimmed.split(Regex("\\s+"), limit = 2).first().equals("/compact", ignoreCase = true) && _state.value.streaming) {
             showCompactRejection()
             onNotAdmitted?.invoke()

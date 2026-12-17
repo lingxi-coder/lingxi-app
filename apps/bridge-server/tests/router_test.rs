@@ -1579,9 +1579,20 @@ async fn fusion_preparation_failure_routes_without_dispatching_a_slash_command()
             revision: None,
         },
     }, sink.clone()).await;
-    assert!(sink.events().await.iter().any(|event| matches!(event,
-        ClientEvent::SlashCommandResult { display, is_error: true, .. } if client_text_contains(display, "Selected strategy unavailable")
-    )));
+    let events = sink.events().await;
+    if include!("../../../config/fusion-enabled.json") {
+        assert!(events.iter().any(|event| matches!(event,
+            ClientEvent::SlashCommandResult { display, is_error: true, .. } if client_text_contains(display, "Selected strategy unavailable")
+        )));
+    } else {
+        assert!(matches!(
+            events.as_slice(),
+            [ClientEvent::Error {
+                kind: ErrorKindDto::Protocol,
+                ..
+            }]
+        ));
+    }
 }
 
 #[tokio::test]
@@ -3228,6 +3239,83 @@ fn router_with_settings(settings: SettingsContext) -> EngineCommandRouter {
         Arc::new(MockTaskRegistry { rows: vec![] }),
     )
     .with_settings_context(settings)
+}
+
+#[tokio::test]
+async fn disabled_fusion_rejects_stale_clients_and_preserves_settings() {
+    if include!("../../../config/fusion-enabled.json") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let saved = r#"{"fusion":{"enabled":true,"strategies":[]}, "model":"retain"}"#;
+    std::fs::write(&path, saved).unwrap();
+    let router = router_with_settings(SettingsContext {
+        plugin_archive_session: Arc::new(plugin::PluginArchiveSession::new()),
+        fusion_layers: Some(Arc::new(|| {
+            panic!("disabled Fusion must not read strategies")
+        })),
+        paths: SettingsPaths {
+            lingxi_home: dir.path().to_owned(),
+            project_dir: dir.path().join("project"),
+        },
+        active: Arc::new(std::sync::RwLock::new(
+            bridge_server::settings_bridge::empty_settings_source(),
+        )),
+        managed: bridge_server::settings_bridge::empty_settings_source(),
+        managed_diagnostics: None,
+    });
+    for action in [
+        "get_catalog",
+        "record_failure",
+        "resolve_strategy",
+        "delete",
+        "save",
+        "set_default",
+        "set_globals",
+    ] {
+        let sink = CapturingSink::arc();
+        router
+            .route(
+                ClientCommand::FusionAdmin {
+                    command: client::protocol::commands::FusionAdminCommandDto {
+                        action: action.into(),
+                        operation_id: Some(1),
+                        scope: Some("user".into()),
+                        revision: None,
+                        target: None,
+                        payload_json: None,
+                    },
+                },
+                sink.clone(),
+            )
+            .await;
+        assert!(
+            matches!(
+                sink.events().await.as_slice(),
+                [ClientEvent::Error {
+                    kind: ErrorKindDto::Protocol,
+                    ..
+                }]
+            ),
+            "{action}"
+        );
+    }
+    let sink = CapturingSink::arc();
+    router
+        .route(
+            ClientCommand::UpdateSettings {
+                destination: WritableScopeDto::User,
+                patch_json: r#"{"fusion":null}"#.into(),
+            },
+            sink.clone(),
+        )
+        .await;
+    assert!(matches!(
+        sink.events().await.as_slice(),
+        [ClientEvent::Error { .. }]
+    ));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), saved);
 }
 
 /// `RefreshListings{Settings}` was defined in the protocol from the start and

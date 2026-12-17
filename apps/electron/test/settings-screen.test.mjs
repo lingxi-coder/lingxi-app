@@ -1,3 +1,4 @@
+import fusionEnabled from '../../../config/fusion-enabled.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -236,7 +237,7 @@ test('recommendation badges verify source aliases and late catalogs preserve man
 test('expanded settings editors fit a narrow macOS window', async () => {
   for (const theme of ['light', 'dark']) {
     const states = await runScenario('macos-editors', theme);
-    assert.equal(states.length, 6);
+    assert.equal(states.length, fusionEnabled ? 6 : 5);
     assert.deepEqual(states.filter(state => state.overflow || !state.dialogFits || !state.editor), []);
     assert.ok(states.every(state => state.fieldHeights.every(height => height <= 44)), 'single-line fields retain macOS control height');
   }

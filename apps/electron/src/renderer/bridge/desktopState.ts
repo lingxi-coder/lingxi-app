@@ -1,3 +1,4 @@
+import { availableCatalogEntry, FUSION_AVAILABLE } from '../../shared/fusionAvailability.js';
 import type {
   AgentDto,
   ClientEvent,
@@ -175,6 +176,7 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
     case 'compaction_completed':
       return { ...state, lastCompaction: event };
     case 'task_row':
+      if (!FUSION_AVAILABLE && event.task.task_type === 'local_fusion') return state;
       return { ...state, tasks: { ...state.tasks, [event.task.task_id]: event.task } };
     case 'task_status_changed': {
       const task = state.tasks[event.task_id];
@@ -204,10 +206,10 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
     case 'hooks':
       return { ...state, hooks: [...event.hooks] };
     case 'agents':
-      return { ...state, agents: [...event.agents] };
+      return { ...state, agents: event.agents.filter(availableCatalogEntry) };
     case 'slash_command_catalog':
     case 'commands_changed':
-      return { ...state, slashCommands: [...event.commands] };
+      return { ...state, slashCommands: event.commands.filter(availableCatalogEntry) };
     case 'api_retry':
       return { ...state, lastApiRetry: event, apiRetry: event };
     // Anything the turn emits means the wait ended. `turn_ended` is NOT enough

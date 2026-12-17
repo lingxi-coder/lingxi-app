@@ -111,6 +111,10 @@ impl EngineCommandRouter {
         let mut commands: Vec<SlashCommandDto> = reg
             .palette_commands()
             .into_iter()
+            .filter(|cmd| {
+                super::FUSION_AVAILABLE
+                    || !super::source_text_eq_ascii_ignore_case(&cmd.name, "fusion")
+            })
             .map(|cmd| SlashCommandDto {
                 hidden: is_palette_hidden(cmd.name.string_at("").expect("command name is text")),
                 source: command_source_string(cmd.source).to_string(),
@@ -311,6 +315,9 @@ impl EngineCommandRouter {
                     .list_agents()
                     .await
                     .iter()
+                    .filter(|agent| {
+                        super::FUSION_AVAILABLE || !agent.name.eq_ignore_ascii_case("fusion")
+                    })
                     .map(lower_agent_info)
                     .collect();
                 sink.emit(ClientEvent::Agents { agents }).await;

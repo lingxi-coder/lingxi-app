@@ -589,6 +589,13 @@ export const chatCatalog: Record<string, Record<string, string>> = {
     "ja": "送信待ちメッセージは画像に未対応です。現在のタスクの完了をお待ちください。",
     "ko": "대기 중인 메시지는 아직 이미지를 지원하지 않습니다. 현재 작업이 끝날 때까지 기다리세요."
   },
+  "desktop_chat_command_unavailable": {
+    "zh-Hans": "此命令不可用。",
+    "zh-Hant": "此指令無法使用。",
+    "en": "This command is unavailable.",
+    "ja": "このコマンドは使用できません。",
+    "ko": "이 명령을 사용할 수 없습니다."
+  },
   "desktop_chat_select_fusion": {
     "zh-Hans": "请选择一个 Fusion 策略，或在设置中指定默认策略。",
     "zh-Hant": "請選擇一個 Fusion 策略，或在設定中指定預設策略。",

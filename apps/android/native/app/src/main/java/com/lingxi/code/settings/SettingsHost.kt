@@ -268,7 +268,9 @@ fun SettingsHost(
                         )
                     }
                 }
-                page(SettingsRoutes.FUSION) { Text(stringResource(R.string.settings_parity_fusion_unavailable)) }
+                if (com.lingxi.code.BuildConfig.FUSION_AVAILABLE) {
+                    page(SettingsRoutes.FUSION) { Text(stringResource(R.string.settings_parity_fusion_unavailable)) }
+                }
                 page(SettingsRoutes.GENERAL) { GeneralSettingsPage(onNavigate = { navController.navigate(it) }, onReplayOnboarding = onReplayOnboarding) }
                 page(SettingsRoutes.ACCOUNT, modifier = Modifier.imePadding()) {
                     NativeAccountPage(state, onCredentials = { navController.navigate(SettingsRoutes.PROVIDER_ACCOUNTS) })

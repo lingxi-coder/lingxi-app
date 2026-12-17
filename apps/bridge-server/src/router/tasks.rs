@@ -18,7 +18,8 @@ pub(super) async fn emit_correlated_task_list(
     request_id: String,
 ) {
     let (active_count, error) = match tasks.list(filter).await {
-        Ok(records) => {
+        Ok(mut records) => {
+            records.retain(|record| super::FUSION_AVAILABLE || record.task_type != "local_fusion");
             let active_count = records
                 .iter()
                 .filter(|record| {
@@ -54,7 +55,10 @@ pub(super) async fn emit_task_rows(
 ) {
     match tasks.list(filter).await {
         Ok(records) => {
-            for rec in &records {
+            for rec in records
+                .iter()
+                .filter(|rec| super::FUSION_AVAILABLE || rec.task_type != "local_fusion")
+            {
                 sink.emit(ClientEvent::TaskRow {
                     task: lower_task_record(rec),
                 })

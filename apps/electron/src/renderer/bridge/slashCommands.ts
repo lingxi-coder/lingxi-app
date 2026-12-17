@@ -1,6 +1,7 @@
 import type { SlashCommandDto } from '@lingxi/bridge-client';
 
 import { ALL_DESKTOP_COMMANDS, DESKTOP_UNAVAILABLE_BUILTIN_COMMANDS } from './desktopCommands';
+import { availableCatalogEntry } from '../../shared/fusionAvailability';
 
 export interface ActiveSlashCommand {
   start: number;
@@ -21,6 +22,7 @@ export function activeSlashCommand(text: string, cursor: number): ActiveSlashCom
 }
 
 function commandScore(command: SlashCommandDto, query: string): number | undefined {
+  if (!availableCatalogEntry(command)) return undefined;
   if (
     command.source === 'builtin'
     && command.name in DESKTOP_UNAVAILABLE_BUILTIN_COMMANDS

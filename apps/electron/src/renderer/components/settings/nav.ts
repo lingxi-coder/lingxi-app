@@ -1,3 +1,4 @@
+import { FUSION_AVAILABLE } from '../../../shared/fusionAvailability';
 import { currentLocale, tr } from '../../i18n/locale';
 import { usageCopy } from '../../../../../../packages/usage/strings';
 export interface NavPage {
@@ -22,7 +23,7 @@ export interface NavPage {
   implemented: boolean;
 }
 
-export const SETTINGS_NAV: NavPage[] = [
+const settingsPages: NavPage[] = [
   { id: 'general', label: '通用', group: '个人', icon: 'cog', needsEngine: false, layered: false, searchKeys: ['general', '通用'], implemented: true },
   { id: 'account', label: '账户', group: '个人', icon: 'key', needsEngine: false, layered: false, searchKeys: ['account', 'auth', 'login', 'logout', 'credential', '凭据', 'secure storage'], implemented: true },
   { id: 'usage', label: '用量', group: '个人', icon: 'activity', needsEngine: false, layered: false, searchKeys: ['usage', '用量', '配额', '额度', 'limit', 'quota', 'token', 'cache', '缓存', 'API key'], implemented: true },
@@ -58,6 +59,8 @@ export const SETTINGS_NAV: NavPage[] = [
   { id: 'diagnostics', label: '诊断', group: '高级', icon: 'activity', needsEngine: false, layered: false, searchKeys: ['diagnostics', '诊断', 'log', '日志', 'export', 'json', 'settings.json', '配置文件'], implemented: true },
   { id: 'about', label: '关于', group: '高级', icon: 'info', needsEngine: false, layered: false, searchKeys: ['about', '关于', 'version', '版本'], implemented: true },
 ];
+
+export const SETTINGS_NAV = settingsPages.filter((page) => FUSION_AVAILABLE || page.id !== 'fusion');
 
 /** 按标签与设置键做大小写不敏感的子串匹配。 */
 export function searchNav(query: string): NavPage[] {

@@ -2312,13 +2312,17 @@ pub async fn assemble_with_account_credentials(
             .map_err(|error| settings_error_message(&error))?;
         SettingsContext {
             plugin_archive_session: Arc::new(plugin::PluginArchiveSession::new()),
-            fusion_layers: Some(Arc::new({
+            fusion_layers: if crate::router::FUSION_AVAILABLE {
                 let config = cfg.clone_for_runtime_controls();
                 // Settings reloads outlive individual session mounts. The
                 // bootstrap lease belongs to the hydrated session, not this
                 // configuration snapshot.
-                move || harness_runtime::desktop::fusion_settings_layers_for_config(&config)
-            })),
+                Some(Arc::new(move || {
+                    harness_runtime::desktop::fusion_settings_layers_for_config(&config)
+                }))
+            } else {
+                None
+            },
             paths,
             active: Arc::new(std::sync::RwLock::new(active)),
             managed,

@@ -16,6 +16,9 @@ val productConfigText = providers.fileContents(
     rootProject.layout.projectDirectory.file("../../../config/product-config.json")
 ).asText
 val productConfig = JsonSlurper().parseText(productConfigText.get()) as Map<*, *>
+val fusionAvailable = providers.fileContents(
+    rootProject.layout.projectDirectory.file("../../../config/fusion-enabled.json")
+).asText.get().trim().toBooleanStrict()
 val localAppMarketApiRoot = productConfig["localAppMarketApiRoot"] as String
 val botMarketApiRoot = productConfig["botMarketApiRoot"] as String
 val teamsApiOrigin = providers.gradleProperty("lingxiTeamsApiOrigin").getOrElse("https://lingxios.net").trimEnd('/')
@@ -102,6 +105,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "MOBILE_LINUX_SDK_VERSION", "\"$mobileLinuxSdkVersion\"")
+        buildConfigField("boolean", "FUSION_AVAILABLE", fusionAvailable.toString())
         buildConfigField("String", "LOCAL_APP_MARKET_API_ROOT", groovy.json.JsonOutput.toJson(localAppMarketApiRoot))
         buildConfigField("String", "TEAMS_API_ORIGIN", groovy.json.JsonOutput.toJson(teamsApiOrigin))
         manifestPlaceholders["teamsInviteHost"] = URI(teamsApiOrigin).host

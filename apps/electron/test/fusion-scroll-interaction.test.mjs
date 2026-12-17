@@ -1,5 +1,6 @@
+import fusionEnabled from '../../../config/fusion-enabled.json' with { type: 'json' };
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { runFusionFixture } from './fixtures/run-fusion-fixture.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,10 +12,9 @@ import { createServer } from 'vite';
 
 const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixtureRoot = join(electronRoot, 'test', 'fixtures');
-const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const electronDriver = join(fixtureRoot, 'fusion-scroll-electron.mjs');
 
-test('Fusion strategies support CRUD, scope isolation, guarded drafts, and bounded model menus', async () => {
+test('Fusion settings honor availability before mounting the strategy editor', async () => {
   const viteCacheDir = mkdtempSync(join(tmpdir(), 'lingxi-fusion-scroll-vite-'));
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-fusion-scroll-electron-'));
   const vite = await createServer({
@@ -26,49 +26,20 @@ test('Fusion strategies support CRUD, scope isolation, guarded drafts, and bound
     plugins: [react()],
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator'],
     },
   });
-  let child;
 
   try {
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port);
     const fixtureUrl = `http://127.0.0.1:${address.port}/fusion-scroll-fixture.html`;
-    const output = [];
-    const errors = [];
-    child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
-      cwd: electronRoot,
-      env: {
-        ...process.env,
-        ELECTRON_ENABLE_LOGGING: '0',
-        ELECTRON_IS_DEV: '0',
-        LINGXI_TEST_USER_DATA: temporaryUserData,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout.on('data', (chunk) => output.push(String(chunk)));
-    child.stderr.on('data', (chunk) => errors.push(String(chunk)));
-
-    const result = await new Promise((resolveResult, rejectResult) => {
-      const timeout = setTimeout(() => {
-        child.kill('SIGTERM');
-        rejectResult(new Error(`Electron Fusion scroll fixture timed out\n${errors.join('')}`));
-      }, 35_000);
-      child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
-      child.once('exit', (code, signal) => {
-        clearTimeout(timeout);
-        const line = output.join('').trim().split('\n').at(-1);
-        if (code !== 0 || !line) {
-          rejectResult(new Error(`Electron Fusion scroll fixture exited ${code ?? signal}\n${errors.join('')}`));
-          return;
-        }
-        try { resolveResult(JSON.parse(line)); }
-        catch (error) { rejectResult(new Error(`Invalid Electron Fusion scroll fixture output: ${line}`, { cause: error })); }
-      });
-    });
-
+    const result = JSON.parse(await runFusionFixture(electronDriver, fixtureUrl, electronRoot, temporaryUserData));
+    if (!fusionEnabled) {
+      assert.deepEqual(result, { hidden: true, commands: [] });
+      return;
+    }
     assert.equal(result.options, 73);
     assert.ok(result.height <= 280 && result.height > 100);
     assert.equal(result.overflow, 'auto');
@@ -111,7 +82,6 @@ test('Fusion strategies support CRUD, scope isolation, guarded drafts, and bound
 
 
   } finally {
-    if (child && child.exitCode === null) child.kill('SIGTERM');
     await vite.close();
     rmSync(viteCacheDir, { recursive: true, force: true });
     rmSync(temporaryUserData, { recursive: true, force: true });

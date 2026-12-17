@@ -1,11 +1,12 @@
+import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
 import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
 
-test('the nav declares all twenty-two pages across four groups', () => {
-  assert.equal(SETTINGS_NAV.length, 22);
+test('the nav declares available pages across four groups', () => {
+  assert.equal(SETTINGS_NAV.length, FUSION_AVAILABLE ? 22 : 21);
   assert.deepEqual(
     [...new Set(SETTINGS_NAV.map((p) => p.group))],
     ['个人', '模型与服务', '编码', '高级'],

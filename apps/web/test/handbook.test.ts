@@ -5,12 +5,39 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { docGroups, docPages, docMarkdown, searchDocs } from '../src/data/docs';
+import { docGroups, docPages, docMarkdown, searchDocs, visibleDocPages } from '../src/data/docs';
+import { visibleApiEntries, visibleApiEntry } from '../src/data/docs/availability';
+import fusionEnabled from '../../../config/fusion-enabled.json';
 import { docsBaseline, resolveDocSources } from '../src/data/docs/sources';
 import { markdownHref } from '../src/data/docs/markdown';
 import workflows from '../src/data/docs/product-workflows.json';
 const web = fileURLToPath(new URL('..', import.meta.url));
 const output = path.resolve(web, '../../docs/technical');
+
+test('the live guide respects Fusion availability without changing the source manual', () => {
+  const id = 'automation-workflows-fusion';
+  const raw = docPages.find(page => page.id === id)!;
+  const visible = visibleDocPages.find(page => page.id === id)!;
+  assert.match(raw.title.en, /Fusion/);
+  for (const locale of ['en', 'zh'] as const) {
+    assert.equal(searchDocs('fusion', locale).length > 0, fusionEnabled);
+    assert.equal(/fusion/i.test(docMarkdown(visible, locale, 'clipboard')), fusionEnabled);
+    assert.match(visible.title[locale], /Workflow/);
+  }
+  assert.equal(visibleApiEntry({ name: 'FusionStrategyDto', file: 'protocol.ts' }), fusionEnabled);
+  assert.ok(visibleApiEntry({ name: 'ModelDetailsDto', file: 'protocol.ts' }));
+});
+
+test('API search and displayed declarations retain shared types without hidden feature instructions', () => {
+  const { entries } = JSON.parse(readFileSync(path.join(web, 'public/api-index.json'), 'utf8'));
+  const visible = visibleApiEntries(entries);
+  assert.equal(visible.some(entry => /fusion/i.test([entry.name, entry.file, entry.signature, entry.summary].join(' '))), fusionEnabled);
+  for (const name of ['ConfigurationDomainDto', 'NativeUiControlRequest', 'RegistryToolInvoker::with_background_owned']) {
+    assert.ok(visible.some(entry => entry.name === name), name);
+  }
+  assert.match(visible.find(entry => entry.name === 'NativeUiControlRequest')!.signature, /ui_render/);
+  assert.ok(entries.some((entry: { name: string }) => entry.name === 'FusionStrategyDto'));
+});
 
 function bilingual(value: { en: string; zh: string }) {
   assert.ok(value.en.trim() && value.zh.trim(), 'Both language values must be substantive');

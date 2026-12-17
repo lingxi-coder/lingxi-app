@@ -343,6 +343,9 @@ const DELEGATION_WAIT_MS = 10 * 60 * 1000, DETACH_RETRY_MS = 30_000;
 const SETTLE_MS = 2500;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_LEASE_MS = 90_000;
+// The server closes an auto-reply round after 15 seconds. A missed signal
+// must have a chance to recover before the next 20-second lease renewal.
+const TEAM_QUEUE_INTERVAL_MS = 6_000;
 const HOSTED_QUEUE_INTERVAL_MS = 5_000;
 type DiscoveryScope = 'all' | 'hosted';
 /** The Bots one message may ask, and so the names a run is told of the others at most. */
@@ -976,7 +979,10 @@ export class TeamConnector implements LocalTeamHost {
         const scope = this.pending;
         this.pending = undefined;
         try { await this.discover(scope); } catch { /* Retry queue discovery on its normal cadence. */ }
-        if (scope === 'all') this.nextFullDiscovery = performance.now() + HEARTBEAT_INTERVAL_MS;
+        if (scope === 'all') {
+          const interval = this.signalBindings.size ? TEAM_QUEUE_INTERVAL_MS : HEARTBEAT_INTERVAL_MS;
+          this.nextFullDiscovery = performance.now() + interval;
+        }
         this.keepServing();
       }
     })().finally(() => {

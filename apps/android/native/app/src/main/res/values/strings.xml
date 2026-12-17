@@ -3637,6 +3637,8 @@
     <string name="desktop_dataset_task_revoke">撤销 Dataset 许可</string>
     <string name="desktop_dataset_task_revoked">数据任务许可已撤销。</string>
     <string name="teams_dataset_title">添加数据</string>
+    <string name="teams_dataset_view_title">共享数据</string>
+    <string name="teams_dataset_report_title">报表</string>
     <string name="teams_dataset_no_rows">这里没有可用的数据集。</string>
     <string name="teams_dataset_open_live">打开最新数据</string>
     <string name="teams_dataset_open_fixed">打开固定数据</string>

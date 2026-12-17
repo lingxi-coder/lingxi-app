@@ -4478,6 +4478,8 @@
   "desktop_dataset_task_revoke": "데이터세트 승인 취소",
   "desktop_dataset_task_revoked": "데이터세트 작업 승인이 취소되었습니다.",
   "teams_dataset_title": "데이터 추가",
+  "teams_dataset_view_title": "공유 데이터",
+  "teams_dataset_report_title": "보고서",
   "teams_dataset_no_rows": "사용할 수 있는 데이터세트가 없습니다.",
   "teams_dataset_open_live": "최신 데이터 열기",
   "teams_dataset_open_fixed": "고정 데이터 열기",

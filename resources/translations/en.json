@@ -4493,6 +4493,8 @@
   "desktop_dataset_task_revoke": "Revoke Dataset approval",
   "desktop_dataset_task_revoked": "Dataset task approval revoked.",
   "teams_dataset_title": "Add data",
+  "teams_dataset_view_title": "Shared data",
+  "teams_dataset_report_title": "Report",
   "teams_dataset_no_rows": "No datasets available here.",
   "teams_dataset_open_live": "Open latest data",
   "teams_dataset_open_fixed": "Open fixed data",

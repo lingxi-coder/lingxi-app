@@ -681,6 +681,23 @@ test('someone else reads a live dataset through live-query: the query on standar
   assert.deepEqual(JSON.parse(r.stdin.at(-1)!), { select: ['id'], limit: 10 });
   assert.ok(!call.join(' ').includes('"select"'), 'the query is not in the arguments');
   assert.equal(r.spawned.length, 0, 'no host is needed to read');
+  assert.deepEqual(r.gateway, [], 'live-query describes the shared dataset with the grant');
+});
+
+test('each read of a share rechecks its grant and a revoked read never reuses the prior page', async t => {
+  let reads = 0;
+  const r = rig(t, { run: args => {
+    assert.equal(args[0], 'live-query');
+    assert.equal(args[args.indexOf('--via') + 1], 'grant1');
+    if (++reads === 1) return { code: 0, stdout: JSON.stringify({ rows: [{ id: 1 }], truncated: false }) };
+    return { code: 1, stdout: JSON.stringify({ error: { code: 'DATA_ACCESS_REQUIRED' } }) };
+  } });
+  const read = () => r.providers.execute(UID, { action: 'query', target: 'dataset', dataset: 'ds1', via: 'grant1', query: {} });
+  assert.deepEqual(await read(), { rows: [{ id: 1 }], truncated: false });
+  await assert.rejects(read(), /DATA_ACCESS_REQUIRED/u);
+  assert.equal(reads, 2);
+  assert.deepEqual(r.gateway, []);
+  assert.equal(r.spawned.length, 0);
 });
 
 test('live-query errors become the renderer\'s: the owner\'s Mac being offline is one code, anything unreadable another', async t => {

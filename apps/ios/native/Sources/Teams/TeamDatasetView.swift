@@ -56,6 +56,16 @@ struct TeamDatasetSheet: View {
     @State private var conflict = false
     @State private var edit: Edit?
 
+    private var isReport: Bool {
+        if case .reportRelease = reference { return true }
+        return false
+    }
+
+    private var navigationTitle: Text {
+        if isReport { return Text("teams_dataset_report_title") }
+        return page.map { Text(verbatim: $0.title) } ?? Text("teams_dataset_view_title")
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -78,6 +88,12 @@ struct TeamDatasetSheet: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 } else if let page {
                     VStack(alignment: .leading, spacing: 16) {
+                        if isReport {
+                            Text(verbatim: page.title)
+                                .font(.title2.bold())
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityAddTraits(.isHeader)
+                        }
                         if let live = page.live {
                             if let name = live.name { Text("teams_dataset_provider \(name)") }
                             switch live.access {
@@ -116,7 +132,8 @@ struct TeamDatasetSheet: View {
                 }
             }
             .padding()
-            .navigationTitle(page.map { Text($0.title) } ?? Text("teams_dataset_title"))
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(isReport ? .inline : .automatic)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("common_close") { dismiss() }.disabled(saving) } }
         }
         .interactiveDismissDisabled(saving)

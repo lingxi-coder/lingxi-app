@@ -503,6 +503,21 @@ scenario('a report needs the Mac that holds the provider, and Web has no report 
 const { SharedDatasetCard } = loadTeamsModule<typeof import('../../../packages/teams/DatasetConversation')>('DatasetConversation');
 const card = (api: TeamsApi) => () => createElement(SharedDatasetCard, { api, reference: { kind: 'dataset', dataset: 'live1' }, via: 'grant1', locale: 'en' });
 
+for (const [transport, refusal] of [
+  ['Web', Object.assign(new Error('Forbidden'), { code: 'DATA_ACCESS_REQUIRED' })],
+  ['Desktop', new Error('LIVE_GRANT_CHANGED')],
+] as const) scenario(transport + ' explains revoked access when the initial description fails', async context => {
+  withDom(context);
+  const { api, calls } = fake({
+    desktop: transport === 'Desktop',
+    datasets: request => { if (request.command.action === 'describe') throw refusal; },
+  });
+  const page = await mount(still, card(api));
+  await page.click(page.button('Open latest data'));
+  assert.ok(page.text().includes(dataText('en')('l_access')));
+  assert.equal(calls('query').length, 0);
+});
+
 scenario('a member opens a shared live dataset through the owner\'s Mac: the query carries the grant, and nothing is listed from storage', async context => {
   withDom(context);
   const { api, calls, asked } = fake({ datasets: request => request.command.action === 'describe' ? live({ canManage: false, backing: { kind: 'table', provider: 'p1', key: ['id'] } }) : undefined });

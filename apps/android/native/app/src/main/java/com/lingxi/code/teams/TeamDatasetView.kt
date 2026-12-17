@@ -139,8 +139,8 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
             page = readPage(reference, read.dataset, model.dataset(conversation, request(read.dataset, read.command)), editable)
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
-            problem = R.string.teams_data_unavailable
+        } catch (failure: Exception) {
+            problem = if (LiveFailure.of(failure) == LiveFailure.Access) R.string.teams_live_access else R.string.teams_data_unavailable
         }
     }
 
@@ -162,9 +162,13 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                val code = (failure as? TeamMessageFailure)?.code
-                problem = if (code == "DATA_CONFLICT") R.string.teams_data_conflict else R.string.teams_data_unavailable
-                if (code in setOf("INVALID_SESSION", "CONVERSATION_REQUIRED", "DATA_ACCESS_REQUIRED")) {
+                val lostAccess = LiveFailure.of(failure) == LiveFailure.Access
+                problem = when {
+                    lostAccess -> R.string.teams_live_access
+                    (failure as? TeamMessageFailure)?.code == "DATA_CONFLICT" -> R.string.teams_data_conflict
+                    else -> R.string.teams_data_unavailable
+                }
+                if (lostAccess) {
                     page = null
                     edit = null
                 }
@@ -174,7 +178,7 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
 
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
-        title = { Text(page?.title ?: stringResource(R.string.teams_dataset_title)) },
+        title = { Text(page?.title ?: stringResource(R.string.teams_dataset_view_title)) },
         text = {
             val current = page
             Column(Modifier.verticalScroll(rememberScrollState())) {

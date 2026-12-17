@@ -778,11 +778,14 @@ export class DataProviders {
 
   /** The owner on the computer that holds the provider reads through the local socket; everyone else, and the owner elsewhere, through the owner's host. */
   private async queryDataset(context: TeamAccountContext, dataset: string, via: string | undefined, query: DataQuery): Promise<QueryPage> {
+    // A share can only use the remote path. live-query already describes the
+    // dataset with this grant and the service rechecks access on every read.
+    if (via) return this.liveQuery(context, dataset, via, query);
     const described = await this.gateway<{ mode?: string; canManage?: boolean; backing?: { kind?: string; provider?: string; namespace?: string; table?: string; key?: string[] } }>(
-      context, { dataset, ...(via ? { via } : {}), command: { action: 'describe' } });
+      context, { dataset, command: { action: 'describe' } });
     const backing = described.backing;
     if (described.mode !== 'live' || backing?.kind !== 'table' || typeof backing.provider !== 'string') throw new DataProviderError('NOT_LIVE_DATASET');
-    const here = !via && described.canManage === true && typeof backing.namespace === 'string' && typeof backing.table === 'string'
+    const here = described.canManage === true && typeof backing.namespace === 'string' && typeof backing.table === 'string'
       && (await this.readLocal(context.uid)).has(backing.provider);
     if (here) return this.queryTable(context, backing.provider, backing.namespace!, backing.table!, backing.key, query);
     return this.liveQuery(context, dataset, via, query);

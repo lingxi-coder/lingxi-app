@@ -7,7 +7,7 @@ import { useTeamsText } from './i18n.js';
 import { DatasetActivity } from './DatasetActivity.js';
 import { LiveRecords } from './LiveDataset.js';
 import { dataText } from './data-text.js';
-import { partitionsOffered, shareModes } from './provider-model.js';
+import { liveFailure, partitionsOffered, shareModes } from './provider-model.js';
 import { channelWriteScope, type TeamConversation } from './messages.js';
 // Desktop IPC delivers refusals as `Error(code)` without `.code`; the shared reader accepts both shapes.
 import { codeOf } from './dataset-workspace-model.js';
@@ -345,7 +345,7 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
       onClose={() => { ++sequence.current; setBusy(false); setPage(undefined); setReport(undefined); describe(undefined); setEditing(undefined); }}>
       <div className="tw-dialog-panel">
         <h3 id={heading}>{report?.title ?? (desc?.schema.title || reference.dataset)}</h3>
-        {error && <p role="alert">{messageErrorText(error, locale)}</p>}
+        {error && <p role="alert">{liveFailure(error) === 'access' ? dataText(locale)('l_access') : messageErrorText(error, locale)}</p>}
         {reference.kind === 'dataset' && desc?.mode === 'live' && <LiveRecords api={api} locale={locale} dataset={reference.dataset} via={via} described={desc} owner={false} />}
         {page && <DatasetRows page={page} fields={tableFields} title={desc?.schema.title || reference.dataset}
           editLabel={t('tw_dataset_edit_record')} onEdit={reference.kind === 'dataset' && desc?.access === 'edit' && !busy

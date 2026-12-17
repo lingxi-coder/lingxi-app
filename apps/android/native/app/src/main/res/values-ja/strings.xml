@@ -3637,6 +3637,8 @@
     <string name="desktop_dataset_task_revoke">データセットの承認を取り消す</string>
     <string name="desktop_dataset_task_revoked">データセットタスクの承認を取り消しました。</string>
     <string name="teams_dataset_title">データを追加</string>
+    <string name="teams_dataset_view_title">共有データ</string>
+    <string name="teams_dataset_report_title">レポート</string>
     <string name="teams_dataset_no_rows">利用できるデータセットがありません。</string>
     <string name="teams_dataset_open_live">最新データを開く</string>
     <string name="teams_dataset_open_fixed">固定データを開く</string>

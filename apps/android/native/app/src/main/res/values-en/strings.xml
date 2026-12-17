@@ -3637,6 +3637,8 @@
     <string name="desktop_dataset_task_revoke">Revoke Dataset approval</string>
     <string name="desktop_dataset_task_revoked">Dataset task approval revoked.</string>
     <string name="teams_dataset_title">Add data</string>
+    <string name="teams_dataset_view_title">Shared data</string>
+    <string name="teams_dataset_report_title">Report</string>
     <string name="teams_dataset_no_rows">No datasets available here.</string>
     <string name="teams_dataset_open_live">Open latest data</string>
     <string name="teams_dataset_open_fixed">Open fixed data</string>

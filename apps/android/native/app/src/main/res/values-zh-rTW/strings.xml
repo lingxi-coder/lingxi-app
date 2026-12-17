@@ -3637,6 +3637,8 @@
     <string name="desktop_dataset_task_revoke">撤銷 Dataset 許可</string>
     <string name="desktop_dataset_task_revoked">資料任務許可已撤銷。</string>
     <string name="teams_dataset_title">新增資料</string>
+    <string name="teams_dataset_view_title">共享資料</string>
+    <string name="teams_dataset_report_title">報表</string>
     <string name="teams_dataset_no_rows">這裡沒有可用的資料集。</string>
     <string name="teams_dataset_open_live">開啟最新資料</string>
     <string name="teams_dataset_open_fixed">開啟固定資料</string>

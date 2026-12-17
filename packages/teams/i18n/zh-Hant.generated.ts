@@ -771,7 +771,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   tw_back_profile: '返回資料',
   tw_back_team: '‹ 返回團隊',
   tw_bot_chat_access: '此聊天可用的資源',
-  tw_bot_chat_capabilities: '此 Bot 的能力',
+  tw_bot_chat_capabilities: '這個 Bot 能做什麼',
   tw_bot_chat_collaboration: '與其他 Bot 協作',
   tw_bot_chat_from: '可以接受誰的請求',
   tw_bot_chat_handoff: '這是團隊的協作設定。兩個 Bot 必須在同一聊天中，且雙方都允許協作。每個 Bot 只能使用各自獲准的資源。',

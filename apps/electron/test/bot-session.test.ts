@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { BOT_SANDBOX_UNAVAILABLE_MESSAGE } from '../src/shared/bots';
+import { BOT_MANAGED_SETTINGS_ERROR, BOT_SANDBOX_UNAVAILABLE_MESSAGE } from '../src/shared/bots';
 import {
   botActivity,
   botIdOfSession,
@@ -83,7 +83,7 @@ test('a chat that cannot start is reported in words, with the reason the host ga
 
 test('managed settings failures hide private paths and replace destructive legacy advice', async () => {
   for (const detail of ['Unsupported denyWrite rules.', 'Remove it to let LingXi write the settings again.', 'Invalid or unsupported format.']) {
-    const outcome = await startBotChat(async () => { throw new Error('/private/bot-id/home/.lingxi-bot-managed.json is unreadable. ' + detail); });
+    const outcome = await startBotChat(async () => { throw new Error(`${BOT_MANAGED_SETTINGS_ERROR} /private/bot-id/home/permissions.json is unreadable. ${detail}`); });
     assert.ok(!outcome.ok);
     assert.match(outcome.message, /Back up the Bot folder/);
     assert.match(outcome.message, /settings.json/);

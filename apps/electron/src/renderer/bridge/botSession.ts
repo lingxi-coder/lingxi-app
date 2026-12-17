@@ -4,6 +4,7 @@
  * answer is in, the window waits on a placeholder folder that names the Bot.
  */
 
+import { BOT_MANAGED_SETTINGS_ERROR } from '../../shared/bots';
 import { tr } from '../i18n/locale';
 import { ipcErrorMessage, isBotSandboxUnavailable } from './botForm';
 import type { SessionRuntimeSummary } from './lingxi';
@@ -93,7 +94,7 @@ export async function startBotChat(open: () => Promise<unknown>): Promise<BotOut
   catch (cause) {
     if (isBotSandboxUnavailable(cause)) return { ok: false, message: tr('bots_sandbox_unavailable'), sandbox: true };
     const detail = ipcErrorMessage(cause);
-    if (detail.includes('.lingxi-bot-managed.json')) {
+    if (detail.includes(BOT_MANAGED_SETTINGS_ERROR)) {
       return { ok: false, message: tr(detail.includes('Unsupported denyWrite rules.')
         ? 'bots_managed_write_incompatible' : 'bots_managed_unreadable') };
     }

@@ -51,6 +51,7 @@ import { join } from 'node:path';
 
 import type { PermissionModeId } from '@lingxi/bridge-client';
 
+import { BOT_MANAGED_SETTINGS_ERROR } from '../../shared/bots.js';
 import { isPermissionModeId } from '../host-utils.js';
 import { LOCAL_APP_MCP_DESCRIPTOR, LOCAL_APP_MCP_SERVER_NAME } from '../local-apps/mcpGateway.js';
 import { TASK_TRANSFER_DIRECTORY, writeFileAtomic } from './files.js';
@@ -202,7 +203,7 @@ function parseManaged(text: string): ManagedSettings {
     // Guessing which entries are ours could leave a removed grant in place.
     // Never expose private paths or suggest deleting the record of managed permissions.
     const reason = legacyWriteRestrictions ? 'Unsupported denyWrite rules.' : 'Invalid or unsupported format.';
-    throw new Error(`${MANAGED_FILE} is unreadable. ${reason} Back up the Bot folder and review settings.json before recovery. Do not delete either file.`);
+    throw new Error(`${BOT_MANAGED_SETTINGS_ERROR} ${MANAGED_FILE} is unreadable. ${reason} Back up the Bot folder and review settings.json before recovery. Do not delete either file.`);
   }
 }
 

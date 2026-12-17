@@ -1,5 +1,5 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
-import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotTaskUi, type BotUi } from '../../src/shared/bots';
+import { BOT_MANAGED_SETTINGS_ERROR, BOT_REPLY_THRESHOLDS_DEFAULT, type BotTaskUi, type BotUi } from '../../src/shared/bots';
 import type { BotMarketRequest } from '../../src/shared/botMarket';
 import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
 import { createRoot } from 'react-dom/client';
@@ -101,7 +101,7 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
     listSessions: async (botId: string) => { calls.push(['listSessions', botId]); return { sessions: structuredClone(chats[botId] ?? []) }; },
     openSession: async (botId: string, sessionId?: string, transcriptPath?: string) => {
       calls.push(['openSession', botId, sessionId ?? null, ...(transcriptPath === undefined ? [] : [transcriptPath])]);
-      if (sessionId === 'a-5') throw new Error('/private/test-bot/.lingxi-bot-managed.json is unreadable. Unsupported denyWrite rules.');
+      if (sessionId === 'a-5') throw new Error(`${BOT_MANAGED_SETTINGS_ERROR} /private/test-bot/permissions.json is unreadable. Unsupported denyWrite rules.`);
       const id = sessionId ?? `fresh-${++fresh}`;
       activeSession = { projectPath: botPath(botId), sessionId: id, mode: 'code', projectId: null };
       settings.activeSession = activeSession;

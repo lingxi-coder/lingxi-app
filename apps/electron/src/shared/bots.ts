@@ -22,6 +22,9 @@ export const BOT_CONFLICT_MESSAGE = 'This Bot changed. Reload and try again.';
  */
 export const BOT_SANDBOX_UNAVAILABLE_MESSAGE = "This device can't isolate this Bot.";
 
+/** IPC preserves only the message when the managed permissions record cannot be read. */
+export const BOT_MANAGED_SETTINGS_ERROR = 'Cannot read the managed Bot permissions.';
+
 /** Invoke → `BotsAvailability`. The only channel that answers when Bots cannot be used here. */
 export const CH_BOTS_AVAILABILITY = 'lingxi:bots:availability';
 /** Invoke → `BotUi[]`. */

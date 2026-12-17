@@ -53,6 +53,36 @@ async function version(path: string): Promise<string | undefined> {
   return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join('/');
 }
 
+// Share the Rust writer's owner contract. Only an absent process is proof
+// of abandonment. Permission failures and unknown owners remain locked.
+async function recoverAbandonedLock(lock: string): Promise<void> {
+  const readOwner = async (path: string) => {
+    const raw = await fs.readFile(join(path, 'owner.json'), 'utf8');
+    return plainObject(JSON.parse(raw));
+  };
+  const owner = await readOwner(lock).catch(() => undefined);
+  const pid = owner?.pid;
+  const token = owner?.token;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1 ||
+      typeof token !== 'string' || !token) return;
+  try { process.kill(pid, 0); return; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return; }
+  if ((await readOwner(lock).catch(() => undefined))?.token !== token) return;
+  const quarantine = lock + '.abandoned-' + randomUUID();
+  try { await fs.rename(lock, quarantine); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const moved = await readOwner(quarantine).catch(() => undefined);
+  if (moved?.token !== token || moved.pid !== pid) {
+    await fs.rename(quarantine, lock);
+    return;
+  }
+  await fs.unlink(join(quarantine, 'owner.json'));
+  await fs.rmdir(quarantine);
+}
+
 async function updateRouter(configPath: string): Promise<void> {
   const current = await version(configPath);
   if (current && verified.get(configPath) === current) return;
@@ -71,6 +101,7 @@ async function updateRouter(configPath: string): Promise<void> {
       try { await fs.rename(staging, lock); break; }
       catch (error) {
         if (!['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '') || performance.now() >= deadline) throw error;
+        await recoverAbandonedLock(lock);
         await delay(25);
       }
     }

@@ -276,3 +276,53 @@ test('gateway limits concurrent body buffers and recovers after aborted posts', 
   } finally { for (const req of pending) req.destroy(); }
   await until(posts, n => n === 0);
 });
+
+test('gateway splits aggregate tool catalogs by bytes and rejects stale cursors', async t => {
+  const f = await setup(t);
+  const text = 'x'.repeat(1024 * 1024);
+  const catalog = Array.from({ length: 17 }, (_, i) => ({
+    name: 'tool_' + i, description: text, inputSchema: { type: 'object' as const },
+  }));
+  f.manager.tools = () => catalog;
+  const names: string[] = [];
+  let page = await f.client.listTools();
+  assert.ok(page.nextCursor);
+  for (;;) {
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 16 * 1024 * 1024);
+    names.push(...page.tools.map(tool => tool.name));
+    if (!page.nextCursor) break;
+    page = await f.client.listTools({ cursor: page.nextCursor });
+  }
+  assert.deepEqual(names, catalog.map(tool => tool.name));
+  const first = await f.client.listTools();
+  catalog.pop();
+  await assert.rejects(f.client.listTools({ cursor: first.nextCursor! }), /cursor expired/);
+});
+
+test('a redefined in-flight tool does not disconnect a healthy sibling', async () => {
+  const manager = new LocalAppMcpManager();
+  const internal = manager as unknown as { runs: Map<string, unknown>; changed(): void };
+  const delayed = Promise.withResolvers<{ content: [] }>();
+  const channel = { client: { callTool: ({ name }: { name: string }) =>
+    name === 'slow' ? delayed.promise : Promise.resolve({ content: [] }) } };
+  const owner = {
+    controller: new AbortController(), published: true, servers: [] as unknown[],
+    run: { appId: 'app', runId: 'run', signal: new AbortController().signal, manifest: { name: 'Example' } },
+  };
+  const server = { owner, channel, phase: 'connected', name: 'demo',
+    tools: ['slow', 'other'].map(name => ({ name, inputSchema: { type: 'object' } })) };
+  owner.servers.push(server);
+  internal.runs.set('app/run', owner);
+  const tools = manager.tools();
+  const call = (name: string) => {
+    const tool = tools.find(t => t.title?.endsWith('/ ' + name))!;
+    return manager.call({ name: tool.name }, owner.run.signal, JSON.stringify(tool));
+  };
+  const pending = call('slow');
+  server.tools.shift();
+  internal.changed();
+  delayed.resolve({ content: [] });
+  await assert.rejects(pending, /outcome may be unknown/);
+  assert.equal(server.channel, channel);
+  assert.deepEqual((await call('other')).content, []);
+});

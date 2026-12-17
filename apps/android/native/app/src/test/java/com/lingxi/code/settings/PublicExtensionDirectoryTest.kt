@@ -10,6 +10,14 @@ import org.json.JSONObject
 
 class PublicExtensionDirectoryTest {
     @Test
+    fun bareProjectMapIsVisibleInDirectoryAndDeepLinks() {
+        val row = JSONObject().put("scope", "project").put("raw_json", """{"demo":{"command":"node"}}""")
+        val snapshot = JSONObject().put("scopes", org.json.JSONArray().put(row))
+        assertEquals("demo", configuredMcpEntries(snapshot.toString()).single().name)
+        assertEquals(row, resolveMcpDeepLinkScope(listOf(row), "demo", null))
+    }
+
+    @Test
     fun bundledDesignAndGraphicsEntriesSurvivePlatformFiltering() {
         val json = requireNotNull(javaClass.getResourceAsStream("/public-directory.json")).bufferedReader().use { it.readText() }
         val entries = parsePublicExtensionDirectory(json)

@@ -142,7 +142,7 @@ async fn execute(
                 match command.action.as_str() {
                     "save_server" => mcp_admin::save_server_entry(&mcp, revision, payload)?,
                     "remove_server" => mcp_admin::remove_server_entry(&mcp, revision, payload)?,
-                    "set_approval" => mcp_admin::set_project_approval(context, revision, payload)?,
+                    "set_approval" => mcp_admin::set_project_approval(context, &mcp, revision, payload)?,
                     _ => return Err("Unsupported MCP settings action".into()),
                 }
                 events.push(receipt);

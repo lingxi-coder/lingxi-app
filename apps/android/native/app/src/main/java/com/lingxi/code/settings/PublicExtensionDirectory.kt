@@ -183,7 +183,7 @@ internal fun configuredMcpEntries(snapshotJson: String?): List<ConfiguredMcpEntr
         val row = scopes.optJSONObject(index) ?: return@flatMap emptyList()
         val scope = row.optString("scope").takeIf { it in setOf("user", "project", "local") } ?: return@flatMap emptyList()
         val servers = runCatching {
-            JSONObject(row.optString("raw_json", "{}")).optJSONObject("mcpServers")
+            mcpServersForScope(row)
         }.getOrNull() ?: return@flatMap emptyList()
         servers.keys().asSequence().mapNotNull { name ->
             servers.optJSONObject(name)?.let { ConfiguredMcpEntry(name, scope, it.toString()) }
@@ -654,6 +654,8 @@ internal fun McpDirectoryPage(bridge: SettingsEngineBridge, runtimeServers: List
     val configured = remember(mcpCatalogJson) { configuredMcpEntries(mcpCatalogJson) }
     var selectedTab by remember(state.generation) { mutableStateOf(0) }
     var editor by remember(state.generation) { mutableStateOf<McpEditorTarget?>(null) }
+    var editorDirty by remember(state.generation, editor) { mutableStateOf(false) }
+    val guardExit = rememberMcpExitGuard(editorDirty)
 
     LaunchedEffect(state.connected) {
         if (state.connected) runCatching { bridge.admin("mcp", "get_snapshot") }
@@ -661,13 +663,14 @@ internal fun McpDirectoryPage(bridge: SettingsEngineBridge, runtimeServers: List
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (editor != null) {
-            TextButton(onClick = { editor = null }) { Text(stringResource(R.string.extension_directory_back)) }
+            TextButton(onClick = { guardExit { editor = null } }) { Text(stringResource(R.string.extension_directory_back)) }
             McpConfigurationPage(
                 bridge = bridge,
                 initialName = editor?.name,
                 initialScope = editor?.scope,
                 initialConfigJson = editor?.initialConfigJson,
                 directoryConfigJson = editor?.directoryConfigJson,
+                onDraftChanged = { editorDirty = it },
             )
         } else {
             TabRow(selectedTabIndex = selectedTab) {

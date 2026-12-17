@@ -449,7 +449,7 @@ mod cancellation {
         fn initialize(&mut self) {
             self.send(serde_json::json!({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
                     "clientInfo": {"name": "test", "version": "1"}}
             }));
             let frame = self.receive_until(|frame| frame["id"] == 1);
@@ -882,4 +882,33 @@ for line in sys.stdin:
     assert!(rows.find("alpha:").unwrap() < rows.find("beta:").unwrap());
     assert!(rows.contains("Pending approval"), "{rows}");
     assert!(!temp.path().join("pending").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_runtime_negotiates_with_bundled_serve() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = isolated_command(&temp);
+    let executable = env!("CARGO_BIN_EXE_lingxi-cli");
+    std::fs::write(
+        temp.path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        serde_json::json!({"mcpServers":{"selftest":{
+            "command":executable, "args":["mcp","serve"]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let output = command
+        .env("MCP_PROTOCOL_NEGOTIATION", "legacy")
+        .args(["mcp", "list"])
+        .timeout(std::time::Duration::from_secs(45))
+        .output()
+        .unwrap();
+    let rows = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success() && rows.contains("✔ Connected"),
+        "{rows}"
+    );
 }

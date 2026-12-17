@@ -1502,7 +1502,8 @@ impl EngineCommandRouter {
                     .as_ref()
                     .ok_or_else(|| "MCP approval unavailable: missing settings context".to_string())
                     .and_then(|context| {
-                        mcp_admin::set_project_approval(context, revision_sha256, payload_json)
+                        let paths = self.mcp.as_ref().ok_or("MCP approval unavailable: missing MCP context")?;
+                        mcp_admin::set_project_approval(context, paths, revision_sha256, payload_json)
                     });
                 match result {
                     Ok(()) => {

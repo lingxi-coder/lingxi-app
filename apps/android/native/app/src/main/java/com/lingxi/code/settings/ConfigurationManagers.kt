@@ -13,6 +13,26 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.lingxi.code.theme.lingxiOutlinedColors
 
+internal fun mcpServersForScope(row: JSONObject): JSONObject {
+    val root = JSONObject(row.optString("raw_json", "{}"))
+    return root.optJSONObject("mcpServers")
+        ?: if (row.optString("scope") == "project" && !root.has("mcpServers")) root else JSONObject()
+}
+
+@Composable
+internal fun rememberMcpExitGuard(dirty: Boolean): (() -> Unit) -> Unit {
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    pending?.let { exit ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(stringResource(R.string.cron_discard_title)) },
+            confirmButton = { TextButton(onClick = { pending = null; exit() }) { Text(stringResource(R.string.cron_discard)) } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text(settingsLabel("Cancel")) } },
+        )
+    }
+    return { exit -> if (dirty) pending = exit else exit() }
+}
+
 internal fun JSONArray.records(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
 
 @Composable
@@ -22,6 +42,7 @@ internal fun McpConfigurationPage(
     initialScope: String? = null,
     initialConfigJson: String? = null,
     directoryConfigJson: String? = null,
+    onDraftChanged: (Boolean) -> Unit = {},
 ) {
     val state by bridge.state.collectAsState()
     val coroutine = rememberCoroutineScope()
@@ -37,7 +58,7 @@ internal fun McpConfigurationPage(
     val scopes = remember(snapshot) { snapshot.optJSONArray("scopes")?.records().orEmpty() }
     val current = remember(snapshot, scope) { scopes.firstOrNull { it.optString("scope") == scope } }
     val servers = remember(current) {
-        runCatching { JSONObject(current?.optString("raw_json") ?: "{}").optJSONObject("mcpServers") }
+        runCatching { current?.let(::mcpServersForScope) }
             .getOrNull() ?: JSONObject()
     }
     val serverNames = remember(servers) { servers.keys().asSequence().toList().sorted() }
@@ -62,13 +83,15 @@ internal fun McpConfigurationPage(
             }
             if (scope != destination.optString("scope")) { scope = destination.optString("scope"); return@LaunchedEffect }
             name = initialName
-            config = prettyJsonValue(JSONObject(destination.optString("raw_json")).getJSONObject("mcpServers").get(initialName))
+            config = prettyJsonValue(mcpServersForScope(destination).get(initialName))
             initialServerLoaded = true
         }
     }
     val matchesStored = runCatching { jsonEquivalent(JSONObject(config),servers.optJSONObject(saveName)) }.getOrDefault(false)
     val dirty = (name.isNotBlank() || config != "{}") && !matchesStored
     ReportSettingsDraft("mcp/$scope", dirty)
+    SideEffect { onDraftChanged(dirty) }
+    var selectedServer by remember(state.generation, scope, initialName) { mutableStateOf(initialName) }
     var pendingScope by remember(state.generation, scope, initialName, initialScope) { mutableStateOf<String?>(null) }
     fun switchScope(destination: String) {
         initialServerLoaded = true
@@ -91,6 +114,7 @@ internal fun McpConfigurationPage(
     val currentRevision = current?.optString("revision_sha256")?.takeIf(String::isNotBlank)
     var pendingServer by remember(state.generation, scope) { mutableStateOf<String?>(null) }
     fun selectServer(server: String) {
+        selectedServer = server.takeIf { it.isNotEmpty() }
         name = server
         config = if (server.isEmpty()) "{}" else prettyJsonValue(servers.opt(server))
         revisionAtEdit = currentRevision
@@ -153,7 +177,7 @@ internal fun McpConfigurationPage(
         }) { Text(settingsLabel("Save server")) }
         TextButton(enabled = servers.has(name) && state.pending == null, onClick = { deleteRequested = true }) { Text(settingsLabel("Remove server")) }
         val approval = snapshot.optJSONObject("approval")
-        if (servers.has(name) && approval?.optString("revision_sha256")?.isNotBlank() == true) {
+        if (scope == "project" && selectedServer == name && servers.has(name) && approval?.optString("revision_sha256")?.isNotBlank() == true) {
             listOf("approve", "reject", "clear").forEach { decision ->
                 TextButton(onClick = { coroutine.launch {
                     runCatching { bridge.admin("mcp", "set_approval", scope = "local", revision = approval.optString("revision_sha256"),
@@ -362,7 +386,7 @@ internal fun resolveMcpDeepLinkScope(scopes: List<JSONObject>, name: String, req
     require(requestedScope == null || requestedScope in setOf("user", "project", "local")) { "Unsupported MCP scope." }
     val candidates = scopes.filter { entry ->
         (requestedScope == null || entry.optString("scope") == requestedScope) &&
-            runCatching { JSONObject(entry.optString("raw_json", "{}")).optJSONObject("mcpServers")?.has(name) == true }.getOrDefault(false)
+            runCatching { mcpServersForScope(entry).has(name) }.getOrDefault(false)
     }
     require(candidates.isNotEmpty()) { "This MCP server does not exist in the requested workspace and scope." }
     require(candidates.size == 1) { "This MCP server exists in multiple scopes. Open a link with an explicit scope." }

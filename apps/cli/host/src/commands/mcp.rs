@@ -811,11 +811,11 @@ async fn serve_stdio(
                         let requested = source_string_at(&params, "/protocolVersion");
                         let response = if initialize_seen {
                             jsonrpc_error(id, -32600, "Server is already initialized", None)
-                        } else if requested.as_deref() != Some(MCP_PROTOCOL_VERSION) {
+                        } else if requested.as_deref().is_none_or(str::is_empty) {
                             jsonrpc_error(
                                 id,
                                 -32602,
-                                "Unsupported protocol version",
+                                "Missing protocol version",
                                 Some(serde_json::json!({
                                     "supported": [MCP_PROTOCOL_VERSION],
                                     "requested": requested,
@@ -1339,6 +1339,12 @@ async fn run_add_from_claude_desktop(
     let mut added = 0usize;
     let mut pending = Vec::new();
     let policy = std::cell::OnceCell::new();
+    let Ok(source) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}'))
+    else {
+        eprintln!("Could not preserve Claude Desktop entries.");
+        return RUNTIME_ERROR;
+    };
+    let original = source.get("mcpServers").unwrap_or(&source);
     for cfg in imported {
         if existing.contains(&cfg.name) {
             eprintln!(
@@ -1348,7 +1354,11 @@ async fn run_add_from_claude_desktop(
             failures += 1;
             continue;
         }
-        let Some(entry) = cfg_to_entry_value(&cfg) else {
+        let Some(entry) = original
+            .get(&cfg.name)
+            .filter(|entry| entry.is_object())
+            .cloned()
+        else {
             eprintln!("Skipping unsupported MCP server \"{}\".", cfg.name);
             failures += 1;
             continue;
@@ -1469,56 +1479,6 @@ async fn credential_storage(
     }
 }
 
-/// Convert a parsed MCP server config into the JSON object shape accepted by
-/// `write_server` (`command` / `args` / `env` or `type` + `url` + `headers`).
-fn cfg_to_entry_value(cfg: &mcp::connection::McpServerConfig) -> Option<serde_json::Value> {
-    match &cfg.spec {
-        lingxi_core::host::McpTransportSpec::Stdio { command, args, env } => {
-            Some(serde_json::json!({
-                "type": "stdio",
-                "command": command,
-                "args": args,
-                "env": env,
-            }))
-        }
-        lingxi_core::host::McpTransportSpec::Sse { url, headers, .. } => {
-            let mut obj = serde_json::Map::new();
-            obj.insert("type".into(), "sse".into());
-            obj.insert("url".into(), serde_json::Value::String(url.clone()));
-            if !headers.is_empty() {
-                obj.insert(
-                    "headers".into(),
-                    serde_json::Value::Object(
-                        headers
-                            .iter()
-                            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-                            .collect(),
-                    ),
-                );
-            }
-            Some(serde_json::Value::Object(obj))
-        }
-        lingxi_core::host::McpTransportSpec::Http { url, headers, .. } => {
-            let mut obj = serde_json::Map::new();
-            obj.insert("type".into(), "http".into());
-            obj.insert("url".into(), serde_json::Value::String(url.clone()));
-            if !headers.is_empty() {
-                obj.insert(
-                    "headers".into(),
-                    serde_json::Value::Object(
-                        headers
-                            .iter()
-                            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-                            .collect(),
-                    ),
-                );
-            }
-            Some(serde_json::Value::Object(obj))
-        }
-        _ => None,
-    }
-}
-
 /// Resolve Claude Desktop config path for supported host families.
 fn claude_desktop_config_path() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
@@ -1632,6 +1592,13 @@ fn project_mcp_json_read_path() -> Option<PathBuf> {
 /// stdio  → `{ "type": "stdio", "command": <cmd>, "args": [...], "env": {} }`
 /// sse/http → `{ "type": <t>, "url": <url>[, "headers": {...}] }`
 fn build_add_entry(a: &AddArgs, transport: Transport) -> Result<serde_json::Value, String> {
+    if a.client_secret {
+        return Err("--client-secret is unsupported for add. No configuration was saved.".into());
+    }
+    if matches!(transport, Transport::Stdio) && (a.callback_port.is_some() || a.client_id.is_some())
+    {
+        return Err("OAuth options require an HTTP or SSE server.".into());
+    }
     let env_map = parse_kv_pairs(&a.env)?;
     let header_map = parse_header_pairs(&a.header)?;
     match transport {
@@ -1668,6 +1635,21 @@ fn build_add_entry(a: &AddArgs, transport: Transport) -> Result<serde_json::Valu
             let mut obj = serde_json::Map::new();
             obj.insert("type".into(), ty.into());
             obj.insert("url".into(), a.command_or_url.clone().into());
+            let mut oauth = serde_json::Map::new();
+            if let Some(id) = &a.client_id {
+                oauth.insert("clientId".into(), id.clone().into());
+            }
+            if let Some(port) = &a.callback_port {
+                oauth.insert(
+                    "callbackPort".into(),
+                    port.parse::<u16>()
+                        .map_err(|_| "Invalid callback port")?
+                        .into(),
+                );
+            }
+            if !oauth.is_empty() {
+                obj.insert("oauth".into(), oauth.into());
+            }
             if !header_map.is_empty() {
                 obj.insert(
                     "headers".into(),
@@ -1934,7 +1916,10 @@ async fn run_add_json(
     a: &AddJsonArgs,
     analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
 ) -> i32 {
-    // claude parses the JSON and validates it against its server-config schema;
+    if a.client_secret {
+        eprintln!("--client-secret is unsupported for add-json. No configuration was saved.");
+        return RUNTIME_ERROR;
+    }
     // a parse error, a non-object, or any schema violation all surface as the
     // same root-level message on stderr (exit 1).
     let entry: serde_json::Value = match serde_json::from_str(&a.json) {
@@ -2897,22 +2882,10 @@ fn project_server_approval_from_config(
     if all.is_empty() {
         return ProjectServerApproval::default();
     }
-    let str_array = |cfg: &serde_json::Map<String, serde_json::Value>, key: &str| -> Vec<String> {
-        cfg.get(key)
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let enable_all = cfg
-        .get("enableAllProjectMcpServers")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let enabled = str_array(&cfg, "enabledMcpjsonServers");
-    let disabled = str_array(&cfg, "disabledMcpjsonServers");
+    let policy = mcp::server_gate::McpPolicyContext::from_project_config(cfg, project_dir);
+    let enabled = policy.approved_project_servers;
+    let disabled = policy.rejected_project_servers;
+    let enable_all = policy.enable_all_project_servers;
     let mut out = ProjectServerApproval::default();
     for name in all {
         match classify_project_server(&name, enable_all, &enabled, &disabled) {
@@ -2989,7 +2962,10 @@ fn classify_project_server(
     enabled: &[String],
     disabled: &[String],
 ) -> ProjectServerState {
-    if disabled.iter().any(|d| d == name) {
+    if disabled
+        .iter()
+        .any(|d| mcp::server_gate::mcp_names_match(d, name))
+    {
         ProjectServerState::Rejected
     } else if project_server_is_approved(name, enable_all, enabled, disabled) {
         ProjectServerState::Approved
@@ -3012,7 +2988,13 @@ fn project_server_is_approved(
     enabled: &[String],
     disabled: &[String],
 ) -> bool {
-    !disabled.iter().any(|d| d == name) && (enable_all || enabled.iter().any(|e| e == name))
+    !disabled
+        .iter()
+        .any(|d| mcp::server_gate::mcp_names_match(d, name))
+        && (enable_all
+            || enabled
+                .iter()
+                .any(|e| mcp::server_gate::mcp_names_match(e, name)))
 }
 
 /// `mcp get`'s not-found message. Unlike `mcp remove` (which lists every
@@ -3682,6 +3664,33 @@ mod cli_parser_tests {
     struct Harness {
         #[command(subcommand)]
         command: Sub,
+    }
+
+    #[test]
+    fn mcp_remote_add_keeps_oauth_parameters() {
+        let parsed = Harness::try_parse_from([
+            "mcp",
+            "add",
+            "--transport",
+            "http",
+            "--client-id",
+            "test-client",
+            "--callback-port",
+            "8123",
+            "demo",
+            "https://example.test/mcp",
+        ])
+        .unwrap();
+        let Sub::Add(mut args) = parsed.command else {
+            panic!("expected add")
+        };
+        let value = super::build_add_entry(&args, super::Transport::Http).unwrap();
+        assert_eq!(
+            value["oauth"],
+            serde_json::json!({"clientId":"test-client","callbackPort":8123})
+        );
+        args.client_secret = true;
+        assert!(super::build_add_entry(&args, super::Transport::Http).is_err());
     }
 
     #[test]

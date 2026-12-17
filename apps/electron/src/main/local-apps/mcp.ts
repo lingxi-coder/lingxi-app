@@ -290,7 +290,7 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
       if (allowed && !allowed(server.owner.run.appId)) throw new McpError(ErrorCode.InvalidParams, 'The application tool is unavailable or changed. Refresh the tool list and review its permissions.');
       const current = this.index().get(params.name);
       if (!this.live(server.owner) || !server.owner.published || server.channel !== channel || current?.channel !== channel
-        || JSON.stringify(this.definition(current)) !== discoveredDefinition) throw new Error('Application authorization changed');
+        || JSON.stringify(this.definition(current)) !== discoveredDefinition) throw new McpError(ErrorCode.InternalError, 'Application tool or authorization changed. Its outcome may be unknown; the call was not retried.');
       return CallToolResultSchema.parse(result);
     } catch (error) {
       if (error instanceof McpError && error.code !== ErrorCode.ConnectionClosed && error.code !== ErrorCode.RequestTimeout) throw error;

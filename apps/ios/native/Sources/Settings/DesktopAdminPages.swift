@@ -367,7 +367,8 @@ struct DesktopMCPAdminPage: View {
         resolveInitialSelection()
     }
     private func resolveInitialSelection() {
-        guard let initialName, !initialSelectionResolved, !snapshot.isEmpty else { return }
+        guard let initialName, (!initialSelectionResolved || initialSelectionError != nil), !snapshot.isEmpty else { return }
+        initialSelectionError = nil
         initialSelectionResolved = true
         switch MCPDeepLinkSelection.resolve(name: initialName, requestedScope: initialScope, snapshot: snapshot) {
         case .selected(let selectedScope): scope = selectedScope; select(initialName)
@@ -377,6 +378,8 @@ struct DesktopMCPAdminPage: View {
         }
     }
     private func requestNavigation(_ destination: String, _ server: String?) {
+        initialSelectionError = nil
+        initialSelectionResolved = true
         guard hasUnsavedDraft else {
             if scope != destination { scope = destination } else { select(server) }
             return

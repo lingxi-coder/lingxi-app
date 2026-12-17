@@ -172,14 +172,25 @@ private fun RoutingFields(value: String, onChange: (String) -> Unit, readOnly: B
 @Composable
 internal fun McpServerFields(value: String, onChange: (String) -> Unit, readOnly: Boolean) {
     val config = runCatching { JSONObject(value) }.getOrDefault(JSONObject())
-    val stdio = config.has("command") || !config.has("url")
+    val stdio = config.optString("type", if (config.has("url")) "http" else "stdio") == "stdio"
     fun update(key: String, next: Any) { onChange(JSONObject(config.toString()).put(key,next).toString()) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row {
-            RadioButton(stdio, onClick = { val next=JSONObject(config.toString());next.remove("url");next.put("command","");onChange(next.toString()) }, enabled = !readOnly)
-            Text("stdio")
-            RadioButton(!stdio, onClick = { val next=JSONObject(config.toString());next.remove("command");next.remove("args");next.put("url","");onChange(next.toString()) }, enabled = !readOnly)
-            Text("HTTP / SSE")
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            listOf("stdio", "http", "sse").forEach { transport ->
+                val current = config.optString("type").ifBlank { if (stdio) "stdio" else "http" }
+                RadioButton(current == transport, onClick = {
+                    val next = JSONObject(config.toString()).put("type", transport)
+                    if (transport == "stdio") {
+                        listOf("url", "headers", "headersHelper", "oauth").forEach { next.remove(it) }
+                        if (!next.has("command")) next.put("command", "")
+                    } else {
+                        listOf("command", "args", "env").forEach { next.remove(it) }
+                        if (!next.has("url")) next.put("url", "")
+                    }
+                    onChange(next.toString())
+                }, enabled = !readOnly)
+                Text(if (transport == "stdio") transport else transport.uppercase())
+            }
         }
         val key = if (stdio) "command" else "url"
         OutlinedTextField(config.optString(key), { update(key,it) }, label = { Text(key) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())

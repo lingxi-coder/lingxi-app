@@ -149,7 +149,7 @@ interface McpEntry {
   revision_sha256: string;
 }
 
-type Selection = { kind: 'list' } | { kind: 'directory'; id: string } | { kind: 'server'; id: string } | { kind: 'create'; scope: WritableScopeDto; directoryItemId?: string };
+type Selection = { kind: 'list' } | { kind: 'directory'; id: string } | { kind: 'server'; id: string } | { kind: 'create'; scope: WritableScopeDto; directoryItemId?: string; importId?: string | number };
 
 function callMcpAdmin(bridge: PageContentProps['bridge'], command: unknown) {
   const admin = (bridge as { mcpAdmin?: (payload: unknown) => Promise<unknown> }).mcpAdmin;
@@ -168,11 +168,19 @@ function parseSnapshot(bridge: PageContentProps['bridge']): McpSnapshotEnvelope 
   });
 }
 
+// A successful save may reorder object keys on the way through the bridge.
+function canonicalConfig(value: unknown): string {
+  return JSON.stringify(value, (_, item: unknown) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : item);
+}
+
 function parseEntries(snapshot: McpSnapshotEnvelope): McpEntry[] {
   return (snapshot.scopes ?? []).flatMap((scope) => {
     try {
       const parsed = JSON.parse(scope.raw_json) as Record<string, unknown>;
-      const servers = asRecord(parsed.mcpServers);
+      const servers = asRecord(parsed.mcpServers ?? (scope.scope === 'project' ? parsed : {}));
       return Object.entries(servers).map(([name, config]) => ({
         id: `${scope.scope}:${name}`,
         scope: scope.scope,
@@ -250,6 +258,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   const [catalogTab, setCatalogTab] = useExtensionCatalogView(extensionScopes, 'public');
   const [search, setSearch] = useState('');
   const [draftScope, setDraftScope] = useState<WritableScopeDto>(editingLayer === 'project' ? 'project' : 'user');
+  const [creating, setCreating] = useState<{ id: string; operation: number; config: string; text: string; before: string } | null>(null);
   const [jsonFields, setJsonFields] = useState<Record<string, string>>({});
   const invalidFields = Object.values(jsonFields).some((text) => {
     try { JSON.parse(text); return false; } catch { return true; }
@@ -279,6 +288,21 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
       setSelection({ kind: 'list' });
     }
   }, [entries, selection]);
+
+  useEffect(() => {
+    if (!creating || operation?.operation_id !== creating.operation) return;
+    if (operation.status === 'failed' || selection.kind !== 'create') {
+      setCreating(null);
+      return;
+    }
+    const saved = entries.find(entry => entry.id === creating.id);
+    if (operation.status !== 'succeeded' || !saved || saved.revision_sha256 === creating.before) return;
+    setCreating(null);
+    if (saved.scope === draftScope && saved.name === draftName.trim() &&
+        canonicalConfig(saved.config) === creating.config && creating.text === draftConfigText && !invalidFields) {
+      setSelection({ kind: 'server', id: saved.id });
+    }
+  }, [creating, operation, entries, selection, draftScope, draftName, draftConfigText, invalidFields]);
 
   const incoming = selection.kind === 'server' ? entries.find((entry) => entry.id === selection.id) : undefined;
   const selected = incoming ?? (selection.kind === 'server' && baseline?.id === selection.id ? baseline : null);
@@ -320,10 +344,17 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     }
     if (selection.kind !== 'server') setBaseline(null);
     if (selection.kind === 'create') {
+      if (selection.importId !== undefined && linkRequest?.kind === 'mcp' &&
+          selection.importId === linkRequest.requestId && linkRequest.payload) {
+        const payload = linkRequest.payload;
+        setDraftName(asString(payload.name));
+        replaceDraft(prettyJson(asRecord(payload.config ?? payload.server ?? payload)));
+        return;
+      }
       setDraftName(selectedDirectoryItem?.mcp?.name ?? '');
       replaceDraft(prettyJson(selectedDirectoryItem?.mcp?.config ?? DEFAULT_MCP_CONFIG));
     }
-  }, [incoming, selection.kind, selectedDirectoryItem]);
+  }, [incoming, selection.kind, selectedDirectoryItem, selection.kind === 'create' ? selection.importId : undefined]);
 
   useEffect(() => {
     if (selected) setDraftScope(selected.scope);
@@ -334,7 +365,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     if (linkRequest?.kind !== 'mcp' || appliedLink.current === linkRequest.requestId) return;
     if (linkRequest.payload) {
       appliedLink.current = linkRequest.requestId;
-      setSelection({ kind: 'create', scope: linkRequest.scope === 'project' || linkRequest.scope === 'local' ? linkRequest.scope : 'user' });
+      setSelection({ kind: 'create', importId: linkRequest.requestId, scope: linkRequest.scope === 'project' || linkRequest.scope === 'local' ? linkRequest.scope : 'user' });
     } else if (scopes.length) {
       appliedLink.current = linkRequest.requestId;
       const matches = entries.filter(entry => (entry.id === linkRequest.id || entry.name === linkRequest.id) && (!linkRequest.scope || entry.scope === linkRequest.scope));
@@ -342,15 +373,9 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
       else setPageError(matches.length ? tr('desktop_extension_mcp_ambiguous') : tr('desktop_extension_mcp_unavailable'));
     }
   }, [linkRequest, entries, scopes.length]);
-  useEffect(() => {
-    if (selection.kind !== 'create' || linkRequest?.kind !== 'mcp' || !linkRequest.payload) return;
-    const payload = linkRequest.payload;
-    setDraftName(asString(payload.name));
-    replaceDraft(prettyJson(asRecord(payload.config ?? payload.server ?? payload)));
-  }, [selection, linkRequest]);
-  const dirty = invalidFields || (selection.kind === 'server' || selection.kind === 'create') && (selected
+  const dirty = (selection.kind === 'server' || selection.kind === 'create') && (invalidFields || (selected
     ? draftConfigText !== prettyJson((baseline?.id === selected.id ? baseline : selected).config)
-    : draftName.trim() !== initialCreateName || draftConfigText !== initialCreateConfigText);
+    : draftName.trim() !== initialCreateName || draftConfigText !== initialCreateConfigText));
   const closePrompt = useSettingsDraftGuard({ onClose, onNavigate, onRegisterCloseRequest }, dirty);
   const requestHubNavigation = (pageId: string, pluginId?: string) => {
     if (dirty) {
@@ -509,11 +534,14 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
       await prepareApi.prepare(prepare).catch(() => undefined);
       setPreparing(null);
     }
+    const operationId = nextConfigurationOperationId();
+    const createOnly = !selected && !sameScopePublicMcpConflict;
+    if (!selected) setCreating({ id: draftScope + ':' + name, operation: operationId, config: canonicalConfig(parsed.config), text: draftConfigText, before: scopeSnapshot.revision_sha256 });
     void callMcpAdmin(bridge, adminRecordCommand('save_server', {
-      operation_id: nextConfigurationOperationId(),
+      operation_id: operationId,
       scope: draftScope,
       revision: selected && baseline?.id === selected.id ? baseline.revision_sha256 : scopeSnapshot.revision_sha256,
-      payload_json: JSON.stringify({ scope: draftScope, name, config: parsed.config }),
+      payload_json: JSON.stringify({ scope: draftScope, name, config: parsed.config, create_only: createOnly }),
     })).catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_mcp_save_failed')));
   };
 
@@ -615,7 +643,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
             {pendingSelection && (
               <div style={noteStyle(t, 'warn')}>
                 {tr('desktop_extension_unsaved_draft')} <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button type="button" onClick={() => { setPendingSelection(null); setSelection(pendingSelection); setPageError(null); }} style={ghostButtonStyle(t)}>{tr('desktop_extension_discard_switch')}</button>
+                  <button type="button" onClick={() => { setPendingSelection(null); setJsonFields({}); setCreating(null); setSelection(pendingSelection); setPageError(null); }} style={ghostButtonStyle(t)}>{tr('desktop_extension_discard_switch')}</button>
                   <button type="button" onClick={() => setPendingSelection(null)} style={ghostButtonStyle(t, false, true)}>{tr('desktop_extension_continue_editing')}</button>
                 </div>
               </div>
@@ -658,7 +686,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
               <details className="mcp-options">
                 <summary>{tr('desktop_extension_scope_storage')} <span>{currentScope}</span></summary>
                 <Field t={t} label={tr('cron_scope_label')}>
-                  <select data-testid="mcp-storage-scope" value={draftScope} onChange={(event) => { const next = event.target.value as WritableScopeDto; setDraftScope(next); setSelection((current) => ({ kind: 'create', scope: next, ...(current.kind === 'create' && current.directoryItemId ? { directoryItemId: current.directoryItemId } : {}) })); }} style={inputStyle(t)} aria-label={tr('cron_scope_label')} disabled={Boolean(selected)}>
+                  <select data-testid="mcp-storage-scope" value={draftScope} onChange={(event) => { const next = event.target.value as WritableScopeDto; setDraftScope(next); setSelection((current) => (current.kind === 'create' ? { ...current, scope: next } : { kind: 'create', scope: next })); }} style={inputStyle(t)} aria-label={tr('cron_scope_label')} disabled={Boolean(selected)}>
                     <option value="user">{tr('settings_parity_user_layer')}</option>
                     {draftScope === 'local' && <option value="local" disabled>{tr('settings_parity_local_layer')}</option>}
                     <option value="project">{tr('cron_run_project_label')}</option>

@@ -108,3 +108,14 @@ test('concurrent router setup coalesces and waits for the configuration writer',
   await first;
   assert.deepEqual(s.read(), { concurrent: true, mcpServers: { bots: routerServerEntry() } });
 });
+
+test('a dead router writer does not keep later sessions offline', async t => {
+  const s = setup(t);
+  const fs = await import('node:fs/promises');
+  const lock = join(s.dir, '.config.json.lock');
+  await fs.mkdir(lock, { recursive: true });
+  await fs.writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: 2147483647, token: 'dead' }));
+  await ensureRouterEntry(s.path);
+  assert.deepEqual(Object.values(s.read().mcpServers), [routerServerEntry()]);
+  assert.equal(existsSync(lock), false);
+});

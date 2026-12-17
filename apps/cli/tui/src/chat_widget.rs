@@ -3615,6 +3615,26 @@ impl ChatWidget {
         ChatOutcome::Continue
     }
 
+    // run_app runs on spawn_blocking. Keep transport tasks on its host runtime.
+    fn mcp_executor() -> Result<tokio::runtime::Handle, String> {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            return Ok(handle);
+        }
+        static FALLBACK: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+            std::sync::OnceLock::new();
+        FALLBACK
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map(|rt| rt.handle().clone())
+            .map_err(Clone::clone)
+    }
+
     /// `/mcp`: bare (or a `mke` menu token) → open the interactive servers
     /// panel; `help`/`-h`/`--help` → the usage line. `reconnect|enable|disable
     /// [<server>|all]` run claude-code 2.1.206's state-aware inline handler
@@ -3629,6 +3649,32 @@ impl ChatWidget {
         // Bare `/mcp` or a whole-argument menu token → interactive panel (the
         // terminal analog of claude's SDK status text).
         if args.is_empty() || MCP_MENU_TOKENS.contains(&lower.as_str()) {
+            if let (Some(handle), Ok(runtime)) = (self.orchestrator.clone(), Self::mcp_executor()) {
+                runtime.block_on(async {
+                    self.session.mcp = handle
+                        .list_mcp_servers()
+                        .await
+                        .into_iter()
+                        .map(|s| {
+                            let status = match &s.status {
+                                lingxi_core::host::orchestrator::McpStatus::Connected => {
+                                    "connected".to_string()
+                                }
+                                lingxi_core::host::orchestrator::McpStatus::Disconnected => {
+                                    "disconnected".to_string()
+                                }
+                                lingxi_core::host::orchestrator::McpStatus::Error(e) => {
+                                    format!("error: {e}")
+                                }
+                            };
+                            crate::session::InfoRow::new(
+                                s.name,
+                                Some(format!("{} · {status}", s.transport)),
+                            )
+                        })
+                        .collect();
+                });
+            }
             self.bottom_pane.show_view(Box::new(ScreenView::from_rows(
                 "MCP servers",
                 "MCP servers",
@@ -3664,10 +3710,7 @@ impl ChatWidget {
         let Some(handle) = self.orchestrator.clone() else {
             return self.show_system_text("/mcp is unavailable (no engine handle wired)", true);
         };
-        let runtime = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
+        let runtime = match Self::mcp_executor() {
             Ok(runtime) => runtime,
             Err(err) => return self.show_system_text(&format!("/mcp failed: {err}"), true),
         };

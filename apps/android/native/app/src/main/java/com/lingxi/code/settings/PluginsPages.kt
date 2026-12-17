@@ -189,6 +189,8 @@ internal fun PluginsPage(bridge: SettingsEngineBridge, onDetail: (String) -> Uni
     val coroutine = rememberCoroutineScope()
     var selectedDirectoryTab by remember(state.generation) { mutableStateOf(0) }
     var mcpEditor by remember(state.generation) { mutableStateOf<McpEditorTarget?>(null) }
+    var editorDirty by remember(state.generation, mcpEditor) { mutableStateOf(false) }
+    val guardExit = rememberMcpExitGuard(editorDirty)
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var marketplaceConflictNotice by remember(state.generation) { mutableStateOf<String?>(null) }
@@ -248,25 +250,26 @@ internal fun PluginsPage(bridge: SettingsEngineBridge, onDetail: (String) -> Uni
         TabRow(selectedTabIndex = selectedDirectoryTab) {
             Tab(
                 selected = selectedDirectoryTab == 0,
-                onClick = { selectedDirectoryTab = 0; mcpEditor = null; focusedRecommendation = null },
+                onClick = { guardExit { selectedDirectoryTab = 0; mcpEditor = null; focusedRecommendation = null } },
                 text = { Text(stringResource(R.string.extension_directory_recommended)) },
                 modifier = Modifier.testTag("settings.extensions.tab.public"),
             )
             Tab(
                 selected = selectedDirectoryTab == 1,
-                onClick = { selectedDirectoryTab = 1; mcpEditor = null; focusedRecommendation = null },
+                onClick = { guardExit { selectedDirectoryTab = 1; mcpEditor = null; focusedRecommendation = null } },
                 text = { Text(settingsLabel("Personal")) },
                 modifier = Modifier.testTag("settings.extensions.tab.personal"),
             )
         }
         if (mcpEditor != null) {
-            TextButton(onClick = { mcpEditor = null }) { Text(stringResource(R.string.extension_directory_back)) }
+            TextButton(onClick = { guardExit { mcpEditor = null } }) { Text(stringResource(R.string.extension_directory_back)) }
             McpConfigurationPage(
                 bridge = bridge,
                 initialName = mcpEditor?.name,
                 initialScope = mcpEditor?.scope,
                 initialConfigJson = mcpEditor?.initialConfigJson,
                 directoryConfigJson = mcpEditor?.directoryConfigJson,
+                onDraftChanged = { editorDirty = it },
             )
         } else if (selectedDirectoryTab == 0) {
             error?.let { Text(String.format(failedFmt, it), color = t.danger, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }

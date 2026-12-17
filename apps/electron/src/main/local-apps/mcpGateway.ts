@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError, CallToolRequestSchema, ListToolsRequestSchema, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { atomicJson } from './store.js';
 import type { LocalAppFilter, LocalAppMcpManager } from './mcp.js';
 
@@ -185,10 +185,32 @@ export class LocalAppMcpGateway {
       const allowed: LocalAppFilter | undefined = audience.bot ? appId => audience.apps?.has(appId) === true : undefined;
       let discovered = new Map<string, string>();
       server.onclose = () => { this.pending.delete(owned); if (transport.sessionId && this.sessions.get(transport.sessionId) === owned) this.sessions.delete(transport.sessionId); };
-      server.setRequestHandler(ListToolsRequestSchema, () => {
+      let nextCursor: string | undefined;
+      server.setRequestHandler(ListToolsRequestSchema, request => {
         const tools = this.manager.tools(allowed);
-        discovered = new Map(tools.map(tool => [tool.name, JSON.stringify(tool)]));
-        return { tools };
+        const encoded = tools.map(tool => JSON.stringify(tool));
+        const hash = createHash('sha256');
+        for (const definition of encoded) hash.update(definition).update('\0');
+        const version = hash.digest('hex');
+        const cursor = request.params?.cursor;
+        if (cursor !== undefined && (cursor !== nextCursor || !cursor.startsWith(version + ':'))) {
+          throw new McpError(ErrorCode.InvalidParams, 'Catalog changed or cursor expired. Restart tools/list.');
+        }
+        const start = cursor === undefined ? 0 : Number(cursor.slice(version.length + 1));
+        if (!start) discovered = new Map();
+        // Leave room below the runtime's 16 MiB limit for RPC framing.
+        let remaining = 8 * 1024 * 1024;
+        let end = start;
+        while (end < tools.length) {
+          const definition = encoded[end]!;
+          remaining -= Buffer.byteLength(definition) + 1;
+          if (remaining < 0) break;
+          discovered.set(tools[end]!.name, definition);
+          end++;
+        }
+        if (end === start && end < tools.length) throw new McpError(ErrorCode.InternalError, 'Tool definition too large');
+        nextCursor = end < tools.length ? version + ':' + end : undefined;
+        return { tools: tools.slice(start, end), ...(nextCursor ? { nextCursor } : {}) };
       });
       server.setRequestHandler(CallToolRequestSchema, (request, extra) => this.manager.call(request.params, extra.signal, discovered.get(request.params.name), allowed));
       await server.connect(transport);

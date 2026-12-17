@@ -15,6 +15,10 @@ async function main() {
     const wait = async expression => { for (let i = 0; i < 300; i++) { if (await run(expression)) return; await delay(20); } throw new Error(`Timeout: ${expression}\n${await run('document.body.innerText')}`); };
     const exists = selector => wait(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
     const button = text => run(`Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === ${JSON.stringify(text)})?.click()`);
+    const expectUnsavedDraft = () => wait(`(() => {
+      const dialog = document.querySelector('dialog[open][role="alertdialog"]');
+      return dialog && document.getElementById(dialog.getAttribute('aria-labelledby'))?.textContent === 'Unsaved settings draft';
+    })()`);
     const state = () => run('window.linkPreviewFixture.state()');
     const show = async (route, payload, scope) => { await run(`window.linkPreviewFixture.show(${JSON.stringify(route)}, ${JSON.stringify(payload)}, ${JSON.stringify(scope)})`); await delay(100); };
     await wait('Boolean(window.linkPreviewFixture)');
@@ -25,7 +29,7 @@ async function main() {
     await wait('document.body.innerText.includes("Confirm import MCP server")');
     assert.equal((await state()).calls.some(call => call.command.action === 'save_server'), false);
     await run(`document.querySelector('[aria-label="Back to app"]').click()`);
-    await exists('[aria-label="Unsaved settings draft"]');
+    await expectUnsavedDraft();
     await button('Continue editing');
     await button('Confirm import MCP server');
     await wait('window.linkPreviewFixture.state().calls.some(call => call.command.action === "save_server")');
@@ -35,7 +39,7 @@ async function main() {
     await wait('document.body.innerText.includes("New Skill")');
     assert.equal((await state()).calls.some(call => call.command.action === 'create_skill'), false);
     await run(`document.querySelector('[aria-label="Back to app"]').click()`);
-    await exists('[aria-label="Unsaved settings draft"]');
+    await expectUnsavedDraft();
     await button('Continue editing');
     const createLabel = await run('Array.from(document.querySelectorAll("button")).map(button => button.textContent.trim()).find(text => text === "Create skill" || text === "Create")');
     assert.ok(createLabel, await run('document.body.innerText'));

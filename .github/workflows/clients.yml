@@ -350,7 +350,8 @@ jobs:
           profile: pixel_6
           arch: x86_64
           force-avd-creation: true
-          emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          # Use software GLES on headless hosts to avoid the Vulkan color-buffer path.
+          emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu software -feature -Vulkan -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: python3 scripts/tests/run_goal_mobile_ci.py android-direct-apps
 
@@ -419,7 +420,7 @@ jobs:
           profile: pixel_6
           arch: x86_64
           force-avd-creation: true
-          emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu software -feature -Vulkan -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" ${{ matrix.suite == 'regressions' && '--regressions-only --paired-direct-apps' || '' }}
 

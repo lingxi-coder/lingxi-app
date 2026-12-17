@@ -954,6 +954,27 @@ test('an intent persistence failure prevents the grant RPC and frees the unowned
  f.privateStore.compareExecution=async()=>{throw Error('DISK_FULL');};f.mock.tasks.push(queued());f.mock.wake();await settle(()=> (f.connector as any).deferred.has('task00001'));await f.connector.idle();
  assert.equal(runs,0);assert.equal(f.mock.commands.filter(c=>c.action==='startTask').length,0);assert.deepEqual(await pendingFiles(f),[0,0]);
 });
+test('execution scans observe complete replacements and reject persistent hard links', async t => {
+  const f = fixture(t);
+  const reader = new TeamPrivateStore(f.userData);
+  const record = await savedExecution(f, {
+    scope: { teamId, sharedBotId, conversationId, sessionEpoch: 1 }, teamId,
+    taskId: 'task00001', deadlineAt: Date.now() + 60000, commandId: 'delivery001', payload: {},
+  });
+  await f.privateStore.saveExecution('owner', record);
+  for (let epoch = 2; epoch <= 8; epoch++) {
+    const [, rows] = await Promise.all([
+      f.privateStore.saveExecution('owner', { ...record, epoch }),
+      reader.executions('owner'),
+    ]);
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0]!.epoch === epoch || rows[0]!.epoch === epoch - 1);
+    assert.deepEqual(rows[0], { ...record, epoch: rows[0]!.epoch });
+  }
+  const paths = await f.privateStore.owner('owner');
+  linkSync(join(paths.executions, record.taskId), join(f.userData, 'extra-link'));
+  await assert.rejects(reader.executions('owner'), /UNSAFE_TEAM_STORAGE/);
+});
 test('grant record CAS excludes competing stores, late ACKs and resurrection after delivery',async t=>{
  const f=fixture(t);await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();f.connector.close();
  const binding=(await f.privateStore.bindings('owner'))[0]!,scope={teamId,sharedBotId,conversationId,sessionEpoch:1},payload={deploymentId:binding.deploymentId,hostId:f.privateStore.hostId,accountEpoch:binding.accountEpoch,taskId:'task00001'};

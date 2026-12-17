@@ -1,0 +1,3 @@
+# Source checks and generated bundles must see the same bytes on every runner.
+*.ts text eol=lf
+*.tsx text eol=lf

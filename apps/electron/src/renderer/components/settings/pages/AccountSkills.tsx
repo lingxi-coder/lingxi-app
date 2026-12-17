@@ -5,6 +5,15 @@ import { currentLocale, tr } from '../../../i18n/locale';
 import { Card, Row } from '../rows';
 import { Toggle } from '../primitives';
 
+const syncErrors = {
+  access: () => tr('account_skills_error_access'),
+  invalid: () => tr('account_skills_error_invalid'),
+  offline: () => tr('account_skills_error_offline'),
+  conflict: () => tr('account_skills_error_conflict'),
+  storage: () => tr('account_skills_error_storage'),
+  runtime: () => tr('account_skills_error_runtime'),
+} satisfies Record<NonNullable<AccountSkillsState['error']>, () => string>;
+
 interface Draft {
   owner: string;
   revision: string | null;
@@ -18,7 +27,7 @@ export function useAccountSkills() {
   const [draft, setDraft] = useState<Draft>();
   const [toggle, setToggle] = useState<boolean>();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<AccountSkillsState['error']>();
   const generation = useRef(0);
   const owner = useRef<string | null>();
   function accept(next: AccountSkillsState) {
@@ -86,11 +95,18 @@ export function AccountSkillsPanel({ model, signIn }: {model: ReturnType<typeof 
   const duplicate = !draft?.existing && state?.skills.some(s => s.name === skill?.name);
   const status = !state ? 'loading' : !owner ? 'signed_out' : busy ? 'loading' : error ? 'failed'
     : !state.enabled ? 'off' : state.lastChecked ? 'checked' : 'loading';
+  const statusLabel = {
+    loading: () => tr('account_skills_loading'),
+    signed_out: () => tr('account_skills_signed_out'),
+    failed: () => tr('account_skills_failed'),
+    off: () => tr('account_skills_off'),
+    checked: () => tr('account_skills_checked'),
+  }[status];
   return <section id="skills-preferences" aria-label={tr('account_skills_title')}>
     <Card title={tr('account_skills_title')}>
       <Row title={tr('account_skills_toggle')} align="center"
         badge={<span className="skills-sync-status" role="status" id="skills-sync-status">
-          {tr('account_skills_' + status)}{status === 'checked' && state?.lastChecked
+          {statusLabel()}{status === 'checked' && state?.lastChecked
             ? ' ' + new Date(state.lastChecked).toLocaleTimeString(currentLocale(), {hour: '2-digit', minute: '2-digit'}) : ''}
         </span>}
         desc={<div id="skills-sync-description">{tr('account_skills_explanation')}</div>}>
@@ -111,7 +127,7 @@ export function AccountSkillsPanel({ model, signIn }: {model: ReturnType<typeof 
               onClick={() => edit()}>{tr('account_skills_new')}</button>
           </>}
       </div>
-      {error && <p className="account-skill-error" role="alert">{tr('account_skills_error_' + error)}</p>}
+      {error && <p className="account-skill-error" role="alert">{syncErrors[error]()}</p>}
       {owner && state.enabled && toggle && state.lastChecked !== null && <div className="account-skill-library">
         {draft && skill ? <form className="account-skill-form" onSubmit={event => {
           event.preventDefault();

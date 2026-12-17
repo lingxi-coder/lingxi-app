@@ -70,6 +70,8 @@ def android_direct_apps():
             *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class", APP_TEST_PACKAGE + case,
             "com.lingxi.code.direct.debug.test/androidx.test.runner.AndroidJUnitRunner",
         ], capture_output=True, text=True, timeout=300)
+        if result.returncode and "device offline" in result.stderr:
+            raise RuntimeError(f"Android emulator {serial} went offline during {case}")
         if (result.returncode or "OK (1 test)" not in result.stdout
                 or result.stdout.splitlines().count("INSTRUMENTATION_STATUS_CODE: 0") != 1):
             failed.append(case)

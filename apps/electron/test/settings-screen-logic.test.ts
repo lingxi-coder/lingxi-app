@@ -1,3 +1,4 @@
+import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -66,7 +67,9 @@ test('groupedNav lists every group in a fixed order with no query', () => {
   const sections = groupedNav('');
   assert.deepEqual(sections.map((s) => s.group), ['个人', '模型与服务', '编码', '高级']);
   const allIds = sections.flatMap((s) => s.pages.map((p) => p.id));
-  assert.equal(allIds.length, 22);
+  assert.equal(allIds.includes('fusion'), FUSION_AVAILABLE);
+  assert.equal(new Set(allIds).size, allIds.length);
+  assert.equal(allIds.length, FUSION_AVAILABLE ? 22 : 21);
 });
 
 test('groupedNav filters to matching pages and drops empty groups', () => {

@@ -492,12 +492,21 @@ export class TeamPrivateStore {
   async executions(uid: string): Promise<SavedExecution[]> {
     const root = (await this.owner(uid)).executions, values: SavedExecution[] = [];
     for (const name of await listed(root)) {
-      if (!/^[A-Za-z0-9_-]{8,64}$/u.test(name)) throw new Error('UNSAFE_TEAM_STORAGE');
-      let text: string; try { text = await read(join(root,name),64*1024); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+      if (!taskIdPattern.test(name)) throw new Error('UNSAFE_TEAM_STORAGE');
+      // A writer briefly has two links during creation, or unlinks the old
+      // inode during replacement. Validate the published file under its lock.
+      const path = join(root, name);
+      const text = await this.executionSerial(uid, name, async () => {
+        try { return await read(path, 64 * 1024); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+          throw error;
+        }
+      });
+      if (text === undefined) continue;
       const value = JSON.parse(text) as SavedExecution;
-      // The retired single-attempt record kept no input batch, so its task cannot be continued or closed from here: it is removed.
-      if ((value as { schemaVersion?: unknown }).schemaVersion === 1) { await unlink(join(root, name)).catch(() => undefined); continue; }
-      if (value.schemaVersion !== 2 || value.taskId !== name) throw new Error('UNSAFE_TEAM_STORAGE'); values.push(value);
+      if (value.schemaVersion !== 2 || value.taskId !== name) throw new Error('UNSAFE_TEAM_STORAGE');
+      values.push(value);
     }
     return values;
   }

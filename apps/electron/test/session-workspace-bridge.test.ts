@@ -1,3 +1,4 @@
+import { FUSION_AVAILABLE, unavailableFusionCommand } from '../src/shared/fusionAvailability.js';
 import { tr } from '../src/renderer/i18n/locale';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -1015,7 +1016,7 @@ test('the composer reports a local workspace failure against its original sessio
     richPromptSnapshot: () => ({ text: '/cd /missing', files: [] }),
     promptWithFileMentions: (value: string) => value,
     ready: true, flowModeRef: { current: false }, onCreateSide: undefined,
-    sideCreationInput: () => null, fusionInvocation: () => null,
+    sideCreationInput: () => null, fusionInvocation: () => null, FUSION_AVAILABLE, unavailableFusionCommand,
     activeSessionId: 'A', draftSessionId: { current: 'A' }, voiceState: 'idle',
     ALL_DESKTOP_COMMANDS, resolveDesktopCommand, desktopCommandIsShadowed, isGoalClearCommand,
     commandContext: { updateSessionWorkspace: async () => {
@@ -1041,7 +1042,7 @@ test('a delayed local resume is canceled when its originating session changes be
       input: { current: {} }, text: '/resume parser', selectedFiles: [], imageAttachments: [],
       richPromptSnapshot: () => ({ text: '/resume parser', files: [] }), promptWithFileMentions: (value: string) => value,
       ready: true, flowModeRef: { current: false }, onCreateSide: undefined,
-      sideCreationInput: () => null, fusionInvocation: () => null,
+      sideCreationInput: () => null, fusionInvocation: () => null, FUSION_AVAILABLE, unavailableFusionCommand,
       activeSessionId: 'A', draftSessionId: { current: 'A' }, voiceState: 'idle',
       ALL_DESKTOP_COMMANDS, resolveDesktopCommand, desktopCommandIsShadowed, isGoalClearCommand,
       commandContext: { resumeSession: (query: string) => resumed.push(query) },

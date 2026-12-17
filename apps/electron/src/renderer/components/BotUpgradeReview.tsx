@@ -7,7 +7,13 @@ export type BotUpgradeChoices = Record<string, 'mine' | 'theirs'>;
 /** What a file of the plan is called and what happens to it, as the owner reads it. */
 export function upgradeFileLine(file: BotUpgradeFile): string {
   const what = file.kind === 'role' ? tr('bots_upgrade_role') : tr('bots_upgrade_skill', file.name);
-  return tr('bots_upgrade_' + file.state, what);
+  switch (file.state) {
+    case 'update': return tr('bots_upgrade_update', what);
+    case 'add': return tr('bots_upgrade_add', what);
+    case 'remove': return tr('bots_upgrade_remove', what);
+    case 'kept': return tr('bots_upgrade_kept', what);
+    case 'conflict': return tr('bots_upgrade_conflict', what);
+  }
 }
 
 /** Whether the plan can be carried out with these answers: a choice for every conflict, and agreement where the release reads more. */

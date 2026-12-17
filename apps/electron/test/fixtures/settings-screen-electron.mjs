@@ -1010,11 +1010,12 @@ async function runCustomizeScenario(window, webContents) {
   await run('window.__settingsScreenTest.setFieldValue(\'[aria-label="Accessibility 的 Markdown"]\', "# Edited instructions")');
   await delay(40);
   await click('[aria-label="关闭详情"]');
-  const dirtyGuard = await run('Boolean(document.querySelector(".extension-skill-dialog")) && document.body.textContent.includes("丢弃并切换")');
-  await button('继续编辑');
+  const dirtyGuard = await run('Boolean(document.querySelector(".extension-skill-dialog")) && document.querySelector("dialog:modal")?.textContent.includes("丢弃并切换")');
+  for (const type of ['keyDown', 'keyUp']) webContents.sendInputEvent({ type, keyCode: 'Escape' });
+  await waitFor(webContents, '!document.querySelector("dialog:modal")');
   const retainedDraft = await run('document.querySelector(\'[aria-label="Accessibility 的 Markdown"]\').value === "# Edited instructions"');
   await click('[data-nav-page="general"]');
-  const skillNavigationGuard = await run('document.body.textContent.includes("丢弃并切换") && Boolean(document.querySelector(".extension-skill-dialog")) && document.querySelector(".settings-page-title").textContent === "Skills"');
+  const skillNavigationGuard = await run('document.querySelector("dialog:modal")?.textContent.includes("丢弃并切换") && Boolean(document.querySelector(".extension-skill-dialog")) && document.querySelector(".settings-page-title").textContent === "Skills"');
   await button('继续编辑');
   const skillNavigationRetainedDraft = await run('document.querySelector(\'[aria-label="Accessibility 的 Markdown"]\').value === "# Edited instructions"');
   await click('[aria-label="关闭详情"]');
@@ -1253,6 +1254,148 @@ async function runLocalizationScenario(window, webContents) {
   return { rows, localizedSearch, restored, system, synced: await run('document.documentElement.lang') };
 }
 
+async function runSkillsDiscardScenario(window, webContents) {
+  const run = expression => webContents.executeJavaScript(expression);
+  const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const wait = expression => waitFor(webContents, expression);
+  const dialog = 'dialog[role=alertdialog]:modal';
+  const visible = `document.querySelector('${dialog}')`;
+  const dirty = 'document.querySelector("#skills-preferences [role=switch]")?.getAttribute("aria-checked") === "true"';
+  const startDraft = async () => {
+    await run('window.__settingsScreenTest.selectPage("skills")');
+    await click('.skills-preferences-button');
+    await wait('Boolean(document.querySelector("#skills-preferences [role=switch]"))');
+    await click('#skills-preferences [role=switch]');
+    await wait(dirty);
+  };
+  const openDialog = async selector => {
+    await run(`(() => { const el = document.querySelector('${selector}'); el.focus(); el.click(); })()`);
+    await wait(`Boolean(${visible})`);
+    return run(`(() => {
+      const modal = ${visible};
+      const rect = modal.getBoundingClientRect();
+      return {
+        centered: Math.abs(rect.x + rect.width / 2 - innerWidth / 2) < 1 && Math.abs(rect.y + rect.height / 2 - innerHeight / 2) < 1,
+        focus: document.activeElement.textContent.trim(), discard: modal.querySelector('button').textContent.trim(),
+      };
+    })()`);
+  };
+  await startDraft();
+  const back = await openDialog('.settings-back-button');
+  const dir = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+  if (dir) {
+    mkdirSync(dir, { recursive: true });
+    window.showInactive();
+    await delay(100);
+    writeFileSync(join(dir, `${new URL(url).searchParams.get('theme')}-skills-discard.png`), (await window.capturePage()).toPNG());
+  }
+  for (const type of ['keyDown', 'keyUp']) webContents.sendInputEvent({ type, keyCode: 'Escape' });
+  await wait(`!${visible} && ${dirty}`);
+  const restored = await run('document.activeElement.matches(".settings-back-button")');
+  const change = await openDialog('[data-nav-page=general]');
+  await click(dialog + ' button:last-child');
+  await wait(`!${visible} && ${dirty}`);
+  await openDialog('[data-nav-page=general]');
+  await click(dialog + ' button:first-child');
+  await wait('document.querySelector("[data-nav-page=general]").getAttribute("aria-current") === "page"');
+  await startDraft();
+  await openDialog('.settings-back-button');
+  await click(dialog + ' button:first-child');
+  await wait('!document.querySelector(".settings-screen") && window.__settingsScreenTest.state().closeCalls === 1');
+  return { back, restored, change, patch: await run('window.__settingsScreenTest.state().lastEngineSettingsPatch') };
+}
+
+async function runSkillsSettingsScenario(window, webContents) {
+  const run = expression => webContents.executeJavaScript(expression);
+  const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const wait = expression => waitFor(webContents, expression);
+  const capture = async name => {
+    const dir = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+    if (!dir) return;
+    mkdirSync(dir, { recursive: true });
+    window.showInactive();
+    await delay(100);
+    writeFileSync(join(dir, `${new URL(url).searchParams.get('theme')}-skills-${name}.png`), (await window.capturePage()).toPNG());
+  };
+  const entries = [
+    { name: 'review', source: 'bundled', description: 'Review the current changes and suggest improvements.' },
+    { name: 'release-notes', source: 'user', description: 'Turn commits into release notes for your users.' },
+    { name: 'design', source: 'plugin', description: 'Check spacing, typography and contrast across layouts.' },
+    { name: 'workflow', source: 'user', parseError: 'Invalid frontmatter' },
+    { name: 'project-guide', source: 'project', description: 'Explain the selected project.' },
+  ].map(entry => ({ ...entry, id: entry.name, directory: '/skills/' + entry.name, writable: entry.source === 'user' }));
+  await run('window.__settingsScreenTest.setHasProject(true)');
+  await run('window.__settingsScreenTest.setLayeredSnapshot({user:{syncClaudeAiSkills:false},project:{syncClaudeAiSkills:true}})');
+  const projectFiles = () => run('window.__settingsScreenTest.setSettingsFiles([{layer:"project",path:"/test/project/.lingxi/settings.json"}])');
+  await projectFiles();
+  const skills = { entries, sync_claude_ai_note: 'Stored only. Claude.ai cloud sync is not wired on desktop.' };
+  await run(`window.__settingsScreenTest.setExtensionCatalogs(${JSON.stringify({ skills })})`);
+  await run('window.__settingsScreenTest.selectPage("skills")');
+  await wait('Boolean(document.querySelector(".extension-skills-installed .extension-hub-row"))');
+  const catalog = await run(`({
+    names: [...document.querySelectorAll('.extension-hub-row-title')].map(el => el.textContent),
+    sources: [...document.querySelectorAll('.skill-origin')].map(el => el.textContent),
+    neutral: !document.querySelector('.extension-hub-page').textContent.includes('Claude'),
+    error: document.querySelector('.skill-row-error')?.textContent,
+  })`);
+  await capture('library');
+  await run(`(() => {
+    const select = document.querySelector('.skills-filters select');
+    select.value = 'user';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await wait('document.querySelectorAll(".extension-skills-installed .extension-hub-row").length === 2');
+  await run('window.__settingsScreenTest.setFieldValue(".extension-search-field input", "review")');
+  await wait('Boolean(document.querySelector(".skills-empty"))');
+  await click('.skills-empty button');
+  await wait('document.querySelectorAll(".extension-skills-installed .extension-hub-row").length === 4');
+
+  const toggle = '#skills-preferences [role=switch]';
+  const save = '.skills-save-row .extension-hub-primary';
+  const checked = 'document.querySelector("#skills-preferences [role=switch]")?.getAttribute("aria-checked")';
+  const patch = 'window.__settingsScreenTest.state().lastEngineSettingsPatch';
+  await click('[aria-label="Skill 设置"]');
+  await wait(`${checked} === "false"`);
+  const explanation = await run(`document.querySelector('${toggle}').getAttribute('aria-describedby')
+    .split(' ').map(id => document.getElementById(id).textContent).join(' ')`);
+  await capture('preference');
+  await click(toggle);
+  await wait('document.querySelector(".extension-scope-tabs button").disabled');
+  await click('.skills-save-row .extension-hub-icon-text');
+  await wait(`${checked} === "false" && !document.querySelector(".extension-scope-tabs button").disabled`);
+  const afterCancel = await run(patch);
+  await click(toggle);
+  await click('[aria-label="Skill 设置"]');
+  await wait('Boolean(document.querySelector(".skills-unsaved"))');
+  await click('.skills-unsaved');
+  await wait(`${checked} === "true"`);
+  await run('window.__settingsScreenTest.holdSettingsWrite()');
+  await click(save);
+  await wait(`document.querySelector('${toggle}').disabled && document.querySelector('${save}').disabled`);
+  await run('window.__settingsScreenTest.releaseSettingsWrite()');
+  await wait(`${patch}?.destination === "user" && !document.querySelector(".extension-scope-tabs button").disabled`);
+  const user = await run(patch);
+
+  await projectFiles();
+  await wait('Boolean(document.querySelector("[data-catalog-tab=project]"))');
+  await click('[data-catalog-tab=project]');
+  await wait('document.querySelector(".extension-skills-installed .extension-hub-row-title")?.textContent === "project-guide"');
+  await click('[aria-label="Skill 设置"]');
+  await wait(`${checked} === "true"`);
+  window.setContentSize(760, 600);
+  await wait('innerWidth === 760');
+  await capture('project');
+  const projectTarget = await run('document.querySelector("#skills-save-target").textContent');
+  const fits = await run(`[...document.querySelectorAll('.settings-content-scroll, .skills-controls, .skills-save-row, .skills-list')]
+    .every(el => el.scrollWidth <= el.clientWidth + 1)`);
+  await click(toggle);
+  await click(save);
+  await wait(`${patch}?.destination === "project"`);
+  const state = await run('window.__settingsScreenTest.state()');
+  return { catalog, explanation, afterCancel, user, projectTarget, fits, project: state.lastEngineSettingsPatch,
+    providers: state.lastProviderSettingsPatch, calls: state.navCalls, actions: state.extensionCalls.map(({command}) => command.action) };
+}
+
 async function showRecommendedSkills(webContents) {
   const run = expression => webContents.executeJavaScript(expression);
   await run('window.__settingsScreenTest.selectPage("skills")');
@@ -1308,18 +1451,45 @@ async function runExtensionProjectTabs(window, webContents) {
     await waitSelected('[data-catalog-tab="public"]');
     if (page === 'skills') await capture('recommended');
   }
+  const geometry = () => run(`(() => {
+    const y = selector => document.querySelector(selector)?.getBoundingClientRect().top ?? null;
+    return { toolbar: y('.extension-hub-toolbar'), tabs: y('.extension-scope-tabs'),
+      list: y('.configuration-list .extension-hub-list'), empty: !!document.querySelector('.extension-hub-empty'),
+      selected: document.querySelector('.extension-scope-tabs [aria-pressed=true]')?.textContent.trim(),
+      rows: [...document.querySelectorAll('.configuration-entry .extension-hub-row-title')].map(el => el.textContent),
+      reads: window.__settingsScreenTest.state().projectReads };
+  })()`);
+  await click(project(a));
+  await waitSelected(project(a));
+  await run('window.__settingsScreenTest.setExtensionCatalogs({mcp:{scopes:[]}})');
+  await waitFor(webContents, 'document.querySelector(".extension-hub-empty")?.textContent.includes("当前没有已配置的 MCP 服务器")');
+  await run(`window.__settingsScreenTest.setExtensionCatalogs(${JSON.stringify({ mcp })})`);
+  await waitFor(webContents, 'document.querySelectorAll(".configuration-entry").length === 2');
   const before = await run('window.__settingsScreenTest.state()');
+  const initialLayout = await geometry();
+  await capture('mcp-initial');
   await run(`window.__settingsScreenTest.holdProjectRead(${JSON.stringify(b)})`);
   await click(project(b));
-  await waitFor(webContents, `window.__settingsScreenTest.state().projectReads.includes(${JSON.stringify(b + ':refresh_listings')})`);
-  const waiting = await run('Boolean(document.querySelector("[data-testid=settings-snapshot-loading]")) && !document.querySelector(".configuration-entry")');
+  await waitFor(webContents, `window.__settingsScreenTest.state().projectReads.includes(${JSON.stringify(b + ':mcp_admin')})`);
+  const pendingLayout = await geometry();
+  await capture('mcp-pending');
+  const waiting = await run('Boolean(document.querySelector(".mcp-server-list[aria-busy=true] [role=status]")) && !document.querySelector(".configuration-entry, .extension-hub-runtime")');
   // A slow response for B may arrive after the user has already selected C.
   await click(project(paths[2]));
   await waitFor(webContents, 'document.querySelector(".configuration-entry .extension-hub-row-title")?.textContent === "demo-only"');
   await run('window.__settingsScreenTest.releaseProjectRead()');
   await waitSelected(project(paths[2]));
   const staleIsolated = (await names()).includes('demo-only');
+  const resolvedLayout = await geometry();
+  const layouts = { initialLayout, pendingLayout, resolvedLayout };
+  await capture('mcp-resolved');
+  const dir = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+  if (dir) writeFileSync(join(dir, `${new URL(url).searchParams.get('theme')}-project-layout.json`), JSON.stringify(layouts, null, 2));
+  await run('window.__settingsScreenTest.failNextProjectMcp()');
   await click(project(b));
+  await waitFor(webContents, 'Boolean(document.querySelector(".mcp-read-error button"))');
+  const readFailed = await run('!document.querySelector(".configuration-entry, .mcp-loading, .extension-hub-empty")');
+  await click('.mcp-read-error button');
   await waitFor(webContents, 'document.querySelector(".configuration-entry .extension-hub-row-title")?.textContent === "Breeze-only"');
   await waitSelected(project(b));
   const after = await run('window.__settingsScreenTest.state()');
@@ -1343,7 +1513,10 @@ async function runExtensionProjectTabs(window, webContents) {
   await go('mcp');
   await waitFor(webContents, 'document.querySelector(".configuration-entry .extension-hub-row-title")?.textContent === "Breeze-only"');
   const projectManager = await run('window.__settingsScreenTest.state()');
-  return { withoutProjects, all, waiting, createScope, fits, staleIsolated, before, after, chatless, projectManager };
+  // Leaving MCP for a layered page must resume ordinary settings reads.
+  await go('skills');
+  await waitFor(webContents, `window.__settingsScreenTest.state().projectReads.includes(${JSON.stringify(b + ':refresh_listings')})`);
+  return { withoutProjects, all, layouts, waiting, readFailed, createScope, fits, staleIsolated, before, after, chatless, projectManager };
 }
 
 async function runExtensionRecommendationsScenario(window, webContents) {
@@ -1585,13 +1758,16 @@ async function main() {
   try {
     await window.loadURL(url);
     const { webContents } = window;
-    if (scenario === 'customize') await configureFixtureWindow(window);
+    if (scenario === 'customize' || scenario === 'skills-discard') await configureFixtureWindow(window);
     webContents.focus();
-    await waitFor(webContents, 'Boolean(window.__settingsScreenTest?.state().settingsSnapshotReady && document.querySelector(\'[role="dialog"]\'))');
+    // The fixture starts in zh-Hans. Its settings snapshot may precede the locale chunk.
+    await waitFor(webContents, 'Boolean(window.__settingsScreenTest?.state().settingsSnapshotReady && document.querySelector(\'[role="dialog"][aria-label="设置"]\'))');
     if (withNativeTitlebar) await webContents.executeJavaScript(
       `window.lingxi = { ...window.lingxi, platform: ${JSON.stringify(process.platform)} }; void 0`,
     );
-    const result = scenario === 'plugin-install-counts' ? await runPluginInstallCountsScenario(webContents)
+    const result = scenario === 'skills-discard' ? await runSkillsDiscardScenario(window, webContents)
+      : scenario === 'skills-settings' ? await runSkillsSettingsScenario(window, webContents)
+      : scenario === 'plugin-install-counts' ? await runPluginInstallCountsScenario(webContents)
       : scenario === 'recommendation-catalog-safety' ? await runRecommendationCatalogSafetyScenario(window, webContents)
       : scenario === 'extension-project-tabs' ? await runExtensionProjectTabs(window, webContents)
       : scenario === 'extension-recommendations' ? await runExtensionRecommendationsScenario(window, webContents)

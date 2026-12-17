@@ -57,12 +57,17 @@ function Fixture() {
   // join the reporter effect's dep list just to be observable.
   const projectReads = useRef<string[]>([]);
   const heldScope = useRef<{ path: string; resume?: () => void }>();
+  const failProjectMcp = useRef(false);
   const projectSettings = useCallback<import('../../src/shared/projectSettings').ProjectSettingsRequest>(async (path, cmd) => {
     projectReads.current.push(path + ':' + cmd.type);
-    if (heldScope.current?.path === path && cmd.type === 'refresh_listings') {
-      await new Promise<void>(resolve => { heldScope.current!.resume = resolve; });
-    }
     if (cmd.type === 'mcp_admin') {
+      if (heldScope.current?.path === path) {
+        await new Promise<void>(resolve => { heldScope.current!.resume = resolve; });
+      }
+      if (failProjectMcp.current) {
+        failProjectMcp.current = false;
+        throw new Error('Project MCP read failed');
+      }
       return [{ type: 'mcp_configuration_snapshot', snapshot_json: JSON.stringify({ scopes: [
         { scope: 'project', path: path + '/.mcp.json', revision_sha256: 'b'.repeat(64), raw_json: JSON.stringify({ mcpServers: {
           [path.split('/').pop() + '-only']: { type: 'http', url: 'https://example.org/mcp' },
@@ -408,6 +413,7 @@ function Fixture() {
       },
       setExtensionCatalogs,
       holdProjectRead: (path: string) => { heldScope.current = { path }; },
+      failNextProjectMcp: () => { failProjectMcp.current = true; },
       releaseProjectRead: () => { heldScope.current?.resume?.(); heldScope.current = undefined; },
       setHasProject,
       setConnected,
@@ -564,6 +570,7 @@ declare global {
       selectPage(id: string): Promise<void>;
       setExtensionCatalogs(catalogs: { plugins?: object | null; skills?: object; document?: object; mcp?: object }): void;
       holdProjectRead(path: string): void;
+      failNextProjectMcp(): void;
       releaseProjectRead(): void;
       setHasProject(value: boolean): void;
       setConnected(value: boolean): void;

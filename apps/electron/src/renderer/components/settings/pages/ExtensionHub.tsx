@@ -49,6 +49,8 @@ export function useExtensionHubDialogFocus(open: boolean, onRequestClose: () => 
     initialTarget.focus({ preventScroll: true });
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // A nested discard confirmation owns Escape and Tab until it closes.
+      if (document.querySelector('dialog:modal')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -136,27 +138,38 @@ export function ExtensionHubLayout({ children }: { children: ReactNode }) {
   return <div className="extension-hub-main" style={extensionHubStyle(t)}><div className="extension-hub-page">{children}</div></div>;
 }
 
-export function ExtensionHubHeader({ title, search, onSearch, filter, actions }: {
+export function ExtensionHubHeader({ title, search, onSearch, filter, actions, clearable = false }: {
   title: string; search: string; onSearch: (value: string) => void; actions: ReactNode;
   filter?: ReturnType<typeof useExtensionCategoryFilter>;
+  clearable?: boolean;
 }) {
   const searchLabel = tr('desktop_shell_search_named', title);
   return <header className="extension-hub-header">
     <div className="extension-hub-toolbar">
       <label className="extension-search-field">
         <ExtensionGlyph name="search" size={16} />
-        <input value={search} onChange={(event) => onSearch(event.target.value)} placeholder={searchLabel} aria-label={searchLabel} />
+        <input type={clearable ? 'search' : undefined} value={search} onChange={(event) => onSearch(event.target.value)}
+          onKeyDown={event => {
+            // Let the search field clear itself before Escape dismisses Settings.
+            if (clearable && search && event.key === 'Escape') event.stopPropagation();
+          }}
+          placeholder={searchLabel} aria-label={searchLabel} />
       </label>
-      {filter && filter.options.length > 1 && <label className="extension-category-filter">
-        {tr('extension_directory_category')}
-        <select value={filter.value} onChange={(event) => filter.setValue(event.target.value as typeof filter.value)}>
-          <option value="all">{tr('extension_directory_category_all')}</option>
-          {filter.options.map(category => <option key={category} value={category}>{tr(`extension_directory_category_${category}`)}</option>)}
-        </select>
-      </label>}
+      {filter && <ExtensionCategoryFilter filter={filter} />}
       <div className="extension-hub-toolbar-actions">{actions}</div>
     </div>
   </header>;
+}
+
+export function ExtensionCategoryFilter({ filter }: { filter: ReturnType<typeof useExtensionCategoryFilter> }) {
+  if (filter.options.length < 2) return null;
+  return <label className="extension-category-filter">
+    {tr('extension_directory_category')}
+    <select value={filter.value} onChange={(event) => filter.setValue(event.target.value as typeof filter.value)}>
+      <option value="all">{tr('extension_directory_category_all')}</option>
+      {filter.options.map(category => <option key={category} value={category}>{tr(`extension_directory_category_${category}`)}</option>)}
+    </select>
+  </label>;
 }
 
 export function useExtensionCatalogView(scopes: ExtensionScopeNavigation | undefined, initial: ExtensionCatalogTab) {
@@ -243,18 +256,43 @@ export function ExtensionRecommendationCard({ item, kind = item.kind, onOpen, st
   action: ReactNode;
 }) {
   const { locale } = useI18n();
+  const description = publicExtensionText(item.description, locale);
+  const openProps = {
+    className: 'extension-hub-row-open extension-card-open',
+    id: `extension-card-${item.id}`,
+    'aria-label': tr('desktop_extension_view_details_named', item.name),
+    onClick: onOpen,
+  };
+  if (kind === 'skill') {
+    return <article className="extension-hub-row skill-pack">
+      <button type="button" {...openProps}
+        aria-describedby={`${openProps.id}-description ${openProps.id}-meta`}>
+        <ExtensionIcon kind={kind} icon={item.icon} />
+        <span className="extension-hub-row-copy">
+          <span className="skill-pack-title">
+            <span className="extension-hub-row-title">{item.name}</span>
+            <ExtensionGlyph name="chevronR" size={14} />
+          </span>
+          <span className="extension-hub-row-description" id={`${openProps.id}-description`}>{description}</span>
+          <span className="skill-pack-meta" id={`${openProps.id}-meta`}>
+            {item.publisher}{item.skills?.length ? ` · ${tr('extension_directory_skills_count', item.skills.length)}` : ''}
+            {status && <span className="extension-card-status">{status}</span>}
+          </span>
+        </span>
+      </button>
+      {action}
+    </article>;
+  }
   return <article className="extension-hub-row extension-collection-card">
-    <button type="button" id={`extension-card-${item.id}`} className="extension-hub-row-open extension-card-open" onClick={onOpen}
-      aria-label={tr('desktop_extension_view_details_named', item.name)}>
+    <button type="button" {...openProps}>
       <ExtensionIcon kind={kind} icon={item.icon} />
       <span className="extension-hub-row-title">{item.name}</span>
       <ExtensionGlyph name="chevronR" size={14} />
     </button>
-    <p>{publicExtensionText(item.description, locale)}</p>
+    <p>{description}</p>
     <footer>
       <div className="extension-card-meta">
-        <span>{item.publisher}{kind === 'skill' && item.skills?.length
-          ? ` · ${tr('extension_directory_skills_count', item.skills.length)}` : item.version ? ` · ${item.version}` : ''}</span>
+        <span>{item.publisher}{item.version ? ` · ${item.version}` : ''}</span>
         {status && <span className="extension-card-status">{status}</span>}
         {installCount && <span className="plugin-install-count">{installCount}</span>}
       </div>

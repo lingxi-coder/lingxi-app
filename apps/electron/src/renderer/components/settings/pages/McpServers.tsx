@@ -1,8 +1,8 @@
 import { currentLocale, tr } from '../../../i18n/locale';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { McpStatusDto, WritableScopeDto } from '@lingxi/bridge-client';
 import { ExtensionGlyph } from './ExtensionHubIcons';
-import { useSettingsDraftGuard } from '../useSettingsDraftGuard';
+import { SettingsDiscardDialog, useSettingsDraftGuard } from '../useSettingsDraftGuard';
 import { Row } from '../rows';
 import { useT } from '../../../theme/ThemeContext';
 import type { PageContentProps } from '../SettingsScreen';
@@ -239,7 +239,8 @@ function JsonPropertyEditor({
 
 export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, onRegisterNavigationRequest, onClose, onRegisterCloseRequest, linkRequest }: PageContentProps) {
   const t = useT();
-  const adminAvailable = typeof (bridge as { mcpAdmin?: unknown }).mcpAdmin === 'function';
+  const { mcpAdmin, refreshMcpServers } = bridge;
+  const adminAvailable = typeof mcpAdmin === 'function';
   const snapshot = useMemo(() => parseSnapshot(bridge), [bridge.mcpConfigurationSnapshotEvent?.snapshot_json, bridge.mcpServersEvent?.servers]);
   const operation = bridge.configurationOperations?.mcp ?? null;
   const entries = useMemo(() => parseEntries(snapshot), [snapshot]);
@@ -276,11 +277,14 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
   /** The server whose npx/uvx package is being installed before it is saved. */
   const [preparing, setPreparing] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (adminAvailable) void callMcpAdmin(bridge, adminRecordCommand('get_snapshot'))
-      .catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_refresh_tools_failed')));
-    else void bridge.refreshMcpServers();
-  }, [adminAvailable, bridge.mcpAdmin, bridge.refreshMcpServers]);
+  const [readError, setReadError] = useState<string | null>(null);
+  const awaitingSnapshot = adminAvailable && !bridge.mcpConfigurationSnapshotEvent;
+  const refresh = useCallback(() => {
+    setReadError(null);
+    const request = adminAvailable ? mcpAdmin({ action: 'get_snapshot' }) : refreshMcpServers();
+    void request.catch((cause: unknown) => setReadError(cause instanceof Error ? cause.message : tr('desktop_extension_refresh_tools_failed')));
+  }, [adminAvailable, mcpAdmin, refreshMcpServers]);
+  useEffect(refresh, [refresh]);
 
   useEffect(() => {
     if (selection.kind === 'server' && !entries.some((entry) => entry.id === selection.id)) {
@@ -395,14 +399,8 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
     onNavigate(pendingHubPage.pageId, pendingHubPage.pluginId);
     setPendingHubPage(null);
   };
-  const navigationPrompt = pendingHubPage && (
-    <div role="alert" style={noteStyle(t, 'warn')}>
-      {tr('desktop_extension_unsaved_mcp')} <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-        <button type="button" onClick={discardAndNavigate} style={ghostButtonStyle(t)}>{tr('desktop_extension_discard_switch')}</button>
-        <button type="button" onClick={() => setPendingHubPage(null)} style={ghostButtonStyle(t, false, true)}>{tr('desktop_extension_continue_editing')}</button>
-      </div>
-    </div>
-  );
+  const navigationPrompt = pendingHubPage && <SettingsDiscardDialog switching
+    onKeepEditing={() => setPendingHubPage(null)} onDiscard={discardAndNavigate} />;
   const draftConfig = useMemo(() => {
     try {
       const parsed = JSON.parse(draftConfigText) as unknown;
@@ -586,10 +584,14 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
       {removalDialog}
       {linkRequest?.payload && selection.kind === 'create' && <p role="status">{tr('desktop_extension_mcp_import')}</p>}
         <ExtensionHubHeader filter={catalogTab === 'public' && selection.kind === 'list' ? categoryFilter : undefined} title={tr('settings_mcp_servers')} search={search} onSearch={setSearch} actions={<>
-          <button type="button" aria-label={tr('desktop_extension_refresh_mcp')} onClick={() => void (adminAvailable ? callMcpAdmin(bridge, adminRecordCommand('get_snapshot')) : bridge.refreshMcpServers()).catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_refresh_tools_failed')))} className="extension-hub-icon-button"><ExtensionGlyph name="refresh" size={16} /></button>
+          <button type="button" aria-label={tr('desktop_extension_refresh_mcp')} onClick={refresh}
+            className="extension-hub-icon-button"><ExtensionGlyph name="refresh" size={16} /></button>
           <button type="button" onClick={() => requestSelection({ kind: 'create', scope: newServerScope })} className="extension-hub-primary"><ExtensionGlyph name="plus" size={14} />{tr('extension_directory_add_mcp')}</button>
         </>} />
         {selection.kind === 'list' && <ExtensionCatalogTabs scopes={extensionScopes} locked={dirty} label={tr('desktop_extension_mcp_catalog')} value={catalogTab} onChange={setCatalogTab} />}
+        {readError && <div role="alert" className="mcp-read-error">
+          {readError}<button type="button" className="extension-hub-icon-text" onClick={refresh}>{tr('common_retry')}</button>
+        </div>}
         <div className="configuration-page">
           {selection.kind === 'list' ? <div className="configuration-list">
             <DomainOperationBanner t={t} operation={operation} fallbackDomainLabel="MCP" />
@@ -615,7 +617,11 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
               {!filteredPublicMcpItems.length && <div className="extension-hub-empty">{tr(search ? 'desktop_extension_no_public_mcp_search' : 'desktop_extension_no_public_mcp')}</div>}
             </> : <>
               <div className="extension-hub-group-title">{tr('desktop_extension_servers')}</div>
-              <div className="extension-hub-list">
+              <div className="extension-hub-list mcp-server-list" aria-busy={awaitingSnapshot && !readError}>
+                {awaitingSnapshot && !readError && <div role="status" className="mcp-loading">
+                  <span className="extension-hub-icon"><ExtensionGlyph name="mcp" size={18} /></span>
+                  {tr('mcp_loading_state')}
+                </div>}
                 {filtered.map((entry) => {
                   const rejected = disabled.has(entry.name);
                   const approved = approval.enable_all_project_servers || enabled.has(entry.name);
@@ -634,20 +640,16 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
                     </div>
                   </div>;
                 })}
-                {filtered.length === 0 && <div className="extension-hub-empty">{tr('desktop_extension_no_servers')}</div>}
+                {!awaitingSnapshot && filtered.length === 0 && <div className="extension-hub-empty">
+                  {tr(search.trim() ? 'desktop_extension_no_servers' : 'mcp_empty_state')}
+                </div>}
               </div>
             </>}
           </div> : <div className="configuration-detail mcp-editor" style={{ ...managerDetailStyle(), '--mcp-border': t.border, '--mcp-muted': t.text3, '--mcp-text': t.text, '--mcp-surface': t.surface, '--mcp-hover': t.surfaceHover } as CSSProperties}>
             <button type="button" className="configuration-back" onClick={() => requestSelection({ kind: 'list' })} style={ghostButtonStyle(t)}>{tr('desktop_extension_back_servers')}</button>
             <DomainOperationBanner t={t} operation={operation} fallbackDomainLabel="MCP" />
-            {pendingSelection && (
-              <div style={noteStyle(t, 'warn')}>
-                {tr('desktop_extension_unsaved_draft')} <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button type="button" onClick={() => { setPendingSelection(null); setJsonFields({}); setCreating(null); setSelection(pendingSelection); setPageError(null); }} style={ghostButtonStyle(t)}>{tr('desktop_extension_discard_switch')}</button>
-                  <button type="button" onClick={() => setPendingSelection(null)} style={ghostButtonStyle(t, false, true)}>{tr('desktop_extension_continue_editing')}</button>
-                </div>
-              </div>
-            )}
+            {pendingSelection && <SettingsDiscardDialog switching onKeepEditing={() => setPendingSelection(null)}
+              onDiscard={() => { setPendingSelection(null); setJsonFields({}); setCreating(null); setSelection(pendingSelection); setPageError(null); }} />}
             {pageError && <div role="alert" style={noteStyle(t, 'danger')}>{pageError}</div>}
             {navigationPrompt}
             <div>
@@ -800,7 +802,7 @@ export function McpServers({ bridge, editingLayer, extensionScopes, onNavigate, 
             </div>
           </div>}
         </div>
-        {selection.kind === 'list' && <details className="extension-hub-runtime">
+        {selection.kind === 'list' && (!awaitingSnapshot || !!snapshot.runtime_servers?.length) && <details className="extension-hub-runtime">
           <summary>{tr('desktop_extension_connection_status')} · {(snapshot.runtime_servers ?? []).length}</summary>
           {(snapshot.runtime_servers ?? []).length === 0 && <div style={{ padding: '14px 18px', color: t.text4, fontSize: 12.5 }}>{tr('desktop_extension_no_running_servers')}</div>}
           {(snapshot.runtime_servers ?? []).map((server) => (

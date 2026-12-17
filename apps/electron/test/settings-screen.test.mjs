@@ -98,6 +98,37 @@ test('all settings pages fit macOS windows and name their switches', async () =>
   }
 });
 
+test('Skills asks before leaving in a modal and keeps unsaved edits on Escape or Continue', async () => {
+  for (const theme of ['light', 'dark']) {
+    const result = await runScenario('skills-discard', theme);
+    assert.deepEqual(result.back, { centered: true, focus: '继续编辑', discard: '丢弃并离开' });
+    assert.deepEqual(result.change, { centered: true, focus: '继续编辑', discard: '丢弃并切换' });
+    assert.equal(result.restored, true);
+    assert.equal(result.patch, null);
+  }
+});
+
+test('Skills keeps the catalog independent of the saved compatibility preference', async () => {
+  for (const theme of ['light', 'dark']) {
+    const result = await runScenario('skills-settings', theme);
+    assert.deepEqual(result.catalog, {
+      names: ['review', 'release-notes', 'design', 'workflow'],
+      sources: ['随应用提供 · 只读', '用户目录', '插件 · 只读', '用户目录'],
+      neutral: true, error: '解析错误',
+    });
+    assert.match(result.explanation, /暂不支持同步.*单向读取.*只保存.*不会下载或上传.*保存到用户设置/);
+    assert.doesNotMatch(result.explanation, /Stored only|syncClaudeAiSkills/);
+    assert.equal(result.afterCancel, null);
+    assert.deepEqual(result.user, { destination: 'user', patch: { syncClaudeAiSkills: true } });
+    assert.match(result.projectTarget, /保存到项目设置.*\/test\/project\/.lingxi\/settings.json/);
+    assert.deepEqual(result.project, { destination: 'project', patch: { syncClaudeAiSkills: false } });
+    assert.equal(result.fits, true);
+    assert.equal(result.providers, null);
+    assert.deepEqual(result.calls, []);
+    assert.ok(result.actions.every(action => action === 'get_catalog'));
+  }
+});
+
 test('recommended skills search, add their source and follow the chosen package before installation', async () => {
   for (const theme of ['light', 'dark']) {
     const result = await runScenario('extension-recommendations', theme);
@@ -166,6 +197,17 @@ test('extension scope tabs list named projects after User and bind each view to 
     assert.deepEqual(result.all.mcp.projectItems.sort(), ['local server', 'project server']);
     assert.equal(result.waiting, true, 'the previous project is hidden while reading a different directory');
     assert.equal(result.staleIsolated, true);
+    const { initialLayout, pendingLayout, resolvedLayout } = result.layouts;
+    for (const key of ['toolbar', 'tabs', 'list']) {
+      assert.notEqual(initialLayout[key], null);
+      assert.equal(pendingLayout[key], initialLayout[key], `${theme} pending ${key}`);
+      assert.equal(resolvedLayout[key], initialLayout[key], `${theme} resolved ${key}`);
+    }
+    assert.equal(pendingLayout.selected, 'Breeze');
+    assert.equal(pendingLayout.empty, false);
+    assert.deepEqual(pendingLayout.rows, []);
+    assert.deepEqual(resolvedLayout.reads, ['/work/Breeze:mcp_admin', '/work/client/demo:mcp_admin']);
+    assert.equal(result.readFailed, true, 'a read error must not appear as an empty catalog');
     assert.equal(result.after.activeChat, result.before.activeChat);
     assert.deepEqual(result.after.navCalls, []);
     assert.equal(result.chatless.activeChat, '');

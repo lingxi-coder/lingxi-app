@@ -1,3 +1,11 @@
+.mcp-loading, .mcp-read-error {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-height: 68px;
+  padding: 12px 14px; border: .5px solid var(--hub-border); border-radius: 12px;
+  background: var(--hub-surface); color: var(--hub-muted); font-size: 12.5px;
+}
+.mcp-read-error { color: var(--hub-danger); margin-bottom: 16px; justify-content: space-between; }
+.mcp-read-error button { flex: none; }
+
 .mcp-editor {
   max-width: 1012px;
   margin-inline: auto;

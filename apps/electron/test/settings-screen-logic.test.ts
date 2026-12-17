@@ -8,7 +8,42 @@ import {
   resolveInitialPage,
 } from '../src/renderer/components/settings/SettingsScreen';
 import { projectDirFromSnapshot } from '../src/renderer/components/settings/useEngineSettings';
+import { createProjectSettings } from '../src/renderer/components/settings/projectSettingsBridge';
 import type { SettingsSnapshotEvent } from '../src/renderer/bridge/bridgeTypes.js';
+
+test('a project shares concurrent MCP reads only until a write or completion', async () => {
+  const actions: string[] = [];
+  const store = createProjectSettings('/project', async (path, command) => {
+    assert.equal(path, '/project');
+    if (command.type !== 'mcp_admin') throw new Error('Unexpected project read');
+    actions.push(command.command.action);
+    return [{ type: 'mcp_configuration_snapshot', snapshot_json: JSON.stringify({ version: actions.length }) }];
+  });
+  const read = () => store.actions.mcpAdmin({ action: 'get_snapshot' });
+  const first = read();
+  const duplicate = read();
+  const write = store.actions.mcpAdmin({ action: 'save_server', operation_id: 1 });
+  const afterWrite = read();
+  await Promise.all([first, duplicate, write, afterWrite]);
+  assert.deepEqual(actions, ['get_snapshot', 'save_server', 'get_snapshot']);
+  assert.equal(store.getSnapshot().mcpConfigurationSnapshotEvent?.snapshot_json, '{"version":3}');
+  await read();
+  assert.equal(actions.length, 4);
+});
+
+test('a failed project MCP read can be retried without discarding the last valid snapshot', async () => {
+  let attempts = 0;
+  const store = createProjectSettings('/project', async () => {
+    attempts++;
+    return attempts === 2 ? [] : [{ type: 'mcp_configuration_snapshot', snapshot_json: '{"scopes":[]}' }];
+  });
+  await store.actions.refreshMcpServers();
+  const loaded = store.getSnapshot();
+  await assert.rejects(store.actions.refreshMcpServers());
+  assert.equal(store.getSnapshot(), loaded);
+  await store.actions.refreshMcpServers();
+  assert.equal(attempts, 3);
+});
 
 test('resolveInitialPage opens the provider-credentials deep link when a provider id is given', () => {
   assert.equal(resolveInitialPage(undefined, 'anthropic'), 'provider-credentials');

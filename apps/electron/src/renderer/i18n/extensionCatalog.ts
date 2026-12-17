@@ -881,33 +881,68 @@ export const extensionCatalog: Record<string, Record<string, string>> = {
     "ja": "今すぐ試す",
     "ko": "지금 사용해 보기"
   },
+  "desktop_extension_skill_runtime": {
+    "zh-Hans": "运行时",
+    "zh-Hant": "執行階段",
+    "en": "Runtime",
+    "ja": "ランタイム",
+    "ko": "런타임"
+  },
+  "desktop_extension_reset_filters": {
+    "zh-Hans": "清除搜索与筛选",
+    "zh-Hant": "清除搜尋與篩選",
+    "en": "Clear search and filters",
+    "ja": "検索と絞り込みをクリア",
+    "ko": "검색 및 필터 지우기"
+  },
+  "desktop_extension_skill_compatibility": {
+    "zh-Hans": "兼容性设置",
+    "zh-Hant": "相容性設定",
+    "en": "Compatibility settings",
+    "ja": "互換性の設定",
+    "ko": "호환성 설정"
+  },
   "desktop_extension_claude_sync": {
-    "zh-Hans": "Claude.ai 同步",
-    "zh-Hant": "Claude.ai 同步",
-    "en": "Claude.ai sync",
-    "ja": "Claude.ai同期",
-    "ko": "Claude.ai 동기화"
+    "zh-Hans": "Claude.ai 同步偏好",
+    "zh-Hant": "Claude.ai 同步偏好",
+    "en": "Claude.ai sync preference",
+    "ja": "Claude.ai の同期設定",
+    "ko": "Claude.ai 동기화 설정"
   },
   "desktop_extension_sync_unavailable": {
-    "zh-Hans": "仅保存。当前还没有接入 Claude.ai 云端同步。",
-    "zh-Hant": "僅儲存。目前尚未接入 Claude.ai 雲端同步。",
-    "en": "Stored only. Claude.ai cloud sync is not wired on desktop.",
-    "ja": "設定の保存のみです。デスクトップではClaude.aiクラウド同期に未対応です。",
-    "ko": "설정만 저장됩니다. 데스크톱에서 Claude.ai 클라우드 동기화는 아직 지원되지 않습니다."
+    "zh-Hans": "暂不支持同步",
+    "zh-Hant": "尚不支援同步",
+    "en": "Sync unavailable",
+    "ja": "同期未対応",
+    "ko": "동기화 미지원"
+  },
+  "desktop_extension_sync_explanation": {
+    "zh-Hans": "Claude Code 可单向读取你在 Claude.ai 账号中启用的 Skills。灵犀只保存这项偏好，不会下载或上传 Skills，也不影响本地 Skills 或模型选择。",
+    "zh-Hant": "Claude Code 可單向讀取你在 Claude.ai 帳號中啟用的 Skills。靈犀只會儲存這項偏好，不會下載或上傳 Skills，也不影響本機 Skills 或模型選擇。",
+    "en": "Claude Code can read skills enabled in your Claude.ai account. LingXi only saves this preference. It doesn’t download or upload skills, change local skills, or switch models.",
+    "ja": "Claude Code は Claude.ai アカウントで有効にしたスキルを読み込めます。LingXi はこの設定を保存するだけです。スキルのダウンロードやアップロードは行わず、ローカルのスキルやモデルの選択にも影響しません。",
+    "ko": "Claude Code는 Claude.ai 계정에서 활성화한 스킬을 읽어 올 수 있습니다. LingXi는 이 설정만 저장합니다. 스킬을 다운로드하거나 업로드하지 않으며 로컬 스킬이나 모델 선택에도 영향을 주지 않습니다."
   },
   "desktop_extension_layered_sync": {
-    "zh-Hans": "这是本页唯一按层写入的普通设置项。",
-    "zh-Hant": "這是本頁唯一依設定層寫入的一般設定項目。",
-    "en": "This is the only setting on this page written to the selected settings layer.",
-    "ja": "このページで選択した設定レイヤーに保存される唯一の項目です。",
-    "ko": "이 페이지에서 선택한 설정 계층에 저장되는 유일한 설정입니다."
+    "zh-Hans": "保存到%1$s设置",
+    "zh-Hant": "儲存至%1$s設定",
+    "en": "Save to %1$s settings",
+    "ja": "%1$s設定に保存",
+    "ko": "%1$s 설정에 저장"
+  },
+  "desktop_extension_save_preference": {
+    "zh-Hans": "保存偏好",
+    "zh-Hant": "儲存偏好",
+    "en": "Save preference",
+    "ja": "設定を保存",
+    "ko": "설정 저장"
   },
   "desktop_extension_sync_save_failed": {
-    "zh-Hans": "无法保存 syncClaudeAiSkills。",
-    "zh-Hant": "無法儲存 syncClaudeAiSkills。",
-    "en": "Could not save syncClaudeAiSkills.",
-    "ja": "syncClaudeAiSkillsを保存できませんでした。",
-    "ko": "syncClaudeAiSkills를 저장할 수 없습니다."
+    "zh-Hans": "无法保存兼容性设置。",
+    "zh-Hant": "無法儲存相容性設定。",
+    "en": "Couldn’t save the compatibility preference.",
+    "ja": "互換性の設定を保存できませんでした。",
+    "ko": "호환성 설정을 저장할 수 없습니다."
   },
   "desktop_extension_compatibility_view": {
     "zh-Hans": "兼容视图",

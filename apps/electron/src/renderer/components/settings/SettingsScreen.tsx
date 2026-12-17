@@ -546,6 +546,9 @@ export function SettingsScreen({
   const liveReady = liveBridge.connected && !liveBridge.sessionLoading && Boolean(liveBridge.activeSession?.sessionId);
   const target = projectPage ? selectedProject ?? (!liveReady ? registered[0] : undefined) : undefined;
   const detached = target && !(liveReady && liveDir && projectKey(liveDir) === projectKey(target)) ? target : undefined;
+  // A detached MCP read already targets the selected directory. It returns its
+  // own scopes and revisions, independent of the layered settings snapshot.
+  const detachedMcp = page === 'mcp' && Boolean(detached);
   const bridge = useProjectSettingsBridge(liveBridge, detached);
   const settingsOwner = detached ? `settings:${detached}` : liveBridge.activeSession?.sessionId;
   const hasProject = Boolean(selectedProject || liveBridge.bootstrap?.workspace?.path || registered.length);
@@ -576,10 +579,10 @@ export function SettingsScreen({
     }
   }, [settingsOwner, bridge.refreshSettingsSnapshot]);
   useEffect(() => {
-    if (!settingsOwner || !bridge.connected || bridge.sessionLoading) return;
+    if (detachedMcp || !settingsOwner || !bridge.connected || bridge.sessionLoading) return;
     void refreshSnapshot();
     return () => { snapshotRequestGeneration.current += 1; };
-  }, [settingsOwner, bridge.connected, bridge.sessionLoading, refreshSnapshot]);
+  }, [detachedMcp, settingsOwner, bridge.connected, bridge.sessionLoading, refreshSnapshot]);
 
   // Focus management for a dialog that claims `aria-modal="true"`: claiming
   // it while leaving focus (and Tab) free to wander the background would be
@@ -633,9 +636,9 @@ export function SettingsScreen({
   // The snapshot identifies the directory that will receive project writes.
   const projectDir = projectDirFromSnapshot(snapshot);
   const requestError = snapshotRequestError && snapshotRequestError.owner === settingsOwner ? snapshotRequestError.message : null;
-  const settingsReadError = snapshotError ?? requestError;
+  const settingsReadError = detachedMcp ? null : snapshotError ?? requestError;
 
-  const extensionScopes = useExtensionScopes(registered, page, selectedProject ?? projectDir ?? liveBridge.bootstrap?.workspace?.path ?? null,
+  const extensionScopes = useExtensionScopes(registered, page, selectedProject ?? projectDir ?? detached ?? liveBridge.bootstrap?.workspace?.path ?? null,
     editingLayer, setEditingLayer, setSelectedProject, () => {
     setPageLinkRequest(undefined);
     setInitialPluginId(undefined);
@@ -654,7 +657,7 @@ export function SettingsScreen({
     body = <PagePlaceholder page={activePage} kind="not-implemented" />;
   } else if (activePage.needsEngine && !engineReady) {
     body = <EngineRequiredEmptyState page={activePage} />;
-  } else if ((activePage.layered || detached) && !snapshot) {
+  } else if ((activePage.layered || (detached && !detachedMcp)) && !snapshot) {
     canWriteHere = true;
     const status = settingsReadError
       ? <div role="alert">{tr('desktop_shell_settings_unread')}<button type="button" onClick={() => void refreshSnapshot()}>{tr('common_retry')}</button></div>
@@ -791,7 +794,8 @@ export function SettingsScreen({
         </nav>
 
         <div className="settings-content-viewport">
-          <div ref={contentScrollRef} className="settings-content-scroll settings-scroll-area">
+          <div ref={contentScrollRef} className="settings-content-scroll settings-scroll-area"
+            style={page === 'mcp' ? { scrollbarGutter: 'stable' } : undefined}>
             <div className={page === 'computer-use' ? 'settings-content-inner settings-computer-use-content' : 'settings-content-inner'}>
               {page !== 'computer-use' && page !== 'provider-credentials' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
                 <div>

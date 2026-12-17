@@ -6,14 +6,18 @@ import { publicExtensionNavigationId, publicExtensionText, publicSkillRecommenda
 import { isPublicExtensionInstalled } from '../../../../shared/publicMarketplace';
 import { ExtensionDetails } from './ExtensionDetails';
 import { ExtensionGlyph } from './ExtensionHubIcons';
-import { useSettingsDraftGuard } from '../useSettingsDraftGuard';
-import { Card, FieldProvenanceNotice, Row } from '../rows';
+import { SettingsDiscardDialog, useSettingsDraftGuard } from '../useSettingsDraftGuard';
+import { Card, FieldProvenanceNotice, provenanceLabel, Row } from '../rows';
 import { Toggle } from '../primitives';
 import { useT } from '../../../theme/ThemeContext';
 import type { EditableLayer, PageContentProps } from '../SettingsScreen';
 import { boolFromLayer } from '../layerFields';
 import { ghostButtonStyle, inputStyle } from './ghostButton';
-import { ExtensionCatalogTabs, ExtensionHubLayout, ExtensionHubHeader, ExtensionIcon, ExtensionRecommendationCard, ExtensionRecommendationGroups, extensionHubStyle, useExtensionCategoryFilter, useExtensionCatalogView, useExtensionHubDialogFocus, useExtensionHubNavigation } from './ExtensionHub';
+import {
+  ExtensionCatalogTabs, ExtensionCategoryFilter, ExtensionHubHeader, ExtensionHubLayout,
+  ExtensionIcon, ExtensionRecommendationCard, ExtensionRecommendationGroups, extensionHubStyle,
+  useExtensionCatalogView, useExtensionCategoryFilter, useExtensionHubDialogFocus, useExtensionHubNavigation,
+} from './ExtensionHub';
 import { MarkdownContent } from '../../MarkdownContent';
 import {
   asBoolean,
@@ -32,6 +36,18 @@ import {
 } from './configurationAdmin';
 
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const SKILL_PREVIEW_SIZE = 6;
+
+function skillSourceLabel(source: string): string {
+  switch (source) {
+    case 'user': case 'project': case 'builtin': case 'bundled': case 'local': case 'plugin': case 'managed':
+      return tr(`skills_source_${source}`);
+    case 'system': return tr('settings_voice_backend_system');
+    case 'runtime': return tr('desktop_extension_skill_runtime');
+    case 'mcp': return 'MCP';
+    default: return source;
+  }
+}
 
 interface SkillCatalogItem {
   id: string;
@@ -106,7 +122,6 @@ function skillCatalogFromBridge(bridge: PageContentProps['bridge'], projectDir?:
       readonlyReason: tr('desktop_extension_no_document_description'),
     })),
     trash: [],
-    sync_claude_ai_note: tr('desktop_extension_sync_unavailable'),
   };
 }
 
@@ -164,9 +179,8 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   const [syncDraft, setSyncDraft] = useState(syncEnabled);
   const [pendingSelection, setPendingSelection] = useState<SkillSelection | null>(null);
   const [pendingHubPage, setPendingHubPage] = useState<{ pageId: string; pluginId?: string } | null>(null);
-  const [sourceFilter, setSourceFilter] = useState('user');
+  const [sourceFilter, setSourceFilter] = useState('');
   const [showAllInstalled, setShowAllInstalled] = useState(false);
-  const [showAllSource, setShowAllSource] = useState(false);
   const [editingDocument, setEditingDocument] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [tryingSkill, setTryingSkill] = useState(false);
@@ -188,10 +202,13 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
 
   useEffect(() => {
     setSyncDraft(syncEnabled);
+  }, [editingLayer, syncEnabled]);
+
+  useEffect(() => {
     setDraftCreateScope(defaultCreateScope(editingLayer));
     setRestoreScope(defaultCreateScope(editingLayer));
     if (editingLayer !== 'project' && moveScope !== 'project') setMoveScope('user');
-  }, [editingLayer, moveScope, syncEnabled]);
+  }, [editingLayer, moveScope]);
 
   const activeSkills = catalog.entries ?? [];
   const trashedSkills = catalog.trash ?? [];
@@ -199,9 +216,13 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   const inScope = (entry: SkillCatalogItem) => editingLayer === 'project' ? entry.source === 'project' : entry.source !== 'project';
   const scopedSkills = activeSkills.filter(inScope);
   const scopedTrash = trashedSkills.filter(inScope);
-  const filteredSkills = visibleQuery
-    ? scopedSkills.filter((entry) => `${entry.name} ${entry.description ?? ''} ${entry.whenToUse ?? ''} ${entry.directory} ${entry.source}`.toLowerCase().includes(visibleQuery))
-    : scopedSkills;
+  const sources = [...new Set(scopedSkills.map(entry => entry.source))];
+  const activeSource = sources.length > 1 && sources.includes(sourceFilter) ? sourceFilter : '';
+  const filteredSkills = scopedSkills.filter(entry =>
+    (!activeSource || entry.source === activeSource) && (!visibleQuery || [
+      entry.name, entry.description, entry.whenToUse, entry.directory, entry.source, skillSourceLabel(entry.source),
+    ].join(' ').toLowerCase().includes(visibleQuery)));
+  const displayedSkills = showAllInstalled || visibleQuery ? filteredSkills : filteredSkills.slice(0, SKILL_PREVIEW_SIZE);
   const filteredTrash = visibleQuery
     ? scopedTrash.filter((entry) => `${entry.name} ${entry.directory}`.toLowerCase().includes(visibleQuery))
     : scopedTrash;
@@ -347,14 +368,8 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
     onNavigate(pendingHubPage.pageId, pendingHubPage.pluginId);
     setPendingHubPage(null);
   };
-  const navigationPrompt = pendingHubPage && (
-    <div role="alert" style={noteStyle(t, 'warn')}>
-      {tr('desktop_extension_unsaved_skill')} <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-        <button type="button" onClick={discardAndNavigate} style={ghostButtonStyle(t)}>{tr('desktop_extension_discard_switch')}</button>
-        <button type="button" onClick={() => setPendingHubPage(null)} style={ghostButtonStyle(t, false, true)}>{tr('desktop_extension_continue_editing')}</button>
-      </div>
-    </div>
-  );
+  const navigationPrompt = pendingHubPage && <SettingsDiscardDialog switching
+    onKeepEditing={() => setPendingHubPage(null)} onDiscard={discardAndNavigate} />;
 
   const handleReload = () => {
     setReloading(true);
@@ -531,7 +546,7 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
             <div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 6 }}>
                 <div style={{ fontSize: 16, fontWeight: 700, color: t.text }}>{selectedSkill.name}</div>
-                <SourcePill t={t} label={selectedSkill.source} />
+                <SourcePill t={t} label={skillSourceLabel(selectedSkill.source)} />
                 {selectedSkill.pluginOwner && <SourcePill t={t} label={selectedSkill.pluginOwner} />}
                 {!selectedSkill.writable && <SourcePill t={t} label={tr('chat_agent_read_only')} tone="warn" />}
                 {selectedSkill.parseError && <SourcePill t={t} label={tr('desktop_extension_parse_error')} tone="danger" />}
@@ -594,21 +609,23 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
       ? selectedTrash?.name ?? tr('desktop_extension_deleted_skill')
       : selectedSkill?.name ?? tr('desktop_extension_skill_details');
 
-  const sourceLabels: Record<string, string> = { user: tr('desktop_personal'), project: tr('cron_run_project_label'), builtin: tr('settings_voice_backend_system'), system: tr('settings_voice_backend_system'), plugin: tr('desktop_extension_plugins'), managed: tr('settings_parity_managed_layer') };
-  const sources = [...new Set(scopedSkills.map((entry) => entry.source))];
-  const activeSource = sources.includes(sourceFilter) ? sourceFilter : sources[0];
-  const sourceSkills = filteredSkills.filter((entry) => entry.source === activeSource);
   const categoryFilter = useExtensionCategoryFilter(publicSkillRecommendations);
   const recommendedSkills = categoryFilter.items.filter((entry) => !visibleQuery || [
     entry.name, entry.publisher, tr(`extension_directory_category_${entry.category}`), ...(entry.skills ?? []), publicExtensionText(entry.description, locale),
     publicExtensionText(entry.requirements, locale),
   ].join(' ').toLowerCase().includes(visibleQuery));
   const pluginCatalog = parseEventEnvelope<{ marketplaces?: Array<{ name: string; source_json?: string }>; installed?: Array<{ id: string }> }>(bridge.pluginCatalogEvent?.catalog_json, {});
-  const skillRows = (entries: SkillCatalogItem[]) => <div className="extension-hub-list">{entries.map((entry) => <button className="extension-hub-row extension-hub-row-open" type="button" key={entry.id} onClick={() => requestSelection({ kind: 'skill', id: entry.id })}>
-    <ExtensionIcon kind="skill" />
-    <span className="extension-hub-row-copy"><span className="extension-hub-row-title">{entry.name}</span><span className="extension-hub-row-description">{entry.description || entry.whenToUse || tr('desktop_extension_skill_fallback')}</span></span>
-    <span className="extension-skill-installed" aria-label={entry.parseError ? tr('desktop_apps_attention') : tr('apps_installed')}><ExtensionGlyph name={entry.parseError ? 'circleAlert' : 'check'} size={18} /></span>
-  </button>)}</div>;
+  const reloadLabel = tr(reloading ? 'desktop_extension_reloading_skills' : 'desktop_extension_reload_skills');
+  const scopeFile = snapshot?.files.find(file => file.layer === editingLayer)?.path;
+  const syncNote = catalog.sync_claude_ai_note;
+  const emptySearch = <div className="extension-hub-empty skills-empty" role="status">
+    {tr(activeSource && catalogTab === 'personal' ? 'desktop_extension_no_source_skills' : 'desktop_extension_no_skill_results')}
+    <button type="button" className="extension-hub-icon-text" onClick={() => {
+      setSearch('');
+      if (catalogTab === 'public') categoryFilter.setValue('all');
+      else setSourceFilter('');
+    }}>{tr('desktop_extension_reset_filters')}</button>
+  </div>;
   const skillDescription = selectedSkill?.description || selectedSkill?.whenToUse;
   const previewMarkdown = selectedDocument?.markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim() ?? '';
 
@@ -622,46 +639,77 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
     <ExtensionHubLayout>
       {closePrompt}
       {linkRequest?.payload && selection.kind === 'create' && <p role="status">{tr('desktop_extension_skill_import')}</p>}
-      <ExtensionHubHeader filter={catalogTab === 'public' ? categoryFilter : undefined} title={tr('settings_title_skills')} search={search} onSearch={setSearch} actions={<>
-        <button type="button" onClick={handleReload} disabled={reloading} className="extension-hub-icon-button" aria-label={reloading ? tr('desktop_extension_reloading_skills') : tr('desktop_extension_reload_skills')}><ExtensionGlyph name="refresh" size={16} /></button>
-        <button type="button" onClick={() => setShowSettings(!showSettings)} className="extension-hub-icon-button" aria-label={tr('desktop_extension_skill_settings')} aria-expanded={showSettings}><ExtensionGlyph name="cog" size={16} /></button>
-        <button type="button" onClick={() => requestSelection({ kind: 'create' })} className="extension-hub-primary"><ExtensionGlyph name="plus" size={14} />{tr('desktop_extension_new_skill')}</button>
-      </>} />
+      <div className="skills-controls">
+        <ExtensionHubHeader title={tr('settings_title_skills')} search={search} onSearch={setSearch} clearable actions={<>
+          <button type="button" onClick={handleReload} disabled={reloading} className="extension-hub-icon-button"
+            aria-label={reloadLabel} aria-busy={reloading}><ExtensionGlyph name="refresh" size={16} /></button>
+          <button type="button" onClick={() => setShowSettings(!showSettings)}
+            className="extension-hub-icon-button skills-preferences-button"
+            aria-label={tr('desktop_extension_skill_settings')}
+            aria-expanded={showSettings} aria-controls={showSettings ? 'skills-preferences' : undefined}>
+            <ExtensionGlyph name="cog" size={16} />
+          </button>
+          <button type="button" onClick={() => requestSelection({ kind: 'create' })} className="extension-hub-primary">
+            <ExtensionGlyph name="plus" size={14} />{tr('desktop_extension_new_skill')}
+          </button>
+        </>} />
+        <div className="skills-filters">
+          <ExtensionCatalogTabs scopes={extensionScopes} locked={detailDirty || syncHasChanges || savingSync}
+            label={tr('settings_title_skills')} value={catalogTab} onChange={setCatalogTab} />
+          {catalogTab === 'public' ? <ExtensionCategoryFilter filter={categoryFilter} /> : sources.length > 1 && (
+            <label className="extension-category-filter">
+              {tr('desktop_extension_skill_sources')}
+              <select value={activeSource} onChange={event => {
+                setSourceFilter(event.target.value);
+                setShowAllInstalled(false);
+              }}>
+                <option value="">{tr('extension_directory_category_all')}</option>
+                {sources.map(source => <option key={source} value={source}>{skillSourceLabel(source)}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+      </div>
       <DomainOperationBanner t={t} operation={skillOperation} fallbackDomainLabel={tr('settings_title_skills')} />
       {pageError && selection.kind === 'list' && <div role="alert" style={noteStyle(t, 'danger')}>{pageError}</div>}
-      {selection.kind === 'list' && navigationPrompt}
-      {showSettings && selection.kind === 'list' && <details open className="extension-hub-secondary-settings">
-        <summary>{tr('desktop_extension_claude_sync')}</summary>
-        <Card>
+      {navigationPrompt}
+      {pendingSelection && <SettingsDiscardDialog switching onKeepEditing={() => setPendingSelection(null)}
+        onDiscard={() => { discardDrafts(); setSelection(pendingSelection); }} />}
+      {!showSettings && syncHasChanges && <button type="button" className="skills-unsaved" onClick={() => setShowSettings(true)}>
+        {tr('desktop_extension_skill_compatibility')} · {tr('desktop_settings_6a1be012c9')}
+      </button>}
+      {showSettings && selection.kind === 'list' && <section id="skills-preferences" aria-label={tr('desktop_extension_skill_compatibility')}>
+        <Card title={tr('desktop_extension_skill_compatibility')}>
           <FieldProvenanceNotice snapshot={snapshot} fieldKey="syncClaudeAiSkills" editingLayer={editingLayer} onJumpToLayer={onJumpToLayer} />
-          <Row title={tr('desktop_extension_claude_sync')} desc={catalog.sync_claude_ai_note && catalog.sync_claude_ai_note !== 'Stored only. Claude.ai cloud sync is not wired on desktop.' ? catalog.sync_claude_ai_note : tr('desktop_extension_sync_unavailable')} align="center">
-            <Toggle value={syncDraft} onChange={setSyncDraft} label={tr('desktop_extension_claude_sync')} disabled={savingSync} />
+          <Row title={tr('desktop_extension_claude_sync')} align="center"
+            badge={<span className="skills-sync-status" id="skills-sync-status">{tr('desktop_extension_sync_unavailable')}</span>}
+            desc={<div id="skills-sync-description">
+              {tr('desktop_extension_sync_explanation')}
+              {syncNote && syncNote !== 'Stored only. Claude.ai cloud sync is not wired on desktop.' && <p>{syncNote}</p>}
+            </div>}>
+            <Toggle value={syncDraft} onChange={setSyncDraft} label={tr('desktop_extension_claude_sync')}
+              describedBy="skills-sync-status skills-sync-description skills-save-target" disabled={savingSync} />
           </Row>
-          <Row title={tr('settings_save')} desc={tr('desktop_extension_layered_sync')} align="center">
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                disabled={savingSync || !syncHasChanges}
-                onClick={() => {
-                  setSavingSync(true);
-                  setPageError(null);
-                  void bridge.updateEngineSettings(editingLayer, { syncClaudeAiSkills: syncDraft })
-                    .catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_sync_save_failed')))
-                    .finally(() => setSavingSync(false));
-                }}
-                style={ghostButtonStyle(t, savingSync || !syncHasChanges)}
-              >
-                {tr('settings_save')}
-              </button>
-              <button type="button" disabled={savingSync || !syncHasChanges} onClick={() => setSyncDraft(syncEnabled)} style={ghostButtonStyle(t, savingSync || !syncHasChanges, true)}>
-                {tr('common_cancel')}
-              </button>
-            </div>
-          </Row>
+          <div className="skills-save-row">
+            <span id="skills-save-target">
+              {tr('desktop_extension_layered_sync', provenanceLabel(editingLayer))}
+              {scopeFile && <bdi>{scopeFile}</bdi>}
+            </span>
+            <button type="button" disabled={savingSync || !syncHasChanges} onClick={() => setSyncDraft(syncEnabled)}
+              className="extension-hub-icon-text">{tr('common_cancel')}</button>
+            <button type="button" disabled={savingSync || !syncHasChanges} className="extension-hub-primary"
+              onClick={() => {
+                setSavingSync(true);
+                setPageError(null);
+                void bridge.updateEngineSettings(editingLayer, { syncClaudeAiSkills: syncDraft })
+                  .catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_sync_save_failed')))
+                  .finally(() => setSavingSync(false));
+              }}>
+              {tr(savingSync ? 'desktop_settings_ff509c9ba0' : 'desktop_extension_save_preference')}
+            </button>
+          </div>
         </Card>
-      </details>}
-
-      <ExtensionCatalogTabs scopes={extensionScopes} locked={detailDirty || syncHasChanges || savingSync} label={tr('settings_title_skills')} value={catalogTab} onChange={setCatalogTab} />
+      </section>}
       {catalogTab === 'public' && <div className="extension-skills-recommended">
         <ExtensionRecommendationGroups items={recommendedSkills}>{(entry) => {
           const installed = isPublicExtensionInstalled(entry, pluginCatalog);
@@ -674,25 +722,47 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
               <ExtensionGlyph name={installed ? 'trash' : 'plus'} size={14} />{tr(installed ? 'plugins_action_uninstall' : 'workspace_confirm_add')}
             </button>} />;
         }}</ExtensionRecommendationGroups>
-        {!recommendedSkills.length && <div className="extension-hub-empty">{tr('desktop_extension_no_skill_results')}</div>}
+        {!recommendedSkills.length && emptySearch}
       </div>}
-      {catalogTab === 'personal' && <>
-      <section className="extension-catalog-section extension-skills-installed">
-        <h2 className="extension-hub-group-title">{tr('apps_installed')}</h2>
-        {skillRows(showAllInstalled || search ? filteredSkills : filteredSkills.slice(0, 6))}
-        {!filteredSkills.length && <div className="extension-hub-empty">{search ? tr('desktop_extension_no_skill_results') : tr('desktop_extension_first_skill')}</div>}
-        {filteredSkills.length > 6 && !search && <button type="button" className="extension-see-more" onClick={() => setShowAllInstalled(!showAllInstalled)}>{showAllInstalled ? tr('chat_tool_show_less') : tr('desktop_extension_more_skills', filteredSkills.length - 6)}</button>}
-      </section>
-      {sources.length > 1 && <section className="extension-catalog-section extension-skills-sources">
-        <nav className="extension-catalog-tabs" aria-label={tr('desktop_extension_skill_sources')}>{sources.map((source) => <button key={source} type="button" aria-pressed={activeSource === source} onClick={() => { setSourceFilter(source); setShowAllSource(false); }}>{sourceLabels[source] ?? source}</button>)}</nav>
-        {skillRows(showAllSource || search ? sourceSkills : sourceSkills.slice(0, 6))}
-        {!sourceSkills.length && <div className="extension-hub-empty">{tr('desktop_extension_no_source_skills')}</div>}
-        {sourceSkills.length > 6 && !search && <button type="button" className="extension-see-more" onClick={() => setShowAllSource(!showAllSource)}>{showAllSource ? tr('chat_tool_show_less') : tr('desktop_extension_more_skills', sourceSkills.length - 6)}</button>}
+      {catalogTab === 'personal' && <section className="extension-catalog-section extension-skills-installed" aria-label={tr('apps_installed')}>
+        <h2 className="extension-hub-group-title" aria-live="polite">
+          {tr('apps_installed')} <span className="extension-collection-count">{filteredSkills.length}</span>
+        </h2>
+        {displayedSkills.length ? <div className="extension-hub-list skills-list">
+          {displayedSkills.map(entry => (
+            <button className="extension-hub-row extension-hub-row-open" type="button" key={entry.id}
+              onClick={() => requestSelection({ kind: 'skill', id: entry.id })}>
+              <ExtensionIcon kind="skill" />
+              <span className="extension-hub-row-copy">
+                <span className="extension-hub-row-title">{entry.name}</span>
+                {entry.parseError
+                  ? <span className="skill-row-error"><ExtensionGlyph name="circleAlert" size={15} />{tr('desktop_extension_parse_error')}</span>
+                  : <span className="extension-hub-row-description">{entry.description || entry.whenToUse || tr('desktop_extension_skill_fallback')}</span>}
+              </span>
+              <span className="skill-origin">
+                {skillSourceLabel(entry.source)}{!entry.writable && <> · {tr('chat_agent_read_only')}</>}
+              </span>
+              <ExtensionGlyph name="chevronR" size={16} />
+            </button>
+          ))}
+          {filteredSkills.length > SKILL_PREVIEW_SIZE && !visibleQuery && (
+            <button type="button" className="extension-see-more" aria-expanded={showAllInstalled} onClick={() => setShowAllInstalled(!showAllInstalled)}>
+              {showAllInstalled ? tr('chat_tool_show_less') : tr('desktop_extension_more_skills', filteredSkills.length - SKILL_PREVIEW_SIZE)}
+              <ExtensionGlyph name="chevron" size={14} />
+            </button>
+          )}
+        </div> : visibleQuery || activeSource ? emptySearch : (
+          <div className="extension-hub-empty skills-empty">
+            {tr('desktop_extension_first_skill')}
+            <button type="button" className="extension-hub-icon-text" onClick={() => requestSelection({ kind: 'create' })}>
+              <ExtensionGlyph name="plus" size={14} />{tr('desktop_extension_new_skill')}
+            </button>
+          </div>
+        )}
       </section>}
-      </>}
-      {catalogTab === 'personal' && filteredTrash.length > 0 && <details className="extension-hub-marketplaces">
-        <summary>{tr('desktop_extension_trash_count', filteredTrash.length)}</summary>
-        <div className="extension-hub-list">
+      {catalogTab === 'personal' && filteredTrash.length > 0 && <details className="extension-hub-marketplaces skills-trash">
+        <summary><ExtensionGlyph name="archive" size={16} />{tr('desktop_extension_trash_count', filteredTrash.length)}<ExtensionGlyph name="chevron" size={14} /></summary>
+        <div className="extension-hub-list skills-list">
           {filteredTrash.map((entry) => (
             <button className="extension-hub-row extension-hub-row-open" key={entry.id} type="button" onClick={() => requestSelection({ kind: 'trash', id: entry.id })}>
               <span className="extension-hub-icon"><ExtensionGlyph name="archive" size={18} color={t.text3} /></span>
@@ -715,15 +785,6 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
           <div className="extension-detail-content">
             {pageError && <div role="alert" style={noteStyle(t, 'danger')}>{pageError}</div>}
             <DomainOperationBanner t={t} operation={skillOperation} fallbackDomainLabel={tr('settings_title_skills')} />
-            {navigationPrompt}
-            {pendingSelection && (
-              <div style={noteStyle(t, 'warn')}>
-                {tr('desktop_extension_unsaved_changes')} <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button type="button" onClick={() => { discardDrafts(); setSelection(pendingSelection); }} style={ghostButtonStyle(t)}>{tr('desktop_extension_discard_switch')}</button>
-                  <button type="button" onClick={() => setPendingSelection(null)} style={ghostButtonStyle(t, false, true)}>{tr('desktop_extension_continue_editing')}</button>
-                </div>
-              </div>
-            )}
             {selection.kind === 'skill' && !editingDocument ? <>
               {selectedDocument?.parseError && <div role="alert" style={noteStyle(t, 'danger')}>{selectedDocument.parseError}</div>}
               <div className="extension-skill-preview">{loadingDocument ? <div role="status">{tr('desktop_extension_loading_skill')}</div> : selectedDocument ? <MarkdownContent text={previewMarkdown || tr('desktop_extension_no_instructions')} /> : <div className="extension-hub-empty">{tr('desktop_extension_skill_doc_unavailable')}</div>}</div>

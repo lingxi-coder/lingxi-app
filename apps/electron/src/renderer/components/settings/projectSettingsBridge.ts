@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { ProjectSettingsCommand, ProjectSettingsRequest } from '../../../shared/projectSettings';
 import type { ConfigurationOperationEvent, UseBridge } from '../../bridge/bridgeTypes';
+import { tr } from '../../i18n/locale';
 
 type State = Pick<UseBridge, 'settingsSnapshotEvent' | 'skillCatalogEvent' | 'skillDocumentEvent'
   | 'mcpConfigurationSnapshotEvent' | 'pluginCatalogEvent' | 'configurationOperations'>;
@@ -15,8 +16,12 @@ const emptyState = () => empty;
 export function createProjectSettings(path: string, request?: ProjectSettingsRequest) {
   let state = empty;
   let tail: Promise<unknown> = Promise.resolve();
+  let pendingMcpRead: Promise<ConfigurationOperationEvent | undefined> | undefined;
   const subscribers = new Set<() => void>();
   function dispatch(command: ProjectSettingsCommand): Promise<ConfigurationOperationEvent | undefined> {
+    // Only coalesce adjacent reads. Reads after a write must see the new revision.
+    const readMcp = command.type === 'mcp_admin' && command.command.action === 'get_snapshot';
+    if (readMcp && pendingMcpRead) return pendingMcpRead;
     const result = tail.then(async () => {
       if (!request) throw new Error('Project settings service unavailable.');
       const events = await request(path, command);
@@ -36,11 +41,16 @@ export function createProjectSettings(path: string, request?: ProjectSettingsReq
           case 'error': throw new Error(event.message);
         }
       }
+      if (readMcp && !events.some(event => event.type === 'mcp_configuration_snapshot')) {
+        throw new Error(tr('mcp_configuration_error_title'));
+      }
       state = next;
       for (const notify of subscribers) notify();
       return operation;
     });
-    tail = result.catch(() => {});
+    pendingMcpRead = readMcp ? result : undefined;
+    const settled = () => { if (pendingMcpRead === result) pendingMcpRead = undefined; };
+    tail = result.then(settled, settled);
     return result;
   }
   const send = async (command: ProjectSettingsCommand) => { await dispatch(command); };

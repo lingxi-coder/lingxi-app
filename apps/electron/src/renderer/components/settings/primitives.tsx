@@ -1,6 +1,8 @@
 import { useT } from '../../theme/ThemeContext';
 
-export function Toggle({ value, onChange, label, disabled = false }: { value: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+export function Toggle({ value, onChange, label, describedBy, disabled = false }: {
+  value: boolean; onChange: (v: boolean) => void; label: string; describedBy?: string; disabled?: boolean;
+}) {
   const t = useT();
   return (
     <button
@@ -10,6 +12,7 @@ export function Toggle({ value, onChange, label, disabled = false }: { value: bo
       disabled={disabled}
       aria-checked={value}
       aria-label={label}
+      aria-describedby={describedBy}
       onClick={() => onChange(!value)}
       style={{
         width: 'var(--settings-toggle-width, 38px)', height: 'var(--settings-toggle-height, 22px)',

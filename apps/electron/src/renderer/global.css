@@ -13,6 +13,7 @@
 @import './components/MentionMenu.css';
 @import './components/settings/pages/McpServers.css';
 @import './components/settings/pages/ExtensionHub.css';
+@import './components/settings/pages/Skills.css';
 @import './components/settings/pages/Hooks.css';
 @import './components/ErrorBanner.css';
 @import './components/settings/pages/Notifications.css';

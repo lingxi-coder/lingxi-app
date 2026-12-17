@@ -77,6 +77,7 @@ def android_direct_apps():
             reason = failure[1] if failure else "missing successful result"
             frame = re.search(r"\((" + re.escape(case.split("#")[0]) + r"\.kt:\d+)\)", result.stdout)
             location = f" at {frame[1]}" if frame else ""
+            location += guest_exit_detail(result.stdout, case.split("#")[0])
             print(f"Failed {case} ({reason}{location})", flush=True)
         else:
             print(f"Passed {case}", flush=True)
@@ -134,6 +135,17 @@ def android_goal(command, results, address, port):
         subprocess.run(["adb", "reverse", "--remove", socket], check=True, timeout=30)
 
 
+def guest_exit_detail(trace, classname):
+    """Only expose the numeric return code of the two guest shell probes."""
+    if classname.rsplit(".", 1)[-1] not in {
+        "UnifiedLocalAppsAcceptanceTest", "MobileLinuxProductAcceptanceTest",
+        "MobileLinuxProductColdStartAcceptanceTest",
+    }:
+        return ""
+    match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
+    return f", exit={match[1]}" if match else ""
+
+
 def android_failure_location(detail, classname):
     """Report the failing source line without printing account or UI contents."""
     trace = "\n".join((detail.get("message", ""), detail.text or ""))
@@ -143,7 +155,7 @@ def android_failure_location(detail, classname):
     if classname:
         frame = re.search(r"\bat " + re.escape(classname) + r"[.$][^\n(]+\(([\w$.-]+\.(?:kt|java):\d+)\)", trace)
         if frame:
-            return f"{kind} at {frame[1]}"
+            return f"{kind} at {frame[1]}{guest_exit_detail(trace, classname)}"
     return kind
 
 

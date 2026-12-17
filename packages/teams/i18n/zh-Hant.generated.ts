@@ -787,7 +787,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   tw_bot_delete_detail: '團隊成員將無法再使用此 Bot 或存取其共享清單。現有聊天訊息和電腦上的原始 Bot 會保留。',
   tw_bot_delete_title_fmt: '從此團隊刪除「%1$s」？',
   tw_bot_deleted_fmt: '已從此團隊刪除「%1$s」。',
-  tw_bot_remove: '移除',
+  tw_bot_remove: '從團隊移除',
   tw_bot_remove_detail: '成員將無法再使用此 Bot 或存取其共享清單，待處理的交接也會取消。現有聊天訊息和電腦上的原始 Bot 會保留。',
   tw_bot_remove_permission: '僅目前的維護者可移除此 Bot。',
   tw_bot_remove_title_fmt: '從此團隊移除「%1$s」？',

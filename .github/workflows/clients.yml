@@ -344,12 +344,13 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 35
         with:
-          api-level: 30
+          # Match the pinned mobile Linux SDK x86_64 runtime smoke image.
+          api-level: 35
           target: google_apis
           profile: pixel_6
           arch: x86_64
           force-avd-creation: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: python3 scripts/tests/run_goal_mobile_ci.py android-direct-apps
 
@@ -406,20 +407,19 @@ jobs:
             --runtime-root "$(python3 scripts/lib/runtime_source.py --root)" \
             --native-root apps/android/native/app/build/mobileLinuxNative/play/native-support
 
-      # api-level 30 (>= minSdk 26), x86_64 + google_apis for KVM-accelerated
-      # boot. force-avd-creation + the headless/no-window emulator options are
-      # the recommended CI flags for a deterministic cold boot.
+      # Exercise Goal on API 30 and guest runtime regressions on the same
+      # API 35 Google APIs image as the SDK's android-x86-runtime workflow.
       - name: Android emulator ${{ matrix.suite }}
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: ${{ matrix.suite == 'goal' && 30 || 90 }}
         with:
-          api-level: 30
+          api-level: ${{ matrix.suite == 'goal' && 30 || 35 }}
           target: google_apis
           # Use a fixed phone viewport for the Compose interaction suite.
           profile: pixel_6
           arch: x86_64
           force-avd-creation: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" ${{ matrix.suite == 'regressions' && '--regressions-only --paired-direct-apps' || '' }}
 

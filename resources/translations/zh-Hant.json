@@ -3576,7 +3576,7 @@
   "tw_approval_declining": "正在拒絕…",
   "tw_bot_computer_fmt": "%1$s · %2$s",
   "tw_bot_computer_unknown": "暫無電腦資訊",
-  "tw_bot_remove": "移除",
+  "tw_bot_remove": "從團隊移除",
   "tw_bot_remove_title_fmt": "從此團隊移除「%1$s」？",
   "tw_bot_remove_detail": "成員將無法再使用此 Bot 或存取其共享清單，待處理的交接也會取消。現有聊天訊息和電腦上的原始 Bot 會保留。",
   "tw_bot_remove_permission": "僅目前的維護者可移除此 Bot。",

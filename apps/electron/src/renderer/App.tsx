@@ -33,8 +33,7 @@ import { DesktopInboxPanel } from './components/DesktopInboxPanel';
 import { DesktopInboxToast } from './components/DesktopInboxToast';
 import { AssistantNoticePreview } from './components/AssistantNoticePreview';
 import { inboxKey, type InboxItem, type InboxNotice, type InboxNoticeTarget, type InboxRoute } from '../../../../packages/inbox/contracts';
-import { NotificationCenter, useNotificationCount } from '../../../../packages/inbox/NotificationCenter';
-import { NotificationsContext } from '../../../../packages/inbox/notification-context';
+import { NotificationsContext, useNotificationCount } from '../../../../packages/inbox/notification-context';
 import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../packages/inbox/visibility';
 import type { InboxNotification } from '../shared/inbox';
 import { friendLink, type FriendLink } from '../../../../packages/teams/friends';
@@ -110,6 +109,8 @@ const TeamsMain = lazy(() => import('./components/TeamsMain').then(module => ({ 
 // Likewise the Friends page; its sidebar and workspace are not lazy, so the rail can badge requests and unread chats from the start.
 const FriendsPage = lazy(() => import('./components/FriendsPage').then(module => ({ default: module.FriendsPage })));
 const LocalAppDatasets = lazy(() => import('./components/LocalAppDatasets').then(module => ({ default: module.LocalAppDatasets })));
+const NotificationCenter = lazy(() => import('../../../../packages/inbox/NotificationCenter')
+  .then(module => ({ default: module.NotificationCenter })));
 const noPairSubscription = () => () => {};
 const noPairSnapshot = () => undefined;
 
@@ -1144,8 +1145,10 @@ export function App() {
             {locale.startsWith('zh') ? '选择一条会话以查看消息' : 'Select a conversation to view messages'}
           </p>}
           {page === 'notifications' && inbox.notifications ? (
-            <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
-              emptyIcon={<DesktopIcon name="bell" size={26} />} />
+            <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{teamsText(locale)('teams_loading')}</p>}>
+              <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
+                emptyIcon={<DesktopIcon name="bell" size={26} />} />
+            </Suspense>
           ) : null}
           <DesktopDictationProvider bridge={bridge} onSettings={() => openSettings({ pageId: 'voice' })}>
             {page === 'teams' && <Suspense fallback={<TeamLoadingFallback locale={locale} snapshot={teams.snapshot} />}>

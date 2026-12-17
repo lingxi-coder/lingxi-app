@@ -77,11 +77,6 @@ struct NotificationMutation: Codable, Hashable, Sendable {
         key = ref?.key
         generation = ref?.generation
     }
-
-    func matches(_ row: NotificationRow) -> Bool {
-        guard let key else { return target == row.id }
-        return key == row.key && generation == row.generation && target == row.messageId
-    }
 }
 
 struct NotificationOperation: Codable, Sendable {
@@ -369,6 +364,7 @@ final class NotificationInboxStore {
     @ObservationIgnored private var uid: String?
     @ObservationIgnored private var disk: NotificationDisk?
     @ObservationIgnored private var cache = NotificationCache()
+    @ObservationIgnored private var messageRows: [NotificationMutation: [String]]?
     @ObservationIgnored private var savedCache: NotificationCache?
     @ObservationIgnored private var queue: ArraySlice<NotificationOperation> = []
     @ObservationIgnored private var queued: Set<NotificationMutation> = []
@@ -395,6 +391,7 @@ final class NotificationInboxStore {
     @ObservationIgnored private var wantsCount = false
     @ObservationIgnored private var wantsMore = false
     @ObservationIgnored private var changedIDs: Set<String> = []
+    private static let hiddenChangeLimit = 200
     @ObservationIgnored private var shards: [String: NotificationBadgeShard]?
     @ObservationIgnored private var revokedShards: [String: NotificationBadgeShard]?
     @ObservationIgnored private var discardRestoredCloud = false
@@ -465,6 +462,7 @@ final class NotificationInboxStore {
         readTask?.cancel(); writeTask?.cancel(); retry?.cancel(); expiry?.cancel(); storageRetry?.cancel(); fallback?.cancel(); fallback = nil; fallbackAllowed = false
         readTask = nil; writeTask = nil; storageRetry = nil; retry = nil
         cache = NotificationCache()
+        messageRows = nil
         acknowledgement = NotificationAcknowledgement()
         savedCache = nil
         queue = []; queued = []; durable = []; admitted = []; pendingWrites = [:]; nextID = 0
@@ -504,6 +502,7 @@ final class NotificationInboxStore {
             guard life == account, !Task.isCancelled else { return }
             self.acknowledgement = acknowledgement
             cache = restored
+            messageRows = nil
             savedCache = restored
             if fence != authority || discardRestoredCloud { cache = NotificationCache(local: restored.local) }
             expireCachedRows()
@@ -580,6 +579,7 @@ final class NotificationInboxStore {
     func show(_ shown: Bool) {
         isShown = shown
         if shown { changed() }
+        else if coalesceHiddenChanges() { save(); publish(); scheduleExpiry() }
     }
 
     func changed() {
@@ -656,11 +656,8 @@ final class NotificationInboxStore {
         if gap {
             // Only a head page is needed after missed revisions. A snapshot may
             // already include any pending seen operation, so use its count as-is.
-            invalidateReads()
-            cache.rows = [:]; cache.verified = [:]; cache.next = nil; restartPaging = true
+            restartHistory()
             resetCountDeductions()
-            revisionsByID = [:]; exactSeenByID.removeAll(); changedIDs.removeAll()
-            wantsHead = isShown
         } else {
             for (id, change) in changes {
                 let state = change.state
@@ -674,6 +671,7 @@ final class NotificationInboxStore {
                 if state == "removed" || state == "seen" { cache.optimisticReads.remove(id) }
                 if state == "removed" {
                     cache.rows.removeValue(forKey: id)
+                    messageRows = nil
                     cache.verified.removeValue(forKey: id)
                     changedIDs.remove(id)
                 } else {
@@ -683,12 +681,29 @@ final class NotificationInboxStore {
                     if isShown || !cache.rows.isEmpty { changedIDs.insert(id) }
                 }
             }
+            coalesceHiddenChanges()
         }
         cache.count = snapshot.values.reduce(0) { $0 + $1.count }
         offline = false
         save()
         publish(); scheduleExpiry()
         startRead()
+    }
+
+    // With continuous revisions the count and exact read queue remain valid.
+    // Only the stale cloud pages need to be discarded when the panel is hidden.
+    @discardableResult private func coalesceHiddenChanges() -> Bool {
+        guard !isShown, changedIDs.count > Self.hiddenChangeLimit else { return false }
+        restartHistory()
+        return true
+    }
+
+    private func restartHistory() {
+        invalidateReads()
+        cache.rows = [:]; cache.verified = [:]; cache.next = nil
+        messageRows = nil; restartPaging = true
+        revisionsByID.removeAll(); changedIDs.removeAll()
+        wantsHead = isShown
     }
 
     private func invalidateReads() {
@@ -705,6 +720,7 @@ final class NotificationInboxStore {
             Set(cache.rows.values.filter { $0.ref.map(predicate) == true }.map(\.id))
         } ?? Set(cache.rows.keys)
         for id in ids { cache.rows.removeValue(forKey: id); cache.verified.removeValue(forKey: id) }
+        messageRows = nil
         changedIDs.subtract(ids)
         invalidateCount()
         if rejected == nil {
@@ -767,11 +783,12 @@ final class NotificationInboxStore {
                         if requestedHead { wantsHead = false } else { wantsMore = false }
                         var query: [String: Any] = ["action": "notices"]
                         if let after { query["after"] = ["lastActivityAt": after.lastActivityAt, "key": after.key] }
+                        let pending = changedIDs
                         loading = true
                         let page: NotificationPage = try await api.fetch(query)
                         guard fence == authority else { return }
                         let hadRows = !cache.rows.isEmpty
-                        merge(page.items, since: revision)
+                        merge(page.items, since: revision, covering: pending)
                         if !requestedHead || !hadRows || restartPaging { cache.next = page.next; restartPaging = false }
                     } else if !changedIDs.isEmpty {
                         requestedIDs = Set(changedIDs.prefix(50))
@@ -795,6 +812,7 @@ final class NotificationInboxStore {
                         offline = true
                         wantsHead = wantsHead || requestedHead
                         changedIDs.formUnion(requestedIDs)
+                        if coalesceHiddenChanges() { save(); scheduleExpiry() }
                         publish()
                         retryRead()
                     }
@@ -812,14 +830,16 @@ final class NotificationInboxStore {
         }
     }
 
-    private func merge(_ values: [NotificationRow], since revision: Int) {
+    private func merge(_ values: [NotificationRow], since revision: Int, covering pending: Set<String> = []) {
         let current = values.compactMap { input -> NotificationRow? in
             guard (revisionsByID[input.id] ?? 0) <= revision else { return nil }
+            if pending.contains(input.id) { changedIDs.remove(input.id) }
             var row = input
             row.seenAt = row.seenAt ?? exactSeenByID[row.id] ?? acknowledgement.seen[row.id]
             return row
         }
         cache.merge(current, at: clock())
+        messageRows = nil
     }
 
     private func resetCountDeductions() {
@@ -845,6 +865,7 @@ final class NotificationInboxStore {
         let previous = cache.rows.count
         cache.expire(at: clock())
         guard cache.rows.count != previous else { return false }
+        messageRows = nil
         cache.next = nil
         restartPaging = true
         wantsHead = isShown
@@ -897,6 +918,7 @@ final class NotificationInboxStore {
                     if failure.status == 401 { revoke(where: nil) }
                     else {
                         cache.rows.removeValue(forKey: id); cache.verified.removeValue(forKey: id)
+                        messageRows = nil
                         cache.optimisticReads.remove(id); save(); publish()
                     }
                     return nil
@@ -990,10 +1012,30 @@ final class NotificationInboxStore {
         return await persist(op, disk: disk, life: life)
     }
 
+    // Visible messages often have no notice. Reuse the lookup across observations
+    // until the set of loaded rows or their source identities changes.
+    private func receiptIDs(_ mutation: NotificationMutation) -> [String] {
+        guard mutation.key != nil else { return [mutation.target] }
+        if messageRows == nil {
+            var index: [NotificationMutation: [String]] = [:]
+            for row in cache.rows.values {
+                guard let message = row.messageId, let ref = row.ref else { continue }
+                index[NotificationMutation(message, ref: ref), default: []].append(row.id)
+            }
+            messageRows = index
+        }
+        return messageRows?[mutation] ?? []
+    }
+
+    private func unread(_ id: String) -> Bool {
+        guard let row = cache.rows[id] else { return false }
+        return row.seenAt == nil
+    }
+
     private func persist(_ op: NotificationOperation, disk: NotificationDisk, life: Int) async -> Bool {
         guard life == account, ready else { return false }
         let fence = authority, revision = receiptClock
-        let candidates = cache.rows.values.filter { $0.seenAt == nil && op.mutation.matches($0) }.map(\.id)
+        let candidates = receiptIDs(op.mutation).filter(unread)
         do { try await disk.run { try disk.add(op) } }
         catch {
             if life == account { pendingWrites[op.id] = op; retryStorage() }
@@ -1009,7 +1051,10 @@ final class NotificationInboxStore {
             }
             if before != cache.optimisticReads.count { save() }
         }
-        publish(); drain()
+        // A matching row can arrive while the disk write is in flight. Only
+        // the original candidates qualify for an optimistic badge deduction.
+        if receiptIDs(op.mutation).contains(where: unread) { publish() }
+        drain()
         return true
     }
 
@@ -1027,7 +1072,7 @@ final class NotificationInboxStore {
                     drain(delay: wait ? .seconds(5) : .milliseconds(50))
                 }
             }
-            var sent = false
+            var sent = false, changedRows = false
             while !Task.isCancelled && life == account {
                 let batch = NotificationOperation.batch(queue, durable: durable)
                 guard !batch.isEmpty else { break }
@@ -1058,23 +1103,30 @@ final class NotificationInboxStore {
                     queued.remove(op.mutation); admitted.remove(op.mutation)
                     durable.remove(op.id)
                 }
-                let targets = Set(batch.map(\.mutation))
-                let confirmedIDs = Set(confirmed.map(\.id))
-                for row in cache.rows.values where confirmedIDs.contains(row.id) || matches(row, any: targets) {
-                    if let seenAt = acknowledgement.seen[row.id] {
-                        if cache.rows[row.id]?.seenAt == nil { cache.rows[row.id]?.seenAt = seenAt }
+                var targets = Set(confirmed.map(\.id))
+                for op in batch { targets.formUnion(receiptIDs(op.mutation)) }
+                var matched = false
+                for id in targets where cache.rows[id] != nil {
+                    matched = true
+                    if let seenAt = acknowledgement.seen[id] {
+                        if cache.rows[id]?.seenAt == nil { cache.rows[id]?.seenAt = seenAt }
                     } else {
-                        cache.optimisticReads.remove(row.id)
-                        changedIDs.insert(row.id)
+                        cache.optimisticReads.remove(id)
+                        changedIDs.insert(id)
                     }
                 }
                 if !listenerReady { receiptClock += 1 }
-                save()
+                if matched {
+                    coalesceHiddenChanges()
+                    changedRows = true
+                    save()
+                }
                 sent = true
             }
             if sent {
                 if !listenerReady { listenerUnavailable(); wantsHead = isShown }
-                publish(); startRead()
+                if changedRows { publish() }
+                startRead()
             }
         }
     }

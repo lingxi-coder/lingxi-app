@@ -1,6 +1,10 @@
 package com.lingxi.code.inbox
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
+import android.database.sqlite.SQLiteTableLockedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +66,7 @@ internal data class NotificationSnapshot(
     val loading: Boolean = false,
     val pendingPage: Boolean = false,
     val offline: Boolean = false,
+    val storageFailed: Boolean = false,
 )
 
 private fun notificationStartTime(context: Context): Long {
@@ -74,6 +81,26 @@ internal data class NotificationShard(
 
 internal data class NotificationPreviewLease(val id: String, val ref: InboxRef, val expiresAt: Long)
 
+// Keep exact opens ahead of observations without scanning the offline backlog
+// for each request. Within each queue, preserve durable admission order.
+private class NotificationReadQueue {
+    private val exact = linkedSetOf<NotificationRead>()
+    private val observed = linkedSetOf<NotificationRead>()
+
+    private fun queue(read: NotificationRead) = if (read.ref == null) exact else observed
+    operator fun contains(read: NotificationRead) = read in queue(read)
+    fun addAll(reads: List<NotificationRead>) = reads.forEach { queue(it).add(it) }
+    fun removeAll(reads: Set<NotificationRead>) = reads.forEach { queue(it).remove(it) }
+    fun clear() { exact.clear(); observed.clear() }
+    fun isEmpty() = exact.isEmpty() && observed.isEmpty()
+
+    fun batch(): List<NotificationRead> {
+        if (exact.isNotEmpty()) return exact.take(50)
+        val ref = observed.first().ref
+        return observed.asSequence().take(50).takeWhile { it.ref == ref }.toList()
+    }
+}
+
 internal class NotificationsModel(
     private val disk: NotificationStorage,
     val startedAt: Long,
@@ -85,6 +112,12 @@ internal class NotificationsModel(
     constructor(context: Context, scope: CoroutineScope, request: suspend (String, JSONObject) -> JSONObject) : this(
         NotificationDisk(context), notificationStartTime(context), scope, request,
     )
+    private class DiskQueue {
+        val order = Mutex()
+        var users = 0
+        var retry: CompletableDeferred<Unit>? = null
+    }
+    private val diskQueues = mutableMapOf<String, DiskQueue>()
     private val diskLock = Mutex()
     private val model = MutableStateFlow(NotificationSnapshot())
     val state = model.asStateFlow()
@@ -109,7 +142,8 @@ internal class NotificationsModel(
     private val local = mutableMapOf<String, NotificationEntry>()
     private var next: JSONObject? = null
     private var loadedHead = false
-    private val commands = linkedSetOf<NotificationRead>()
+    private val commands = NotificationReadQueue()
+    private var messageRows: Map<NotificationRead, List<String>>? = null
     private val optimistic = mutableSetOf<String>()
     private val pendingDiscounts = mutableMapOf<String, NotificationRead>()
     private val confirmedSeen = mutableMapOf<String, Long>()
@@ -129,22 +163,54 @@ internal class NotificationsModel(
     private var expiry: Job? = null
     private var fallbackTimer: Job? = null
 
-    // Submit in main-thread order, including across account switches. Never acknowledge a read
-    // until its local transaction commits. A transient storage failure retains the operation.
-    private suspend fun <T> onDisk(block: () -> T): T {
-        diskLock.lock()
+    // Keep writes and restores FIFO for each owner, including a switch away
+    // and back. Only an actual SQLite attempt holds the shared database lock.
+    private suspend fun <T> onDisk(partition: String, block: () -> T): T {
+        val queue = diskQueues.getOrPut(partition) { DiskQueue() }
+        queue.users++
         try {
-            while (true) {
-                try { return withContext(io) { block() } }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: android.database.sqlite.SQLiteException) { delay(5_000) }
+            return queue.order.withLock {
+                try { retryDiskOperation(partition, queue, block) }
+                finally {
+                    if (queue.retry != null) {
+                        queue.retry = null
+                        if (partition == account) publish()
+                    }
+                }
             }
-        } finally { diskLock.unlock() }
+        } finally {
+            if (--queue.users == 0) diskQueues.remove(partition)
+        }
+    }
+
+    private suspend fun <T> retryDiskOperation(partition: String, queue: DiskQueue, block: () -> T): T {
+        var failures = 0
+        while (true) {
+            try {
+                return diskLock.withLock { withContext(io) { block() } }
+            } catch (error: SQLiteException) {
+                val retry = CompletableDeferred<Unit>()
+                queue.retry = retry
+                if (partition == account && !model.value.storageFailed) publish()
+                val delayMs = when (error) {
+                    is SQLiteDatabaseLockedException, is SQLiteTableLockedException -> 250L
+                    is SQLiteFullException -> 60_000L
+                    else -> 5_000L
+                }
+                val backoff = (delayMs shl failures).coerceAtMost(60_000L)
+                val manual = withTimeoutOrNull(backoff) { retry.await() }
+                failures = if (manual != null) 0 else (failures + 1).coerceAtMost(8)
+            }
+        }
+    }
+
+    fun retryStorage() {
+        diskQueues[account]?.retry?.complete(Unit)
     }
 
     private fun persist(block: (String) -> Unit): Job {
         val partition = account
-        return scope.launch(start = CoroutineStart.UNDISPATCHED) { onDisk { block(partition) } }
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) { onDisk(partition) { block(partition) } }
     }
 
     fun accountChanged(uid: String?, owner: String) {
@@ -160,11 +226,13 @@ internal class NotificationsModel(
         cloudCount = 0; countAt = 0; next = null; loadedHead = false; shards = null; liveBadges = false
         head = false; reset = false; append = false; fallback = false; loading = false
         page.clear(); local.clear(); commands.clear(); optimistic.clear(); pendingDiscounts.clear(); confirmedSeen.clear()
+        messageRows = null
         edits.clear(); changedIds.clear(); opening.clear(); receiptsInFlight.clear(); preview.value = null
         offline = uid != null
         publish()
+        retryStorage()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val saved = onDisk { disk.load(partition, clock()) }
+            val saved = onDisk(partition) { disk.load(partition, clock()) }
             if (life != epoch) return@launch
             if (access == authority && shards == null) {
                 saved.cloud.associateByTo(page) { it.entry.id }
@@ -252,6 +320,7 @@ internal class NotificationsModel(
                 when (state) {
                     "removed" -> {
                         page.remove(id); removed.add(id); changedIds.remove(id)
+                        messageRows = null
                         if (preview.value?.id == id) preview.value = null
                     }
                     "seen" -> {
@@ -267,7 +336,7 @@ internal class NotificationsModel(
                     else -> {
                         if (preview.value?.id == id) preview.value = null
                         if (existing != null || watch) changedIds.add(id)
-                        if (existing != null) { page.remove(id); removed.add(id) }
+                        if (existing != null) { page.remove(id); removed.add(id); messageRows = null }
                         if (!watch) head = true
                     }
                 }
@@ -294,6 +363,7 @@ internal class NotificationsModel(
         next = null
         loadedHead = false
         page.clear(); changedIds.clear(); edits.clear(); receiptsInFlight.clear(); preview.value = null
+        messageRows = null
         optimistic.retainAll(pendingDiscounts.keys)
         reset = true
         head = true
@@ -305,6 +375,7 @@ internal class NotificationsModel(
         liveBadges = false
         val removed = page.filterValues { matches == null || matches(it.entry.ref) }.keys.toSet()
         page.keys.removeAll(removed)
+        messageRows = null
         removed.forEach(::clearDiscount)
         if (matches == null) { optimistic.clear(); pendingDiscounts.clear() }
         else pendingDiscounts.filterValues { matches(it.ref) }.keys.toList().forEach(::clearDiscount)
@@ -417,6 +488,7 @@ internal class NotificationsModel(
         val saved = (0 until items.length()).mapNotNull { items.optJSONObject(it)?.let(NotificationEntry::parse) }
             .filter { (ids.isEmpty() || it.id in ids) && (edits[it.id] ?: 0L) <= revision }.map { LeasedNotification(mergeReadState(it), at) }
         val removed = ids.filterTo(mutableSetOf()) { (edits[it] ?: 0L) <= revision }
+        messageRows = null
         for (row in saved) {
             val entry = row.entry
             page[entry.id] = row
@@ -451,6 +523,7 @@ internal class NotificationsModel(
         val time = clock()
         val removed = page.filterValues { !isCloudInboxLeaseFresh(it.at, time) }.keys.toSet()
         if (removed.isNotEmpty()) {
+            messageRows = null
             page.keys.removeAll(removed)
             persist { disk.entries(it, emptyList(), removed) }
             next = null
@@ -509,6 +582,7 @@ internal class NotificationsModel(
         if (epoch != life || authority != access || (edits[id] ?: 0L) > revision) return null
         if (item == null || item.id != id) {
             page.remove(id)
+            messageRows = null
             clearDiscount(id)
             persist { disk.entries(it, emptyList(), setOf(id)) }
             publish()
@@ -520,6 +594,7 @@ internal class NotificationsModel(
         if (!fromCache) {
             val leased = LeasedNotification(merged, verified)
             page[id] = leased
+            messageRows = null
             persist { disk.entries(it, listOf(leased), emptySet()) }
         }
         if (!merged.seen) scope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -541,6 +616,18 @@ internal class NotificationsModel(
         }
     }
 
+    private fun receiptIds(read: NotificationRead): List<String> {
+        if (read.ref == null) return listOf(read.id)
+        val index = messageRows ?: buildMap<NotificationRead, MutableList<String>> {
+            for ((entry, _) in page.values) {
+                val message = entry.messageId ?: continue
+                val ref = entry.ref ?: continue
+                getOrPut(NotificationRead(ref, message)) { mutableListOf() }.add(entry.id)
+            }
+        }.also { messageRows = it }
+        return index[read].orEmpty()
+    }
+
     private suspend fun enqueue(reads: List<NotificationRead>) {
         val life = epoch
         ready.await()
@@ -548,12 +635,22 @@ internal class NotificationsModel(
         val fresh = reads.filterNot(commands::contains)
         if (fresh.isEmpty()) return
         val partition = account
-        val removed = onDisk { disk.admit(partition, fresh, clock()) }
+        val removed = onDisk(partition) { disk.admit(partition, fresh, clock()) }
         if (life != epoch) return
         commands.addAll(fresh)
         removeObservations(removed)
-        page.values.forEach { updateDiscount(it.entry) }
-        publish()
+        if (removed.isNotEmpty()) {
+            page.values.forEach { updateDiscount(it.entry) }
+            publish()
+        } else {
+            var matched = false
+            for (read in fresh) for (id in receiptIds(read)) {
+                val entry = page[id]?.entry ?: continue
+                updateDiscount(entry)
+                matched = true
+            }
+            if (matched) publish()
+        }
         drain()
     }
 
@@ -563,17 +660,15 @@ internal class NotificationsModel(
         val life = epoch
         val partition = account
         sending = scope.launch {
-            while (commands.isNotEmpty() && connected && life == epoch) {
+            while (!commands.isEmpty() && connected && life == epoch) {
                 try {
-                    val expired = onDisk { disk.admit(partition, emptyList(), clock()) }
+                    val expired = onDisk(partition) { disk.admit(partition, emptyList(), clock()) }
                     if (life != epoch) return@launch
                     removeObservations(expired)
                     if (expired.isNotEmpty()) publish()
                     if (commands.isEmpty()) break
-                    val first = commands.firstOrNull { it.ref == null } ?: commands.first()
-                    val batch = if (first.ref == null) commands.filter { it.ref == null }.take(50)
-                        else commands.asSequence().takeWhile { it.ref == first.ref }.take(50).toList()
-                    val reply = try { request(owner, first.request(batch)) }
+                    val batch = commands.batch()
+                    val reply = try { request(owner, batch.first().request(batch)) }
                     catch (failure: com.lingxi.code.teams.TeamMessageFailure) {
                         if (failure.status !in setOf(400, 403, 404, 409)) throw failure
                         null
@@ -593,17 +688,18 @@ internal class NotificationsModel(
                     val previousAccepted = optimistic.count { it !in pendingDiscounts }
                     val badge = if (accepted == 0 || countAt == 0L) null else
                         NotificationCountLease((cloudCount - accepted - previousAccepted).coerceAtLeast(0), countAt)
-                    onDisk { disk.acknowledge(partition, batch, confirmed, now, badge) }
+                    onDisk(partition) { disk.acknowledge(partition, batch, confirmed, now, badge) }
                     if (life != epoch) return@launch
                     confirmedSeen.entries.removeIf { it.value <= now }
                     confirmedSeen.putAll(confirmed)
-                    commands.removeAll(batch.toSet())
+                    commands.removeAll(keys)
                     val acknowledged = pendingDiscounts.filterValues { it in keys }.keys.toList()
                     for (id in acknowledged) {
                         pendingDiscounts.remove(id)
                         if (id !in confirmed) optimistic.remove(id)
                     }
-                    publish()
+                    if (acknowledged.isNotEmpty() || confirmed.keys.any(page::containsKey) ||
+                        batch.any { receiptIds(it).any(page::containsKey) }) publish()
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { delay(5_000) }
             }
@@ -635,7 +731,8 @@ internal class NotificationsModel(
             localAssistantNoticeId(item.key, it.key, it.kind)
         }
         val ids = actions.keys + setOf(completion, resultFailure, failure)
-        val saved = onDisk { disk.localEntries("account:$owner", ids, clock()) }.associateBy { it.id }
+        val partition = "account:$owner"
+        val saved = onDisk(partition) { disk.localEntries(partition, ids, clock()) }.associateBy { it.id }
         return JSONObject().apply {
             if (item.sourceCursor > 0 && (completion in saved || resultFailure in saved)) put("through", item.sourceCursor)
             if (item.failureRevision != null && failure in saved) put("failureRevision", item.failureRevision)
@@ -723,7 +820,7 @@ internal class NotificationsModel(
         val total = (remote.toLong() + local.values.count { !it.seen }).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         badgeCount.value = total
         model.value = NotificationSnapshot((cloud + local.values).sortedWith(compareByDescending<NotificationEntry> { it.lastActivityAt }.thenBy { it.id }),
-            total, loading, next != null && !offline, offline)
+            total, loading, next != null && !offline, offline, storageFailed = diskQueues[account]?.retry != null)
     }
 }
 

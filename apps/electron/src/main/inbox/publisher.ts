@@ -138,9 +138,22 @@ export class SummaryPublisher {
     const scope = JSON.stringify(uid);
     this.store.observeArchives(scope, entries.values());
     const legacy = this.store.pendingArchives(scope);
-    const disabled = this.store.disabledChats(uid);
-    const sources = new Set([...bindings.keys(), ...[...entries.values()].map((e) => e.item.ref.sourceId)]);
-    for (const sourceId of sources) {
+    const sources = new Map<string, {
+      entries: LocalEntry[];
+      removals: { key: string; revision: number; conversationId: string }[];
+    }>();
+    for (const source of bindings.keys()) sources.set(source, { entries: [], removals: [] });
+    for (const entry of entries.values()) {
+      const source = entry.item.ref.sourceId;
+      const group = sources.get(source);
+      if (group) group.entries.push(entry);
+      else sources.set(source, { entries: [entry], removals: [] });
+    }
+    if (enabled) for (const [key, revision] of this.store.disabledChats(uid)) {
+      const [, source, conversationId] = key.split(':');
+      sources.get(source)?.removals.push({ key, revision, conversationId });
+    }
+    for (const [sourceId, group] of sources) {
       check();
       const sourceSecret = await this.secret(uid, sourceId);
       check();
@@ -169,10 +182,8 @@ export class SummaryPublisher {
       if (!enabled) continue;
       const generation = binding.generation;
       // Explicit removals persist even if the source catalog later omits the session.
-      for (const [key, revision] of disabled) {
-        const [, source, conversationId] = key.split(':');
+      for (const { key, revision, conversationId } of group.removals) {
         if (
-          source !== sourceId ||
           !this.store.mayHavePublished(uid, key, generation) ||
           this.store.confirmedChat(uid, key, generation, revision)
         )
@@ -196,8 +207,7 @@ export class SummaryPublisher {
         this.store.confirmChat(uid, key, generation, revision, true);
         this.changed();
       }
-      for (const entry of entries.values()) {
-        if (entry.item.ref.sourceId !== sourceId) continue;
+      for (const entry of group.entries) {
         check();
         const { key } = entry.item;
         const chat = this.store.chatConsent(uid, key);

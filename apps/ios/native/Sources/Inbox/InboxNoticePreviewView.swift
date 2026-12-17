@@ -64,10 +64,13 @@ struct InboxNoticePreviewView: View {
             guard !Task.isCancelled, inbox.uid == uid, inbox.notificationPreview?.id == preview.id else { return }
             assistantText = text
         } else {
-            guard let uid, await inbox.authorized(preview.row.ref) != nil else { return }
+            guard let uid, await inbox.authorized(preview.row.ref) != nil,
+                  !Task.isCancelled, inbox.uid == uid, inbox.notificationPreview?.id == preview.id else { return }
             let transport = InboxTransport(uid: uid)
-            let message = try? await transport.noticeMessage(preview)
-            let task = try? await transport.noticeTask(preview)
+            let target = preview
+            async let messageRequest = try? transport.noticeMessage(target)
+            async let taskRequest = try? transport.noticeTask(target)
+            let (message, task) = await (messageRequest, taskRequest)
             guard !Task.isCancelled, inbox.uid == uid, inbox.notificationPreview?.id == preview.id else { return }
             self.message = message
             self.task = task?.0

@@ -25,9 +25,12 @@ async function until(predicate: () => boolean, describe = () => 'notification st
 }
 
 test('collapsed notification groups skip child rows and keep expansion when a new head arrives', async (context) => {
-  const { NotificationCenter, useNotificationCount } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { useNotificationCount } = loadTeamsModule<typeof import('../../../packages/inbox/notification-context')>('../inbox/notification-context');
   const { act, create } = reactTestRenderer();
-  let state = { items: [row(2), row(1)], count: 2, busy: false, hasMore: false, offline: false, error: '' };
+  let titleReads = 0;
+  const oldest = { ...row(1), get title() { titleReads++; return 'Oldest'; } };
+  let state = { items: [row(2), oldest], count: 2, busy: false, hasMore: false, offline: false, error: '' };
   const listeners = new Set<() => void>();
   const controller = {
     getSnapshot: () => state,
@@ -59,12 +62,15 @@ test('collapsed notification groups skip child rows and keep expansion when a ne
   assert.equal(rows().length, 0);
   await act(() => details().props.onToggle({ currentTarget: { open: true } }));
   assert.equal(rows().length, 2);
+  const readsAfterExpansion = titleReads;
+  assert.ok(readsAfterExpansion > 0);
   await update({ items: [{ ...row(3), title: 'New head' }, ...state.items], busy: true });
   assert.equal(details().props.open, true);
   assert.equal(rows().length, 3);
   assert.deepEqual(renderedCounts, [2]);
   await update({ count: 3 });
   assert.deepEqual(renderedCounts, [2, 3]);
+  assert.equal(titleReads, readsAfterExpansion, 'new head and badge updates reuse the unchanged row');
   await act(() => details().props.onToggle({ currentTarget: { open: false } }));
   assert.equal(rows().length, 0);
 });

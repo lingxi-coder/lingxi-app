@@ -1,18 +1,12 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { intlTag, tk, useTeamsText } from '../teams/i18n.js';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { intlTag, tk, useTeamsText, type TeamsText } from '../teams/i18n.js';
 import { useIsoLayoutEffect } from '../teams/ui.js';
-import type { InboxNotice } from './contracts.js';
+import type { InboxNotice, LocalNotificationSession } from './contracts.js';
 import { NotificationsContext } from './notification-context.js';
 import { emptyNotifications, groupNotices, type NotificationsController, type OpenedNotification } from './notifications.js';
 
 const noop = () => () => {};
 const empty = () => emptyNotifications;
-const zero = () => 0;
-export function useNotificationCount(controller?: NotificationsController) {
-  const current = useContext(NotificationsContext);
-  const model = controller ?? current;
-  return useSyncExternalStore(model?.subscribe ?? noop, model?.getCount ?? zero, zero);
-}
 
 export function useNotificationSnapshot(controller?: NotificationsController) {
   const current = useContext(NotificationsContext);
@@ -87,6 +81,37 @@ const results: Record<string, ReturnType<typeof tk>> = {
   unavailable: tk('notifications_unavailable'),
 };
 
+const readSession: LocalNotificationSession = { unread: false, pending: [] };
+
+function noticeLabel(notice: InboxNotice, t: TeamsText) {
+  return [notice.sourceLabel, kinds[notice.kind] ? t(kinds[notice.kind]!) : '',
+    notice.result && results[notice.result] ? t(results[notice.result]!) : ''].filter(Boolean).join(' · ');
+}
+
+const NotificationRow = memo(function NotificationRow({ notice, session, date, t, opening, open }: {
+  notice: InboxNotice;
+  session?: LocalNotificationSession;
+  date: Intl.DateTimeFormat;
+  t: TeamsText;
+  opening: boolean;
+  open: (id: string) => Promise<void>;
+}) {
+  return (
+    <li>
+      <button type="button" className="lx-notification-row" disabled={opening} onClick={() => { void open(notice.id); }}>
+        <span className="lx-notification-text">
+          <strong>{notice.title}</strong>
+          <span>{[noticeLabel(notice, t), ...(session?.pending ?? []).flatMap(kind =>
+            kind !== notice.kind && kinds[kind] ? [t(kinds[kind]!)] : [],
+          )].filter(Boolean).join(' · ')}</span>
+        </span>
+        <time dateTime={new Date(notice.lastActivityAt).toISOString()}>{date.format(notice.lastActivityAt)}</time>
+        {(session?.unread ?? notice.seenAt === null) ? <span className="lx-notification-dot" role="img" aria-label={t('notifications_unseen')} /> : null}
+      </button>
+    </li>
+  );
+});
+
 export function NotificationCenter({ controller, locale, onOpen, includeRoute, focusId, showCachedPreview, emptyIcon }: {
   controller: NotificationsController;
   locale: string;
@@ -141,21 +166,9 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
     () => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }),
     [locale],
   );
-  const label = (notice: InboxNotice) => [notice.sourceLabel, kinds[notice.kind] ? t(kinds[notice.kind]!) : '',
-    notice.result && results[notice.result] ? t(results[notice.result]!) : ''].filter(Boolean).join(' · ');
-  const row = (notice: InboxNotice, session?: NonNullable<typeof snapshot.sessions>[string]) => (
-    <li key={session ? notice.key : notice.id}>
-      <button type="button" className="lx-notification-row" disabled={opening === notice.id} onClick={() => { void open(notice.id); }}>
-        <span className="lx-notification-text">
-          <strong>{notice.title}</strong>
-          <span>{[label(notice), ...(session?.pending ?? []).flatMap(kind =>
-            kind !== notice.kind && kinds[kind] ? [t(kinds[kind]!)] : [],
-          )].filter(Boolean).join(' · ')}</span>
-        </span>
-        <time dateTime={new Date(notice.lastActivityAt).toISOString()}>{date.format(notice.lastActivityAt)}</time>
-        {(session?.unread ?? notice.seenAt === null) ? <span className="lx-notification-dot" role="img" aria-label={t('notifications_unseen')} /> : null}
-      </button>
-    </li>
+  const row = (notice: InboxNotice, session?: LocalNotificationSession) => (
+    <NotificationRow key={session ? notice.key : notice.id} notice={notice} session={session}
+      date={date} t={t} opening={opening === notice.id} open={open} />
   );
   const [groupState, setGroups] = useState(() => reconcileGroups(controller, snapshot.items));
   if (groupState.controller !== controller || groupState.items !== snapshot.items) {
@@ -171,7 +184,7 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
       <h1>{t('settings_notifications')}</h1>
       {error ? <p className="lx-notification-feedback" role="alert">{t('tw_notification_open_failed')}</p> : null}
       {cachedItem ? <article aria-label={t('inbox_notice')}>
-        <h2>{cachedItem.title}</h2><p>{label(cachedItem)}</p>
+        <h2>{cachedItem.title}</h2><p>{noticeLabel(cachedItem, t)}</p>
         <p role="status">{t('tw_notification_cached')}</p>
         <button type="button" disabled={!!opening} onClick={() => void open(cachedItem.id, cached.replace)}>{t('common_retry')}</button>
         <button type="button" onClick={() => { intent.current++; setCached(undefined); setOpening(undefined); }}>{t('common_close')}</button>
@@ -191,7 +204,7 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
             if (!sessions || notice.offerId) return <NotificationGroup key={group.key} items={group.items} locale={locale} row={notice => row(notice)} />;
             if (seenSessions.has(notice.key)) return null;
             seenSessions.add(notice.key);
-            return row(notice, sessions[notice.key] ?? (snapshot.sessionSummaryPending ? undefined : { unread: false, pending: [] }));
+            return row(notice, sessions[notice.key] ?? (snapshot.sessionSummaryPending ? undefined : readSession));
           })}
         </ul> : null}
         {snapshot.hasMore ? <button className="lx-notification-more" type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>

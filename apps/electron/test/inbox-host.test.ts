@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { setImmediate as flush } from 'node:timers/promises';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { InboxItem, InboxPage, InboxNotice, NotificationPage } from '../../../packages/inbox/contracts.js';
+import type { InboxItem, InboxPage, InboxNotice, NotificationCount, NotificationPage } from '../../../packages/inbox/contracts.js';
 import { InboxController } from '../../../packages/inbox/controller.js';
 import { memoryInbox } from '../../web/test/support/inboxMemory';
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
@@ -12,7 +13,7 @@ import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
 import { LocalNotifications, localNotificationID } from '../src/main/inbox/localNotifications.js';
 import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
-import { LocalInboxStore, localEntry } from '../src/main/inbox/local.js';
+import { LocalInboxStore, loadPendingAssistantActions, localEntry } from '../src/main/inbox/local.js';
 import type { AccountSessionStore } from '../src/main/account.js';
 import { desktopTeamEnvironment } from '../src/main/teams/environment.js';
 import { FriendsService } from '../src/main/teams/friends.js';
@@ -89,6 +90,8 @@ function fixture(
       if (c.action === 'assistantPublish')
         return Response.json({ sourceRevision: c.sourceRevision, sourceCursor: c.sourceCursor });
       if (c.action === 'list' || c.action === 'notices') return Response.json({ items: [], next: null });
+      if (c.action === 'notificationItems') return Response.json({ items: [] });
+      if (c.action === 'notificationCount') return Response.json({ count: 0 });
       return Response.json({ ok: true });
     },
     ...override,
@@ -272,6 +275,73 @@ test('account switch fences a previous HTTP response and local cursor scopes', a
   await assert.rejects(request, /INVALID_SESSION/);
   await assert.rejects(f.service.request('a', { action: 'get', key }), /INVALID_SESSION/);
   assert.equal((await f.service.request<{ item: InboxItem }>('b', { action: 'get', key })).item.readThrough, 10);
+});
+
+test('mixed lookups overlap the cloud and catalog, then use the latest local revision', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-overlap-'));
+  let finish!: (response: Response) => void;
+  const waiting = new Promise<Response>(resolve => { finish = resolve; });
+  let started = false, loads = 0;
+  const { service } = fixture('owner', [], dir, {
+    localSessions: async () => [row('session', ++loads)],
+    fetcher: async () => { started = true; return waiting; },
+  });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const pending = service.request<InboxPage>('owner', { action: 'inboxItems', keys: ['team:a:b', key] });
+  await flush();
+  assert.equal(started, true);
+  assert.equal(loads, 1);
+  service.invalidateLocal();
+  finish(Response.json({ items: [] }));
+  assert.equal((await pending).items[0]?.lastActivityAt, 2);
+  assert.equal(loads, 2);
+  service.invalidateLocal();
+  await service.request('owner', { action: 'inboxItems', keys: ['team:a:b'] });
+  assert.equal(loads, 2);
+});
+
+test('publication groups interleaved sources in encounter order and removes only the disabled chat', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-multiple-sources-'));
+  const rows = ['one', 'two', 'three', 'four'].map((name, i) => {
+    const input = row(name);
+    input.row.activity_json = JSON.stringify({ ...JSON.parse(input.row.activity_json!), sourceId: i % 2 ? 'b' : 'a' });
+    return input;
+  });
+  const { service, calls } = fixture('owner', rows, dir);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  await service.setSummarySync('owner', true);
+  assert.deepEqual(calls.filter(c => c.action === 'assistantPublish').map(c => [c.sourceId, c.conversationId]),
+    [['a', 'one'], ['a', 'three'], ['b', 'two'], ['b', 'four']]);
+  await service.setConversationSummarySync('owner', 'assistant:b:two', false);
+  assert.deepEqual(calls.filter(c => c.action === 'assistantRemove').map(c => [c.sourceId, c.conversationId]),
+    [['b', 'two']]);
+  assert.equal(calls.filter(c => c.action === 'assistantPublish').length, 4);
+});
+
+test('a catalog batch keeps valid action proofs isolated from other sources, stale revisions and symlinks', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-sidecars-')), root = join(dir, 'inbox-activity');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(root);
+  writeFileSync(join(root, 'source-id'), 'source');
+  const entries = Array.from({ length: 12 }, (_, i) => {
+    const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(i).padStart(12, '0');
+    const input = row(uuid);
+    input.row.activity_json = JSON.stringify({ ...JSON.parse(input.row.activity_json!),
+      sourceId: i === 3 ? 'other' : 'source', pendingActionRevision: 7 });
+    const session = join(root, uuid), file = join(session, 'actions.json');
+    mkdirSync(session);
+    const data = JSON.stringify({ revision: i === 5 ? 6 : 7, leases: [{ key: uuid, kind: 'approval' }] });
+    if (i === 7) {
+      writeFileSync(join(dir, 'outside'), data);
+      symlinkSync(join(dir, 'outside'), file);
+    } else writeFileSync(file, data);
+    return localEntry(input)!;
+  });
+  await loadPendingAssistantActions(dir, entries);
+  for (const [i, entry] of entries.entries()) {
+    const id = createHash('sha256').update(entry.ref.sessionId).digest('hex');
+    assert.deepEqual(entry.summary.pendingActions, [3, 5, 7].includes(i) ? undefined : [{ id, kind: 'approval' }]);
+  }
 });
 
 test('explicit source opt-in publishes sanitized metadata and securely derived stable credentials, disable revokes it', async (t) => {
@@ -509,6 +579,100 @@ test('pending cloud notices re-check server eligibility before delivery and resp
   assert.deepEqual(actions, ['notificationCandidates', 'notice', 'notice']);
 });
 
+test('an overdue alert and badge churn cannot bypass a failed scan retry deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
+  const calls: string[] = [];
+  const delivery = new NoticeDelivery(async (_uid, _epoch, command) => {
+    calls.push(command.action);
+    if (calls.length <= 2) throw new Error('INBOX_OFFLINE');
+    return { items: [] } as never;
+  }, { has: () => false, remember: () => {} }, () => true, () => false, () => true, () => true, 'device');
+  t.after(() => delivery.reset());
+  const change = (revision: number) => delivery.changed('owner', 1, { count: 1,
+    shards: { '0': { revision, changes: [{ id: 'pending', state: 'changed' }] } } });
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
+  change(1);
+  change(2);
+  await tick(125);
+  change(3);
+  await tick(29_999);
+  assert.deepEqual(calls, ['notificationCandidates']);
+  await tick(1);
+  assert.deepEqual(calls, ['notificationCandidates', 'notificationCandidates']);
+  delivery.reset();
+  change(1);
+  await tick(125);
+  assert.equal(calls.length, 3);
+});
+
+test('an older server falls back to single device checks and transient retries end at expiry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  const checked: string[] = [], sent: string[] = [];
+  const delivery = new NoticeDelivery(async (_uid, _epoch, command) => {
+    if (command.action === 'notificationCandidates') return { items: [] } as never;
+    if (command.action === 'notificationItems') {
+      checked.push('batch');
+      throw new Error('INVALID_INPUT');
+    }
+    checked.push(command.id);
+    if (command.id === 'offline') throw new Error('INBOX_OFFLINE');
+    return { item: { id: command.id, key, kind: 'reply', generation: 1, lastActivityAt: 10_000,
+      deliverAfter: 10_000, deliverable: true } } as never;
+  }, { has: () => false, remember: () => {} }, () => true, () => false, () => true,
+    notice => { sent.push(notice.id!); return true; }, 'desktop');
+  t.after(() => delivery.reset());
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
+  delivery.changed('owner', 1, { count: 0, shards: {} });
+  await tick(125);
+  delivery.changed('owner', 1, { count: 2, shards: { a: { revision: 1, changes: [
+    { id: 'offline', state: 'changed' }, { id: 'ready', state: 'changed' },
+  ] } } });
+  await tick(125);
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(checked, ['batch', 'offline', 'ready']);
+  assert.deepEqual(sent, ['ready']);
+  await tick(30_000);
+  await tick(3600_000);
+  assert.deepEqual(checked, ['batch', 'offline', 'ready', 'offline']);
+});
+
+test('a burst checks at most 50 IDs per request and ignores alerts withdrawn in flight', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  const ids = Array.from({ length: 75 }, (_, i) => i.toString(16).padStart(64, '0'));
+  const batches: string[][] = [], sent: string[] = [];
+  let resume!: () => void;
+  const pending = new Promise<void>(resolve => { resume = resolve; });
+  const delivery = new NoticeDelivery(async (_uid, _epoch, command) => {
+    if (command.action === 'notificationCandidates') return { items: [] } as never;
+    assert.equal(command.action, 'notificationItems');
+    assert.equal(command.deviceId, 'desktop');
+    batches.push(command.ids);
+    if (batches.length === 1) await pending;
+    return { items: command.ids.slice().reverse().map((id: string) => ({
+      id, key, kind: 'reply', generation: 1, lastActivityAt: 10_000, deliverAfter: 10_000, deliverable: id !== ids[1],
+    })) } as never;
+  }, { has: () => false, remember: () => {} }, () => true, () => false, () => true,
+    notice => { sent.push(notice.id!); return true; }, 'desktop');
+  t.after(() => delivery.reset());
+  delivery.changed('owner', 1, { count: 0, shards: {} });
+  t.mock.timers.tick(125);
+  await flush();
+  const shard = (part: string[]) => ({ revision: 1, changes: part.map(id => ({ id, state: 'changed' as const })) });
+  delivery.changed('owner', 1, { count: ids.length, shards: { a: shard(ids.slice(0, 50)), b: shard(ids.slice(50)) } });
+  t.mock.timers.tick(125);
+  await flush();
+  delivery.changed('owner', 1, { count: ids.length - 1, shards: {
+    a: { revision: 2, changes: [{ id: ids[0]!, state: 'seen' }] }, b: shard(ids.slice(50)),
+  } });
+  resume();
+  await flush();
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(batches, [ids.slice(0, 50), ids.slice(50)]);
+  assert.deepEqual(sent, ids.slice(2));
+});
+
 test('an active but unobserved conversation still delivers after the exact-read grace period', async t => {
   const at = Date.now();
   const notices = ['shown', 'below-fold'].map(id => ({
@@ -518,9 +682,9 @@ test('an active but unobserved conversation still delivers after the exact-read 
   const ledger = new Set<string>();
   const delivery = new NoticeDelivery(async (_uid, _epoch, command) => {
     if (command.action === 'notificationCandidates') return { items: notices } as never;
-    assert.equal(command.action, 'notice');
-    checked.push(command.id);
-    return { item: { ...notices.find(item => item.id === command.id), deliverable: command.id === 'below-fold' } } as never;
+    assert.equal(command.action, 'notificationItems');
+    checked.push(...command.ids);
+    return { items: notices.map(item => ({ ...item, deliverable: item.id === 'below-fold' })) } as never;
   }, {
     has: id => ledger.has(id),
     remember: ids => { for (const id of ids) ledger.add(id); },
@@ -677,6 +841,43 @@ test('signed-in local notifications are independently visible while cloud is blo
   await assert.rejects(service.localNotificationPage('another-user'), /INVALID_SESSION/);
 });
 
+test('local badge summaries survive repeated tallies but not receipts, catalog changes, expiry or account switches', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-local-summary-'));
+  const now = Date.now(), lifetime = 30 * 86400_000;
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const history = new LocalNotifications(dir, now - lifetime);
+  const entries: InboxNotice[] = ['a', 'b'].map((id, index) => ({
+    id: id.repeat(64), key, generation: 1, kind: 'reply',
+    lastActivityAt: now - lifetime + 100 + index, seenAt: null, title: 'Session', sourceLabel: '',
+  }));
+  for (const entry of entries) history.record(JSON.stringify('owner'), entry, now);
+  history.close();
+  const { service, setUid, calls } = fixture('owner', [row()], dir);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const first = await service.notificationSnapshot('owner');
+  assert.equal(first.localCount, 1);
+  const tally = await service.request<NotificationCount>('owner', { action: 'notificationCount' });
+  assert.equal(tally.localSessions, first.localSessions);
+  const remote = 'c'.repeat(64), [older, newer] = entries;
+  const batch = await service.request<NotificationPage>('owner', {
+    action: 'notificationItems', ids: [newer!.id, remote, older!.id, newer!.id],
+  });
+  assert.deepEqual(batch.items, [newer, older]);
+  assert.deepEqual(calls.at(-1), { action: 'notificationItems', ids: [remote] });
+  await service.request('owner', { action: 'notificationSeen', ids: [newer!.id, older!.id] });
+  const seen = await service.notificationSnapshot('owner');
+  assert.equal(seen.localCount, 0);
+  assert.equal(seen.localSessions[key]?.unread, false);
+  service.invalidateLocal();
+  assert.notEqual((await service.notificationSnapshot('owner')).localSessions, seen.localSessions);
+  setUid('second');
+  assert.deepEqual((await service.notificationSnapshot('second')).localSessions, {});
+  setUid('owner');
+  assert.ok((await service.notificationSnapshot('owner')).localSessions[key]);
+  t.mock.timers.tick(101);
+  assert.deepEqual((await service.notificationSnapshot('owner')).localSessions, {});
+});
+
 test('desktop notification count de-duplicates a local session also present in the cloud tally', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-notification-union-'));
   const now = Date.now(), uid = 'owner';
@@ -739,6 +940,22 @@ test('a rejected summary or receipt request is reported once without scanning ot
     await assert.rejects(service.request('owner', page), { message: code });
     assert.deepEqual(requests, [{ action: 'notificationCount', includeSessions: 'summaryWithReceipts' }, page]);
   }
+});
+
+test('an interrupted successful receipt response is retryable and a malformed response stays invalid', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-body-timeout-'));
+  let interrupted = true;
+  const { service } = fixture('owner', [], dir, { fetcher: async () => {
+    const response = new Response('{');
+    if (interrupted) response.json = async () => { throw new TypeError('terminated'); };
+    return response;
+  } });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const page = { action: 'notificationReceiptPage' as const, key, generation: 1,
+    through: { lastActivityAt: 20, key: 'b'.repeat(64) } };
+  await assert.rejects(service.request('owner', page), /INBOX_OFFLINE/);
+  interrupted = false;
+  assert.deepEqual(await service.request('owner', page), {});
 });
 
 test('SQLite receipt cutoff marks only the selected generation of the same session', t => {
@@ -866,6 +1083,8 @@ test('Assistant keeps separate pending notices and sends only the retained priva
 });
 
 test('local result notifications fence cutover history, preserve muted records and cancel popups after reading', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
   const dir = mkdtempSync(join(tmpdir(), 'inbox-result-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row('session', Date.now() - 5100),
@@ -873,7 +1092,7 @@ test('local result notifications fence cutover history, preserve muted records a
   const f = fixture(null, [r], dir, { notify: (n) => { received.push(n.key); } });
   t.after(() => f.service.close());
   f.service.start();
-  await new Promise((resolve) => setTimeout(resolve, 220));
+  await tick(220);
   assert.deepEqual(received, []);
   const update = (cursor: number, at: number) => {
     const a = JSON.parse(r.row.activity_json!);
@@ -881,9 +1100,10 @@ test('local result notifications fence cutover history, preserve muted records a
     f.service.invalidateLocal();
   };
   update(13, Date.now());
-  await new Promise((resolve) => setTimeout(resolve, 390));
+  await tick(200);
+  await tick(190);
   await f.service.request(null, { action: 'markRead', key, generation: 1, through: 13, manualUnreadRevision: 0 });
-  await new Promise((resolve) => setTimeout(resolve, 360));
+  await tick(360);
   assert.deepEqual(received, []);
   await f.service.request(null, {
     action: 'preferences',
@@ -893,7 +1113,9 @@ test('local result notifications fence cutover history, preserve muted records a
     patch: { notificationMode: 'none' },
   });
   update(14, Date.now());
-  await new Promise((resolve) => setTimeout(resolve, 5300));
+  await tick(200);
+  await tick(150);
+  await tick(4950);
   assert.deepEqual(received, []);
   const { items } = await f.service.request<import('../../../packages/inbox/contracts.js').NotificationPage>(null, { action: 'notices' });
   assert.deepEqual(items.map(item => item.through), [14, 13]);

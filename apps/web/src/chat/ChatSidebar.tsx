@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { isUnread, type InboxItem } from '../../../../packages/inbox/contracts';
 import { inboxErrorText } from '../../../../packages/inbox/errors';
-import { useNotificationCount } from '../../../../packages/inbox/NotificationCenter';
+import { useNotificationCount } from '../../../../packages/inbox/notification-context';
 import { teamsText } from '../../../../packages/teams/i18n';
 import { formatListTime } from '../../../../packages/teams/stream';
 import type { ChatTarget } from '../app/router';

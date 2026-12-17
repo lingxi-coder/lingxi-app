@@ -60,6 +60,8 @@ export function requireNotificationCompositeIndexes(indexes, deployed) {
   ].map(([collectionGroup, ...paths]) => ({ collectionGroup, queryScope: 'COLLECTION_GROUP',
     fields: paths.map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) }));
   const exact = [membershipBaselineIndex, ...invitationSweepIndexes, ...recoveryQueries,
+    { collectionGroup: 'inboxNotices', queryScope: 'COLLECTION',
+      fields: ['key', 'generation', 'seenAt'].map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) },
     ...['retainUntil', 'lastActivityAt'].map(fieldPath => ({ collectionGroup: 'inboxNotices', queryScope: 'COLLECTION', fields: [
       { fieldPath: 'notificationVersion', order: 'ASCENDING' }, { fieldPath, order: 'ASCENDING' }
     ] }))];

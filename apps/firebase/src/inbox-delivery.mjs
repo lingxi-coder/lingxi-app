@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
 import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
-import { access, captureTiming, noticeAdmissionMatches, owner } from './inbox-store.mjs';
+import { captureTiming, noticeAdmissionMatches, noticeData, noticeSource, owner } from './inbox-store.mjs';
 import { pooled } from './async-work.mjs';
 import { runNotificationTransaction, isNotification, notificationChanged, notificationCount, notifications, notificationVersion, retireNotification } from './notifications.mjs';
 import { heldReplyAllowed } from './held-reply-jobs.mjs';
@@ -68,7 +68,7 @@ export async function authorizedTargets(tx, db, uid, acl, event, now) {
   const target = {};
   if (!acl.thread) return target;
   if (safeTarget(event.taskId)) {
-    const task = (await tx.get(acl.root.collection('tasks').doc(event.taskId))).data();
+    const task = noticeData(tx, await tx.get(acl.root.collection('tasks').doc(event.taskId)));
     if (event.heldReply) {
       if (!(await heldReplyAllowed(tx, acl, task, uid, now))) return target;
     } else if (
@@ -79,7 +79,7 @@ export async function authorizedTargets(tx, db, uid, acl, event, now) {
     target.taskId = event.taskId;
   }
   if (safeTarget(event.messageId)) {
-    const m = (await tx.get(acl.thread.collection('messages').doc(event.messageId))).data();
+    const m = noticeData(tx, await tx.get(acl.thread.collection('messages').doc(event.messageId)));
     if (m && !m.recalled) target.messageId = event.messageId;
   }
   return target;
@@ -93,20 +93,20 @@ export async function inspectNotice(tx, db, uid, event, now) {
   }
   const ref = splitKey(event.key);
   const [acl, doc] = await Promise.all([
-    access(tx, db, uid, ref),
+    noticeSource(tx, db, uid, ref),
     tx.get(account.collection('inbox').doc(event.key))
   ]);
   if (
     acl?.generation !== event.generation ||
     (ref.kind === 'assistant' &&
       (acl.conversationConsentRevision ?? 0) !== (event.conversationConsentRevision ?? 0)) ||
-    !eligible(event, doc.data() ?? (event.heldReply ? emptyRow({ ...ref, generation: event.generation }) : null), now)
+    !eligible(event, noticeData(tx, doc) ?? (event.heldReply ? emptyRow({ ...ref, generation: event.generation }) : null), now)
   )
     return false;
   if (!acl.thread) return true;
   if (!await noticeAdmissionMatches(tx, account, acl, event)) return false;
   if (event.messageId) {
-    const message = (await tx.get(acl.thread.collection('messages').doc(event.messageId))).data();
+    const message = noticeData(tx, await tx.get(acl.thread.collection('messages').doc(event.messageId)));
     if (!message || message.recalled || message.author?.uid === uid) return false;
     if (message.author?.kind === 'user' && !event.taskId) {
       const change = event.sourceEventId;
@@ -114,18 +114,19 @@ export async function inspectNotice(tx, db, uid, event, now) {
         acl.root.collection('members').doc(message.author.uid),
         acl.thread.collection('changes').doc(event.createChangeId ?? message.changeId)
       );
+      const creation = noticeData(tx, receipt);
       if (
         !sender.exists ||
-        receipt.data()?.messageId !== change ||
-        receipt.data().operation !== 'create' ||
-        sender.data().generation !== receipt.data().generation ||
+        !creation || creation.messageId !== change ||
+        creation.operation !== 'create' ||
+        noticeData(tx, sender).generation !== creation.generation ||
         !acl.chat.memberUids.includes(message.author.uid)
       )
         return false;
     }
   }
   if (event.taskId) {
-    const task = (await tx.get(acl.root.collection('tasks').doc(event.taskId))).data();
+    const task = noticeData(tx, await tx.get(acl.root.collection('tasks').doc(event.taskId)));
     if (event.heldReply)
       return task?.state === 'awaiting_approval' && task.deadline > now && await heldReplyAllowed(tx, acl, task, uid, now);
     if (

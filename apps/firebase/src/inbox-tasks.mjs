@@ -1,6 +1,6 @@
 import { SharedBotsStore } from './shared-bots.mjs';
 import { capped, digest, makeKey, millis } from './inbox-model.mjs';
-import { access, channelNotificationAdmission, conversationNotice, captureTiming, initialChatInboxRow, owner, prepareInboxRow } from './inbox-store.mjs';
+import { access, admissionRow, channelNotificationAdmission, conversationNotice, captureTiming, owner, prepareInboxRow } from './inbox-store.mjs';
 import { runNotificationTransaction, markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification,
   taskNotificationEvent } from './notifications.mjs';
 
@@ -47,9 +47,9 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
     if (task && (task.conversationId !== acl.thread.id || (admission && task.messageSeq <= admission.baseline))) return null;
     const epoch = admission?.floor ? `${acl.generation}-${admission.floor}` : String(acl.generation);
     const marks = doc.collection('epochs').doc(epoch).collection('inboxTaskMarks');
-    const marker = marks.doc(taskId),
-      previous = (await tx.get(marker)).data();
-    const live = await taskAllowed(tx, db, acl, task, uid);
+    const marker = marks.doc(taskId);
+    const [markerDoc, live] = await Promise.all([tx.get(marker), taskAllowed(tx, db, acl, task, uid)]);
+    const previous = markerDoc.data();
     const wait =
       // A task that waits for another Bot's reply waits for no person: nothing is asked of anyone.
       live && task.state === 'waiting' && task.deadline > now && task.currentWaitKind !== 'delegation'
@@ -65,7 +65,7 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
       return wait?.state === 'pending' ? task.deadline : null;
     const before = beforeDoc.data();
     const row = before?.ref.generation === acl.generation ? { ...before }
-      : await initialChatInboxRow(tx, doc, { ...ref, generation: acl.generation }, acl.chat);
+      : admissionRow({ ...ref, generation: acl.generation }, admission);
     const [pending, failed] = await Promise.all([
       tx.get(marks.where('pendingUntil', '>', now).limit(101)),
       tx.get(marks.where('kind', '==', 'failure').limit(2))

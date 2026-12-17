@@ -190,7 +190,7 @@ export type InboxCommand =
   | { action: 'inboxItems'; keys: string[]; known?: Record<string, string> }
   | { action: 'notificationCount' }
   | NotificationReceiptPageRequest
-  | { action: 'notificationItems'; ids: string[] }
+  | { action: 'notificationItems'; ids: string[]; deviceId?: string }
   | { action: 'notificationCandidates'; after?: InboxCursor; deviceId: string }
   | {
       action: 'markAllReadSnapshot';

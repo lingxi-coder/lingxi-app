@@ -210,12 +210,11 @@ export function buildPushMessage(device, input, now = Date.now()) {
 // One FCM message per device, built by `build(device)`.
 async function deliver(store, messaging, devices, build, clock, allowed = async () => true) {
   let sent = 0, failed = 0, invalidated = 0;
-  for (const device of devices) {
-    // Re-read immediately before sending; registration/logout may have changed
-    // while a previous device was being sent to.
-    if (!await allowed(device)) continue;
+  await pooled(devices, async device => {
+    // Recheck authorization and registration as each worker takes a device.
+    if (!await allowed(device)) return;
     const current = (await store.device(device.id).get()).data();
-    if (current?.uid !== device.uid || current?.revision !== device.revision || millis(current.expiresAt) <= clock()) continue;
+    if (current?.uid !== device.uid || current?.revision !== device.revision || millis(current.expiresAt) <= clock()) return;
     try {
       await messaging.send(build(device)); sent++;
     } catch (error) {
@@ -226,7 +225,7 @@ async function deliver(store, messaging, devices, build, clock, allowed = async 
       // Generic invalid-argument can describe the payload. Never delete a registration
       // for that error or for transient provider/authentication failures.
     }
-  }
+  }, 4);
   return { sent, failed, invalidated };
 }
 

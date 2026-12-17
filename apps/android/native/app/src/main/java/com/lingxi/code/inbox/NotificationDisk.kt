@@ -34,7 +34,7 @@ internal const val NOTIFICATION_HISTORY_MS = 30 * 86_400_000L
 internal const val NOTIFICATION_OBSERVATION_LIMIT = 5_000
 
 internal class NotificationDisk(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "notifications.db").path, null, 2), NotificationStorage {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "notifications.db").path, null, 3), NotificationStorage {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE entries(owner TEXT NOT NULL, id TEXT NOT NULL, local INTEGER NOT NULL, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner,id))")
@@ -43,14 +43,21 @@ internal class NotificationDisk(context: Context) :
         createObservationExpiryIndex(db)
         db.execSQL("CREATE TABLE badges(owner TEXT PRIMARY KEY, count INTEGER NOT NULL, at INTEGER NOT NULL)")
         createSeen(db)
+        createSeenExpiryIndex(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("ALTER TABLE pending ADD COLUMN queuedAt INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("UPDATE pending SET queuedAt = ? WHERE source != ''", arrayOf<Any>(System.currentTimeMillis()))
-        createObservationExpiryIndex(db)
-        createSeen(db)
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE pending ADD COLUMN queuedAt INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE pending SET queuedAt = ? WHERE source != ''", arrayOf<Any>(System.currentTimeMillis()))
+            createObservationExpiryIndex(db)
+            createSeen(db)
+        }
+        if (oldVersion < 3) createSeenExpiryIndex(db)
     }
+
+    private fun createSeenExpiryIndex(db: SQLiteDatabase) =
+        db.execSQL("CREATE INDEX seen_expiry ON seen(expires)")
 
     private fun createObservationExpiryIndex(db: SQLiteDatabase) =
         db.execSQL("CREATE INDEX pending_origin_expiry ON pending(queuedAt) WHERE source!=''")
@@ -73,7 +80,7 @@ internal class NotificationDisk(context: Context) :
                 else if (isCloudInboxLeaseFresh(rows.getLong(1), now)) cloud.add(LeasedNotification(entry, rows.getLong(1)))
             }
         }
-        pruneObservations(db, owner, now)
+        pruneObservations(db, owner, now, collect = false)
         val reads = db.rawQuery("SELECT source,generation,id FROM pending WHERE owner=? ORDER BY seq", arrayOf(owner)).use { rows ->
             buildList { while (rows.moveToNext()) add(NotificationRead(InboxRef.fromKey(rows.getString(0), rows.getLong(1)), rows.getString(2))) }
         }
@@ -107,22 +114,25 @@ internal class NotificationDisk(context: Context) :
         pruneObservations(db, owner, now)
     }
 
-    private fun pruneObservations(db: SQLiteDatabase, owner: String, now: Long): Set<NotificationRead> {
+    private fun pruneObservations(db: SQLiteDatabase, owner: String, now: Long, collect: Boolean = true): Set<NotificationRead> {
         val observed = mutableSetOf<NotificationRead>()
-        val cutoff = now - NOTIFICATION_HISTORY_MS
-        db.rawQuery(
-            """SELECT seq,source,generation,id FROM pending WHERE owner=? AND source!='' AND
-                (queuedAt<=? OR seq IN (SELECT seq FROM pending WHERE owner=? AND source!='' ORDER BY seq DESC LIMIT -1 OFFSET ?))""",
-            arrayOf(owner, cutoff.toString(), owner, NOTIFICATION_OBSERVATION_LIMIT.toString()),
+        val cutoff = (now - NOTIFICATION_HISTORY_MS).toString()
+        // The first excluded sequence bounds all overflow for this owner.
+        // Explicit opens have an empty source and never consume this budget.
+        val through = db.rawQuery(
+            "SELECT seq FROM pending WHERE owner=? AND source!='' ORDER BY seq DESC LIMIT 1 OFFSET ?",
+            arrayOf(owner, NOTIFICATION_OBSERVATION_LIMIT.toString()),
+        ).use { rows -> if (rows.moveToFirst()) rows.getLong(0) else null }
+        if (collect) db.rawQuery(
+            "SELECT source,generation,id FROM pending WHERE owner=? AND source!='' AND (queuedAt<=? OR seq<=?)",
+            arrayOf(owner, cutoff, (through ?: 0L).toString()),
         ).use { rows ->
-            val remove = mutableListOf<String>()
             while (rows.moveToNext()) {
-                InboxRef.fromKey(rows.getString(1), rows.getLong(2))?.let { observed.add(NotificationRead(it, rows.getString(3))) }
-                remove.add(rows.getLong(0).toString())
+                InboxRef.fromKey(rows.getString(0), rows.getLong(1))?.let { observed.add(NotificationRead(it, rows.getString(2))) }
             }
-            remove.forEach { db.delete("pending", "seq=?", arrayOf(it)) }
         }
-        db.delete("pending", "source!='' AND queuedAt<=?", arrayOf(cutoff.toString()))
+        if (through != null) db.delete("pending", "owner=? AND source!='' AND seq<=?", arrayOf(owner, through.toString()))
+        db.delete("pending", "source!='' AND queuedAt<=?", arrayOf(cutoff))
         return observed
     }
 

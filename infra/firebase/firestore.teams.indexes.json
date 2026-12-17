@@ -474,6 +474,15 @@
       "collectionGroup": "inboxNotices",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "key", "order": "ASCENDING" },
+        { "fieldPath": "generation", "order": "ASCENDING" },
+        { "fieldPath": "seenAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "notificationVersion", "order": "ASCENDING" },
         { "fieldPath": "seenAt", "order": "ASCENDING" },
         { "fieldPath": "lastActivityAt", "order": "DESCENDING" },

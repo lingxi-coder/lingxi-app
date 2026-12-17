@@ -289,8 +289,8 @@ test('fanout rechecks the live source head before applying prepared changes and 
   assert.deepEqual([replay.sourceRevision, replay.sourceCursor, replay.unreadCount], [2, 2, 2]);
 });
 
-function traceInboxReads() {
-  const batches = [], queries = [], masks = [];
+function traceInboxReads({ countDecodes = false } = {}) {
+  const batches = [], queries = [], masks = [], decoded = [];
   const database = {
     collection: path => db.collection(path),
     runTransaction: (work, options) => db.runTransaction(tx => {
@@ -298,7 +298,13 @@ function traceInboxReads() {
       tx.getAll = (...refs) => {
         masks.push(refs.at(-1)?.fieldMask);
         batches.push(refs.filter(ref => !ref.fieldMask).map(ref => ref.path));
-        return getAll(...refs);
+        const docs = getAll(...refs);
+        if (!countDecodes) return docs;
+        return docs.then(rows => rows.map(doc => {
+          const data = doc.data.bind(doc);
+          doc.data = () => { decoded.push(doc.ref.path); return data(); };
+          return doc;
+        }));
       };
       tx.get = ref => {
         queries.push(ref);
@@ -307,7 +313,7 @@ function traceInboxReads() {
       return work(tx);
     }, options)
   };
-  return { store: new InboxStore(database, () => now), database, batches, queries, masks };
+  return { store: new InboxStore(database, () => now), database, batches, queries, masks, decoded };
 }
 
 function watchMessageBadge(t, client) {
@@ -684,6 +690,40 @@ test('a 50-item history page batches source ACLs and exact targets, and exact lo
   assert.deepEqual(exact.items, [items[1]]);
   await db.doc(team + '/members/me').delete();
   assert.deepEqual(await trace.store.execute('me', { action: 'notificationItems', ids: [items[1].id] }), { items: [] });
+});
+
+test('device eligibility decodes shared snapshots once per transaction and rechecks membership on the next read', options, async t => {
+  await seed(50);
+  const ids = (await notices()).map(row => row.id);
+  const trace = traceInboxReads({ countDecodes: true });
+  const command = { action: 'notificationItems', ids, deviceId: 'desktop' };
+  const response = await trace.store.execute('me', command);
+  assert.equal(response.items.filter(item => item.deliverable).length, 50);
+  const decodes = path => trace.decoded.filter(value => value === path).length;
+  t.diagnostic(JSON.stringify({ decodes: trace.decoded.length, distinct: new Set(trace.decoded).size,
+    membership: decodes(team + '/members/me'), thread: decodes(thread), inbox: decodes('users/me/inbox/' + key) }));
+  assert.equal(trace.decoded.length, new Set(trace.decoded).size);
+  assert.equal(decodes(thread), 1);
+  await db.doc(team + '/members/me').delete();
+  assert.deepEqual(await trace.store.execute('me', command), { items: [] });
+  assert.equal(decodes(team + '/members/me'), 2);
+});
+
+test('device batch checks match individual delivery decisions and omit unavailable targets', options, async () => {
+  await seed(4);
+  const ids = (await notices()).map(row => row.id);
+  const deviceId = 'phone';
+  await store.execute('me', { action: 'notificationSeen', ids: [ids[0]] });
+  const expected = await Promise.all(ids.map(async id =>
+    (await store.execute('me', { action: 'notice', id, deviceId })).item));
+  assert.equal(expected[0].deliverable, false);
+  assert.equal(expected[1].deliverable, true);
+  await db.doc(thread + '/messages/' + expected.pop().messageId).update({ recalled: true });
+  const command = { action: 'notificationItems', deviceId, ids: [...ids, ids[0], '0'.repeat(64)] };
+  assert.deepEqual((await store.execute('me', command)).items, expected);
+  assert.deepEqual((await store.execute('peer', command)).items, []);
+  await db.doc(team + '/members/me').delete();
+  assert.deepEqual((await store.execute('me', command)).items, []);
 });
 
 test('an empty candidate page still advances past ineligible unseen messages to the next eligible device alert', options, async () => {
@@ -1443,6 +1483,23 @@ test('cloud notification sessions count a source once and keep seen actions pend
   await store.execute('me', { ...publish, state: 'idle', sourceRevision: 2, pendingActionRevision: 2,
     pendingActionCount: 0, pendingActions: [] });
   assert.deepEqual(await summary(), { count: 0, sessionSummaries: {} });
+});
+
+test('one receipt page skips seen history and obsolete generations before applying the limit', options, async () => {
+  await seed(1);
+  const notices = db.collection('users/me/inboxNotices');
+  const original = (await notices.get()).docs[0], row = original.data();
+  const batch = db.batch();
+  for (let i = 0; i < 150; i++) {
+    batch.set(notices.doc(i.toString(16).padStart(64, '0')),
+      i < 100 ? { ...row, seenAt: now } : { ...row, generation: 2 });
+  }
+  await batch.commit();
+  const request = { action: 'notificationReceiptPage', key, generation: 1,
+    through: { lastActivityAt: row.lastActivityAt, key: original.id } };
+  assert.deepEqual(await store.execute('me', request), { ids: [original.id], next: null });
+  await store.execute('me', { action: 'notificationSeen', ids: [original.id] });
+  assert.deepEqual(await store.execute('me', request), { ids: [], next: null });
 });
 
 test('session count pages isolate accounts, versions and consent, and keep same-time receipts exact', options, async () => {

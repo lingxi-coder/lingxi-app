@@ -605,6 +605,32 @@ extension InboxContractTests {
         await center.configure(nil)
     }
 
+    @MainActor
+    func testNotificationObservationMatchesOnlyLoadedSourceGenerationAndRefreshesAfterPaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        let row = api.rows[0], ref = try XCTUnwrap(row.ref)
+        let other = try XCTUnwrap(InboxRef(key: row.key, generation: 2))
+        let saved = await center.observe(other, messageID: "m0")
+        XCTAssertTrue(saved)
+        XCTAssertEqual(center.count, 9)
+        XCTAssertNil(center.items.first?.seenAt)
+        center.more()
+        try await awaitNotification { center.items.count == 100 && !center.loading }
+        let seen = await center.observe(ref, messageID: "m70")
+        XCTAssertTrue(seen)
+        XCTAssertEqual(center.count, 8)
+        XCTAssertNotNil(center.items[70].seenAt)
+        XCTAssertNil(center.items.first?.seenAt)
+        await center.configure(nil)
+    }
+
     func testAnUnreadableNotificationHistoryRowDoesNotBlockQueuedOperations() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -727,6 +753,62 @@ extension InboxContractTests {
         XCTAssertTrue(badges.isEmpty)
         center.receive([:])
         XCTAssertEqual(badges, [0])
+    }
+
+    @MainActor
+    func testHiddenNotificationOverflowFencesPagingAndKeepsDurableReceipts() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        api.holdNextPage = true
+        center.more()
+        try await awaitNotification { api.pageGate != nil }
+        center.show(false)
+        let saved = await center.observe(try XCTUnwrap(api.rows[0].ref), messageID: "m0")
+        XCTAssertTrue(saved)
+        for revision in 2...6 {
+            let start = revision * 50
+            let changes = (start..<(start + 50)).map { ["id": api.rows[$0].id, "state": "changed"] }
+            center.receive(["0": .init(data: ["count": 9, "revision": revision, "changes": changes])])
+        }
+        XCTAssertEqual(center.count, 8)
+        XCTAssertTrue(center.items.isEmpty)
+        XCTAssertFalse(center.hasMore)
+        api.pageGate?.resume()
+        try await awaitNotification { api.requests.contains { $0["action"] as? String == "notificationObserved" } }
+        XCTAssertTrue(center.items.isEmpty)
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        XCTAssertNotNil(center.items.first?.seenAt)
+        XCTAssertTrue(center.hasMore)
+        XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notices" }.count, 3)
+        XCTAssertFalse(api.requests.contains { $0["action"] as? String == "notificationItems" })
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testReopeningHistoryFetchesOnlyChangesOutsideTheFreshPage() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        center.show(false)
+        let changes = [0, 70].map { ["id": api.rows[$0].id, "state": "changed"] }
+        center.receive(["0": .init(data: ["count": 9, "revision": 2, "changes": changes])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 51 && !center.loading }
+        let calls = api.requests.filter { $0["action"] as? String == "notificationItems" }
+        XCTAssertEqual(calls.compactMap { $0["ids"] as? [String] }, [[api.rows[70].id]])
+        await center.configure(nil)
     }
 
     @MainActor

@@ -2,7 +2,6 @@ import { Suspense, useCallback, useContext, useEffect, useState, useSyncExternal
 import { signOut, type User } from 'firebase/auth';
 import type { InboxController, InboxSnapshot } from '../../../../packages/inbox/controller';
 import { shareInboxWatch, watchInbox } from '../../../../packages/inbox/firestore';
-import { NotificationCenter } from '../../../../packages/inbox/NotificationCenter';
 import { NotificationsContext } from '../../../../packages/inbox/notification-context';
 import type { InboxNotice, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
 import '../../../../packages/teams/styles';
@@ -27,6 +26,10 @@ import { PaneNotice } from './panes/PaneNotice';
 import { lazyWorkspace, WorkspaceLoadFailure } from '../utils/lazyWorkspace';
 import './chat.css';
 
+const NotificationCenter = lazyWorkspace<ComponentProps<typeof import('../../../../packages/inbox/NotificationCenter').NotificationCenter>>(
+  () => import('../../../../packages/inbox/NotificationCenter').then(module => ({ default: module.NotificationCenter })),
+  WorkspaceLoadFailure,
+);
 const BotPane = lazyWorkspace<ComponentProps<typeof import('./panes/BotPane').BotPane>>(
   () => import('./panes/BotPane').then(module => ({ default: module.BotPane })), WorkspaceLoadFailure,
 );

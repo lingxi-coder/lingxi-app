@@ -1,5 +1,7 @@
 package com.lingxi.code.inbox
 
+import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteFullException
 import com.lingxi.code.teams.MessageDwell
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -48,6 +50,105 @@ class NotificationsPerformanceTest {
             rows.associateByTo(target) { it.entry.id }
             if (badge != null) this.badge = badge
         }
+    }
+
+    @Test fun fullDiskDoesNotBlockAnotherOwnerAndFailedReceiptsRemainOrderedAcrossRestore() = runTest {
+        val saved = Disk()
+        val log = mutableListOf<String>()
+        var full = true
+        val disk = object : NotificationStorage by saved {
+            override fun load(owner: String, now: Long): SavedNotifications {
+                log.add("load $owner")
+                return if (owner == "account:alice") saved.load(owner, now) else Disk().load(owner, now)
+            }
+            override fun admit(owner: String, commands: List<NotificationRead>, now: Long): Set<NotificationRead> {
+                log.add("admit $owner " + commands.single().id)
+                if (full) throw SQLiteFullException()
+                return saved.admit(owner, commands, now)
+            }
+        }
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, _ -> error("offline") },
+            StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.networkChanged(false)
+        model.accountChanged("alice", "device")
+        runCurrent()
+        model.observe(team, listOf("first"))
+        model.observe(team, listOf("second"))
+        runCurrent()
+        assertTrue(model.state.value.storageFailed)
+        assertTrue(saved.reads.isEmpty())
+        model.accountChanged("bob", "device")
+        runCurrent()
+        assertEquals("load account:bob", log.last())
+        assertFalse(model.state.value.storageFailed)
+        advanceTimeBy(10_000)
+        assertEquals(3, log.size)
+        full = false
+        model.accountChanged("alice", "device")
+        runCurrent()
+        assertEquals(listOf("admit account:alice first", "admit account:alice second", "load account:alice"), log.takeLast(3))
+        assertEquals(listOf("first", "second"), saved.reads.map { it.id })
+        assertFalse(model.state.value.storageFailed)
+    }
+
+    @Test fun lockedRestoreBacksOffAndManualRetryWakesAFullDiskWithoutLosingTheQueue() = runTest {
+        val saved = Disk()
+        var loads = 0
+        val disk = object : NotificationStorage by saved {
+            override fun load(owner: String, now: Long): SavedNotifications {
+                when (++loads) {
+                    1 -> throw SQLiteDatabaseLockedException()
+                    2 -> throw SQLiteFullException()
+                }
+                return saved.load(owner, now)
+            }
+        }
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, _ -> error("offline") },
+            StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.networkChanged(false)
+        model.accountChanged("alice", "device")
+        model.observe(team, listOf("after-restore"))
+        runCurrent()
+        assertTrue(model.state.value.storageFailed)
+        advanceTimeBy(249)
+        assertEquals(1, loads)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, loads)
+        assertTrue(saved.reads.isEmpty())
+        model.retryStorage()
+        runCurrent()
+        assertEquals(3, loads)
+        assertFalse(model.state.value.storageFailed)
+        assertEquals("after-restore", saved.reads.single().id)
+    }
+
+    @Test fun failedAcknowledgementRetriesOnlyTheLocalCommit() = runTest {
+        val saved = Disk()
+        val read = NotificationRead(team, "m")
+        saved.reads.add(read)
+        var commits = 0
+        var sends = 0
+        val disk = object : NotificationStorage by saved {
+            override fun acknowledge(owner: String, commands: List<NotificationRead>, seen: Map<String, Long>, now: Long, badge: NotificationCountLease?) {
+                if (++commits == 1) throw SQLiteFullException()
+                saved.acknowledge(owner, commands, seen, now, badge)
+            }
+        }
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, cmd ->
+            if (cmd.getString("action") == "notificationObserved") sends++
+            JSONObject().put("seen", JSONArray()).put("count", 0)
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        runCurrent()
+        assertTrue(model.state.value.storageFailed)
+        assertEquals(setOf(read), saved.reads)
+        model.retryStorage()
+        runCurrent()
+        assertTrue(saved.reads.isEmpty())
+        assertEquals(1, sends)
+        assertEquals(2, commits)
+        assertFalse(model.state.value.storageFailed)
     }
 
     @Test fun pendingReadSurvivesOrdinaryRowChangeAndFallbackAndReceiptSurvivesRestart() = runTest {
@@ -277,6 +378,26 @@ class NotificationsPerformanceTest {
         stale.complete(result(first, second))
         runCurrent()
         assertTrue(model.state.value.entries.isEmpty())
+    }
+
+    @Test fun restoredReceiptsPrioritizeExactIdsAndPreserveContiguousSourceGenerations() = runTest {
+        val disk = Disk()
+        val exact = (1..51).map { NotificationRead(null, entry(it).id) }
+        val first = NotificationRead(team, "m1")
+        val other = NotificationRead(team.copy(generation = 2), "m1")
+        val last = NotificationRead(team, "m2")
+        disk.reads.addAll(listOf(first, other) + exact + last)
+        val calls = mutableListOf<JSONObject>()
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, cmd ->
+            if (cmd.getString("action") != "notificationCount") calls.add(cmd)
+            JSONObject().put("count", 0)
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        runCurrent()
+        assertEquals(exact.map { it.id }.chunked(50), calls.take(2).map { it.getJSONArray("ids").strings() })
+        assertEquals(listOf(1L, 2L, 1L), calls.drop(2).map { it.getLong("generation") })
+        assertEquals(listOf("m1", "m1", "m2"), calls.drop(2).flatMap { it.getJSONArray("messageIds").strings() })
+        assertTrue(disk.reads.isEmpty())
     }
 
     @Test fun offlineObservationsDrainInContiguousExactBatchesWithoutHistoricalReads() = runTest {

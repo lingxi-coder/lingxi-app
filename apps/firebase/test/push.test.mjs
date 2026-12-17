@@ -88,6 +88,25 @@ test('pruning an expired self-Push quota preserves a concurrent renewal', { skip
   }
 });
 
+test('push overlaps up to four sends and rechecks a queued device after logout', async () => {
+  const devices = Array.from({ length: 9 }, (_, i) => ({
+    id: String(i), uid: 'user-a', revision: 1, fcmInstallationId: String(i),
+    appId: 'com.lingxi.code', expiresAt: Timestamp.fromMillis(100_000),
+  }));
+  let active = 0, peak = 0, loggedOut = false;
+  const store = { active: async () => devices,
+    device: id => ({ get: async () => ({ data: () => loggedOut && id === '8' ? undefined : devices[Number(id)] }) }) };
+  const messaging = { send: async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    loggedOut = true;
+    active--;
+  } };
+  const result = await sendUserPush(store, messaging, { uid: 'user-a', title: 'Title', body: 'Body' }, () => 1000);
+  assert.equal(peak, 4);
+  assert.deepEqual(result, { sent: 8, failed: 0, invalidated: 0 });
+});
+
 test('sending skips expired/rebound devices and only invalidates definite registration failures', async () => {
   const devices = ['invalid', 'payload-error', 'transient', 'good', 'rebound', 'expired'].map((id) => ({
     id, uid: 'user-a', revision: 1, registrationHash: id, fcmInstallationId: id, appId: 'com.lingxi.code', expiresAt: Timestamp.fromMillis(id === 'expired' ? 500 : 100_000),

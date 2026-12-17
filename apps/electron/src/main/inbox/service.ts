@@ -30,7 +30,7 @@ import {
   LocalInboxStore,
   localEntry,
   ordinal,
-  readPendingAssistantActions,
+  loadPendingAssistantActions,
   safeId,
   validateTarget,
   type DesktopInboxSession,
@@ -133,6 +133,10 @@ export class InboxService {
   // A restarted host has a new local change stream. Cached clients must revalidate its rows.
   private localShard: NotificationBadgeSnapshot['shards'][string] = { revision: Date.now() };
   private localSources?: ReadonlyMap<string, LocalEntry>;
+  private localSummary?: {
+    at: number; expiresAt: number; localCount: number;
+    localSessions: NonNullable<NotificationCount['localSessions']>;
+  };
   private alertSources?: ReadonlyMap<string, InboxItem>;
   private alertSignatures = new Map<string, string>();
   private alertCandidates = new Set<string>();
@@ -204,12 +208,9 @@ export class InboxService {
         for (const input of rows) {
           const entry = localEntry(input);
           if (!entry) continue;
-          const { pendingActionRevision, pendingActionCount } = entry.summary;
-          if (this.opts.configHome && pendingActionCount > 0 && pendingActionRevision !== undefined)
-            entry.summary.pendingActions = await readPendingAssistantActions(
-              this.opts.configHome, entry.item.ref, pendingActionRevision, pendingActionCount);
           result.set(entry.item.key, entry);
         }
+        if (this.opts.configHome) await loadPendingAssistantActions(this.opts.configHome, result.values());
         if (this.catalogValue === pending)
           this.known = new Map([...result.values()].map((e) => [e.ref.sessionId, e.item.key]));
         return result;
@@ -256,6 +257,7 @@ export class InboxService {
     this.presentations.reset();
     this.localShard = { revision: Math.max(Date.now(), this.localShard.revision + 2) };
     this.localSources = this.alertSources = undefined;
+    this.localSummary = undefined;
     this.alertSignatures.clear();
     this.alertCandidates.clear();
     this.nextExpiry = 0;
@@ -349,18 +351,29 @@ export class InboxService {
   private emitNotificationSnapshot(snapshot: NotificationBadgeSnapshot) {
     if (!this.closed) this.events.emit('signal', { uid: this.uid, type: 'notifications', snapshot } satisfies InboxSignal);
   }
-  private localSnapshot() {
-    const sessions = this.localNotices.sessions(JSON.stringify(this.uid), Date.now());
-    const localCount = [...sessions.values()].filter(Boolean).length;
-    const localSessions = Object.fromEntries([...sessions].map(([key, latestUnread]) => {
+  private localNotificationSummary(now: number) {
+    // Cloud badges and follow-up tallies can arrive back to back. Only the
+    // local history, catalog and retention clock affect this part of the count.
+    if (this.localSummary && this.localSummary.at <= now && now < this.localSummary.expiresAt)
+      return this.localSummary;
+    const sessions = this.localNotices.sessions(JSON.stringify(this.uid), now);
+    const localSessions: NonNullable<NotificationCount['localSessions']> = {};
+    let localCount = 0;
+    for (const [key, latestUnread] of sessions) {
+      if (latestUnread) localCount++;
       const entry = this.localSources?.get(key);
       const pending = new Set(entry?.summary.pendingActions?.map(action => action.kind) ?? []);
       if (entry?.item.state === 'waiting_for_approval') pending.add('approval');
       if (entry?.item.state === 'waiting_for_input') pending.add('input');
-      return [key, { unread: Boolean(latestUnread), ...(latestUnread ? { latestUnread } : {}), pending: [
+      localSessions[key] = { unread: Boolean(latestUnread), ...(latestUnread ? { latestUnread } : {}), pending: [
         ...pending, ...(entry?.item.attentionKind === 'failure' ? ['failure'] : []),
-      ] }];
-    }));
+      ] };
+    }
+    this.localSummary = { at: now, expiresAt: this.nextExpiry || this.localNotices.nextExpiry(), localCount, localSessions };
+    return this.localSummary;
+  }
+  private localSnapshot() {
+    const { localCount, localSessions } = this.localNotificationSummary(Date.now());
     const cloud = this.notificationBadge;
     return { count: (cloud?.count ?? 0) + localCount, localCount, localSessions,
       ...(this.uid && !cloud ? { partialOffline: true } : {}),
@@ -376,6 +389,7 @@ export class InboxService {
   }
   private localNoticesChanged(changes: BadgeChange[]) {
     if (!changes.length) return;
+    this.localSummary = undefined;
     this.localShard = { revision: this.localShard.revision + 1, ...(changes.length <= 50 ? { changes } : {}) };
     this.emitNotificationSnapshot(this.localSnapshot());
   }
@@ -390,6 +404,7 @@ export class InboxService {
       for (const id of this.localNotices.removeSource(scope, key)) changes.push({ id, state: 'removed' });
     }
     this.localSources = local;
+    this.localSummary = undefined;
     this.localNoticesChanged(changes);
   }
   private privateNoticeVersions(uid: string, entry: LocalEntry) {
@@ -852,7 +867,11 @@ export class InboxService {
     this.check(uid, epoch);
     if (response.status === 429 || response.status >= 500) throw new Error('INBOX_OFFLINE');
     if (response.status === 401 && !refreshed) return this.post<T>(uid, epoch, command, true);
-    const value = await response.json().catch(() => ({}));
+    const value = await response.json().catch((error: unknown) => {
+      this.check(uid, epoch);
+      if (response.ok && transient(error)) throw new Error('INBOX_OFFLINE');
+      return {};
+    });
     this.check(uid, epoch);
     if (!response.ok)
       throw Object.assign(new Error(
@@ -1028,12 +1047,12 @@ export class InboxService {
         if (!Array.isArray(c.ids) || !c.ids.length || c.ids.length > INBOX_PAGE_SIZE || !c.ids.every(validNoticeId))
           throw new Error('INVALID_INPUT');
         const local: InboxNotice[] = [], remote: string[] = [];
+        const byId = this.localNotices.items(scope, c.ids);
         for (const id of new Set(c.ids)) {
-          const item = this.localNotices.item(scope, id);
+          const item = byId.get(id);
           if (item) local.push(item);
           else remote.push(id);
         }
-        const localIds = local.map(item => item.id);
         if (c.action === 'notificationSeen') {
           const changed = this.localNotices.seen(scope, local, now);
           this.localNoticesChanged(changed.map(id => ({ id, state: 'seen', seenAt: now })));
@@ -1093,8 +1112,14 @@ export class InboxService {
       if (!Array.isArray(c.keys) || c.keys.length < 1 || c.keys.length > INBOX_PAGE_SIZE ||
           c.keys.some(key => typeof key !== 'string' || !/^(assistant|service|team):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u.test(key)))
         throw new Error('INVALID_INPUT');
-      const cloud = await this.cloudResult(uid, epoch, c, { items: [] as InboxItem[] });
-      const projection = c.keys.some(key => key.startsWith('assistant:')) ? await this.localProjection() : undefined;
+      const includeLocal = c.keys.some(key => key.startsWith('assistant:'));
+      const [cloud] = await Promise.all([
+        this.cloudResult(uid, epoch, c, { items: [] as InboxItem[] }),
+        includeLocal ? this.localProjection() : undefined,
+      ]);
+      this.check(uid, epoch);
+      // The catalog or consent may have changed while the cloud lookup was in flight.
+      const projection = includeLocal ? await this.localProjection() : undefined;
       this.check(uid, epoch);
       const items = new Map<string, InboxItem>();
       for (const item of cloud.value.items) {

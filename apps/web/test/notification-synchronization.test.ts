@@ -108,6 +108,51 @@ test('confirmed shard updates publish the badge immediately and fetch only the c
   }
 });
 
+test('desktop badge and tally updates reuse loaded history while merging session counts', async t => {
+  const storage = accounts(), time = Date.now(), other = 'assistant:source:other';
+  const localSessions = { [key]: { unread: true, pending: ['input'] } };
+  const cloudSessions = { [key]: { unread: true, pending: ['approval'] } };
+  await storage.seed({ rows: rows(500).map(item => ({ item, verifiedAt: time })), countAt: time,
+    localSessions, cloudSessions, localCount: 1, cloudCount: 1, paged: true, revisions: { '0': 1 } });
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    assert.equal(command.action, 'notificationCount');
+    return { count: 2, localCount: 1, localSessions, cloudSessions: {
+      ...cloudSessions, [other]: { unread: true, pending: [] },
+    } } as T;
+  }, () => () => {}, storage, async () => ({ items: [] }));
+  t.after(() => model.close());
+  await model.start();
+  const initial = model.getSnapshot().items;
+  assert.equal(model.getCount(), 1);
+  model.changed({ count: 3, localCount: 1, localSessions, shards: { '0': { revision: 2, changes: [] } } });
+  await settled(() => model.getCount() === 2);
+  assert.deepEqual(model.getSnapshot().sessions?.[key]?.pending, ['input', 'approval']);
+  assert.equal(model.getSnapshot().items, initial);
+});
+
+test('unrelated observations drain without publishing history, including a different generation of the same message', async t => {
+  const storage = accounts(), time = Date.now(), items = rows(500);
+  await storage.seed({ rows: items.map(item => ({ item, verifiedAt: time })), countAt: time,
+    localCount: 0, cloudCount: items.length, paged: true, revisions: {} });
+  const calls: InboxCommand[] = [];
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    calls.push(command);
+    assert.equal(command.action, 'notificationObserved');
+    return { seen: [] } as T;
+  }, update => { update({ count: items.length, shards: {} }); return () => {}; }, storage);
+  t.after(() => model.close());
+  await model.start();
+  const initial = model.getSnapshot();
+  let renders = 0;
+  model.subscribe(() => { renders++; });
+  model.observe(key, 2, [items[0]!.messageId!]);
+  model.observe(key, 1, Array.from({ length: 99 }, (_, n) => 'unrelated' + n));
+  await settled(() => calls.length === 3);
+  assert.deepEqual((await storage.read()).queue, []);
+  assert.equal(model.getSnapshot(), initial);
+  assert.equal(renders, 0);
+});
+
 test('an exact receipt for an unloaded item needs no detail request and updates an in-flight page', async () => {
   const items = rows(51), older = items[50]!, tail = items[49]!;
   let receive: (snapshot: NotificationBadgeSnapshot) => void = () => {};

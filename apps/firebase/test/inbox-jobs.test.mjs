@@ -177,6 +177,13 @@ test('cutover requires the exact ready timestamp-first membership baseline compo
     name: `projects/demo-fixture/databases/(default)/collectionGroups/${index.collectionGroup}/indexes/index` });
   const ready = indexes.map(deploy);
   assert.doesNotThrow(() => requireNotificationCompositeIndexes(indexes, ready));
+  const receipts = index => index.collectionGroup === 'inboxNotices' &&
+    index.fields.map(field => field.fieldPath).join() === 'key,generation,seenAt';
+  assert.throws(() => requireNotificationCompositeIndexes(indexes.filter(index => !receipts(index)), ready),
+    /definition is missing: inboxNotices COLLECTION key, generation, seenAt/u);
+  assert.throws(() => requireNotificationCompositeIndexes(indexes, ready.map(index =>
+    receipts(index) ? { ...index, state: 'CREATING' } : index)),
+    /missing or building: inboxNotices COLLECTION key, generation, seenAt/u);
   assert.throws(() => requireNotificationCompositeIndexes(indexes.filter(index => !baseline(index)), ready),
     /definition is missing: messages COLLECTION createdAt, seq/u);
   const required = /missing or building: messages COLLECTION createdAt, seq/u;

@@ -108,6 +108,12 @@ export class LocalNotifications {
     return row ? this.row(row) : undefined;
   }
 
+  items(scope: string, ids: readonly string[]): Map<string, InboxNotice> {
+    const rows = this.db.prepare(`SELECT id,payload,seen,result FROM notices WHERE scope=?
+      AND id IN (SELECT value FROM json_each(?)) AND time>?`).all(scope, JSON.stringify(ids), Date.now() - lifetime);
+    return new Map(rows.map(row => [String(row.id), this.row(row)]));
+  }
+
   page(scope: string, after: InboxCursor | undefined, size: number, now: number): InboxNotice[] {
     return this.db.prepare(`SELECT payload,seen,result FROM notices WHERE scope=? AND time>?
       AND (time<? OR (time=? AND id>?)) ORDER BY time DESC,id LIMIT ?`)

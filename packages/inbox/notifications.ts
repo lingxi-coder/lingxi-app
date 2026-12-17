@@ -72,7 +72,9 @@ export class NotificationsController {
   private readonly confirming = new Map<string, number>();
   private readonly countUnverified = new Set<string>();
   private readonly observations = new Map<string, NotificationIntent>();
-  private projection?: { items: InboxNotice[]; locallySeen: number; sessions?: NotificationCount['localSessions'] };
+  private projection?: { items: InboxNotice[]; locallySeen: number };
+  private sessionProjection?: { sessions: NonNullable<NotificationCount['localSessions']>; count?: number };
+  private messageRows?: Map<string, string[]>;
   private readonly listeners = new Set<() => void>();
   private readonly owner = crypto.randomUUID();
   private readonly lifetime = new AbortController();
@@ -137,6 +139,28 @@ export class NotificationsController {
       (row.messageId !== undefined && operations.has(observedKey(row.key, row.generation, row.messageId)));
   }
 
+  // One source message can have several notifications. Build the lookup only
+  // when observations arrive, and reuse it across receipt-only updates.
+  private receiptIds(intent: NotificationIntent): readonly string[] {
+    if (intent.action === 'notificationSeen') return [intent.noticeId];
+    if (intent.action === 'notificationReceiptPage') return [];
+    if (!this.messageRows) {
+      this.messageRows = new Map();
+      for (const { item } of this.rows.values()) {
+        if (item.messageId === undefined) continue;
+        const key = observedKey(item.key, item.generation, item.messageId);
+        const ids = this.messageRows.get(key);
+        if (ids) ids.push(item.id);
+        else this.messageRows.set(key, [item.id]);
+      }
+    }
+    return this.messageRows.get(intent.id) ?? [];
+  }
+
+  private affectsUnread(intents: readonly NotificationIntent[]) {
+    return intents.some(intent => this.receiptIds(intent).some(id => this.rows.get(id)?.item.seenAt === null));
+  }
+
   private emit(patch: Partial<NotificationSnapshot> = {}) {
     if (this.closed) return;
     if (!this.projection) {
@@ -148,24 +172,27 @@ export class NotificationsController {
             !this.countUnverified.has(item.id)) locallySeen++;
         return pending ? { ...item, seenAt: 0 } : item;
       }).sort((a, b) => compare(a, b.lastActivityAt, b.id));
-      const sessions = this.localSessions && { ...this.localSessions };
-      if (sessions) for (const [key, cloud] of Object.entries(this.cloudSessions ?? {})) {
+      this.projection = { items, locallySeen };
+    }
+    if (!this.sessionProjection && this.localSessions) {
+      const sessions = { ...this.localSessions };
+      for (const [key, cloud] of Object.entries(this.cloudSessions ?? {})) {
         const local = sessions[key];
         sessions[key] = {
           unread: !!local?.unread || cloud.unread,
           pending: [...new Set([...(local?.pending ?? []), ...cloud.pending])],
         };
       }
-      this.projection = { items, locallySeen, sessions };
+      const count = this.cloudSessions
+        ? Object.values(sessions).reduce((sum, session) => sum + Number(session.unread), 0) : undefined;
+      this.sessionProjection = { sessions, count };
     }
-    const count = this.cloudSessions && this.projection.sessions
-      ? Object.values(this.projection.sessions).filter(session => session.unread).length
-      : Math.max(0, this.cloudCount + this.localCount - this.projection.locallySeen);
+    const count = this.sessionProjection?.count ?? Math.max(0, this.cloudCount + this.localCount - this.projection.locallySeen);
     const offline = patch.offline ?? this.state.offline;
     const loadError = this.failures.head || this.failures.more || '';
     const error = loadError || this.failures.count || this.failures.items || this.failures.cache ||
       this.failures.observe || this.failures.receipt || '';
-    const next = { ...this.state, ...patch, loadError, error, items: this.projection.items, offline, count, sessions: this.projection.sessions,
+    const next = { ...this.state, ...patch, loadError, error, items: this.projection.items, offline, count, sessions: this.sessionProjection?.sessions,
       sessionSummaryPending: !!this.localPage && !this.cloudSessions,
       hasMore: Boolean(offline ? this.localNext : this.next) };
     if (next.items === this.state.items && next.count === this.state.count &&
@@ -237,7 +264,7 @@ export class NotificationsController {
     if (this.countAt && this.countAt <= stale) {
       this.cloudCount = this.countAt = 0;
       this.cloudSessions = undefined;
-      this.projection = undefined;
+      this.sessionProjection = undefined;
       this.countNeeded ||= !this.liveCount;
     }
     this.emit();
@@ -274,6 +301,8 @@ export class NotificationsController {
         }
         this.localCount = cache.localCount;
         this.localSessions = cache.localSessions;
+        this.sessionProjection = undefined;
+        this.messageRows = undefined;
         this.projection = undefined;
         // A background badge write also creates metadata without fetching history.
         this.emit({ offline: true, loaded: this.rows.size > 0 });
@@ -370,6 +399,8 @@ export class NotificationsController {
       clearTimeout(this.cacheRetry);
       this.cacheRetry = undefined;
       this.rows.clear();
+      this.messageRows = undefined;
+      this.sessionProjection = undefined;
       this.cacheChanges.clear();
       this.confirming.clear();
       this.countUnverified.clear();
@@ -485,7 +516,10 @@ export class NotificationsController {
 
   private remove(id: string) {
     this.cacheChanges.set(id, undefined);
-    if (this.rows.delete(id)) this.projection = undefined;
+    if (this.rows.delete(id)) {
+      this.projection = undefined;
+      this.messageRows = undefined;
+    }
     this.confirming.delete(id);
     this.countUnverified.delete(id);
   }
@@ -517,11 +551,12 @@ export class NotificationsController {
     const local = value.localCount ?? 0;
     const sessions = value.cloudSessions ?? this.cloudSessions;
     const localSessions = value.localSessions;
-    const cloud = sessions ? Object.values(sessions).filter(session => session.unread).length
+    const cloud = sessions ? (sessions === this.cloudSessions ? this.cloudCount :
+      Object.values(sessions).reduce((sum, session) => sum + Number(session.unread), 0))
       : this.localPage ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
     const changed = local !== this.localCount || cloud !== this.cloudCount ||
       localSessions !== this.localSessions || sessions !== this.cloudSessions;
-    if (localSessions !== this.localSessions || sessions !== this.cloudSessions) this.projection = undefined;
+    if (localSessions !== this.localSessions || sessions !== this.cloudSessions) this.sessionProjection = undefined;
     this.localSessions = localSessions;
     this.cloudSessions = sessions;
     this.localCount = local;
@@ -530,8 +565,9 @@ export class NotificationsController {
     return changed;
   }
 
-  private canRefreshItem({ local }: { local: boolean }) {
-    return local || !this.localPage || !this.state.offline;
+  private *refreshableIds() {
+    for (const [id, item] of this.invalidated)
+      if (item.local || !this.localPage || !this.state.offline) yield id;
   }
 
   private canCount() {
@@ -540,8 +576,7 @@ export class NotificationsController {
 
   private scheduleRefresh() {
     if (!this.ready || this.closed || this.reading || this.refreshTimer) return;
-    if (!this.canCount() && !(this.active && (this.headNeeded ||
-        [...this.invalidated.values()].some(item => this.canRefreshItem(item))))) return;
+    if (!this.canCount() && !(this.active && (this.headNeeded || !this.refreshableIds().next().done))) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
       if (!this.closed && !this.reading) this.read(this.refresh());
@@ -580,15 +615,18 @@ export class NotificationsController {
         if (confirmedAt <= sequence && (!tally.partialOffline || this.rows.get(id)?.local)) {
           this.confirming.delete(id);
           this.countUnverified.delete(id);
+          if (!this.localPage) this.projection = undefined;
         }
       }
       // An unpaired total may already include a read made by another device.
       // Keep the optimistic row, and suspend its deduction until it can be reconciled.
-      for (const { item, local } of this.rows.values())
-        if (item.seenAt === null && (!tally.partialOffline || local) &&
-            (this.confirming.has(item.id) || this.awaiting(item, this.pending)))
+      if (!this.localPage && (this.confirming.size || this.pending.size)) for (const { item, local } of this.rows.values()) {
+        if (item.seenAt === null && (!tally.partialOffline || local) && !this.countUnverified.has(item.id) &&
+            (this.confirming.has(item.id) || this.awaiting(item, this.pending))) {
           this.countUnverified.add(item.id);
-      this.projection = undefined;
+          this.projection = undefined;
+        }
+      }
       retry = !!tally.partialOffline;
       if (!retry) delete this.failures.count;
       this.saveCache();
@@ -619,9 +657,11 @@ export class NotificationsController {
 
   private async refresh() {
     const head = this.active && this.headNeeded;
-    const ids = this.active || this.countNeeded
-      ? [...this.invalidated].filter(([, item]) => this.canRefreshItem(item)).slice(0, INBOX_PAGE_SIZE).map(([id]) => id)
-      : [];
+    const ids: string[] = [];
+    if (this.active || this.countNeeded) for (const id of this.refreshableIds()) {
+      ids.push(id);
+      if (ids.length === INBOX_PAGE_SIZE) break;
+    }
     if (this.canCount()) void this.refreshCount();
     const epoch = this.epoch, sequence = this.sequence;
     if (head) this.headNeeded = false;
@@ -703,6 +743,7 @@ export class NotificationsController {
     if (!previous && !this.localPage && !this.liveCount && this.countAt && item.seenAt === null &&
         this.awaiting(item, this.pending)) this.countUnverified.add(item.id);
     const row = { item, local, verifiedAt: Date.now() };
+    this.messageRows = undefined;
     this.rows.set(item.id, row);
     this.cacheChanges.set(item.id, row);
     if (item.seenAt !== null && !this.confirming.has(item.id)) this.countUnverified.delete(item.id);
@@ -938,8 +979,10 @@ export class NotificationsController {
     await this.storage.admit(this.uid, intents);
     if (this.closed) return;
     for (const item of intents) this.pending.add(item.id);
-    this.projection = undefined;
-    this.emit();
+    if (this.affectsUnread(intents)) {
+      this.projection = undefined;
+      this.emit();
+    }
     this.scheduleDrain();
   }
   private scheduleDrain(wait = 55) {
@@ -975,9 +1018,9 @@ export class NotificationsController {
         const confirmed = { ...row, item: { ...row.item, seenAt } };
         this.rows.set(id, confirmed);
         this.cacheChanges.set(id, confirmed);
+        this.projection = undefined;
       }
     }
-    this.projection = undefined;
     if (!this.liveCount || this.localPage) this.countNeeded = true;
     this.scheduleRefresh();
     this.emit();
@@ -1047,16 +1090,11 @@ export class NotificationsController {
         }
         const batch = items.filter((item): item is ExactIntent => sameCommand(first, item));
         const consumed = new Set(batch.map(item => item.id));
-        const expected = new Set(first.action === 'notificationSeen' ? batch.flatMap(item =>
-          item.action === 'notificationSeen' ? [item.noticeId] : []) : []);
-        const includeObserved = () => {
-          if (first.action === 'notificationObserved') for (const { item } of this.rows.values())
-            if (this.awaiting(item, consumed)) expected.add(item.id);
-        };
-        let seen: ReadonlyMap<string, number>;
+        const receiptIds = () => new Set(batch.flatMap(intent => this.receiptIds(intent)));
+        let seen: ReadonlyMap<string, number>, expected: Set<string>;
         try {
           const result = await this.send<NotificationMutationResult>(commandFor(batch));
-          includeObserved();
+          expected = receiptIds();
           seen = this.seenReceipts(result, expected);
         } catch (error) {
           if (this.closed || !denied(error)) {
@@ -1066,7 +1104,7 @@ export class NotificationsController {
             }
             break;
           }
-          includeObserved();
+          expected = receiptIds();
           seen = new Map();
         }
         if (this.closed) break;
@@ -1077,7 +1115,7 @@ export class NotificationsController {
         if (this.closed) break;
         await this.storage.finish(this.uid, this.owner, [...consumed]);
         for (const id of consumed) this.pending.delete(id);
-        this.projection = undefined;
+        if (this.affectsUnread(batch)) this.projection = undefined;
         completed = true;
       }
     } catch (error) {

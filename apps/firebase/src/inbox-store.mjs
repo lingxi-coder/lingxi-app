@@ -51,6 +51,29 @@ export const source = (db, uid, ref) =>
   ref.kind === 'assistant'
     ? owner(db, uid).collection('inboxSources').doc(ref.sourceId)
     : db.collection(ref.kind === 'team' ? 'teams' : 'services').doc(ref.sourceId);
+
+// Only notice lookups in this transaction share decoded snapshots. Dispatch
+// transactions use their own reads, including the final pre-send recheck.
+const noticeCache = Symbol('noticeCache');
+function noticeReader(tx) {
+  return { ...batchDocumentReads(tx), [noticeCache]: { sources: new Map(), decoded: new WeakMap() } };
+}
+
+export function noticeData(tx, doc) {
+  const decoded = tx[noticeCache]?.decoded;
+  if (!decoded) return doc.data();
+  if (!decoded.has(doc)) decoded.set(doc, doc.data());
+  return decoded.get(doc);
+}
+
+export function noticeSource(tx, db, uid, ref) {
+  const sources = tx[noticeCache]?.sources;
+  if (!sources) return access(tx, db, uid, ref);
+  const key = JSON.stringify([uid, makeKey(ref)]);
+  if (!sources.has(key)) sources.set(key, access(tx, db, uid, ref));
+  return sources.get(key);
+}
+
 export async function access(tx, db, uid, ref) {
   const root = source(db, uid, ref);
   if (ref.kind === 'assistant') {
@@ -208,7 +231,7 @@ const inboxCheckpoint = doc => doc.collection('metadata').doc('checkpoint');
 // Clients can project one personal version per queued operation before acknowledgement.
 const offlinePersonalRevisionRange = 10_001;
 
-function admissionRow(ref, admission) {
+export function admissionRow(ref, admission) {
   const row = emptyRow(ref);
   if (!admission || admission.generation !== ref.generation) return row;
   const { floor, baseline, sourceRevision } = admission;
@@ -233,7 +256,7 @@ export async function initialChatInboxRow(tx, doc, ref, chat) {
 export async function channelNotificationAdmission(tx, account, key, acl) {
   if (acl?.chat?.kind !== 'channel') return null;
   const checkpoint = await tx.get(inboxCheckpoint(account.collection('inbox').doc(key)));
-  const admission = checkpoint.data()?.channelAdmission;
+  const admission = noticeData(tx, checkpoint)?.channelAdmission;
   return admission?.generation === acl.generation ? admission : null;
 }
 
@@ -322,6 +345,10 @@ function writeFriendCount(tx, card, row) {
 const sourcePageSize = 40;
 const sourceWindowSize = 2 * sourcePageSize;
 const notificationPrunePageSize = 100;
+// Receipt pages and session summaries only need authorization and contribution fields.
+const notificationAccessFields = ['notificationVersion', 'key', 'kind', 'generation', 'lastActivityAt',
+  'retainUntil', 'seenAt', 'result', 'conversationConsentRevision', 'channelAdmissionRevision', 'through',
+  'taskId', 'messageId', 'waitId', 'heldReply', 'offerId', 'offerVersion'];
 
 async function readSourceEntries(tx, thread, after, through, limit) {
   const changes = await tx.get(
@@ -575,7 +602,7 @@ export class InboxStore {
       return this.db.runTransaction(
         async tx => {
           const d = await tx.get(notifications(account).doc(p.id));
-          const reader = batchDocumentReads(tx);
+          const reader = noticeReader(tx);
           const item = await this.noticeItem(reader, uid, d, true, p.deviceId);
           if (!item) deny(404, 'NOTICE_MISSING');
           if (p.includeRoute && !item.offerId) {
@@ -615,22 +642,22 @@ export class InboxStore {
     if (p.action === 'notificationItems')
       return this.db.runTransaction(async tx => {
         const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
-        const reader = batchDocumentReads(tx);
-        const items = await Promise.all(docs.map(doc => this.noticeItem(reader, uid, doc)));
+        const reader = noticeReader(tx);
+        const items = await Promise.all(docs.map(doc =>
+          this.noticeItem(reader, uid, doc, p.deviceId !== undefined, p.deviceId)));
         return { items: items.filter(Boolean) };
       }, { readOnly: true });
     if (p.action === 'notificationReceiptPage') {
       return this.db.runTransaction(async tx => {
-        // Use the existing per-session index. Advance past scanned documents even
-        // when filtering seen, newer, expired or inaccessible notices empties a page.
-        const query = notifications(account).where('key', '==', p.key).orderBy('__name__').limit(50);
+        // Keep the document-ID cursor stable as earlier pages are acknowledged.
+        // Newer, expired or inaccessible notices can still leave a page empty.
+        const query = notifications(account).where('key', '==', p.key).where('generation', '==', p.generation)
+          .where('seenAt', '==', null).orderBy('__name__').select(...notificationAccessFields).limit(50);
         const { docs } = await tx.get(p.after ? query.startAfter(p.after) : query);
-        const candidates = docs.map(doc => ({ id: doc.id, row: doc.data() })).filter(({ id, row }) => {
-          return row.generation === p.generation && row.seenAt === null &&
-            (row.lastActivityAt < p.through.lastActivityAt ||
-              (row.lastActivityAt === p.through.lastActivityAt && id >= p.through.key));
-        });
-        const reader = batchDocumentReads(tx);
+        const candidates = docs.map(doc => ({ id: doc.id, row: doc.data() })).filter(({ id, row }) =>
+          row.lastActivityAt < p.through.lastActivityAt ||
+          (row.lastActivityAt === p.through.lastActivityAt && id >= p.through.key));
+        const reader = noticeReader(tx);
         const allowed = await Promise.all(candidates.map(({ row }) => this.notificationAccess(reader, uid, row)));
         return { ids: candidates.filter((_, i) => allowed[i]).map(doc => doc.id),
           next: docs.length === 50 ? docs.at(-1).id : null };
@@ -639,7 +666,7 @@ export class InboxStore {
     if (p.action === 'notificationSeen')
       return runNotificationTransaction(this.db, async tx => {
         const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
-        const reader = batchDocumentReads(tx);
+        const reader = noticeReader(tx);
         const accessible = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc.data())));
         const seen = docs.flatMap((doc, i) => {
           if (!accessible[i]) return [];
@@ -771,15 +798,13 @@ export class InboxStore {
   async notificationSessions(tx, uid, account) {
     // The OR query returns an unseen pending notice once. Keep only the fields
     // used for authorization, retention and summary contributions.
-    const fields = ['notificationVersion', 'key', 'kind', 'generation', 'lastActivityAt',
-        'retainUntil', 'seenAt', 'result', 'conversationConsentRevision', 'channelAdmissionRevision', 'through',
-        'taskId', 'messageId', 'waitId', 'heldReply', 'offerId', 'offerVersion'];
+    const fields = notificationAccessFields;
     const candidates = notifications(account).where('notificationVersion', '==', notificationVersion)
       .where(Filter.or(Filter.where('seenAt', '==', null), Filter.where('result', '==', 'pending')))
       .orderBy('__name__').select(...fields);
     const failures = account.collection('inbox').where('attentionKind', '==', 'failure')
       .where('ref.kind', '==', 'assistant').orderBy('__name__').select('key', 'ref');
-    const reader = batchDocumentReads(tx);
+    const reader = noticeReader(tx);
     const sessions = new Map();
     const sessionFor = key => {
       if (!sessions.has(key)) sessions.set(key, { unread: false, pending: new Set() });
@@ -841,7 +866,7 @@ export class InboxStore {
       return await pendingInvitationOffer(tx, this.db, uid, v, this.clock()) ? {} : null;
     }
     const ref = splitKey(v.key),
-      acl = await access(tx, this.db, uid, ref);
+      acl = await noticeSource(tx, this.db, uid, ref);
     if (
       acl?.generation !== v.generation ||
       (ref.kind === 'assistant' && (acl.conversationConsentRevision ?? 0) !== (v.conversationConsentRevision ?? 0)) ||
@@ -973,7 +998,7 @@ export class InboxStore {
             ? tx.get(account.collection('inboxSignals').limit(16).select('revision'))
             : undefined
         ]);
-        const docs = page.docs, slice = docs.slice(0, 50), reader = batchDocumentReads(tx);
+        const docs = page.docs, slice = docs.slice(0, 50), reader = notices ? noticeReader(tx) : batchDocumentReads(tx);
         const items = await Promise.all(slice.map(doc => notices
           ? this.noticeItem(reader, uid, doc, candidates, p.deviceId)
           : this.inboxItem(reader, uid, doc, p.category === 'messages')));

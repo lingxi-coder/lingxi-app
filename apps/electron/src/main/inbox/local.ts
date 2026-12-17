@@ -35,15 +35,11 @@ async function readActivityFile(path: string, maxBytes: number): Promise<string 
   } finally { await file.close(); }
 }
 
-export async function readPendingAssistantActions(configHome: string, ref: InboxRef, revision: number, count: number) {
-  const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
-  const uuid = ref.conversationId.toLowerCase();
-  if (!uuidPattern.test(uuid) || count > 100) return;
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+async function readPendingAssistantActions(session: string, revision: number, count: number) {
   try {
-    const root = join(configHome, 'inbox-activity'), session = join(root, uuid);
-    if (!(await lstat(root)).isDirectory() || !(await lstat(session)).isDirectory()) return;
-    const source = await readActivityFile(join(root, 'source-id'), 64);
-    if (source?.trim() !== ref.sourceId) return;
+    if (!(await lstat(session)).isDirectory()) return;
     const text = await readActivityFile(join(session, 'actions.json'), 16_384);
     if (!text) return;
     const snapshot = JSON.parse(text);
@@ -168,6 +164,42 @@ export function localEntry(input: DesktopInboxSession) {
   return { item, summary, ref: input.ref, legacyArchived: input.archived };
 }
 export type LocalEntry = NonNullable<ReturnType<typeof localEntry>>;
+
+export async function loadPendingAssistantActions(configHome: string, entries: Iterable<LocalEntry>) {
+  const pending = [];
+  for (const entry of entries) {
+    const { pendingActionCount: count, pendingActionRevision: revision, conversationId } = entry.summary;
+    const uuid = conversationId.toLowerCase();
+    if (count > 0 && count <= 100 && revision !== undefined && uuidPattern.test(uuid))
+      pending.push({ entry, uuid, count, revision });
+  }
+  if (!pending.length) return;
+  const root = join(configHome, 'inbox-activity');
+  const owner = async () => {
+    try {
+      const directory = await lstat(root);
+      if (!directory.isDirectory()) return;
+      const source = (await readActivityFile(join(root, 'source-id'), 64))?.trim();
+      if (source) return { source, dev: directory.dev, ino: directory.ino };
+    } catch { /* Unavailable sidecars leave the pending state unknown. */ }
+  };
+  const before = await owner();
+  if (!before) return;
+  const work = pending.values();
+  const loaded = new Map<LocalEntry, AssistantPendingAction[]>();
+  await Promise.all(Array.from({ length: Math.min(pending.length, 4) }, async () => {
+    for (const { entry, uuid, count, revision } of work) {
+      if (entry.item.ref.sourceId !== before.source) continue;
+      const actions = await readPendingAssistantActions(join(root, uuid), revision, count);
+      if (actions) loaded.set(entry, actions);
+    }
+  }));
+  // A catalog refresh must never attach actions from a replaced activity root.
+  const after = await owner();
+  if (after?.source !== before.source || after.dev !== before.dev || after.ino !== before.ino) return;
+  for (const [entry, actions] of loaded) entry.summary.pendingActions = actions;
+}
+
 type Personal = Pick<
   InboxItem,
   | 'readThrough'

@@ -44,6 +44,7 @@ internal fun NotificationsScreen(
     val identities = remember(notifications) { NotificationGroupIdentities() }
     val groups = remember(state.entries) { identities.assign(groupNotifications(state.entries)) }
     var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val expandedKeys = remember(expanded) { expanded.toSet() }
     Surface(modifier.fillMaxSize().testTag("notifications.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -51,14 +52,20 @@ internal fun NotificationsScreen(
                 NotificationsSettingsButton(onSettings)
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.storageFailed) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.teams_messages_storage_error), Modifier.weight(1f))
+                    TextButton(onClick = notifications::retryStorage) { Text(stringResource(R.string.common_retry)) }
+                }
+            }
             if (state.offline) Text(stringResource(R.string.chat_offline), Modifier.padding(16.dp))
-            if (!state.loading && state.entries.isEmpty() && !state.offline)
+            if (!state.loading && state.entries.isEmpty() && !state.offline && !state.storageFailed)
                 Text(stringResource(R.string.notifications_empty), Modifier.padding(16.dp))
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
                 groups.forEach { (key, group) ->
                     if (group.size == 1) item(key = group.first().id) { NotificationRow(group.first(), onOpen) }
                     else {
-                        val open = key in expanded
+                        val open = key in expandedKeys
                         item(key = "group:$key") {
                             ListItem(
                                 headlineContent = { Text(group.first().title) },

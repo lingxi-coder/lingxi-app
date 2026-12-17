@@ -66,6 +66,62 @@ class NotificationStorageCleanupTest {
         }
     }
 
+    @Test fun v1UpgradeKeepsUnstampedObservationsAndExplicitOpens() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = app.cacheDir.resolve("notification-upgrade-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
+        val team = InboxRef("team", "one", "general", 1)
+        val exact = NotificationRead(null, "a".repeat(64))
+        try {
+            NotificationDisk(context).use { disk ->
+                val db = disk.writableDatabase
+                db.execSQL("DROP TABLE seen")
+                db.execSQL("DROP TABLE pending")
+                db.execSQL("CREATE TABLE pending(seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, source TEXT NOT NULL, generation INTEGER NOT NULL, id TEXT NOT NULL, UNIQUE(owner,source,generation,id))")
+                db.execSQL("CREATE INDEX pending_owner ON pending(owner, seq)")
+                db.execSQL("INSERT INTO pending(owner,source,generation,id) VALUES('alice','',0,?),('alice',?,1,'m')",
+                    arrayOf(exact.id, team.key))
+                db.version = 1
+            }
+            NotificationDisk(context).use { disk ->
+                val now = System.currentTimeMillis()
+                assertEquals(listOf(exact, NotificationRead(team, "m")), disk.load("alice", now).reads)
+                disk.acknowledge("alice", emptyList(), mapOf(exact.id to now + 1000), now, null)
+                assertEquals(mapOf(exact.id to now + 1000), disk.load("alice", now).seen)
+                assertEquals(listOf(exact), disk.load("alice", now + 2 * NOTIFICATION_HISTORY_MS).reads)
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun v2UpgradeIndexesExpiryAndBulkPruningPreservesOtherOwnersAndExactReads() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = app.cacheDir.resolve("notification-bulk-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
+        val team = InboxRef("team", "one", "general", 1)
+        val exact = NotificationRead(null, "b".repeat(64))
+        val preserved = NotificationRead(team, "other")
+        val now = NOTIFICATION_HISTORY_MS + 1000
+        try {
+            NotificationDisk(context).use { disk ->
+                disk.admit("alice", listOf(exact), now)
+                disk.admit("bob", listOf(preserved, exact), now)
+                disk.acknowledge("alice", emptyList(), mapOf(exact.id to now + 1000), now, null)
+                disk.writableDatabase.execSQL("DROP INDEX seen_expiry")
+                disk.writableDatabase.version = 2
+            }
+            NotificationDisk(context).use { disk ->
+                val rows = (0 until NOTIFICATION_OBSERVATION_LIMIT + 1500).map { NotificationRead(team, "m$it") }
+                assertEquals(rows.take(1500).toSet(), disk.admit("alice", rows, now))
+                val retained = disk.load("alice", now)
+                assertEquals(listOf(exact) + rows.drop(1500), retained.reads)
+                assertEquals(mapOf(exact.id to now + 1000), retained.seen)
+                assertEquals(listOf(preserved, exact), disk.load("bob", now).reads)
+                disk.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE type='index' AND name='seen_expiry'", null)
+                    .use { assertTrue(it.moveToFirst()) }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun onlyRecordedDeliveriesDeduplicateWithinTheAccount() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("notification-delivery-${UUID.randomUUID()}").apply { mkdirs() }

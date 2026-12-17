@@ -421,14 +421,18 @@ final class VoiceCapabilityTests: XCTestCase {
 
         capture.start { deliveredResults.append($0) }
         await Task.yield()
-        capture.start { deliveredResults.append($0) }
+        let freshDelivery = expectation(description: "the replacement capture delivers its transcript")
+        capture.start { result in
+            deliveredResults.append(result)
+            freshDelivery.fulfill()
+        }
         await Task.yield()
 
         XCTAssertEqual(first.cancelCalls, 1)
         first.finishRecording()
         await Task.yield()
         second.finishRecording()
-        await Task.yield()
+        await fulfillment(of: [freshDelivery], timeout: 2)
 
         XCTAssertEqual(deliveredResults, [.transcript("fresh")])
     }

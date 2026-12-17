@@ -12,7 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.lingxi.code.theme.lingxiOutlinedColors
 
-private val booleanSettings = setOf("promptSuggestionEnabled", "disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled", "syncClaudeAiSkills")
+private val booleanSettings = setOf("promptSuggestionEnabled", "disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled")
 
 @Composable
 internal fun TypedSettingField(key: String, value: String, onChange: (String) -> Unit, readOnly: Boolean, models: List<ModelDetailsDto>) {

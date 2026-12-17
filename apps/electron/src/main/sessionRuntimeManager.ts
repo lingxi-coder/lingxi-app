@@ -183,6 +183,14 @@ export class SessionRuntimeManager {
     this.maxCachedRuntimes = requestedLimit;
   }
 
+  refreshAccountSkills(): void {
+    let failed = false;
+    for (const runtime of this.runtimes.values()) {
+      try { runtime.refreshAccountSkills(); } catch { failed = true; }
+    }
+    if (failed) throw new Error('Some sessions did not receive account skills.');
+  }
+
   async refreshProviderAccounts(): Promise<void> {
     await Promise.all([...this.runtimes.values()].filter(runtime => runtime.connectionState.status === 'connected')
       .map(runtime => runtime.refreshProviderAccounts(true)));

@@ -21,7 +21,7 @@ internal val layeredPageKeys = mapOf(
     SettingsRoutes.TOOLS_AGENT to listOf("promptSuggestionEnabled", "enabledTools", "disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled", "outputStyle", "modelOverrides"),
     SettingsRoutes.HOOKS to listOf("hooks"),
     SettingsRoutes.PLUGINS to listOf("enabledPlugins", "pluginConfigs", "extraKnownMarketplaces"),
-    SettingsRoutes.ENGINE_SKILLS to listOf("syncClaudeAiSkills"),
+    SettingsRoutes.ENGINE_SKILLS to emptyList(),
     SettingsRoutes.PROJECTS to listOf("trustedDirectories"),
 )
 
@@ -135,6 +135,10 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
                 }
             }
         }
+        if (route == SettingsRoutes.ENGINE_SKILLS) {
+            SkillManager(bridge, onBrowseSkills = onBrowseSkills)
+            return@Column
+        }
         Text(settingsLabel("Edits replace only the chosen key in this layer. Effective values can include other layers. Use null to inherit."), color = LingXiTheme.palette.text4)
         if (route == SettingsRoutes.CUSTOM_PROVIDERS) ProviderBulkImport(bridge,layer)
         val raw = runCatching { JSONObject(snapshot.layersJson ?: "{}").optJSONObject(layer) }.getOrNull()
@@ -184,7 +188,6 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
             }
         }
         if (route == SettingsRoutes.HOOKS) HookManager(bridge, layer)
-        if (route == SettingsRoutes.ENGINE_SKILLS) SkillManager(bridge, onBrowseSkills = onBrowseSkills)
         if (route == SettingsRoutes.PLUGINS) PluginManager(bridge, layer, onReconnect)
     }
 }

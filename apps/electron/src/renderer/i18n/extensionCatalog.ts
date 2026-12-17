@@ -895,54 +895,39 @@ export const extensionCatalog: Record<string, Record<string, string>> = {
     "ja": "検索と絞り込みをクリア",
     "ko": "검색 및 필터 지우기"
   },
-  "desktop_extension_skill_compatibility": {
-    "zh-Hans": "兼容性设置",
-    "zh-Hant": "相容性設定",
-    "en": "Compatibility settings",
-    "ja": "互換性の設定",
-    "ko": "호환성 설정"
-  },
-  "desktop_extension_claude_sync": {
-    "zh-Hans": "Claude.ai 同步偏好",
-    "zh-Hant": "Claude.ai 同步偏好",
-    "en": "Claude.ai sync preference",
-    "ja": "Claude.ai の同期設定",
-    "ko": "Claude.ai 동기화 설정"
-  },
-  "desktop_extension_sync_unavailable": {
-    "zh-Hans": "暂不支持同步",
-    "zh-Hant": "尚不支援同步",
-    "en": "Sync unavailable",
-    "ja": "同期未対応",
-    "ko": "동기화 미지원"
-  },
-  "desktop_extension_sync_explanation": {
-    "zh-Hans": "Claude Code 可单向读取你在 Claude.ai 账号中启用的 Skills。灵犀只保存这项偏好，不会下载或上传 Skills，也不影响本地 Skills 或模型选择。",
-    "zh-Hant": "Claude Code 可單向讀取你在 Claude.ai 帳號中啟用的 Skills。靈犀只會儲存這項偏好，不會下載或上傳 Skills，也不影響本機 Skills 或模型選擇。",
-    "en": "Claude Code can read skills enabled in your Claude.ai account. LingXi only saves this preference. It doesn’t download or upload skills, change local skills, or switch models.",
-    "ja": "Claude Code は Claude.ai アカウントで有効にしたスキルを読み込めます。LingXi はこの設定を保存するだけです。スキルのダウンロードやアップロードは行わず、ローカルのスキルやモデルの選択にも影響しません。",
-    "ko": "Claude Code는 Claude.ai 계정에서 활성화한 스킬을 읽어 올 수 있습니다. LingXi는 이 설정만 저장합니다. 스킬을 다운로드하거나 업로드하지 않으며 로컬 스킬이나 모델 선택에도 영향을 주지 않습니다."
-  },
-  "desktop_extension_layered_sync": {
-    "zh-Hans": "保存到%1$s设置",
-    "zh-Hant": "儲存至%1$s設定",
-    "en": "Save to %1$s settings",
-    "ja": "%1$s設定に保存",
-    "ko": "%1$s 설정에 저장"
-  },
+  "account_skills_title": {"zh-Hans":"lingxi.ai Skills","zh-Hant":"lingxi.ai Skills","en":"lingxi.ai Skills","ja":"lingxi.ai スキル","ko":"lingxi.ai 스킬"},
+  "account_skills_toggle": {"zh-Hans":"在此设备上同步","zh-Hant":"在這部裝置上同步","en":"Sync on this device","ja":"このデバイスで同期","ko":"이 기기에서 동기화"},
+  "account_skills_explanation": {"zh-Hans":"从灵犀账号单向读取已启用的 Skills。启动时及每 10 分钟检查更新，不会上传本地或项目文件。","zh-Hant":"從靈犀帳號單向讀取已啟用的 Skills。啟動時及每 10 分鐘檢查更新，不會上傳本機或專案檔案。","en":"Load enabled skills from your LingXi account at startup and every 10 minutes. Local and project files are never uploaded.","ja":"起動時と10分ごとに LingXi アカウントで有効なスキルを読み込みます。ローカルやプロジェクトのファイルはアップロードされません。","ko":"시작할 때와 10분마다 LingXi 계정에서 활성화한 스킬을 가져옵니다. 로컬 파일과 프로젝트 파일은 업로드하지 않습니다."},
+  "account_skills_scope": {"zh-Hans":"对所有项目生效。同名时优先使用本地 Skill。","zh-Hant":"適用於所有專案。同名時優先使用本機 Skill。","en":"Applies to all projects. Local skills take precedence.","ja":"すべてのプロジェクトに適用。同名の場合はローカルを優先します。","ko":"모든 프로젝트에 적용됩니다. 이름이 같으면 로컬 스킬이 우선합니다."},
+  "account_skills_login_note": {"zh-Hans":"登录灵犀账号后即可开启。","zh-Hant":"登入靈犀帳號後即可開啟。","en":"Sign in to LingXi to enable sync.","ja":"LingXi にサインインして同期を有効にします。","ko":"LingXi에 로그인하여 동기화를 켜세요."},
+  "account_skills_signed_out": {"zh-Hans":"未登录","zh-Hant":"未登入","en":"Signed out","ja":"未サインイン","ko":"로그아웃됨"},
+  "account_skills_off": {"zh-Hans":"已关闭","zh-Hant":"已關閉","en":"Off","ja":"オフ","ko":"꺼짐"},
+  "account_skills_loading": {"zh-Hans":"正在检查…","zh-Hant":"正在檢查…","en":"Checking…","ja":"確認中…","ko":"확인 중…"},
+  "account_skills_failed": {"zh-Hans":"未完成","zh-Hant":"未完成","en":"Not synced","ja":"同期未完了","ko":"미완료"},
+  "account_skills_checked": {"zh-Hans":"上次检查","zh-Hant":"上次檢查","en":"Last checked","ja":"前回の確認","ko":"마지막 확인"},
+  "account_skills_refresh": {"zh-Hans":"立即同步","zh-Hant":"立即同步","en":"Sync now","ja":"今すぐ同期","ko":"지금 동기화"},
+  "account_skills_new": {"zh-Hans":"新建账号 Skill","zh-Hant":"新增帳號 Skill","en":"New account skill","ja":"アカウントスキルを作成","ko":"계정 스킬 만들기"},
+  "account_skills_name": {"zh-Hans":"名称（小写字母、数字和连字符）","zh-Hant":"名稱（小寫字母、數字和連字號）","en":"Name (lowercase letters, digits and hyphens)","ja":"名前（英小文字、数字、ハイフン）","ko":"이름(영문 소문자, 숫자, 하이픈)"},
+  "account_skills_description": {"zh-Hans":"何时使用","zh-Hant":"何時使用","en":"When to use it","ja":"使用する場面","ko":"사용할 때"},
+  "account_skills_body": {"zh-Hans":"指令（仅文本，最多 128 KB）","zh-Hant":"指令（僅文字，最多 128 KB）","en":"Instructions (text only, up to 128 KB)","ja":"指示（テキストのみ、最大128 KB）","ko":"지침(텍스트만, 최대 128KB)"},
+  "account_skills_enabled": {"zh-Hans":"在账号中启用","zh-Hant":"在帳號中啟用","en":"Enabled for this account","ja":"アカウントで有効","ko":"계정에서 사용"},
+  "account_skills_duplicate": {"zh-Hans":"名称已存在，请打开原 Skill 进行编辑。","zh-Hant":"名稱已存在，請開啟原 Skill 編輯。","en":"Name already in use. Open the existing skill to edit it.","ja":"同じ名前のスキルを開いて編集してください。","ko":"이미 있는 이름입니다. 해당 스킬을 열어 수정하세요."},
+  "account_skills_remove": {"zh-Hans":"从账号删除","zh-Hant":"從帳號刪除","en":"Delete from account","ja":"アカウントから削除","ko":"계정에서 삭제"},
+  "account_skills_confirm_remove": {"zh-Hans":"确认从所有设备删除","zh-Hant":"確認從所有裝置刪除","en":"Confirm deletion across devices","ja":"全デバイスからの削除を確定","ko":"모든 기기에서 삭제 확인"},
+  "account_skills_save": {"zh-Hans":"保存到账号","zh-Hant":"儲存至帳號","en":"Save to account","ja":"アカウントに保存","ko":"계정에 저장"},
+  "account_skills_empty": {"zh-Hans":"账号中还没有 Skills。在这里创建后，其他开启同步的设备也能使用。","zh-Hant":"帳號中還沒有 Skills。在這裡建立後，其他開啟同步的裝置也能使用。","en":"No account skills yet. Create one here to use it on other devices with sync enabled.","ja":"ここでスキルを作成すると、同期が有効な他のデバイスでも使えます。","ko":"여기서 스킬을 만들면 동기화를 켠 다른 기기에서도 사용할 수 있습니다."},
+  "account_skills_error_access": {"zh-Hans":"无法访问账号技能库。请确认已登录且云端已开放访问。","zh-Hant":"無法存取帳號技能庫。請確認已登入且雲端已開放存取。","en":"Can’t access account skills. Check your sign-in and cloud access.","ja":"スキルにアクセスできません。サインインとクラウドの権限を確認してください。","ko":"계정 스킬에 접근할 수 없습니다. 로그인과 클라우드 권한을 확인하세요."},
+  "account_skills_error_offline": {"zh-Hans":"无法连接到灵犀。请检查网络后重试。","zh-Hant":"無法連線至靈犀。請檢查網路後重試。","en":"Can’t connect to LingXi. Check your connection and retry.","ja":"LingXi に接続できません。接続を確認して再試行してください。","ko":"LingXi에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요."},
+  "account_skills_error_invalid": {"zh-Hans":"技能内容无效或超过账号容量。","zh-Hant":"技能內容無效或超過帳號容量。","en":"Skill content is invalid or exceeds the account limit.","ja":"内容が無効か、アカウントの上限を超えています。","ko":"스킬 내용이 잘못되었거나 계정 용량을 초과했습니다."},
+  "account_skills_error_conflict": {"zh-Hans":"账号内容已更改。请先保留你的编辑，再刷新并重新打开。","zh-Hant":"帳號內容已變更。請先保留你的編輯，再重新整理並開啟。","en":"Account skills changed. Keep a copy of your edits, then refresh and reopen.","ja":"アカウントに変更があります。編集内容を控え、更新して開き直してください。","ko":"계정이 변경되었습니다. 수정 내용을 복사하고 새로고침한 후 다시 여세요."},
+  "account_skills_error_storage": {"zh-Hans":"无法保存此设备的同步偏好。","zh-Hant":"無法儲存這部裝置的同步偏好。","en":"Couldn’t save the sync preference on this device.","ja":"このデバイスに同期設定を保存できません。","ko":"이 기기에 동기화 설정을 저장할 수 없습니다."},
+  "account_skills_error_runtime": {"zh-Hans":"部分会话未能刷新。请重新打开会话。","zh-Hant":"部分對話未能重新整理。請重新開啟對話。","en":"Some sessions couldn’t refresh. Reopen them to load the changes.","ja":"一部のセッションを更新できません。開き直してください。","ko":"일부 세션을 업데이트하지 못했습니다. 다시 열어 주세요."},
   "desktop_extension_save_preference": {
     "zh-Hans": "保存偏好",
     "zh-Hant": "儲存偏好",
     "en": "Save preference",
     "ja": "設定を保存",
     "ko": "설정 저장"
-  },
-  "desktop_extension_sync_save_failed": {
-    "zh-Hans": "无法保存兼容性设置。",
-    "zh-Hant": "無法儲存相容性設定。",
-    "en": "Couldn’t save the compatibility preference.",
-    "ja": "互換性の設定を保存できませんでした。",
-    "ko": "호환성 설정을 저장할 수 없습니다."
   },
   "desktop_extension_compatibility_view": {
     "zh-Hans": "兼容视图",

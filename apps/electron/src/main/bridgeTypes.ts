@@ -128,6 +128,8 @@ export interface BridgeManagerOptions {
   loadPluginSecrets?: () => Promise<NonNullable<BridgeLaunchConfig['pluginSecrets']>>;
   /** Provider ids whose shared secure-store status is cached after connect. */
   providerIds?: readonly string[];
+  /** Host-only, validated account instructions for ordinary desktop sessions. */
+  accountSkills?: (projectPath: string, sessionId: string) => string | undefined;
   /** Synchronous trust snapshot used by privileged IPC checks. */
   accessState?: () => { workspace?: string; trusted: boolean };
   /** Stable session identity owned by the Electron host. */

@@ -55,7 +55,7 @@ struct DesktopSettingsEntry: Identifiable {
         .init(id: "fusion", titleKey: "settings_parity_fusion", group: "模型与服务", page: .fusion, layered: true, keys: ["fusion", "panelModels", "analystModel"], mobileGroup: .models),
         .init(id: "permissions", titleKey: "settings_parity_permissions", group: "编码", page: .permissions, layered: true, keys: ["permissions", "allow", "deny", "ask"], mobileGroup: .modes),
         .init(id: "tools-agent", titleKey: "settings_parity_tools_agent", group: "编码", page: .toolsAgent, layered: true, keys: ["promptSuggestionEnabled", "enabledTools", "outputStyle", "modelOverrides", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled", "disableAllHooks", "skipWebFetchPreflight"], mobileGroup: .modes),
-        .init(id: "skills", titleKey: "settings_title_skills", group: "编码", page: .skills, layered: true, keys: ["skills", "syncClaudeAiSkills", "reload"], mobileGroup: .modes),
+        .init(id: "skills", titleKey: "settings_title_skills", group: "编码", page: .skills, layered: true, keys: ["skills", "reload"], mobileGroup: .modes),
         .init(id: "mcp", titleKey: "settings_mcp_servers", group: "编码", page: .mcpList, keys: ["mcp", "server"], mobileGroup: .modes),
         .init(id: "hooks", titleKey: "settings_parity_hooks", group: "编码", page: .hooks, layered: true, keys: ["hooks", "ConfigChange", "PreToolUse", "PostToolUse"], mobileGroup: .modes),
         .init(id: "plugins", titleKey: "settings_parity_plugins", group: "编码", page: .plugins, layered: true, keys: ["enabledPlugins", "pluginConfigs", "marketplace"], mobileGroup: .modes),

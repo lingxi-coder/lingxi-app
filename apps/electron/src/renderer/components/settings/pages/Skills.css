@@ -89,3 +89,25 @@
 @media (prefers-contrast: more) {
   .skills-list, .extension-skills-recommended .extension-collection-grid, .skills-save-row { border-color: var(--hub-text); }
 }
+
+.account-skill-library { border-top: .5px solid var(--hub-border); padding: 8px 18px; }
+.account-skill-library p, .account-skill-error { color: var(--hub-muted); font-size: 13px; line-height: 1.5; }
+.account-skill-error { margin: 0 18px 12px; color: var(--hub-danger); }
+.account-skill-row {
+  display: flex; width: 100%; justify-content: space-between; text-align: start; gap: 14px;
+  padding: 10px 6px; color: var(--hub-text); font: inherit; font-size: 13px;
+  overflow-wrap: anywhere; background: transparent; border: 0; border-radius: 6px;
+}
+.account-skill-row span:last-child { flex: none; color: var(--hub-muted); }
+.account-skill-row:is(:hover, :focus-visible) { background: var(--hub-hover); }
+.account-skill-form { display: grid; gap: 10px; padding-top: 6px; font-size: 13px; }
+.account-skill-form label { display: grid; gap: 6px; font-weight: 500; }
+.account-skill-form :is(input:not([type=checkbox]), textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; border: .5px solid var(--hub-border);
+  border-radius: 7px; padding: 8px; font: inherit; font-weight: 400; color: var(--hub-text);
+  background: var(--hub-surface); resize: vertical;
+}
+.account-skill-form :is(input:not([type=checkbox]), textarea):focus-visible { background: var(--hub-active); }
+.account-skill-form label.account-skill-check { display: flex; align-items: center; }
+.account-skill-form .skills-save-row { padding-inline: 0; }
+.account-skill-form .extension-hub-danger { margin-inline-end: auto; }

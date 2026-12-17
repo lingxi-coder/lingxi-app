@@ -73,11 +73,11 @@ fn config_uses_selected_project_without_creating_or_touching_a_conversation() {
         json!(["without-chats"])
     );
     run(
-        json!({"type":"update_settings","destination":"project","patch_json":"{\"syncClaudeAiSkills\":true}"}),
+        json!({"type":"update_settings","destination":"project","patch_json":"{\"promptSuggestionEnabled\":true}"}),
     );
     let changed: Value =
         serde_json::from_slice(&fs::read(b.join(".lingxi/settings.json")).unwrap()).unwrap();
-    assert_eq!(changed["syncClaudeAiSkills"], true);
+    assert_eq!(changed["promptSuggestionEnabled"], true);
     run(
         json!({"type":"update_permission_rules","destination":"project","behavior":"allow","add":["Read"],"remove":[]}),
     );

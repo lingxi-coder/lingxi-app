@@ -525,7 +525,6 @@ struct DesktopSkillsAdminPage: View {
                     }.disabled(repository.saving)
                 }
             }
-            LayeredSettingsPage(keys: ["syncClaudeAiSkills"])
         }.task(id: repository.sourceGeneration) { await load() }
         .onChange(of: repository.sourceGeneration) { _, _ in target = nil; name = ""; markdown = ""; revision = nil; writable = false; confirmBrowse = false }
         .onChange(of: repository.skillCatalog) { _, catalog in

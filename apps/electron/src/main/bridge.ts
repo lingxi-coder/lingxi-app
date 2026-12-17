@@ -4534,8 +4534,19 @@ export class SessionRuntime {
     webContents.send(channel, value);
   }
 
+  refreshAccountSkills(): void {
+    if (this.state.status !== 'connected' || !this.client) return;
+    const payload = this.opts.accountSkills?.(this.projectPath, this.sessionId);
+    if (payload === undefined) return;
+    this.client.sendCommand({ type: 'skill_admin', command: { action: 'replace_account_skills', payload_json: payload } });
+  }
+
   private setState(next: ConnectionState): void {
     this.state = next;
+    if (next.status === 'connected') {
+      try { this.refreshAccountSkills(); }
+      catch { this.diagnostics.add('warn', 'bridge', 'Account skills could not be loaded.'); }
+    }
     if (next.status === 'disconnected' || next.status === 'error' || next.status === 'idle') {
       this.telemetry?.interrupt(next.status === 'error' ? 'error' : 'interrupted');
       this.disconnectedForegroundPending ||= this.activeTurn || this.pendingSlashCommands.size > 0 || this.pendingInteractions > 0 || this.pendingPromptHydrations.size > 0;

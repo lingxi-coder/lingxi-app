@@ -33,6 +33,18 @@ service cloud.firestore {
         && r.lastReadSeq <= getAfter(convPath(tid, cid)).data.lastSeq;
     }
 
+    // One private, versioned library per account. The desktop reads this
+    // document directly. Only an explicit edit in the library writes it.
+    match /users/{uid}/skillLibraries/default {
+      allow get: if isSelf(uid);
+      allow create, update: if isSelf(uid)
+        && request.resource.data.keys().hasOnly(['version', 'content'])
+        && request.resource.data.version == 1
+        && request.resource.data.version is int
+        && request.resource.data.content is string
+        && request.resource.data.content.toUtf8().size() <= 524288;
+    }
+
     function activeInboxSource(uid,r) {
       let tid = r.sourceId;
       let cid = r.conversationId;

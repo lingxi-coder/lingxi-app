@@ -1264,7 +1264,7 @@ async function runSkillsDiscardScenario(window, webContents) {
   const startDraft = async () => {
     await run('window.__settingsScreenTest.selectPage("skills")');
     await click('.skills-preferences-button');
-    await wait('Boolean(document.querySelector("#skills-preferences [role=switch]"))');
+    await wait('document.querySelector("#skills-preferences [role=switch]")?.disabled === false');
     await click('#skills-preferences [role=switch]');
     await wait(dirty);
   };
@@ -1325,10 +1325,10 @@ async function runSkillsSettingsScenario(window, webContents) {
     { name: 'project-guide', source: 'project', description: 'Explain the selected project.' },
   ].map(entry => ({ ...entry, id: entry.name, directory: '/skills/' + entry.name, writable: entry.source === 'user' }));
   await run('window.__settingsScreenTest.setHasProject(true)');
-  await run('window.__settingsScreenTest.setLayeredSnapshot({user:{syncClaudeAiSkills:false},project:{syncClaudeAiSkills:true}})');
+  await run('window.__settingsScreenTest.setLayeredSnapshot({user:{},project:{}})');
   const projectFiles = () => run('window.__settingsScreenTest.setSettingsFiles([{layer:"project",path:"/test/project/.lingxi/settings.json"}])');
   await projectFiles();
-  const skills = { entries, sync_claude_ai_note: 'Stored only. Claude.ai cloud sync is not wired on desktop.' };
+  const skills = { entries };
   await run(`window.__settingsScreenTest.setExtensionCatalogs(${JSON.stringify({ skills })})`);
   await run('window.__settingsScreenTest.selectPage("skills")');
   await wait('Boolean(document.querySelector(".extension-skills-installed .extension-hub-row"))');
@@ -1355,7 +1355,7 @@ async function runSkillsSettingsScenario(window, webContents) {
   const checked = 'document.querySelector("#skills-preferences [role=switch]")?.getAttribute("aria-checked")';
   const patch = 'window.__settingsScreenTest.state().lastEngineSettingsPatch';
   await click('[aria-label="Skill 设置"]');
-  await wait(`${checked} === "false"`);
+  await wait(`${checked} === "false" && document.querySelector('${toggle}').disabled === false`);
   const explanation = await run(`document.querySelector('${toggle}').getAttribute('aria-describedby')
     .split(' ').map(id => document.getElementById(id).textContent).join(' ')`);
   await capture('preference');
@@ -1369,12 +1369,17 @@ async function runSkillsSettingsScenario(window, webContents) {
   await wait('Boolean(document.querySelector(".skills-unsaved"))');
   await click('.skills-unsaved');
   await wait(`${checked} === "true"`);
-  await run('window.__settingsScreenTest.holdSettingsWrite()');
   await click(save);
-  await wait(`document.querySelector('${toggle}').disabled && document.querySelector('${save}').disabled`);
-  await run('window.__settingsScreenTest.releaseSettingsWrite()');
-  await wait(`${patch}?.destination === "user" && !document.querySelector(".extension-scope-tabs button").disabled`);
-  const user = await run(patch);
+  await wait('document.querySelector(".account-skill-new")?.disabled === false');
+  await click('.account-skill-new');
+  for (const [name, value] of [['name','weekly-report'], ['description','每周整理项目进度'], ['body', '整理本周的进展和待办。']]) {
+    await run(`window.__settingsScreenTest.setFieldValue('.account-skill-form [name="${name}"]', ${JSON.stringify(value)})`);
+  }
+  await wait('document.querySelector(".account-skill-form [type=submit]")?.disabled === false');
+  await click('.account-skill-form [type=submit]');
+  await wait('Boolean(document.querySelector(".account-skill-row"))');
+  await capture('account');
+  const user = await run('document.querySelector(".account-skill-row span").textContent');
 
   await projectFiles();
   await wait('Boolean(document.querySelector("[data-catalog-tab=project]"))');
@@ -1390,7 +1395,7 @@ async function runSkillsSettingsScenario(window, webContents) {
     .every(el => el.scrollWidth <= el.clientWidth + 1)`);
   await click(toggle);
   await click(save);
-  await wait(`${patch}?.destination === "project"`);
+  await wait(`${checked} === "false" && !document.querySelector(".account-skill-new")`);
   const state = await run('window.__settingsScreenTest.state()');
   return { catalog, explanation, afterCancel, user, projectTarget, fits, project: state.lastEngineSettingsPatch,
     providers: state.lastProviderSettingsPatch, calls: state.navCalls, actions: state.extensionCalls.map(({command}) => command.action) };
@@ -1513,8 +1518,10 @@ async function runExtensionProjectTabs(window, webContents) {
   await go('mcp');
   await waitFor(webContents, 'document.querySelector(".configuration-entry .extension-hub-row-title")?.textContent === "Breeze-only"');
   const projectManager = await run('window.__settingsScreenTest.state()');
-  // Leaving MCP for a layered page must resume ordinary settings reads.
+  // Both catalogs can load independently. Plugins still needs the settings layers.
   await go('skills');
+  await waitFor(webContents, `window.__settingsScreenTest.state().projectReads.includes(${JSON.stringify(b + ':skill_admin')})`);
+  await go('plugins');
   await waitFor(webContents, `window.__settingsScreenTest.state().projectReads.includes(${JSON.stringify(b + ':refresh_listings')})`);
   return { withoutProjects, all, layouts, waiting, readFailed, createScope, fits, staleIsolated, before, after, chatless, projectManager };
 }
@@ -1797,11 +1804,14 @@ async function main() {
       : await runLayerSwitcherScenario(webContents);
     await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
   } finally {
-    if (!window.isDestroyed()) window.destroy();
+    if (!window.isDestroyed()) {
+      if (window.webContents.debugger.isAttached()) window.webContents.debugger.detach();
+      window.destroy();
+    }
   }
 }
 
 // The result is flushed before exit. A hidden fixture has no interactive quit flow.
-main().then(() => app.exit(0), (error) => {
+main().then(() => app.quit(), (error) => {
   process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`, () => app.exit(1));
 });

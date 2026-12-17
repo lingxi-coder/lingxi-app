@@ -24,7 +24,16 @@ async function readDiagnostics() {
 }
 
 // Exercise the actual account form without contacting an identity provider.
-Object.assign(window, { lingxi: { account: {
+let accountSkills = { owner: 'fixture-account', enabled: false, busy: false, lastChecked: null as number | null,
+  revision: null as string | null, skills: [] as import('../../src/shared/accountSkills').AccountSkill[] };
+Object.assign(window, { lingxi: { accountSkills: {
+  async request(command: import('../../src/shared/accountSkills').AccountSkillsRequest) {
+    if (command.type === 'configure') accountSkills = { ...accountSkills, enabled: command.enabled, lastChecked: Date.now() };
+    if (command.type === 'save') accountSkills = { ...accountSkills, revision: 'one', skills: [command.skill] };
+    return accountSkills;
+  },
+  onChanged: () => () => {},
+}, account: {
   request: async () => ({ user: null, busy: false, persistence: 'secure', error: null }),
   onChanged: () => () => {},
 } } });
@@ -282,7 +291,6 @@ function Fixture() {
           { id: '<plugin:design>', name: 'design', source: 'plugin', rootDir: '', directory: '<plugin:design>', writable: false, readonlyReason: 'Provided by plugin design@acme.' },
         ],
         trash: [],
-        sync_claude_ai_note: 'Stored only. Claude.ai cloud sync is not wired on desktop.',
       }),
     },
     skillDocumentEvent: {

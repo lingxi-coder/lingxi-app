@@ -21,7 +21,7 @@ test('layered is a data property, not a group property — provider accounts and
   //   - custom-providers: Host-global and independent of project layers.
   //   - fusion: its strategy list owns the three settings scopes and its filter.
   const layeredIds = new Set([
-    'permissions', 'tools-agent', 'skills', 'hooks', 'plugins',
+    'permissions', 'tools-agent', 'hooks', 'plugins',
   ]);
   for (const page of SETTINGS_NAV) {
     assert.equal(

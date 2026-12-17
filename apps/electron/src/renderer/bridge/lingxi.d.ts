@@ -201,6 +201,7 @@ export interface LingxiApi {
   getPathForFile(file: File): string;
   platform: NodeJS.Platform;
   isElectron: true;
+  accountSkills: import('../../shared/accountSkills.js').AccountSkillsApi;
   account: AccountApi;
   inbox: DesktopInboxApi;
   teams: DesktopTeamsApi;

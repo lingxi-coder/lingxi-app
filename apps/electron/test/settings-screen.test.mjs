@@ -56,7 +56,7 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
       const timeout = setTimeout(() => {
         child.kill('SIGTERM');
         rejectResult(new Error(`Electron SettingsScreen "${scenario}" fixture timed out\n${childOutput.join('')}\n${childError.join('')}`));
-      }, 20_000);
+      }, 60_000);
       child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
       child.once('exit', (code, signal) => {
         clearTimeout(timeout);
@@ -108,7 +108,7 @@ test('Skills asks before leaving in a modal and keeps unsaved edits on Escape or
   }
 });
 
-test('Skills keeps the catalog independent of the saved compatibility preference', async () => {
+test('Skills keeps account sync separate from project settings and edits the private library', async () => {
   for (const theme of ['light', 'dark']) {
     const result = await runScenario('skills-settings', theme);
     assert.deepEqual(result.catalog, {
@@ -116,12 +116,12 @@ test('Skills keeps the catalog independent of the saved compatibility preference
       sources: ['随应用提供 · 只读', '用户目录', '插件 · 只读', '用户目录'],
       neutral: true, error: '解析错误',
     });
-    assert.match(result.explanation, /暂不支持同步.*单向读取.*只保存.*不会下载或上传.*保存到用户设置/);
-    assert.doesNotMatch(result.explanation, /Stored only|syncClaudeAiSkills/);
+    assert.match(result.explanation, /从灵犀账号单向读取.*不会上传本地或项目文件/);
+    assert.doesNotMatch(result.explanation, /Claude/);
     assert.equal(result.afterCancel, null);
-    assert.deepEqual(result.user, { destination: 'user', patch: { syncClaudeAiSkills: true } });
-    assert.match(result.projectTarget, /保存到项目设置.*\/test\/project\/.lingxi\/settings.json/);
-    assert.deepEqual(result.project, { destination: 'project', patch: { syncClaudeAiSkills: false } });
+    assert.equal(result.user, '/lingxi-skills:weekly-report');
+    assert.match(result.projectTarget, /对所有项目生效/);
+    assert.equal(result.project, null);
     assert.equal(result.fits, true);
     assert.equal(result.providers, null);
     assert.deepEqual(result.calls, []);

@@ -206,7 +206,7 @@ export function parseSettingsSnapshot(
  * permission commands, never the generic patch), `tools-agent`
  * (`enabledTools`/`disable*`/`outputStyle`/`modelOverrides`/thinking &
  * vision toggles via the generic patch), `skills` (directory-discovered
- * listing + the one layered row, `syncClaudeAiSkills`), `mcp` (its own
+ * listing and account library), `mcp` (its own
  * three-scope selector, NOT the shell's layer switcher — `nav.ts` marks it
  * `layered: false`), `hooks` (configuration editor + a jump to diagnostics),
  * and `plugins` (`enabledPlugins`/`pluginConfigs`/`additionalMarketplaces`
@@ -546,9 +546,9 @@ export function SettingsScreen({
   const liveReady = liveBridge.connected && !liveBridge.sessionLoading && Boolean(liveBridge.activeSession?.sessionId);
   const target = projectPage ? selectedProject ?? (!liveReady ? registered[0] : undefined) : undefined;
   const detached = target && !(liveReady && liveDir && projectKey(liveDir) === projectKey(target)) ? target : undefined;
-  // A detached MCP read already targets the selected directory. It returns its
+  // A detached MCP or Skills read already targets the selected directory. It returns its
   // own scopes and revisions, independent of the layered settings snapshot.
-  const detachedMcp = page === 'mcp' && Boolean(detached);
+  const standaloneCatalog = (page === 'mcp' || page === 'skills') && Boolean(detached);
   const bridge = useProjectSettingsBridge(liveBridge, detached);
   const settingsOwner = detached ? `settings:${detached}` : liveBridge.activeSession?.sessionId;
   const hasProject = Boolean(selectedProject || liveBridge.bootstrap?.workspace?.path || registered.length);
@@ -579,10 +579,10 @@ export function SettingsScreen({
     }
   }, [settingsOwner, bridge.refreshSettingsSnapshot]);
   useEffect(() => {
-    if (detachedMcp || !settingsOwner || !bridge.connected || bridge.sessionLoading) return;
+    if (standaloneCatalog || !settingsOwner || !bridge.connected || bridge.sessionLoading) return;
     void refreshSnapshot();
     return () => { snapshotRequestGeneration.current += 1; };
-  }, [detachedMcp, settingsOwner, bridge.connected, bridge.sessionLoading, refreshSnapshot]);
+  }, [standaloneCatalog, settingsOwner, bridge.connected, bridge.sessionLoading, refreshSnapshot]);
 
   // Focus management for a dialog that claims `aria-modal="true"`: claiming
   // it while leaving focus (and Tab) free to wander the background would be
@@ -636,7 +636,7 @@ export function SettingsScreen({
   // The snapshot identifies the directory that will receive project writes.
   const projectDir = projectDirFromSnapshot(snapshot);
   const requestError = snapshotRequestError && snapshotRequestError.owner === settingsOwner ? snapshotRequestError.message : null;
-  const settingsReadError = detachedMcp ? null : snapshotError ?? requestError;
+  const settingsReadError = standaloneCatalog ? null : snapshotError ?? requestError;
 
   const extensionScopes = useExtensionScopes(registered, page, selectedProject ?? projectDir ?? detached ?? liveBridge.bootstrap?.workspace?.path ?? null,
     editingLayer, setEditingLayer, setSelectedProject, () => {
@@ -657,7 +657,7 @@ export function SettingsScreen({
     body = <PagePlaceholder page={activePage} kind="not-implemented" />;
   } else if (activePage.needsEngine && !engineReady) {
     body = <EngineRequiredEmptyState page={activePage} />;
-  } else if ((activePage.layered || (detached && !detachedMcp)) && !snapshot) {
+  } else if ((activePage.layered || (detached && !standaloneCatalog)) && !snapshot) {
     canWriteHere = true;
     const status = settingsReadError
       ? <div role="alert">{tr('desktop_shell_settings_unread')}<button type="button" onClick={() => void refreshSnapshot()}>{tr('common_retry')}</button></div>

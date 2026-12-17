@@ -18,6 +18,7 @@ import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
 import { CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
 import { ModUiIpcQueue } from '../shared/modUiIpcQueue';
 import type { AccountApi, AccountState } from '../shared/account.js';
+import { CH_ACCOUNT_SKILLS, CH_ACCOUNT_SKILLS_CHANGED, type AccountSkillsApi } from '../shared/accountSkills.js';
 import type { DesktopTeamsApi, TeamRosterSnapshot } from '../../../../packages/teams';
 import type { DesktopFriendsApi } from '../../../../packages/teams/friends';
 import { CH_APPLICATION_MENU, type ApplicationMenuAction } from '../shared/applicationMenu.js';
@@ -298,6 +299,7 @@ export interface LingxiApi {
   getPathForFile(file: File): string;
   platform: NodeJS.Platform;
   isElectron: true;
+  accountSkills: AccountSkillsApi;
   account: AccountApi;
   inbox: DesktopInboxApi;
   teams: DesktopTeamsApi;
@@ -550,6 +552,10 @@ const api: LingxiApi = {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   platform: process.platform,
   isElectron: true,
+  accountSkills: {
+    request: command => ipcRenderer.invoke(CH_ACCOUNT_SKILLS, command),
+    onChanged: callback => subscribe(CH_ACCOUNT_SKILLS_CHANGED, callback),
+  },
   account: {
     request: command => ipcRenderer.invoke('lingxi:account', command) as Promise<AccountState>,
     onChanged: callback => {

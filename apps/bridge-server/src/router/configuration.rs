@@ -1124,6 +1124,29 @@ impl EngineCommandRouter {
         sink: &dyn ClientEventSink,
     ) {
         match command.action.as_str() {
+            // Host-only, in-memory account snapshot. Renderer skill mutations
+            // and detached project settings never accept this operation.
+            "replace_account_skills" => {
+                let (Some(registry), Some(payload)) =
+                    (&self.slash_registry, command.payload_json.as_deref())
+                else {
+                    return;
+                };
+                let trusted = self.handle.workspace_trusted().await;
+                let result = registry
+                    .write()
+                    .await
+                    .replace_account_skills(if trusted { payload } else { "[]" });
+                if let Err(message) = result {
+                    sink.emit(ClientEvent::Error {
+                        kind: ErrorKindDto::Protocol,
+                        message: message.to_string().into(),
+                    })
+                    .await;
+                    return;
+                }
+                self.emit_listing(ListingKindDto::SlashCommands, sink).await;
+            }
             "get_catalog" => self.emit_skill_catalog(sink).await,
             "get_document" => {
                 let Some(skill_id) = command.target.as_ref() else {

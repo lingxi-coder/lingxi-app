@@ -7,11 +7,10 @@ import { isPublicExtensionInstalled } from '../../../../shared/publicMarketplace
 import { ExtensionDetails } from './ExtensionDetails';
 import { ExtensionGlyph } from './ExtensionHubIcons';
 import { SettingsDiscardDialog, useSettingsDraftGuard } from '../useSettingsDraftGuard';
-import { Card, FieldProvenanceNotice, provenanceLabel, Row } from '../rows';
-import { Toggle } from '../primitives';
+import { Card, Row } from '../rows';
+import { AccountSkillsPanel, useAccountSkills } from './AccountSkills';
 import { useT } from '../../../theme/ThemeContext';
 import type { EditableLayer, PageContentProps } from '../SettingsScreen';
-import { boolFromLayer } from '../layerFields';
 import { ghostButtonStyle, inputStyle } from './ghostButton';
 import {
   ExtensionCatalogTabs, ExtensionCategoryFilter, ExtensionHubHeader, ExtensionHubLayout,
@@ -69,7 +68,6 @@ interface SkillCatalogItem {
 interface SkillCatalogEnvelope {
   entries?: SkillCatalogItem[];
   trash?: SkillCatalogItem[];
-  sync_claude_ai_note?: string;
 }
 
 interface SkillDocumentEnvelope {
@@ -96,11 +94,10 @@ type SkillSelection =
 
 export interface SkillsPageModel {
   skills: SkillDto[];
-  layerAffects: 'syncClaudeAiSkills only';
 }
 
 export function skillsPageModel(input: { skills?: SkillDto[] }): SkillsPageModel {
-  return { skills: input.skills ?? [], layerAffects: 'syncClaudeAiSkills only' };
+  return { skills: input.skills ?? [] };
 }
 
 function sourceScope(source: string): 'user' | 'project' | null {
@@ -153,7 +150,7 @@ function defaultCreateScope(editingLayer: EditableLayer): 'user' | 'project' {
   return editingLayer === 'project' ? 'project' : 'user';
 }
 
-export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJumpToLayer, onNavigate, onClose, onRegisterNavigationRequest, onRegisterCloseRequest, linkRequest }: PageContentProps) {
+export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onClose, onRegisterNavigationRequest, onRegisterCloseRequest, linkRequest }: PageContentProps) {
   const t = useT();
   const { locale } = useI18n();
   const model = skillsPageModel({ skills: bridge.skillsEvent?.skills });
@@ -161,7 +158,8 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   const document = useMemo(() => skillDocumentFromBridge(bridge), [bridge.skillDocumentEvent?.document_json]);
   const adminAvailable = typeof (bridge as { skillAdmin?: unknown }).skillAdmin === 'function';
   const skillOperation = bridge.configurationOperations?.skill ?? null;
-  const syncEnabled = boolFromLayer(snapshot, editingLayer, 'syncClaudeAiSkills');
+  const accountSkills = useAccountSkills();
+  const syncHasChanges = accountSkills.dirty;
 
   const [selection, setSelection] = useState<SkillSelection>({ kind: 'list' });
   const appliedLink = useRef<string>();
@@ -176,7 +174,6 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   const [moveName, setMoveName] = useState('');
   const [restoreScope, setRestoreScope] = useState<'user' | 'project'>(defaultCreateScope(editingLayer));
   const [restoreName, setRestoreName] = useState('');
-  const [syncDraft, setSyncDraft] = useState(syncEnabled);
   const [pendingSelection, setPendingSelection] = useState<SkillSelection | null>(null);
   const [pendingHubPage, setPendingHubPage] = useState<{ pageId: string; pluginId?: string } | null>(null);
   const [sourceFilter, setSourceFilter] = useState('');
@@ -184,7 +181,6 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   const [editingDocument, setEditingDocument] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [tryingSkill, setTryingSkill] = useState(false);
-  const [savingSync, setSavingSync] = useState(false);
   const [loadingDocument, setLoadingDocument] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -199,10 +195,6 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
       void bridge.pluginAdmin({ action: 'get_catalog' }).catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_refresh_plugins_failed')));
     }
   }, [bridge.pluginAdmin]);
-
-  useEffect(() => {
-    setSyncDraft(syncEnabled);
-  }, [editingLayer, syncEnabled]);
 
   useEffect(() => {
     setDraftCreateScope(defaultCreateScope(editingLayer));
@@ -317,7 +309,7 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
         ? trashDirty
         : false;
 
-  const closePrompt = useSettingsDraftGuard({ onClose, onNavigate, onRegisterCloseRequest }, detailDirty || syncDraft !== syncEnabled);
+  const closePrompt = useSettingsDraftGuard({ onClose, onNavigate, onRegisterCloseRequest }, detailDirty || syncHasChanges);
   const requestSelection = (next: SkillSelection) => {
     if (detailDirty) {
       setPendingSelection(next);
@@ -351,7 +343,6 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
     setPendingSelection(null);
   };
 
-  const syncHasChanges = syncDraft !== syncEnabled;
   const requestHubNavigation = (pageId: string, pluginId?: string) => {
     if (detailDirty || syncHasChanges) {
       setPendingHubPage({ pageId, pluginId });
@@ -363,7 +354,7 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   const discardAndNavigate = () => {
     if (!pendingHubPage) return;
     discardDrafts();
-    setSyncDraft(syncEnabled);
+    accountSkills.reset();
     setSelection({ kind: 'list' });
     onNavigate(pendingHubPage.pageId, pendingHubPage.pluginId);
     setPendingHubPage(null);
@@ -616,8 +607,9 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
   ].join(' ').toLowerCase().includes(visibleQuery));
   const pluginCatalog = parseEventEnvelope<{ marketplaces?: Array<{ name: string; source_json?: string }>; installed?: Array<{ id: string }> }>(bridge.pluginCatalogEvent?.catalog_json, {});
   const reloadLabel = tr(reloading ? 'desktop_extension_reloading_skills' : 'desktop_extension_reload_skills');
-  const scopeFile = snapshot?.files.find(file => file.layer === editingLayer)?.path;
-  const syncNote = catalog.sync_claude_ai_note;
+  const cloudSkills = editingLayer !== 'project' && !activeSource && !showSettings
+    ? accountSkills.state?.skills.filter(skill => skill.enabled && (!visibleQuery ||
+        [skill.name, skill.description, 'lingxi.ai'].join(' ').toLowerCase().includes(visibleQuery))) ?? [] : [];
   const emptySearch = <div className="extension-hub-empty skills-empty" role="status">
     {tr(activeSource && catalogTab === 'personal' ? 'desktop_extension_no_source_skills' : 'desktop_extension_no_skill_results')}
     <button type="button" className="extension-hub-icon-text" onClick={() => {
@@ -654,7 +646,7 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
           </button>
         </>} />
         <div className="skills-filters">
-          <ExtensionCatalogTabs scopes={extensionScopes} locked={detailDirty || syncHasChanges || savingSync}
+          <ExtensionCatalogTabs scopes={extensionScopes} locked={detailDirty || syncHasChanges || accountSkills.pending}
             label={tr('settings_title_skills')} value={catalogTab} onChange={setCatalogTab} />
           {catalogTab === 'public' ? <ExtensionCategoryFilter filter={categoryFilter} /> : sources.length > 1 && (
             <label className="extension-category-filter">
@@ -676,39 +668,22 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
       {pendingSelection && <SettingsDiscardDialog switching onKeepEditing={() => setPendingSelection(null)}
         onDiscard={() => { discardDrafts(); setSelection(pendingSelection); }} />}
       {!showSettings && syncHasChanges && <button type="button" className="skills-unsaved" onClick={() => setShowSettings(true)}>
-        {tr('desktop_extension_skill_compatibility')} · {tr('desktop_settings_6a1be012c9')}
+        {tr('account_skills_title')} · {tr('desktop_settings_6a1be012c9')}
       </button>}
-      {showSettings && selection.kind === 'list' && <section id="skills-preferences" aria-label={tr('desktop_extension_skill_compatibility')}>
-        <Card title={tr('desktop_extension_skill_compatibility')}>
-          <FieldProvenanceNotice snapshot={snapshot} fieldKey="syncClaudeAiSkills" editingLayer={editingLayer} onJumpToLayer={onJumpToLayer} />
-          <Row title={tr('desktop_extension_claude_sync')} align="center"
-            badge={<span className="skills-sync-status" id="skills-sync-status">{tr('desktop_extension_sync_unavailable')}</span>}
-            desc={<div id="skills-sync-description">
-              {tr('desktop_extension_sync_explanation')}
-              {syncNote && syncNote !== 'Stored only. Claude.ai cloud sync is not wired on desktop.' && <p>{syncNote}</p>}
-            </div>}>
-            <Toggle value={syncDraft} onChange={setSyncDraft} label={tr('desktop_extension_claude_sync')}
-              describedBy="skills-sync-status skills-sync-description skills-save-target" disabled={savingSync} />
-          </Row>
-          <div className="skills-save-row">
-            <span id="skills-save-target">
-              {tr('desktop_extension_layered_sync', provenanceLabel(editingLayer))}
-              {scopeFile && <bdi>{scopeFile}</bdi>}
-            </span>
-            <button type="button" disabled={savingSync || !syncHasChanges} onClick={() => setSyncDraft(syncEnabled)}
-              className="extension-hub-icon-text">{tr('common_cancel')}</button>
-            <button type="button" disabled={savingSync || !syncHasChanges} className="extension-hub-primary"
-              onClick={() => {
-                setSavingSync(true);
-                setPageError(null);
-                void bridge.updateEngineSettings(editingLayer, { syncClaudeAiSkills: syncDraft })
-                  .catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_sync_save_failed')))
-                  .finally(() => setSavingSync(false));
-              }}>
-              {tr(savingSync ? 'desktop_settings_ff509c9ba0' : 'desktop_extension_save_preference')}
-            </button>
-          </div>
-        </Card>
+      {showSettings && selection.kind === 'list' && <AccountSkillsPanel model={accountSkills}
+        signIn={() => requestHubNavigation('account')} />}
+      {catalogTab === 'personal' && cloudSkills.length > 0 && <section className="extension-catalog-section">
+        <h2 className="extension-hub-group-title">{tr('account_skills_title')} <span className="extension-collection-count">{cloudSkills.length}</span></h2>
+        <div className="extension-hub-list skills-list">
+          {cloudSkills.map(row => <button type="button" key={row.name} disabled={syncHasChanges} className="extension-hub-row extension-hub-row-open"
+            onClick={() => { accountSkills.edit(row); setShowSettings(true); }}>
+            <ExtensionIcon kind="skill" />
+            <span className="extension-hub-row-copy"><span className="extension-hub-row-title">{row.name}</span>
+              <span className="extension-hub-row-description">{row.description}</span></span>
+            <span className="skill-origin">/lingxi-skills:{row.name}</span>
+            <ExtensionGlyph name="chevronR" size={16} />
+          </button>)}
+        </div>
       </section>}
       {catalogTab === 'public' && <div className="extension-skills-recommended">
         <ExtensionRecommendationGroups items={recommendedSkills}>{(entry) => {
@@ -724,7 +699,7 @@ export function Skills({ bridge, extensionScopes, snapshot, editingLayer, onJump
         }}</ExtensionRecommendationGroups>
         {!recommendedSkills.length && emptySearch}
       </div>}
-      {catalogTab === 'personal' && <section className="extension-catalog-section extension-skills-installed" aria-label={tr('apps_installed')}>
+      {catalogTab === 'personal' && (!cloudSkills.length || displayedSkills.length > 0) && <section className="extension-catalog-section extension-skills-installed" aria-label={tr('apps_installed')}>
         <h2 className="extension-hub-group-title" aria-live="polite">
           {tr('apps_installed')} <span className="extension-collection-count">{filteredSkills.length}</span>
         </h2>

@@ -181,7 +181,7 @@ test('the skills list is not affected by the layer switcher', () => {
   const other = skillsPageModel({ layer: 'project' } as never);
   assert.deepEqual(
     model.skills, other.skills,
-    'skills are discovered from directories; only syncClaudeAiSkills is layered',
+    'local skill discovery is independent of the account library',
   );
 });
 
@@ -191,7 +191,7 @@ test('skillsPageModel carries through whatever skills list it is given, regardle
   const asProject = skillsPageModel({ layer: 'project', skills } as never);
   assert.deepEqual(asUser.skills, skills);
   assert.deepEqual(asProject.skills, skills);
-  assert.equal(asUser.layerAffects, 'syncClaudeAiSkills only');
+  assert.deepEqual(Object.keys(asUser), ['skills']);
 });
 
 // ---------------------------------------------------------------------------
@@ -380,10 +380,11 @@ test('all six coding-group pages are declared implemented in nav.ts', () => {
   }
 });
 
-test('mcp is the one 编码-group page that is NOT layered — it owns its own scope storage', () => {
+test('MCP and Skills each own their storage outside the layer editor', () => {
   const mcp = SETTINGS_NAV.find((page) => page.id === 'mcp');
   assert.equal(mcp?.layered, false);
-  const others = ['permissions', 'tools-agent', 'skills', 'hooks', 'plugins'];
+  assert.equal(SETTINGS_NAV.find(page => page.id === 'skills')?.layered, false);
+  const others = ['permissions', 'tools-agent', 'hooks', 'plugins'];
   for (const id of others) {
     const page = SETTINGS_NAV.find((candidate) => candidate.id === id);
     assert.equal(page?.layered, true, `${id} must be layered`);

@@ -23,6 +23,8 @@ import { isSessionId } from './sessionIdentity.js';
 import { installCrashReporting } from './crashReporting.js';
 import { ProviderVaultLinks } from './provider-vault-links.js';
 import { AccountService } from './account.js';
+import { AccountSkillsService } from './accountSkills.js';
+import { CH_ACCOUNT_SKILLS_CHANGED } from '../shared/accountSkills.js';
 import { TeamsService } from './teams/service.js';
 import { installTeamsIpc } from './teams/ipc.js';
 import { FriendsService } from './teams/friends.js';
@@ -632,7 +634,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       ? account.sessionEpoch() : undefined,
     token: () => account.getIdToken(),
   }, app.getVersion(), counts => diagnostics.add('info', 'host', diagnosticEvent('telemetry_delivery', { ...counts })));
+  let accountSkills: AccountSkillsService | undefined;
   bridge = new SessionRuntimeManager({
+    accountSkills: (projectPath, sessionId) => bots?.ownsSession({projectPath, sessionId})
+      ? undefined : accountSkills?.runtimePayload(),
     getTelemetryConfig: () => settings.getTelemetryConfig(),
     telemetryUploads,
     // A Bot's working directory is not a project: it has its own configuration home and grants.
@@ -846,6 +851,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     ? brokerAccountSessionStore(credentialBroker, diagnosticAccountScope)
     : accountSessionStore(join(app.getPath('userData'), 'firebase-account.enc'), safeStorage), url => shell.openExternal(url));
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
+  accountSkills = new AccountSkillsService(account, accountConfig.projectId, userData, refreshRuntime => {
+    try { if (refreshRuntime) bridge?.refreshAccountSkills(); }
+    finally { host?.sendToWindows(CH_ACCOUNT_SKILLS_CHANGED, null); }
+  });
+  host.attachAccountSkills(accountSkills);
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);
   const datasetOrigin = process.env.LINGXI_DATASET_PRODUCT_ORIGIN ?? (staged ? teamsOrigin : undefined);
   if (credentialBroker?.datasetTaskVault && datasetOrigin) {

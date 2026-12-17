@@ -47,7 +47,7 @@ export const SETTINGS_NAV: NavPage[] = [
   { id: 'computer-use', label: 'Computer use', group: '编码', icon: 'pointer', needsEngine: false, layered: false, searchKeys: ['computer use', 'computer-use', '电脑控制', '计算机', '应用控制', 'browser', '浏览器', 'chrome', 'edge', 'brave', 'chromium', 'safari', 'firefox', 'extension', '扩展', 'locked use', 'always-allowed apps'], implemented: true },
   { id: 'permissions', label: '权限', group: '编码', icon: 'shield', needsEngine: true, layered: true, searchKeys: ['permissions', '权限', 'allow', 'deny', 'ask', 'additionalDirectories', 'bypassPermissions'], implemented: true },
   { id: 'tools-agent', label: '工具与 Agent 行为', group: '编码', icon: 'sliders', needsEngine: true, layered: true, searchKeys: ['promptSuggestionEnabled', 'enabledTools', 'outputStyle', 'modelOverrides', 'alwaysThinkingEnabled', 'showThinkingSummaries', 'visionDelegationEnabled', 'disableAllHooks', 'skipWebFetchPreflight'], implemented: true },
-  { id: 'skills', label: 'Skills', group: '编码', icon: 'sparkle', needsEngine: true, layered: true, searchKeys: ['skills', 'syncClaudeAiSkills', 'reload'], implemented: true },
+  { id: 'skills', label: 'Skills', group: '编码', icon: 'sparkle', needsEngine: true, layered: false, searchKeys: ['skills', 'lingxi.ai', 'sync', '同步', 'reload'], implemented: true },
   // 组↔layered 的例外 3/3：在 编码 组内，但不 layered。MCP server 活在三个
   // 与设置层无关的独立存储位置，页面自带域选择器，绝不能复用四层切换器——
   // 那会撒谎说这两种存储模型是一回事。

@@ -24,6 +24,8 @@ import { CH_COMPUTER_SETTINGS } from '../shared/computerSettings.js';
 import type { ComputerSettingsStore } from './computerSettings.js';
 import { applicationIcon } from './applicationIcon.js';
 import type { AccountService } from './account.js';
+import type { AccountSkillsService } from './accountSkills.js';
+import { CH_ACCOUNT_SKILLS, type AccountSkillsRequest } from '../shared/accountSkills.js';
 import { RealtimeAudioController } from './audio/realtimeAudioController.js';
 import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE } from '../shared/realtimeAudio.js';
 import { CH_SCHEDULED } from '../shared/scheduled.js';
@@ -685,6 +687,9 @@ export class HostController {
   }
   attachLocalAppSessions(value: NonNullable<HostController['localAppSession']>): void { this.localAppSession = value; }
 
+  private accountSkills?: AccountSkillsService;
+  attachAccountSkills(service: AccountSkillsService): void { this.accountSkills = service; }
+
   private account?: HostAccount;
   private offAccount?: () => void;
   private providerVault?: ProviderVaultClient;
@@ -939,6 +944,13 @@ export class HostController {
     registerImageSave(this.ipc, event => this.assertSender(event), options => dialog!.showSaveDialog(options));
     this.registerRemoteControlIpc();
     this.registerBotsIpc();
+    this.ipc.handle(CH_ACCOUNT_SKILLS, async (event: IpcMainInvokeEvent, command: AccountSkillsRequest) => {
+      this.assertSender(event);
+      if (!this.accountSkills) throw new Error('Account skills unavailable');
+      const result = await this.accountSkills.execute(command);
+      this.assertSender(event);
+      return result;
+    });
     this.ipc.handle(CH_ACCOUNT, (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
       if (!this.account) throw new Error('Account service is unavailable');
@@ -3990,6 +4002,7 @@ export class HostController {
     this.handoffs.clear();
     for (const id of [...this.handoffRetries.keys()]) this.discardHandoff(id);
     this.offAccount?.();
+    this.accountSkills?.dispose();
     this.account?.dispose();
     this.ipc.removeHandler(CH_ACCOUNT);
     this.ipc.removeHandler(CH_SCHEDULED);
@@ -4016,7 +4029,7 @@ export class HostController {
       CH_PROJECT_OPEN, CH_PROJECT_SESSIONS_LIST, CH_SESSION_NEW, CH_SESSION_OPEN, CH_SESSION_CLEAR, CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT,
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,
-      CH_WORKSPACE_FILES_SEARCH, CH_COMPUTER_SETTINGS,
+      CH_WORKSPACE_FILES_SEARCH, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
       CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,

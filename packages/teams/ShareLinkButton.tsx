@@ -12,7 +12,7 @@ function prefersShareSheet(): boolean {
  * The header's "Share link": the system share sheet on a touch device, else a copy to the clipboard with a short confirmation.
  * The link opens the app where it is installed and the same conversation on the web otherwise.
  */
-export function ShareLinkButton({ link, title, note, locale, post = false }: { link: string; title: string; note?: string; locale: string; post?: boolean }): ReactElement {
+export function ShareLinkButton({ link, title, note, locale, showLabel, post = false }: { link: string; title: string; note?: string; locale: string; showLabel?: boolean; post?: boolean }): ReactElement {
   const t = useTeamsText(locale);
   const [status, setStatus] = useState<'copied' | 'failed'>();
   useEffect(() => {
@@ -29,7 +29,7 @@ export function ShareLinkButton({ link, title, note, locale, post = false }: { l
   };
   const label = post ? t('tw_post_share') : note ? `${t('teams_share_link')} · ${note}` : t('teams_share_link');
   return <span className="tw-link-share">
-    <button type="button" className="tw-icon-btn" aria-label={label} title={label} onClick={() => void share()}><Icon name={status === 'copied' ? 'check' : post ? 'share' : 'link'} size={post ? 18 : 16} /></button>
+    <button type="button" className="tw-icon-btn" aria-label={label} title={label} onClick={() => void share()}><Icon name={status === 'copied' ? 'check' : post ? 'share' : 'link'} size={post ? 18 : 16} />{showLabel ? t('teams_share_link') : null}</button>
     <span className="tw-link-share-status" role="status" aria-live="polite">{status ? t(status === 'copied' ? 'teams_share_link_copied' : 'teams_share_link_failed') : ''}</span>
   </span>;
 }

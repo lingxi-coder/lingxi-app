@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import type { DatasetBotScope } from './dataset-run.js';
 import type { TeamsApi } from './index.js';
+import { Icon } from './ui';
 import { useTeamsText } from './i18n.js';
 
 export function BotDatasetTaskSettings({ api, scope, name, locale }: {
@@ -58,7 +59,7 @@ export function BotDatasetTaskSettings({ api, scope, name, locale }: {
   }
 
   return <>
-    <button type="button" className="tw-link" onClick={() => dialog.current?.showModal()}>{label}</button>
+    <button type="button" className="tw-link" onClick={() => dialog.current?.showModal()}><Icon name="dataset" />{label}</button>
     <dialog ref={dialog} className="tw-dialog tw-data-record" aria-labelledby={heading} onCancel={event => { if (busy) event.preventDefault(); }}>
       <div className="tw-dialog-panel">
         <h2 id={heading}>{label} · {name}</h2>

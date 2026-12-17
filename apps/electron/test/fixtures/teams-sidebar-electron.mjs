@@ -613,6 +613,70 @@ try {
     return;
   }
 
+  if (process.env.LINGXI_TEST_BOT_PANEL === '1') {
+    const head = '.desktop-window-toolbar .tw-conv-head';
+    const editor = '.teams-conversation .tw-message-editor';
+    const panel = drawer + ' .tw-bot-chat-panel';
+    const capture = async name => {
+      if (!screenshots) return;
+      mkdirSync(screenshots, { recursive: true });
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      writeFileSync(join(screenshots, name + '.png'), (await win.webContents.capturePage()).toPNG());
+    };
+    for (const theme of ['light', 'dark']) {
+      await load('?saved=teams&teamBotUi=1&botPanel=1&theme=' + theme);
+      await configureFixtureWindow(win);
+      await setViewport(1280, 850);
+      await wait(`document.querySelector('${row('bot-chat')}')`);
+      await click(row('bot-chat'));
+      await wait(`document.querySelector('${head}')?.innerText.includes('Ready') && document.querySelector('.tw-stream')?.innerText.includes('Two design reviews')`);
+      assert.equal(await run(`document.querySelectorAll('${head} button').length`), 1);
+      assert.equal(await run(`document.querySelectorAll('${head} svg').length`), 1);
+      assert.doesNotMatch(await run("document.querySelector('.tw-composer').innerText"), /Ready|Write operations|Wait and resume|remaining requests|delegation|Calendar/);
+      assert.doesNotMatch(await run("document.querySelector('.tw-stream').innerText"), /Completed|Usage unavailable/);
+      assert.equal(await shown('.tw-banner[role="alert"]'), false);
+      await capture('bot-chat-' + theme);
+      await setEditor(editor, 'Draft');
+      await press(detailsButton);
+      await wait(`document.querySelector('${panel} .tw-bot-prompts button')`);
+      const contents = await run(`document.querySelector('${panel}').innerText`);
+      for (const text of ['Wait for a reply', 'Not supported', 'Calendar', 'Schedules', 'Share link', 'Conversation settings']) assert.ok(contents.includes(text), text);
+      assert.equal(await run(`document.querySelector('${detailsButton}').getAttribute('aria-expanded')`), 'true');
+      await capture('bot-panel-' + theme);
+      await run("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async link => { window.copiedBotLink = link; } } })");
+      await click(panel + ' .tw-link-share button');
+      await wait("window.copiedBotLink && document.querySelector('.tw-link-share-status')?.textContent.includes('copied')");
+      await click(panel + ' .tw-bot-chat-tools > button:first-child');
+      await wait("document.querySelector('dialog[open] .tw-dialog-title')?.textContent === 'Schedules'");
+      await click('dialog[open] .tw-dialog-heading button[aria-label="Close"]');
+      await click(panel + ' button[aria-label="What Bots can use in this chat"]');
+      await wait("document.querySelector('dialog[open] .tw-dialog-title')?.textContent === 'What Bots can use in this chat'");
+      await run("Array.from(document.querySelectorAll('dialog[open] button')).find(button => button.textContent === 'Close').click()");
+      await click(panel + ' button[aria-label="Conversation settings"]');
+      await wait(`document.querySelector('${settingsDialog}')`);
+      await click(closeSettings);
+      await wait(`!document.querySelector('${settingsDialog}')`);
+      await press(detailsButton);
+      await wait(`!document.querySelector('${panel}')`);
+      assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft');
+      await setViewport(600, 700);
+      await press(detailsButton);
+      await wait(`document.querySelector('${panel}') && document.querySelector('.tw-settings-underlay').inert`);
+      await capture('bot-overlay-' + theme);
+      await click(panel + ' .tw-bot-chat-tools > button:first-child');
+      await wait("document.querySelector('dialog[open] .tw-dialog-title')?.textContent === 'Schedules'");
+      await click('dialog[open] .tw-dialog-heading button[aria-label="Close"]');
+      await wait(`document.querySelector('${panel}') && !document.querySelector('dialog[open]')`);
+      await click(panel + ' .tw-bot-prompts button');
+      await wait(`!document.querySelector('${panel}') && document.querySelector('${editor}').innerText.includes('Summarize the open questions')`);
+      assert.match(await run(`document.querySelector('${editor}').innerText`), /^Draft/);
+      assert.equal(await run("window.fixtureCalls.some(call => call[0] === 'messages' && call[1].operation === 'create')"), false);
+    }
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ botPanel: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
   if (process.env.LINGXI_TEST_BOT_DICTATION === '1') {
     const guide = '[data-testid="audio-setup-guide"]';
     const mic = '.tw-composer .tw-dictate';
@@ -673,7 +737,8 @@ try {
     const botDetails = `${settingsDialog} dialog.tw-dialog[open]`;
     const botPanel = `${teamSettings} .tw-team-bot-settings`;
     await wait(`document.querySelector('${botRow}')`);
-    assert.equal(await run(`document.querySelectorAll('${botPanel} button').length`), 3, 'the directory has one action per Bot');
+    assert.equal(await run(`document.querySelectorAll('${botPanel} .team-bot-grid button').length`), 3, 'the directory has one action per Bot');
+    assert.equal(await run(`document.querySelectorAll('${botPanel} .tw-add-local-bot').length`), 1, 'adding a local Bot is separate from opening a published Bot');
     assert.doesNotMatch(await run(`document.querySelector('${botPanel}').innerText`), /Studio Mac|Design Mac mini|Maintainer|Message Bot|Publish a Desktop Bot|Find Bots|This Mac/);
     assert.equal(await cardAvatar(botRow), sharedAvatar, 'settings uses the same Bot avatar as the Bot chat');
     const sharedRadius = await cardRadius(`${teamSettings} .team-bot-grid`);
@@ -1231,7 +1296,7 @@ try {
   assert.equal(await avatarIn('.teams-conversation .tw-msg[data-kind="bot"]'), botAvatar, 'the Bot\'s message in a channel');
   await click(row('bot-chat'));
   await wait(`document.querySelector('${row('bot-chat')}[aria-current="page"]') && document.querySelector('.desktop-window-toolbar .tw-conv-head')`);
-  assert.equal(await avatarIn('.desktop-window-toolbar .tw-conv-head'), botAvatar, 'the header of its conversation');
+  assert.equal(await avatarIn('.desktop-window-toolbar .tw-conv-head'), null, 'Bot chat keeps its avatar in the sidebar and details');
   await click(rail('Bots'));
   await wait(`document.querySelectorAll('nav[aria-label="Bots"] button[aria-expanded]:not([aria-haspopup])').length === 3 && document.querySelectorAll('.bots-card').length === 3`);
   const personalBotAvatar = await avatarIn(botRow('Fixture Bot'));

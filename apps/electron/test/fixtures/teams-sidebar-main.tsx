@@ -37,7 +37,13 @@ if (params.has('loading')) {
   fake.deliver = (watch, cached) => { void conversations.then(() => { if (watch.open) deliver(watch, cached); }); };
 }
 const teamBotUi = params.get('teamBotUi') === '1';
-const ownerBot = botCard({ autoReply: { daily: 7 }, ...(teamBotUi ? {
+const botPanel = params.has('botPanel');
+const ownerBot = botCard({ ...(botPanel ? {
+  name: 'Quartz', description: 'Summarizes project updates and open questions.',
+  capabilities: { durableWait: true, writeOperations: false }, examples: ['Summarize the open questions'],
+  dailyRemaining: 8, quotaResetsAt: Date.UTC(2026, 11, 18),
+  scope: { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ dataset: 'notes', write: false }] },
+} : {}), autoReply: { daily: 7 }, ...(teamBotUi ? {
   maintainer: { uid: 'alice', generation: 1 }, availability: 'ready', computer: { name: 'Studio Mac', platform: 'darwin' },
 } : {}) });
 const sharedBotIdentity = `shared_bot:${ownerBot.sharedBotId}`;
@@ -61,8 +67,8 @@ fake.conversations.set('team-aaaa', [
   conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', sharedBotIdentity], lastSeq: 7, lastReadSeq: 3, lastMessage: lastMessage('message-7', 7, 20, 'Ship it', 'bob') }),
   conversation('chan-design', { title: 'design', participants: ['user:alice', 'user:bob'], lastSeq: 2, lastReadSeq: 2, lastMessage: lastMessage('d-2', 2, 300, 'Mockups are in the folder', 'bob') }),
   conversation('lunch-group', { kind: 'group', title: 'Lunch group', participants: ['user:alice', 'user:bob'], lastSeq: 1, lastReadSeq: 1, lastMessage: lastMessage('dm-1', 1, 10, 'Lunch?', 'alice') }),
-  conversation('bot-chat', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', sharedBotIdentity], lastSeq: 2, lastReadSeq: 2,
-    lastMessage: { id: 'b-2', seq: 2, at: ago(90), preview: 'Done: the summary is ready', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name } } }),
+  conversation('bot-chat', { kind: 'bot_dm', title: ownerBot.name, participants: ['user:alice', sharedBotIdentity], lastSeq: 2, lastReadSeq: 2,
+    lastMessage: { id: 'b-2', seq: 2, at: ago(90), preview: botPanel ? 'Two design reviews are still open.' : 'Done: the summary is ready', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name } } }),
 ]);
 if (collaborationRouting) fake.conversations.get('team-aaaa')!.push(conversation('older-team-chat', { title: 'Earlier planning' }));
 if (params.get('groupDm') === '1') {
@@ -96,6 +102,10 @@ fake.threads.set('chan-general', [
 ]);
 fake.threads.set('lunch-group', [message(1, { id: 'dm-1', text: 'Lunch?', author: { kind: 'user', uid: 'alice' }, createdAt: ago(10) })]);
 
+if (botPanel) fake.threads.set('bot-chat', [
+  message(1, { id: 'b-1', text: 'What is left for today?', author: { kind: 'user', uid: 'alice' }, createdAt: ago(92) }),
+  message(2, { id: 'b-2', text: 'Two design reviews are still open.', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name }, createdAt: ago(90) }),
+]);
 const calls: unknown[][] = [];
 const friends = new FakeFriends();
 friends.cards = [card('bob', { handle: 'bob_design' }), card('dana')];
@@ -125,6 +135,10 @@ if (params.has('pictures')) {
   } });
 }
 fake.messages = async <T,>(command: any): Promise<T> => {
+  if (botPanel && command.action === 'listHeldReplies') return { replies: [] } as T;
+  if (botPanel && command.action === 'listChatSchedules') return { schedules: [], nextCursor: null } as T;
+  if (botPanel && command.action === 'listTasks') return { tasks: [{ taskId: 'bot-test', conversationId: 'bot-chat',
+    sharedBotId: ownerBot.sharedBotId, requester: { uid: 'alice', generation: 1 }, state: 'completed', replyId: 'b-2', createdAt: 1, deadline: 2 }] } as T;
   if (params.has('pictures') && command.action === 'readAttachmentParts') {
     const data = await new Promise<string>(resolve => Object.assign(window, { finishPicture: resolve }));
     Reflect.deleteProperty(window, 'finishPicture');

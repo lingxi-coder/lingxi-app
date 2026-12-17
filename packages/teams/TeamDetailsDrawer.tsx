@@ -4,9 +4,9 @@ import { ChannelRoster, ConversationPeople } from './ConversationPeople';
 import { conversationShareLink } from './share';
 import { ShareLinkButton } from './ShareLinkButton';
 import { TeamProfilePanel } from './TeamProfilePanel';
-import { ChatTopbarHeader } from './ChatTopbar';
+import { BotPanelMount, ChatTopbarHeader } from './ChatTopbar';
 import type { TeamsPanel } from './TeamSettingsSurface';
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTeamsText } from './i18n.js';
 import type { TeamMember } from './index.js';
 import { ConversationLead, Icon, TeamMark, type RenderAvatar } from './ui';
@@ -50,6 +50,7 @@ export interface TeamDetailsDrawerProps {
 export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWidth, onWidthChange, onClose, renderAvatar, locale, onAddFriend, workspace, controller, conversationOnly, onOpenSettings, onInviteFriends, status }: TeamDetailsDrawerProps) {
   const t = useTeamsText(locale);
   const id = useId();
+  const mountBotPanel = useContext(BotPanelMount);
   const embedded = !!workspace && !!controller && !conversationOnly;
   const [drawer, setDrawer] = useState<HTMLElement | null>(null);
   const [vertical, setVertical] = useState(false);
@@ -168,6 +169,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       </div> : null}
       {roster ? <ChannelRoster {...roster} selfRole={team?.role} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
       : showRoster ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}>
+        {conversation?.kind === 'bot_dm' ? <div ref={mountBotPanel} /> : null}
         {conversationOnly ? <h3 className="tw-drawer-members-heading">{t('teams_members')}</h3> : null}
         <ConversationPeople people={people} directory={directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
       </div> : null}

@@ -16,7 +16,7 @@ async function open(context: Parameters<Parameters<typeof scenario>[1]>[0], over
   const cleanups: (() => void | Promise<void>)[] = [];
   context.after(async () => { for (const work of cleanups) await work(); });
   const cleanup = (work: () => void | Promise<void>) => cleanups.unshift(work);
-  withDom(context); const fake = new FakeTeams('alice'); fake.teams = [team('team-test', { role: 'owner' }), team('team-other')]; fake.bots = [botCard({ maintainer: { uid: 'alice', generation: 1 }, examples: ['Plan groceries'], availability: 'ready', capabilities: { durableWait: true, writeOperations: false }, dailyRemaining: 4, quotaResetsAt: Date.UTC(2026, 10, 17) })]; Object.assign(fake.api, overrides);
+  withDom(context); const fake = new FakeTeams('alice'); fake.teams = [team('team-test', { role: 'owner' }), team('team-other')]; fake.bots = [botCard({ maintainer: { uid: 'alice', generation: 1 }, examples: ['Plan groceries'], availability: 'ready', acceptDelegation: 'team_bots', capabilities: { durableWait: true, writeOperations: false }, dailyRemaining: 4, quotaResetsAt: Date.UTC(2026, 10, 17) })]; Object.assign(fake.api, overrides);
   fake.conversations.set('team-test', [conversation('bot-chat', { kind: 'bot_dm', participants: ['user:alice', 'shared_bot:assistant-fixture'] }), conversation('other-chat')]);
   const workspace = new TeamsWorkspace(fake.api, 'alice', { storage: memoryStorage, environment: new EventTarget() }); cleanup(() => workspace.close()); await until(() => workspace.getSnapshot().botsLoaded && !!workspace.getSnapshot().detail && workspace.getSnapshot().conversations.length === 2); return { fake, workspace, cleanup };
 }
@@ -42,8 +42,16 @@ scenario('A member example opens the correct existing DM and appends to its draf
   assert.equal(page.editorText(), 'Existing draft\n\nPlan groceries');
   assert.equal(workspace.draft('other-chat'), 'Unrelated draft');
   assert.equal(fake.commands.some(command => command.action === 'submit' || command.action === 'mutate'), false);
+  assert.equal(page.byClass('tw-bot-chat-panel').length, 0);
+  assert.doesNotMatch(textOf(page.oneByClass('tw-composer')), /Ready|Wait and resume|remaining requests|Write operations/);
+  await page.click(page.oneByLabel('Conversation details'));
+  assert.match(page.text(), /Wait for a reply and continue the taskSupported/);
+  assert.match(page.text(), /Make changes when permittedNot supported/);
+  assert.match(page.text(), /remaining requests today4/);
+  assert.match(page.text(), /Any Bot of the Team/);
+  assert.match(page.text(), /Both Bots must be in the same chat/);
+  assert.equal(page.find(n => n.type === 'time' && n.props.dateTime === '2026-11-17T00:00:00.000Z').length, 1);
   await page.click(page.button('Plan groceries')); assert.equal(page.editorText(), 'Existing draft\n\nPlan groceries\n\nPlan groceries');
-  assert.match(page.text(), /Wait and resume: Supported · Write operations: Not supported/); assert.match(page.text(), /remaining requests today: 4/); assert.match(page.text(), /2026-11-17 00:00:00 UTC/);
   workspace.selectTeam('team-other'); assert.equal(workspace.draft('bot-chat'), ''); workspace.selectTeam('team-test'); assert.equal(workspace.draft('bot-chat'), 'Existing draft\n\nPlan groceries\n\nPlan groceries');
 });
 
@@ -54,12 +62,14 @@ scenario('Repeated example intent updates the composer after local edits even wh
   const box = () => page.messageEditor();
   for (const original of ['', 'Keep my local draft']) {
     await page.type(box(), original);
+    await page.click(page.oneByLabel('Conversation details'));
     await page.click(page.button('Plan groceries'));
     const expected = original ? `${original}\n\nPlan groceries` : 'Plan groceries';
     assert.equal(page.editorText(), expected);
     // Return to the local text without publishing a workspace snapshot, then repeat the same intent.
     await page.type(box(), original);
     assert.equal(page.editorText(), original);
+    await page.click(page.oneByLabel('Conversation details'));
     await page.click(page.button('Plan groceries'));
     assert.equal(page.editorText(), expected, 'the fill is applied once even if its result equals the previous published value');
     assert.equal(workspace.draft('bot-chat'), expected);
@@ -71,9 +81,14 @@ scenario('Repeated example intent updates the composer after local edits even wh
 scenario('Explicit unavailable health blocks a new request while preserving history, examples and the draft; missing projections stay Unknown', async context => {
   const { fake, workspace, cleanup } = await open(context); fake.bots = [botCard({ examples: ['Try a question'], availability: 'quota_exhausted', ready: true, dailyRemaining: 0 })]; await workspace.refreshBots(); workspace.selectConversation('bot-chat');
   const page = await mount(workspace, snapshot => createElement(TeamConversationView, { workspace, snapshot, locale: 'en' })); cleanup(() => page.unmount());
-  await page.click(page.button('Try a question')); assert.equal(page.oneByLabel('Send').props.disabled, true); assert.match(page.text(), /Daily quota exhausted/); assert.match(page.text(), /remaining requests today: 0/); assert.match(page.text(), /Wait and resume: Unknown · Write operations: Unknown/); assert.match(page.text(), /Resets: Unknown/);
+  await page.click(page.oneByLabel('Conversation details'));
+  await page.click(page.button('Try a question')); assert.equal(page.oneByLabel('Send').props.disabled, true); assert.match(page.text(), /Daily quota exhausted/); await page.click(page.oneByLabel('Conversation details'));
+  assert.match(page.text(), /remaining requests today0/);
+  assert.match(page.text(), /Wait for a reply and continue the taskUnknown/);
+  assert.match(page.text(), /Make changes when permittedUnknown/);
+  assert.match(page.text(), /Resets Unknown/);
   await page.key(page.messageEditor(), 'Enter'); assert.equal(fake.commands.some(command => command.action === 'submit'), false); assert.equal(workspace.draft('bot-chat'), 'Try a question');
-  fake.bots = [botCard()]; await page.during(() => workspace.refreshBots()); assert.match(page.text(), /Status unverified/); assert.match(page.text(), /remaining requests today: Unknown/);
+  fake.bots = [botCard()]; await page.during(() => workspace.refreshBots()); assert.match(page.text(), /Status unverified/); assert.match(page.text(), /remaining requests todayUnknown/);
 });
 
 scenario('Delayed local publication metadata never overwrites a newly selected Bot or its examples', async context => {

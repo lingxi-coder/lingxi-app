@@ -1321,6 +1321,39 @@ button.tw-lookup-who { text-align: start; }
 
 /* Member projections and draft-only examples share the existing cards and composer. */
 .tw-bot-member-details { min-inline-size: 0; }
+
+/* Bot chat uses the same quiet section hierarchy in the drawer and compact dialog. */
+.tw-bot-chat-panel {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .875rem;
+  max-inline-size: 38rem; margin: 0 auto 1rem; line-height: 1.45; font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.tw-bot-chat-panel > section { display: grid; gap: .375rem; border-block-start: 1px solid var(--tw-line); padding-block-start: .875rem; }
+.tw-bot-chat-panel > section:first-child { border: 0; padding-block-start: 0; }
+.tw-bot-chat-panel h3 { font-size: .875rem; font-weight: 600; margin: 0; }
+.tw-bot-chat-panel p { margin: 0; color: var(--tw-muted); font-size: .8125rem; }
+.tw-bot-chat-panel .tw-bot-allowance { grid-template-columns: 1fr auto; align-items: baseline; }
+.tw-bot-allowance strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.tw-bot-allowance p { grid-column: 1 / -1; }
+.tw-bot-allowance time { color: var(--tw-fg); }
+.tw-bot-chat-panel section > dl { margin: 0; display: grid; gap: .5rem; }
+.tw-bot-chat-panel section > dl > div { display: flex; align-items: baseline; gap: .25rem .75rem; flex-wrap: wrap; }
+.tw-bot-chat-panel section > dl dt { flex: 1 1 9rem; }
+.tw-bot-chat-panel section > dl dd { color: var(--tw-muted); margin: 0; max-inline-size: 100%; }
+.tw-bot-chat-tools { display: grid; gap: 2px; padding-block-start: .625rem; border-block-start: 1px solid var(--tw-line); }
+.tw-bot-chat-tools:empty { padding: 0; border: 0; }
+.tw-bot-chat-panel :is(.tw-bot-chat-tools, .tw-bot-prompts) > button,
+.tw-bot-chat-panel .tw-link-share > button {
+  width: 100%; min-height: 36px; border: 0; padding: .5rem; gap: .625rem; justify-content: flex-start;
+  white-space: normal; text-align: start; text-decoration: none; color: var(--tw-fg);
+}
+.tw-bot-chat-panel .tw-bot-prompts > button { color: var(--tw-accent-text); background: var(--tw-sidebar-bg); padding-inline: .75rem; }
+.tw-bot-chat-panel button svg { flex: none; color: var(--tw-accent-text); }
+.tw-bot-chat-panel button:is(:hover:enabled, :focus-visible) { background: var(--tw-selected); }
+.tw-bot-chat-panel .tw-link-share-status { inset-inline-end: .5rem; z-index: 1; }
+@media (pointer: coarse) {
+  .tw-bot-chat-panel :is(.tw-bot-chat-tools, .tw-bot-prompts, .tw-link-share) > button { min-height: 44px; }
+}
 .tw-bot-member-details ul { display: grid; gap: .4rem; padding-inline-start: 1.25rem; }
 .tw-bot-member-details button { white-space: normal; overflow-wrap: anywhere; text-align: start; min-block-size: 2rem; }
 /* Bot scope: what a Bot may use of its maintainer's computer, shown with the Bot and limited per Chat. */

@@ -112,7 +112,8 @@ scenario('A Bot card shows the names of the Local Apps and datasets its maintain
 
 scenario('In a Chat the Bot is shown with what that Chat leaves of it: narrowed away is gone, and what a Chat cut is said; nothing left says so too', async context => {
   const { page, hold } = await chat(context, { kind: 'bot_dm', participants: ['user:alice', `shared_bot:${ASSISTANT}`] });
-  const details = () => textOf(page.oneByClass('tw-bot-member-details'));
+  await page.click(page.oneByLabel('Conversation details'));
+  const details = () => textOf(page.oneByClass('tw-bot-chat-panel'));
   assert.match(details(), /Local AppsCalendarNotes/); assert.match(details(), /Datasetsorders-2026Can editleads/); assert.doesNotMatch(details(), /Limited in this chat/);
   await hold({ [ASSISTANT]: { revision: 1, localApps: ['calendar'], datasets: [{ dataset: 'leads' }] } });
   assert.match(details(), /Local AppsCalendar(?!Notes)/); assert.doesNotMatch(details(), /Notes|orders-2026|Can edit/); assert.match(details(), /Datasetsleads/); assert.match(details(), /Limited in this chat/);
@@ -147,6 +148,7 @@ scenario('The Chat offers to limit its Bots to a person who takes part in it, wh
   ];
   for (const [name, options, offered] of cases) {
     const { page } = await chat(context, options);
+    if (options.kind === 'bot_dm') await page.click(page.oneByLabel('Conversation details'));
     assert.equal(page.byLabel(BUTTON).length, offered ? 1 : 0, name);
     await page.unmount();
   }

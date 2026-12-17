@@ -1049,6 +1049,7 @@ scenario('Auto-reply: a group also sets how many Bots answer one message and whe
   assert.deepEqual(sent()[1], { conversationId: 'test-chat', expectedRevision: 3, targets: ['assistant-fixture'], humanMentions: 'judge' });
   // A Bot DM has the one Bot, which is always the one asked: neither setting means anything there.
   workspace.selectConversation('bot-chat'); await until(() => workspace.getSnapshot().selectedConversationId === 'bot-chat', 'selection');
+  await page.click(page.oneByLabel('Conversation details'));
   await page.click(page.oneByLabel('Bots that answer on their own'));
   assert.equal(most(), undefined); assert.doesNotMatch(page.text(), /Most Bots that answer one message|only people/);
 });

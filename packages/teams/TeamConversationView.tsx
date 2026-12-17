@@ -6,7 +6,9 @@ import { NotificationsContext } from '../inbox/notification-context.js';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
 import { Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { canChannelSend } from './channel-settings';
-import { ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
+import { createPortal } from 'react-dom';
+import { BotChatInfo } from './BotChatInfo';
+import { BotPanelTarget, ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
 import { useTeamTasks } from './bot-runs.js';
 import type { TeamTaskView } from './execution.js';
 import { MemberHome } from './MemberHome';
@@ -219,6 +221,9 @@ const supportsVisualization = (kind: TeamConversation['kind']) =>
   kind === 'channel' || kind === 'dm' || kind === 'bot_dm';
 
 function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, onOpenConversationSettings, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
+  const botChat = conversation.kind === 'bot_dm';
+  const botPanel = useContext(BotPanelTarget);
+  const [localDetails, setLocalDetails] = useState(false);
   const notifications = useContext(NotificationsContext);
   const t = useTeamsText(locale);
   const titleId = useId();
@@ -798,9 +803,38 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
 
   const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const canAddVisualization = participant && !lock && !snapshot.offline && !!workspace.api.datasets;
-  const openIdentity = friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
+  const openIdentity = botChat ? undefined : friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
   const detailsLabel = t(channel ? onOpenConversationSettings ? 'tw_channel_details' : 'tw_channel_details_settings' : 'teams_conversation_details');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
+  const tools = <>
+    {(unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className={botChat ? undefined : "tw-head-action"} aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
+      disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
+    {link ? <ShareLinkButton showLabel={botChat} link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
+    {friend?.actions}
+    {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
+      key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
+      scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
+    {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" />{botChat ? t('teams_auto_reply_title') : null}</button> : null}
+    {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" />{botChat ? t('teams_bot_scope_title') : null}</button> : null}
+    {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" />{botChat ? t('teams_triage_title') : null}</button> : null}
+    {onOpenConversationSettings && !friend && !channel ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog"
+      aria-label={t('tw_conversation_settings')} title={t('tw_conversation_settings')} onClick={event => onOpenConversationSettings(event.currentTarget)}><Icon name="gear" />{botChat ? t('tw_conversation_settings') : null}</button> : null}
+  </>;
+  const card = conversationBot ? botsById.get(conversationBot) : undefined;
+  const panelTools = <div className="tw-bot-chat-tools" role="group" aria-label={t('tw_sidebar_conversation_actions')}>
+    {scheduleAvailable && <button type="button" aria-haspopup="dialog" onClick={() => setSchedules({})}><Icon name="clock" />{t('teams_chat_schedules')}</button>}
+    {tools}
+  </div>;
+  const botDetails = botChat ? <div className="tw-bot-chat-panel">
+    {card ? <BotChatInfo bot={card} bots={snapshot.bots} conversation={conversation} locale={locale}
+      busy={snapshot.messageBusy || !!editing || !!answerDraft}
+      onExample={participant && !lock ? example => {
+        workspace.fillExample(conversation.id, example);
+        if (!onToggleDetails) setLocalDetails(false);
+        else botPanel?.dismissOverlay?.();
+        setFocusToken(token => token + 1);
+      } : undefined}>{panelTools}</BotChatInfo> : panelTools}
+  </div> : null;
   const renderComposer = (onAddVisualization?: () => void, checkVisualization?: () => void) => {
     if (sharedPostId && !reply && !editing && !answerDraft) {
       return onAddVisualization ? <div className="tw-composer">
@@ -830,9 +864,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   return <>
     <section className="tw-scope tw-conv" data-conversation-kind={conversation.kind} aria-label={label}>
     <ChatTopbarHeader><header className="tw-conv-head">
-      {onBack ? <button type="button" className="tw-icon-btn" aria-label={t('remote_back')} title={t('remote_back')} onClick={onBack}><Icon name="chevronLeft" /></button> : null}
+      {onBack ? <button type="button" className="tw-icon-btn" aria-label={t('remote_back')} title={t('remote_back')} onClick={onBack}>{botChat ? t('remote_back') : <Icon name="chevronLeft" />}</button> : null}
       <div className="tw-conv-identity">
-        {friend ? <Avatar identity={{ kind: 'user', id: friend.uid, name: friend.name }} size={hasTopbar ? 32 : 40} render={renderAvatar} />
+        {botChat ? null : friend ? <Avatar identity={{ kind: 'user', id: friend.uid, name: friend.name }} size={hasTopbar ? 32 : 40} render={renderAvatar} />
           : <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={hasTopbar ? 32 : 40} render={renderAvatar} />}
         <div className="tw-conv-title">
           <div className="tw-conv-title-line">
@@ -850,25 +884,18 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       </div>
       <div className="tw-head-actions">
         {hasTopbar && friend ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend /> : null}
-        {(unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className="tw-head-action" aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
-          disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
-        {link ? <ShareLinkButton link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
-        {friend?.actions}
-        {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
-          key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
-          scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
-        {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" /></button> : null}
-        {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" /></button> : null}
-        {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" /></button> : null}
-        {onOpenConversationSettings && !friend && !channel ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog"
-          aria-label={t('tw_conversation_settings')} title={t('tw_conversation_settings')} onClick={event => onOpenConversationSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
+        {!botChat && tools}
         {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn"
           data-conversation-details={onOpenConversationSettings ? '' : undefined}
           aria-expanded={!!detailsOpen} aria-controls={detailsOpen ? panelId : undefined}
           aria-label={detailsLabel} title={detailsLabel} onClick={event => onToggleDetails(event.currentTarget)}><Icon name="panel" /></button> : null}
-        {scheduleAvailable ? <ChatScheduleMenu locale={locale} label={label} onOpen={() => setSchedules({})} /> : null}
+        {botChat && !onToggleDetails ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog" aria-label={detailsLabel}
+          onClick={() => setLocalDetails(true)}><Icon name="panel" /></button> : null}
+        {!botChat && scheduleAvailable ? <ChatScheduleMenu locale={locale} label={label} onOpen={() => setSchedules({})} /> : null}
       </div>
     </header></ChatTopbarHeader>
+    {botChat && onToggleDetails && botPanel && detailsOpen ? createPortal(botDetails, botPanel.target) : null}
+    {botChat && !onToggleDetails && localDetails ? <Dialog title={label} closeLabel={t('common_close')} onClose={() => setLocalDetails(false)}>{botDetails}</Dialog> : null}
     {readError?<p role="status">{locale.startsWith('zh')?'已读状态暂时无法同步':'Read status could not sync'}</p>:null}
     {friend && !hasTopbar && (snapshot.messagingError
       ? <div className="tw-banner" role="alert" data-kind="error"><span>{messageErrorText(snapshot.messagingError, locale)}</span><button type="button" className="tw-link" onClick={() => workspace.reconnect()}>{t('teams_reconnect')}</button></div>

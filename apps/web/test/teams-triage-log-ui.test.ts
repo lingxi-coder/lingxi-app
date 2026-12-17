@@ -437,7 +437,8 @@ scenario('A Bot DM says why the Bot did not reply to its maintainer, from the lo
   assert.deepEqual(asked[0]!.payload, { sharedBotId: BOT, conversationId: CHAT, limit: 50 });
   await new Promise(resolve => setTimeout(resolve, 1200));
   assert.equal(listed(maintainer.calls).length, 1, 'and not again while the same tasks are listed');
-  assert.equal(maintainer.page.byLabel('Auto-reply log').length, 1, 'the whole log of the Chat is one button away');
+  await maintainer.page.click(maintainer.page.oneByLabel('Conversation details'));
+  assert.equal(maintainer.page.byLabel('Auto-reply log').length, 1, 'the maintainer can open the log from details');
 
   const others = await openChat(context, { bots: [mine({ maintainer: { uid: 'owner', generation: 1 } })], kind: 'bot_dm', participants: ['user:alice', `shared_bot:${BOT}`], tasks, rows: log });
   await until(() => others.page.find(node => node.type === 'p' && classesOf(node).includes('team-bot-run-declined')).length === 3, 'the quiet lines');

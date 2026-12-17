@@ -9,6 +9,10 @@ import type { TeamsSnapshot, TeamsWorkspace } from './workspace.js';
 /** Undefined uses the view's inline header. Null waits for the host's topbar to mount. */
 export const ChatTopbarTarget = createContext<HTMLElement | null | undefined>(undefined);
 
+// Bot chat tools belong to the active conversation, even when the host docks its details outside the thread.
+export const BotPanelMount = createContext<((element: HTMLDivElement | null) => void) | undefined>(undefined);
+export const BotPanelTarget = createContext<{ target: HTMLDivElement; dismissOverlay?(): void } | null>(null);
+
 export function ChatTopbarHeader({ children }: { children: ReactNode }) {
   const target = useContext(ChatTopbarTarget);
   if (target === undefined) return <>{children}</>;

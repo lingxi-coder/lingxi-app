@@ -163,7 +163,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   if (open && choice >= end) rows.push(choice);
   const askable = asks && snapshot.bots.some(bot => sharedBotUsable(bot) && conversation.participants.includes(`shared_bot:${bot.sharedBotId}`));
   const dmBot = conversation.kind === 'bot_dm' ? snapshot.bots.find(bot => conversation.participants.includes(`shared_bot:${bot.sharedBotId}`)) : undefined;
-  const contextBots = dmBot ? [dmBot] : snapshot.bots.filter(bot => targets.includes(bot.sharedBotId));
+  const contextBots = dmBot ? [] : snapshot.bots.filter(bot => targets.includes(bot.sharedBotId));
   const requestedBots = dmBot ? [dmBot.sharedBotId] : targets;
   // A group or channel takes a message for a Bot whose Desktop is off, and its task waits for the Desktop (rule 6); a Bot DM says no at once.
   const hostWaiting = (id: string) => conversation.kind !== 'bot_dm' && snapshot.bots.some(bot => bot.sharedBotId === id && bot.state !== 'paused' && bot.availability === 'offline');
@@ -459,7 +459,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     </button> : null}
     {moved ? <button type="button" disabled={snapshot.messageBusy} onClick={() => void workspace.openBotDm(moved)}>{t('tw_composer_new_chat')}</button> : null}</div>;
   return <form className="tw-composer" onSubmit={event => { event.preventDefault(); void send(); }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={drop}>
-    {contextBots.map(bot => <div key={bot.sharedBotId}>{!dmBot ? <b>{bot.name}</b> : null}<BotMemberDetails bot={bot} bots={snapshot.bots} locale={locale} conversation={conversation} busy={snapshot.messageBusy || !!editing || !!answering} onExample={dmBot ? example => workspace.fillExample(conversation.id, example) : undefined} /></div>)}
+    {contextBots.map(bot => <div key={bot.sharedBotId}><b>{bot.name}</b><BotMemberDetails bot={bot} bots={snapshot.bots} locale={locale} conversation={conversation} /></div>)}
     <ComposerSurface className="tw-compose-box">
       {editing || reply || answering || targets.length > 0 || files.length > 0 || refused.length > 0 ? <div className="tw-compose-context">
         {editing ? <div className="tw-context"><Icon name="edit" /><b className="tw-context-text">{t('teams_editing_message')}</b>

@@ -134,13 +134,13 @@ scenario('Teams page: a Bot DM and the Bot\'s messages wear the Bot\'s avatar, a
   assert.deepEqual([...new Set(drawn.art.map(node => node.props['data-agent-avatar']))].map(String), [index], 'the art of the Bot\'s id');
   assert.equal(drawn.art.length, drawn.bots.length * 2, 'both variants of it, in every Bot\'s box');
   assert.deepEqual([...new Set(drawn.art.map(node => node.props['data-art']))].sort(), ['dark', 'light']);
-  const sidebarBots = drawn.bots.length;
 
   // Opening the Bot DM draws the Bot's message with the same avatar, and the person's own never has art.
   workspace.selectConversation('bot-chat');
   await until(() => snapshot().messages.length === 2, 'the thread'); await page.during(() => undefined);
   drawn = avatars(page);
-  assert.ok(drawn.bots.length > sidebarBots, 'the Bot\'s message has its avatar beside it');
+  assert.equal(page.oneByClass('tw-conv-head').findAll((n: any) => classes(n).includes('tw-avatar')).length, 0);
+  assert.equal(page.oneByClass('tw-stream').findAll((n: any) => classes(n).includes('tw-avatar-custom')).length, 1, 'only the Bot message has artwork');
   assert.deepEqual([...new Set(drawn.art.map(node => node.props['data-agent-avatar']))].map(String), [index], 'the same art everywhere');
   assert.equal(drawn.art.length, drawn.bots.length * 2);
   assert.ok(drawn.art.every(node => node.props.src === AGENT_AVATARS[Number(index)][node.props['data-art'] as 'light' | 'dark']));

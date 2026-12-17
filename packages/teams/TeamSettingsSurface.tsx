@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useId, useState, type ReactNode } from 'react';
-import { ChatTopbarTarget } from './ChatTopbar';
+import { BotPanelMount, BotPanelTarget, ChatTopbarTarget } from './ChatTopbar';
 import type { TeamSettingsSection } from './TeamSettingsPage';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace';
 import { messageErrorText, teamsErrorText } from './errors.js';
@@ -158,11 +158,14 @@ export function TeamSettingsSurface({ controller, panel, children, connection }:
   controller: TeamsPanel; panel?: ReactNode; children: ReactNode;
 }) {
   const topbar = useContext(ChatTopbarTarget);
+  const [botPanel, setBotPanel] = useState<HTMLDivElement | null>(null);
   return <div ref={controller.setSurface} className="tw-settings-surface" data-panel-mode={controller.mode}>
     <div className="tw-settings-underlay" data-settings-covered={controller.covered} {...(controller.covered ? { inert: '' } : {})}>
-      <ChatTopbarTarget.Provider value={controller.covered ? null : topbar}>{children}</ChatTopbarTarget.Provider>
+      <BotPanelTarget.Provider value={botPanel && { target: botPanel, dismissOverlay: controller.covered ? controller.dismiss : undefined }}>
+        <ChatTopbarTarget.Provider value={controller.covered ? null : topbar}>{children}</ChatTopbarTarget.Provider>
+      </BotPanelTarget.Provider>
     </div>
-    {panel}
+    <BotPanelMount.Provider value={setBotPanel}>{panel}</BotPanelMount.Provider>
     {connection ? <TeamConnectionNotice {...connection} /> : null}
   </div>;
 }

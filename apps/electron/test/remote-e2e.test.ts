@@ -785,6 +785,11 @@ test('2. a denied pairing ends the connection; a revoked device is told so by a 
     const answers = backend.written.filter((entry) => /\/answer$/u.test(entry.path)).map((entry) => entry.value as any);
     assert.deepEqual(answers.at(-1) && { status: answers.at(-1).status, reason: answers.at(-1).reason }, { status: 'rejected', reason: 'revoked' });
 
+    // The viewer can receive the refusal before the host finishes tearing
+    // down that connection. Start the independent fresh-key case after both.
+    await backend.until(() => desktop.service.status().connections.length === 0, 'the revoked connection to close on the desktop');
+    assert.equal(desktop.dialog.shown.length, dialogs);
+
     // "Pair again": a new key is a new device, and pairs like a first one.
     const before = trusted.phases.length;
     const repaired = trusted.connection.repair();

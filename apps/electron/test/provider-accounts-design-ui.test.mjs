@@ -41,7 +41,12 @@ test('modal account setup preserves multiple auth accounts, focus, progress and 
     for (const key of ['initialSetup', 'multiAccount', 'directoryStatuses', 'modal', 'focus', 'oauthCancel', 'apiKeyClear', 'testingFeedback', 'reorder', 'removalConfirmation']) assert.equal(result[key], true, key);
   } finally {
     // The renderer's result is available before offscreen GPU teardown, which can stall.
-    if (child && child.exitCode === null) child.kill('SIGKILL');
-    await vite.close(); rmSync(temporary, { recursive: true, force: true });
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise(resolve => child.once('close', resolve));
+      child.kill('SIGKILL');
+      await closed;
+    }
+    await vite.close();
+    rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

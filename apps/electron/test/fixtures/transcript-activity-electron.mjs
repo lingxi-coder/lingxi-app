@@ -21,6 +21,7 @@ async function main() {
         slot: Boolean(document.querySelector('[data-thinking-slot]')) }; })()`;
     const toolStart = (id, tool, verb) => ({ type: 'tool_use_started', id, tool, input_json: '{}',
       header: { verb, label: tool, title: `${tool} file`, primary: 'file' } });
+    const expectedHeight = await run("matchMedia('(pointer: coarse)').matches") ? 44 : 28;
     const result = [];
     for (const count of [35, 180]) {
       await run(`window.activityFixture.reset(${count}); window.activityRowProbe = null`);
@@ -54,7 +55,7 @@ async function main() {
         assert.ok(Math.abs(current.height - base.height) <= 1, `closed activity transitions preserve the pixel-rounded scroll extent: ${JSON.stringify(samples)}`);
         assert.ok(Math.abs(current.marker - base.marker) <= 1, `reading position moved: ${JSON.stringify({ base, current })}`);
         assert.equal(current.sameNode, true, 'thinking, retry and tools retain the exact outer row node');
-        assert.ok(Math.abs(current.row - 28) <= 0.5, 'a closed activity has one compact header, including a half-pixel recovery border');
+        assert.ok(Math.abs(current.row - expectedHeight) <= 0.5, `expected one ${expectedHeight}px activity header: ${JSON.stringify(current)}`);
         assert.equal(current.slot, false, 'no independent thinking spacer remains');
       }
       await run(`document.querySelector('.transcript-activity-trigger').click()`);

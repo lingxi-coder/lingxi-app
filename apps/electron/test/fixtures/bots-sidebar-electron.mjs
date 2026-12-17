@@ -1,4 +1,4 @@
-import { settleFixtureAnimations } from './electron-test-environment.mjs';
+import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -63,6 +63,7 @@ try {
   const start = new URL(url);
   if (process.env.LINGXI_BOT_SETTINGS_LIGHT) start.searchParams.set('theme', 'light');
   await win.loadURL(start.href);
+  await configureFixtureWindow(win, { measureFrames: true });
   await wait(`document.querySelector('${rail('Bots')}')`);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
     ['Private chats', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);

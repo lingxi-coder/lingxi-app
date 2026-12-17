@@ -248,17 +248,20 @@ test('initialize preserves only a valid explicitly declared media handler capabi
 });
 
 test('a viewer is Bot-aware only when it declares the bots feature; other features are ignored and a malformed list is refused', async () => {
-  await withHarness(async (h) => {
-    const bad = await h.viewer();
-    h.approveDevice(bad);
-    await bad.connect();
-    assert.equal(await bad.callError('initialize', bad.initializeParams({ features: 'bots' })), 'invalid_params');
-    assert.equal(await bad.callError('initialize', bad.initializeParams({ features: ['bots', 7] })), 'invalid_params');
-    assert.equal(await bad.callError('initialize', bad.initializeParams({ features: [{ name: 'bots' }] })), 'invalid_params');
-    assert.equal(await bad.callError('initialize', bad.initializeParams({ features: ['x'.repeat(65)] })), 'invalid_params');
-    assert.equal(await bad.callError('initialize', bad.initializeParams({ features: Array.from({ length: 33 }, (_, i) => `f${i}`) })), 'invalid_params');
-    assert.equal(h.gateway.calls.length, 0, 'a refused handshake dispatches nothing');
+  // Each invalid request must reach the handshake parser, even when the
+  // transport closes a connection after repeated protocol errors.
+  for (const features of ['bots', ['bots', 7], [{ name: 'bots' }], ['x'.repeat(65)],
+    Array.from({ length: 33 }, (_, i) => `f${i}`)]) {
+    await withHarness(async h => {
+      const bad = await h.viewer();
+      h.approveDevice(bad);
+      await bad.connect();
+      assert.equal(await bad.callError('initialize', bad.initializeParams({ features })), 'invalid_params');
+      assert.equal(h.gateway.calls.length, 0, 'a refused handshake dispatches nothing');
+    });
+  }
 
+  await withHarness(async (h) => {
     const aware = await h.viewer();
     h.approveDevice(aware);
     await aware.connect();

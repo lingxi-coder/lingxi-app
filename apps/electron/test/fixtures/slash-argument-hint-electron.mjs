@@ -34,7 +34,7 @@ async function main() {
   const reviewHint = '[low|medium|high|xhigh|max|ultra] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]';
   try {
     await window.loadURL(`${url}?slash-hints`);
-    await configureFixtureWindow(window);
+    await configureFixtureWindow(window, { nativeInput: true });
     await until(`Boolean(window.__composerDraftTest && ${prompt})`);
     await setDraft('/code-review ');
     await until(`Boolean(${shown})`);

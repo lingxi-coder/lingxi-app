@@ -1,8 +1,14 @@
 // Hidden fixtures need a frame clock and focus independent of CI host settings.
-export async function configureFixtureWindow(window, { measureFrames = false } = {}) {
-  // Xvfb may stop issuing compositor frames for unmapped windows. Only
-  // viewport tests need a mapped surface. Cold restore still runs hidden.
-  if (measureFrames && process.platform === 'linux' && process.env.CI) window.showInactive();
+export async function configureFixtureWindow(window, { measureFrames = false, nativeInput = false } = {}) {
+  // Xvfb needs a mapped window for compositor frames and native input.
+  // Viewport-only fixtures must not steal focus from other tests.
+  if (process.platform === 'linux' && process.env.CI) {
+    if (nativeInput) {
+      window.show();
+      window.focus();
+      window.webContents.focus();
+    } else if (measureFrames) window.showInactive();
+  }
   const contents = window.webContents;
   contents.setBackgroundThrottling(false);
   if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');

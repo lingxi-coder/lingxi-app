@@ -43,7 +43,7 @@ async function main() {
   };
   try {
     await window.loadURL(url);
-    await configureFixtureWindow(window);
+    await configureFixtureWindow(window, { nativeInput: true });
     for (let n = 0; n < 160 && !await run('!!document.querySelector("#portrait .image-preview-trigger")'); n++) await delay(25);
     await open('portrait'); await delay(180);
     const desktop = await inspect(); await screenshot('portrait-desktop');

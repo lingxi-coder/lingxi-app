@@ -39,7 +39,7 @@ async function main() {
     })()`);
   }
   try {
-    await win.loadURL(url); await configureFixtureWindow(win, { measureFrames: true });
+    await win.loadURL(url); await configureFixtureWindow(win, { measureFrames: true, nativeInput: true });
     await wait(`${fixture}?.state().ready`); await settle();
     const stages = [];
     for (const stage of ['empty', 'pending', 'authoritative']) {
@@ -55,6 +55,9 @@ async function main() {
       stages.push(stage);
     }
 
+    // Keep the pointer outside the options while resizing. Hover is tested
+    // separately after the manual scroll and intentionally changes selection.
+    await web.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     await js('document.getElementById("open-picker").click()');
     await wait(`Boolean(${search} && document.querySelector('.session-picker-row[aria-setsize="5002"]'))`);
     await settleFixtureAnimations(web, '.session-picker');

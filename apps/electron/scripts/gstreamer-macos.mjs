@@ -43,14 +43,26 @@ function isSystemDependency(path) {
   return SYSTEM_PREFIXES.some((prefix) => path.startsWith(prefix));
 }
 
+// Universal binaries have one header per slice. Preserve the union of load
+// paths, but apply each install_name_tool change only once to the fat file.
+export function parseDylibDependencies(output, path) {
+  const dependencies = new Set();
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim() || line === path + ':' ||
+        (line.startsWith(path + ' ') && /^ \(architecture [\w-]+\):$/.test(line.slice(path.length)))) continue;
+    dependencies.add(line.trim().split(/\s+\(compatibility version/)[0]);
+  }
+  return [...dependencies];
+}
+
 function dylibDependencies(path) {
-  const output = run('/usr/bin/otool', ['-L', path]);
-  return output.split(/\r?\n/).slice(1).map((line) => line.trim().split(/\s+\(compatibility version/)[0]).filter(Boolean);
+  return parseDylibDependencies(run('/usr/bin/otool', ['-L', path]), path);
 }
 
 function rpaths(path) {
   const output = run('/usr/bin/otool', ['-l', path]);
-  return [...output.matchAll(/cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset \d+\)/g)].map((match) => match[1]);
+  const matches = output.matchAll(/cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset \d+\)/g);
+  return [...new Set(Array.from(matches, match => match[1]))];
 }
 
 function expandRpath(value, binaryPath, executablePath) {

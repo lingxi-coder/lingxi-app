@@ -111,7 +111,7 @@ async function checkDictation(selector) {
     getSelection().setBaseAndExtent(node, 7, node, 10);
   })()`);
   await click(mic);
-  await wait(`document.querySelector('.tw-dictation canvas') && document.querySelector('.tw-composer .tw-send').disabled`);
+  await wait(`document.querySelector('.tw-dictation canvas') && !document.querySelector('.tw-composer .tw-send')`);
   if (screenshots) {
     mkdirSync(screenshots, { recursive: true });
     await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');

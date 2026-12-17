@@ -458,7 +458,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       {t('teams_visualization_add')}
     </button> : null}
     {moved ? <button type="button" disabled={snapshot.messageBusy} onClick={() => void workspace.openBotDm(moved)}>{t('tw_composer_new_chat')}</button> : null}</div>;
-  return <form className="tw-composer" data-dictating={dictating || undefined} onSubmit={event => { event.preventDefault(); void send(); }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={drop}>
+  return <form className="tw-composer" onSubmit={event => { event.preventDefault(); void send(); }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={drop}>
     {contextBots.map(bot => <div key={bot.sharedBotId}>{!dmBot ? <b>{bot.name}</b> : null}<BotMemberDetails bot={bot} bots={snapshot.bots} locale={locale} conversation={conversation} busy={snapshot.messageBusy || !!editing || !!answering} onExample={dmBot ? example => workspace.fillExample(conversation.id, example) : undefined} /></div>)}
     <ComposerSurface className="tw-compose-box">
       {editing || reply || answering || targets.length > 0 || files.length > 0 || refused.length > 0 ? <div className="tw-compose-context">
@@ -513,7 +513,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
           aria-placeholder={editing ? t('teams_composer_edit_hint') : answering ? t('tw_composer_reply_to_fmt', answering.author) : newPost ? postLabel : t('teams_composer_hint_fmt', `${conversation.kind === 'channel' ? '#' : ''}${label}`)} />
       </ComposerEditor>
       <ComposerToolbar>
-        <div className="tw-compose-leading">
+        {!dictating && <div className="tw-compose-leading">
           {!editing && !answering ? <>
             {[{ ref: picker, accept: allowMedia ? `${ATTACHMENT_ACCEPT},${MEDIA_ATTACHMENT_ACCEPT}` : ATTACHMENT_ACCEPT },
               { ref: photoPicker, accept: PHOTO_ATTACHMENT_ACCEPT }, ...(allowMedia ? [{ ref: videoPicker, accept: VIDEO_ATTACHMENT_ACCEPT }] : [])].map(({ ref, accept }) =>
@@ -528,17 +528,19 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
             onAddData={editing || answering ? undefined : onAddData}
             onAddVisualization={onAddVisualization}
             onFormat={applyFormat} activeStyles={activeStyles} />
-        </div>
+        </div>}
         {allowMedia && Dictation && <Dictation key={JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation, conversation.id, editing?.id, answering?.waitId])}
           captureSelection={captureSelection} onBusy={setDictating}
           disabled={voiceBusy || snapshot.messageBusy || unavailable || !!pendingAnswer} />}
-        {allowMedia && !editing && !answering && <VoiceComposer key={conversation.id} locale={locale} onBusy={setVoiceBusy}
-          disabled={dictating || snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
-          onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
-        {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
-        <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>
-          {editing ? t('common_save') : newPost ? postLabel : <ComposerActionIcon action="send" />}
-        </button>
+        {!dictating && <>
+          {allowMedia && !editing && !answering && <VoiceComposer key={conversation.id} locale={locale} onBusy={setVoiceBusy}
+            disabled={snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
+            onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
+          {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
+          <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>
+            {editing ? t('common_save') : newPost ? postLabel : <ComposerActionIcon action="send" />}
+          </button>
+        </>}
       </ComposerToolbar>
     </ComposerSurface>
     <p className="tw-hint">

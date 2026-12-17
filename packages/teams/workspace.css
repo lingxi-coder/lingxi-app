@@ -644,7 +644,6 @@
   font-weight: 400;
   pointer-events: none;
 }
-.tw-composer[data-dictating] .composer-toolbar > :not(.tw-dictation) { display: none; }
 .tw-dictation { flex: 1 1 100%; min-width: 0; }
 .tw-scope .tw-compose-box > .composer-toolbar { justify-content: flex-end; flex-wrap: wrap; }
 .tw-compose-leading { display: flex; align-items: center; gap: 4px; margin-inline-end: auto; }

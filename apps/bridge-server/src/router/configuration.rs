@@ -1133,10 +1133,11 @@ impl EngineCommandRouter {
                     return;
                 };
                 let trusted = self.handle.workspace_trusted().await;
-                let result = registry
-                    .write()
-                    .await
-                    .replace_account_skills(if trusted { payload } else { "[]" });
+                let result = registry.write().await.replace_account_skills(if trusted {
+                    payload
+                } else {
+                    "[]"
+                });
                 if let Err(message) = result {
                     sink.emit(ClientEvent::Error {
                         kind: ErrorKindDto::Protocol,

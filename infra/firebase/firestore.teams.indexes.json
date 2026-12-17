@@ -484,6 +484,22 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "seenAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "result", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
         { "fieldPath": "seenAt", "order": "ASCENDING" },
         { "fieldPath": "lastActivityAt", "order": "DESCENDING" },
         { "fieldPath": "__name__", "order": "ASCENDING" }

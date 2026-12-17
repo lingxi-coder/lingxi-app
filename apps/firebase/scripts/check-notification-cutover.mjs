@@ -62,7 +62,8 @@ export function requireNotificationCompositeIndexes(indexes, deployed) {
   const exact = [membershipBaselineIndex, ...invitationSweepIndexes, ...recoveryQueries,
     { collectionGroup: 'inboxNotices', queryScope: 'COLLECTION',
       fields: ['key', 'generation', 'seenAt'].map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) },
-    ...['retainUntil', 'lastActivityAt'].map(fieldPath => ({ collectionGroup: 'inboxNotices', queryScope: 'COLLECTION', fields: [
+    // Summary pages order by document ID directly after each OR branch's equality fields.
+    ...['retainUntil', 'lastActivityAt', 'seenAt', 'result'].map(fieldPath => ({ collectionGroup: 'inboxNotices', queryScope: 'COLLECTION', fields: [
       { fieldPath: 'notificationVersion', order: 'ASCENDING' }, { fieldPath, order: 'ASCENDING' }
     ] }))];
   for (const index of exact) {

@@ -69,7 +69,7 @@ try {
   teams.add(linked.teamId);
   const teamId = `${run}_team`; teams.add(teamId);
   await api(a1, '/v1/teams', { action: 'create', teamId, name: 'Inbox synthetic acceptance' });
-  const invite = await api(a1, '/v1/teams', { action: 'invite', teamId, requestId: `${run}_invite`, role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const invite = await api(a1, '/v1/teams', { action: 'invite', teamId, name: 'Inbox QA', requestId: `${run}_invite`, role: 'member', maxUses: 1, ttlSeconds: 3600 });
   invites.add(hash(invite.code));
   await api(b, '/v1/teams', { action: 'join', code: invite.code, requestId: `${run}_join` });
   const scopes = [{ teamId: linked.teamId, generation: 1, conversationId: 'friend_chat', category: 'friend' }, { teamId, generation: 1, conversationId: `${run}_channel`, category: 'team' }];
@@ -77,7 +77,7 @@ try {
   for (const [i, item] of scopes.entries()) {
     const { category, ...scope } = item, key = `team:${scope.teamId}:${scope.conversationId}`;
     await wait(() => a1.rows.get(key) && a2.rows.get(key), `${category} summary`);
-    const send = { action: 'mutate', ...scope, messageId: `${run}_message_${i}`, changeId: `${run}_change_${i}`, operation: 'create', text: 'Synthetic Inbox verification' };
+    const send = { action: 'mutate', ...(category === 'team' ? { channelGeneration: 1 } : {}), ...scope, messageId: `${run}_message_${i}`, changeId: `${run}_change_${i}`, operation: 'create', text: 'Synthetic Inbox verification' };
     await api(b, '/v1/teams/messages', send);
     await api(b, '/v1/teams/messages', send); // retry same accepted operation
     const arrived = await wait(() => a1.rows.get(key)?.unreadCount === 1 && a2.rows.get(key)?.unreadCount === 1, `${category} unread on both devices`);

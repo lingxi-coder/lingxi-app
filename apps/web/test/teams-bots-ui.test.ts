@@ -413,6 +413,16 @@ async function openChat(context: Parameters<Parameters<typeof scenario>[1]>[0], 
   const box = page.messageEditor;
   return { fake, workspace, page, sent, buttons, box };
 }
+scenario('Delivered channel replies keep text without a run footer even with metered usage', async context => {
+  withDom(context);
+  const task = waitTask({ state: 'completed', wait: undefined, replyId: 'message-2', usage: { status: 'complete', inputTokens: 1, outputTokens: 2, costMicros: 1200, currency: 'USD' } });
+  const { page } = await openChat(context, () => [task], () => ({}), 'alice', 'en', {
+    channel: true, second: { waitId: undefined, text: 'Trip ready' },
+  });
+  assert.match(page.text(), /Trip ready/);
+  assert.doesNotMatch(page.text(), /Completed|Usage unavailable|3 tokens|0\.0012/);
+  assert.equal(page.byClass('team-bot-run').length, 0);
+});
 scenario('Bot replies hide automatic copies and keep full or revised documents accessible', async context => {
   withDom(context);
   const reply = '{"probeId":"fixture"}';
@@ -430,7 +440,7 @@ scenario('Bot replies hide automatic copies and keep full or revised documents a
     then: documents.slice(1).map((item, index) => message(index + 3, { author: botAuthor, text: item.text, artifactId: item.artifactId })),
   });
   await until(() => chat.sent.filter(command => command.action === 'readArtifact').length >= 3 && chat.buttons('Open document').length === 2);
-  assert.match(chat.page.text(), /Completed/);
+  assert.doesNotMatch(chat.page.text(), /Completed|Usage unavailable/);
   assert.match(chat.page.text(), /"probeId":"fixture"/);
   const copy = chat.page.find(node => node.type === 'li' && node.props['data-message-id'] === 'message-2')[0];
   assert.doesNotMatch(textOf(copy), /Open document/);

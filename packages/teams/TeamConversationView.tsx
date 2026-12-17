@@ -614,9 +614,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const heldCard = (row: HeldRow) => <HeldReplyCard row={row} now={held.view.now} locale={locale} renderMarkdown={renderMarkdown}
     onApprove={text => held.approve(row.reply.taskId, text)} onReject={() => held.reject(row.reply.taskId)} onDismiss={() => held.dismiss(row.reply.taskId)} />;
   // The maintainer reads the reply their Bot made where everyone else is told it waits for approval; the others see that line.
-  const botRun = (task: TeamTaskView, replyText?: string) => {
+  const botRun = (task: TeamTaskView, reply?: { text?: string }) => {
     const row = task.state === 'awaiting_approval' ? placedHeld.byTask.get(task.taskId) : undefined;
-    return row ? heldCard(row) : <BotRun task={task} api={workspace.api} scope={scope} locale={locale} renderMarkdown={renderMarkdown} snapshot={snapshot} tasks={runs.tasks} reason={reasons.get(task.taskId)} replyText={replyText}
+    return row ? heldCard(row) : <BotRun task={task} api={workspace.api} scope={scope} locale={locale} renderMarkdown={renderMarkdown} snapshot={snapshot} tasks={runs.tasks} reason={reasons.get(task.taskId)} inReply={!!reply} replyText={reply?.text}
       onReply={answerable(task) ? startAnswer : undefined} onChanged={runs.refresh} />;
   };
   const taskRow = (task: TeamTaskView) => <TaskRow key={`task:${task.taskId}`} task={task} author={botIdentity(task.sharedBotId)} locale={locale} renderAvatar={renderAvatar}>
@@ -978,7 +978,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
               {answering && !pendingWaits.has(message.waitId!)
                 ? <div className="tw-embed"><div className="teams-row-actions"><button type="button" aria-label={t('tw_run_reply')} onClick={() => startAnswer(answering)}>{t('teams_message_reply')}</button></div></div> : null}
               {message.artifactId && !tasks?.some(task => task.artifactId === message.artifactId) ? <ArtifactButton key={message.artifactId} api={workspace.api} scope={scope} artifactId={message.artifactId} locale={locale} renderMarkdown={renderMarkdown} people={snapshot} replyText={replyText} /> : null}
-              {tasks?.map(task => <div className="tw-embed" key={task.taskId}>{botRun(task, replyText)}</div>)}
+              {tasks?.map(task => <div className="tw-embed" key={task.taskId}>{botRun(task, { text: replyText })}</div>)}
             </MessageItem>{!sharedPostId && placed?.map(taskRow)}</Fragment>;
           })}
           {!sharedPostId && unanswered.tail.map(taskRow)}

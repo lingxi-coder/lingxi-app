@@ -170,7 +170,7 @@ export function OperationsDialog({ api, scope, task, locale, canResolve, people,
 }
 const CANCELLABLE: TeamTaskView['state'][] = ['queued', 'running', 'waiting', 'awaiting_approval'];
 type RunViewer = Pick<TeamsSnapshot, 'uid' | 'bots' | 'directory' | 'pending'>;
-export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tasks, reason, onReply, onChanged, replyText }: {
+export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tasks, reason, onReply, onChanged, replyText, inReply }: {
   task: TeamTaskView; api: TeamsApi; scope: ExecutionScope; locale: string; renderMarkdown?: RenderMarkdown; snapshot: RunViewer;
   /** The other tasks of the Chat: a task that waits for another Bot's reply finds that Bot's name in the task it asked when the Team's list has no card of it. */
   tasks?: readonly TeamTaskView[];
@@ -180,6 +180,7 @@ export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tas
   onReply?(task: TeamTaskView): void;
   /** A command changed the task: fetch it again. */
   onChanged?(): void;
+  inReply?: boolean;
   replyText?: string;
 }) {
   const [cancelling, setCancelling] = useState(false), [error, setError] = useState(''), [reviewing, setReviewing] = useState(false);
@@ -197,8 +198,9 @@ export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tas
   // An approval is decided on the request itself, never by a typed reply.
   const canReply = !!wait && wait.kind === 'human_input' && !!onReply && isMember(wait.recipient)
     && !snapshot.pending.some(item => { const payload = pendingPayload(item); return 'waitId' in payload && payload.waitId === wait.waitId; });
-  // A Bot that chose not to answer: one quiet line, nothing to act on. A run that used something still says so: a cost is never hidden (U5).
+  // A standalone task still reports its outcome and cost.
   if (task.state === 'declined') {
+    if (inReply) return null;
     // Why, for the maintainer only: the reason the Bot's host gave and, when the Decision service judged, how likely it thought a reply was wanted.
     const why = maintains && reason ? [triageReasonText(t, reason.triage.reason), reason.triage.probability === undefined ? '' : triageProbabilityText(t, reason.triage.probability)] : [];
     return <p className="teams-hint team-bot-run-declined" role="status" title={tokenSplit(task.usage, locale) || undefined}>
@@ -222,15 +224,14 @@ export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tas
     // Sent while the Bot's Desktop was off (rule 6): it answers when the Desktop is back, within a day.
     : task.state === 'queued' && task.hostWait ? t('teams_bot_offline_wait_fmt', bot?.name ?? t('teams_bot_tag'))
     : look.detail ? t(look.detail) : '';
-  // The usage (U5): always once completed; for any other state only when the run did use something, so a cost is never hidden.
-  const usage = task.state === 'completed' || task.usage ? usageText(task.usage, locale) : '';
+  const usage = !inReply && (task.state === 'completed' || task.usage) ? usageText(task.usage, locale) : '';
   // A task another Bot asked for says whose work it is part of: "Planner → Travel", from the Bot the person asked to this one.
   const chain = delegationChain(task, snapshot.bots, t('teams_bot_tag'));
-  return <section className="team-bot-run" data-state={task.state} data-tone={look.tone} aria-label={t('tw_run_status_label')}>
-    <p className="tw-run-state" role="status">
+  const content = <>
+    {!inReply && <p className="tw-run-state" role="status">
       <span className="tw-run-glyph"><Icon name={look.icon} className={look.spins && !stopping ? 'tw-run-spin' : undefined} />{look.spins && !stopping ? <Icon name="dotsCircle" className="tw-run-still" /> : null}</span>
       <span>{label}</span>
-    </p>
+    </p>}
     {chain ? <p className="tw-run-detail tw-run-chain">{t('teams_task_delegation_chain_fmt', chain)}</p> : null}
     {wait && wait.kind !== 'delegation' ? <WaitingDetail key={wait.waitId} at={wait.expiresAt} locale={locale} recipient={isMember(wait.recipient) ? undefined : nameOf(wait.recipient.uid)} />
       : detail ? <p className="tw-run-detail">{detail}</p> : null}
@@ -245,5 +246,6 @@ export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tas
     {reviewing ? <OperationsDialog api={api} scope={scope} task={task} locale={locale} canResolve={maintains} people={snapshot} onClose={() => setReviewing(false)} onChanged={onChanged} /> : null}
     {error ? <p role="alert">{messageErrorText(error, locale)}</p> : null}
     {task.artifactId ? <ArtifactButton key={task.artifactId} api={api} scope={scope} artifactId={task.artifactId} locale={locale} renderMarkdown={renderMarkdown} people={snapshot} replyText={replyText} /> : null}
-  </section>;
+  </>;
+  return inReply ? content : <section className="team-bot-run" data-state={task.state} data-tone={look.tone} aria-label={t('tw_run_status_label')}>{content}</section>;
 }

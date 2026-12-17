@@ -15,6 +15,25 @@ func resolveAudioLanguageForNativeDevice(
     )
 }
 
+/// Keep AVFoundation objects on the discovery thread. Only the identifiers and
+/// the language-specific default are needed to resolve a route.
+struct SystemSpeechInventory: Sendable {
+    let identifiers: [String]
+    let defaultLanguage: String?
+
+    static let pending = SystemSpeechInventory(identifiers: [], defaultLanguage: nil)
+
+    static func discover(language: String) -> Self {
+        let ids = AVSpeechSynthesisVoice.speechVoices().map(\.identifier)
+        let hasDefault = ids.isEmpty && AVSpeechSynthesisVoice(language: language) != nil
+        return Self(identifiers: ids, defaultLanguage: hasDefault ? language : nil)
+    }
+
+    func readiness(for language: String) -> AudioReadiness {
+        !identifiers.isEmpty || defaultLanguage == language ? .available : .unavailable
+    }
+}
+
 /// Resolves an immutable device-local configuration snapshot at operation
 /// admission. This keeps UI capture and engine callbacks on the same v4 route
 /// semantics without having either surface mutate preferences as a side effect.
@@ -28,7 +47,8 @@ enum AudioConfigurationRuntime {
         kind: AudioProviderKind,
         snapshot: AudioConfigurationSnapshot,
         languageOverride: String? = nil,
-        voiceOverride: String? = nil
+        voiceOverride: String? = nil,
+        speechInventory: SystemSpeechInventory? = nil
     ) -> AudioRouteResolution {
         let language = resolveAudioLanguageForNativeDevice(
             configured: languageOverride ?? snapshot.configuration.language,
@@ -81,10 +101,7 @@ enum AudioConfigurationRuntime {
                 providerCapabilities: IOSAudioProviderService.shared.routeCapabilities
             ))
         case .speech:
-            let voices = AVSpeechSynthesisVoice.speechVoices()
-            let readiness: AudioReadiness = voices.isEmpty
-                ? (AVSpeechSynthesisVoice(language: language) == nil ? .unavailable : .available)
-                : .available
+            let voices = speechInventory ?? SystemSpeechInventory.discover(language: language)
             return resolveAudioRoute(AudioRouteRequest(
                 kind: .speech,
                 preference: speechPreferenceForCall(
@@ -92,9 +109,9 @@ enum AudioConfigurationRuntime {
                     voiceOverride: voiceOverride
                 ),
                 language: language,
-                systemStatus: readiness,
+                systemStatus: voices.readiness(for: language),
                 offlineModels: offlineModels,
-                systemVoiceIds: voices.map(\.identifier),
+                systemVoiceIds: voices.identifiers,
                 voiceOverride: parseVoiceOverride(voiceOverride, preference: snapshot.configuration.speech),
                 sessionContext: IOSAudioProviderService.shared.routeContext,
                 providerCapabilities: IOSAudioProviderService.shared.routeCapabilities

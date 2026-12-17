@@ -50,6 +50,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
     private let onInvalidation: (@MainActor (VoiceAudioSessionCoordinator.Invalidation) async -> Void)?
     private weak var capabilityCache: IOSAudioCapabilitySnapshotCache?
     private var invalidationTask: Task<Void, Never>?
+    private var speechInventory = SystemSpeechInventory.pending
+    private var discoveringSpeechVoices = false
     private var scheduledCapabilityRefresh: Task<Void, Never>?
     private var capabilityObservers: [NSObjectProtocol] = []
     private var pending: [IOSAudioOperationIdentity: PendingOperation] = [:]
@@ -183,6 +185,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
     func installCapabilityCache(_ cache: IOSAudioCapabilitySnapshotCache) {
         capabilityCache = cache
         publishCapabilitySnapshot()
+        refreshSpeechInventory()
     }
 
     func publishCapabilitySnapshot() {
@@ -206,6 +209,26 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         ))
     }
 
+    // The system voice daemon can stall indefinitely during cold launch.
+    // Never make the main actor or synchronous UniFFI callback wait for it.
+    private func refreshSpeechInventory() {
+        guard !discoveringSpeechVoices, capabilityCache != nil else { return }
+        discoveringSpeechVoices = true
+        let language = resolveAudioLanguageForNativeDevice(configured: configurationStore.configuration.language)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let inventory = SystemSpeechInventory.discover(language: language)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.discoveringSpeechVoices = false
+                self.speechInventory = inventory
+                self.publishCapabilitySnapshot()
+                if language != resolveAudioLanguageForNativeDevice(configured: self.configurationStore.configuration.language) {
+                    self.refreshSpeechInventory()
+                }
+            }
+        }
+    }
+
     private func scheduleCapabilityRefresh() {
         scheduledCapabilityRefresh?.cancel()
         scheduledCapabilityRefresh = Task { @MainActor [weak self] in
@@ -213,6 +236,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             guard let self else { return }
             self.scheduledCapabilityRefresh = nil
             self.publishCapabilitySnapshot()
+            self.refreshSpeechInventory()
         }
     }
 
@@ -249,7 +273,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         )
         let speechRoute = AudioConfigurationRuntime.route(
             kind: .speech,
-            snapshot: configurationStore.snapshot
+            snapshot: configurationStore.snapshot,
+            speechInventory: speechInventory
         )
         if configurationStore.configuration.recognition.source == .provider,
            providerService.capabilities[.recognition]?.route.supported == true { all.insert(.transcribe) }

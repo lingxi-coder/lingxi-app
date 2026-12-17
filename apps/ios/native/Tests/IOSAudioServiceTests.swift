@@ -4,6 +4,15 @@ import XCTest
 
 @MainActor
 final class IOSAudioServiceTests: XCTestCase {
+    func testSpeechInventoryRequiresDiscoveryAndScopesTheDefaultToItsLanguage() {
+        XCTAssertEqual(SystemSpeechInventory.pending.readiness(for: "en-US"), .unavailable)
+        let onlyDefault = SystemSpeechInventory(identifiers: [], defaultLanguage: "en-US")
+        XCTAssertEqual(onlyDefault.readiness(for: "en-US"), .available)
+        XCTAssertEqual(onlyDefault.readiness(for: "zh-CN"), .unavailable)
+        let installed = SystemSpeechInventory(identifiers: ["voice"], defaultLanguage: nil)
+        XCTAssertEqual(installed.readiness(for: "zh-CN"), .available)
+    }
+
     func testFlowBargeInRecognitionUsesDuplexSessionPurpose() {
         XCTAssertEqual(
             IOSAudioService.recognitionSessionPurpose(for: .ui(instanceID: "flow-barge-in")),

@@ -7,7 +7,7 @@ import { messageStyles, maxMessageFormats, type MessageFormat } from './message-
 import { editorRange, pasteMessageEditor, placeEditorCaret, readMessageEditor, replaceEditorFormats, restoreEditorRange, writeMessageEditor, type EditorDraft } from './message-editor.js';
 import { ChatTopbarTarget } from './ChatTopbar';
 import { ATTACHMENT_ACCEPT, ATTACHMENT_FILE_BYTES, ATTACHMENT_MESSAGE_BYTES, ATTACHMENT_MESSAGE_FILES, MEDIA_ATTACHMENT_ACCEPT, PHOTO_ATTACHMENT_ACCEPT, VIDEO_ATTACHMENT_ACCEPT, fileSize, supportsMediaAttachments, type FileRefusal } from './attachments.js';
-import { VoiceComposer } from './VoiceComposer';
+import { TeamDictation, VoiceComposer } from './VoiceComposer';
 import { DraftFiles } from './MessageFiles';
 import { BotMemberDetails, botAvailabilityText } from './BotMemberDetails';
 import { messageErrorText } from './errors.js';
@@ -107,6 +107,8 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const [targets, setTargets] = useState<string[]>([]);
   const [caret, setCaret] = useState(0), [active, setActive] = useState(0), [dismissed, setDismissed] = useState(-1);
   const picker = useRef<HTMLInputElement>(null), photoPicker = useRef<HTMLInputElement>(null), videoPicker = useRef<HTMLInputElement>(null);
+  const Dictation = useContext(TeamDictation);
+  const [dictating, setDictating] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const allowMedia = supportsMediaAttachments(conversation.kind);
   const [refused, setRefused] = useState<{ name: string; code: FileRefusal; byteLength?: number }[]>([]);
@@ -294,6 +296,20 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     }
   };
 
+  const captureSelection = () => {
+    const editor = input.current;
+    const draft = latest.current;
+    const range = editor && editorRange(editor)?.cloneRange();
+    return (transcript: string) => {
+      if (!editor || editor !== input.current || !editor.isConnected) return;
+      editor.focus();
+      if (range && draft === latest.current && editor.contains(range.commonAncestorContainer)) restoreEditorRange(editor, range);
+      else placeEditorCaret(editor, latest.current.text.length);
+      // Use the editor's normal beforeinput/input path for undo, mentions, formatting and draft persistence.
+      editor.ownerDocument.execCommand('insertText', false, transcript);
+    };
+  };
+
   const saveActionSelection = (node: HTMLElement) => {
     const range = editorRange(node);
     if (!range) return;
@@ -374,7 +390,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     if (!event.dataTransfer.files.length) return;
     event.preventDefault(); add([...event.dataTransfer.files]);
   };
-  const sendable = (!answering || answering.ready) && !voiceBusy && !pendingAnswer && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
+  const sendable = (!answering || answering.ready) && !voiceBusy && !dictating && !pendingAnswer && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
 
   const send = async () => {
     if (lock || unavailable || !sendable || snapshot.messageBusy) return;
@@ -442,7 +458,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       {t('teams_visualization_add')}
     </button> : null}
     {moved ? <button type="button" disabled={snapshot.messageBusy} onClick={() => void workspace.openBotDm(moved)}>{t('tw_composer_new_chat')}</button> : null}</div>;
-  return <form className="tw-composer" onSubmit={event => { event.preventDefault(); void send(); }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={drop}>
+  return <form className="tw-composer" data-dictating={dictating || undefined} onSubmit={event => { event.preventDefault(); void send(); }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={drop}>
     {contextBots.map(bot => <div key={bot.sharedBotId}>{!dmBot ? <b>{bot.name}</b> : null}<BotMemberDetails bot={bot} bots={snapshot.bots} locale={locale} conversation={conversation} busy={snapshot.messageBusy || !!editing || !!answering} onExample={dmBot ? example => workspace.fillExample(conversation.id, example) : undefined} /></div>)}
     <ComposerSurface className="tw-compose-box">
       {editing || reply || answering || targets.length > 0 || files.length > 0 || refused.length > 0 ? <div className="tw-compose-context">
@@ -513,8 +529,11 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
             onAddVisualization={onAddVisualization}
             onFormat={applyFormat} activeStyles={activeStyles} />
         </div>
-        {allowMedia && !editing && !answering && <VoiceComposer locale={locale} onBusy={setVoiceBusy}
-          disabled={snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
+        {allowMedia && Dictation && <Dictation key={JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation, conversation.id, editing?.id, answering?.waitId])}
+          captureSelection={captureSelection} onBusy={setDictating}
+          disabled={voiceBusy || snapshot.messageBusy || unavailable || !!pendingAnswer} />}
+        {allowMedia && !editing && !answering && <VoiceComposer key={conversation.id} locale={locale} onBusy={setVoiceBusy}
+          disabled={dictating || snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
           onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
         {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
         <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>

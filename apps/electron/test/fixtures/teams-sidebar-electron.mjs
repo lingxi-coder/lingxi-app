@@ -102,6 +102,31 @@ const setEditor = (selector, value) => run(`(() => {
   editor.textContent = ${JSON.stringify(value)};
   editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
 })()`);
+async function checkDictation(selector) {
+  const mic = '.tw-composer .tw-dictate';
+  await wait(`document.querySelector('${mic}')`);
+  await setEditor(selector, 'Before OLD after');
+  await run(`(() => {
+    const node = document.querySelector('${selector}').firstChild;
+    getSelection().setBaseAndExtent(node, 7, node, 10);
+  })()`);
+  await click(mic);
+  await wait(`document.querySelector('.tw-dictation canvas') && document.querySelector('.tw-composer .tw-send').disabled`);
+  if (screenshots) {
+    mkdirSync(screenshots, { recursive: true });
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    writeFileSync(join(screenshots, selector.includes('friends') ? 'dm-dictation.png' : 'channel-dictation.png'), (await win.webContents.capturePage()).toPNG());
+  }
+  await click('.tw-dictation button:last-child');
+  await wait(`document.querySelector('${selector}').textContent === 'Before dictated after' && document.querySelector('${mic}')`);
+  await click(mic);
+  await wait(`document.querySelector('.tw-dictation canvas')`);
+  await click('.tw-dictation button:first-child');
+  await wait(`document.querySelector('${mic}')`);
+  assert.equal(await run(`document.querySelector('${selector}').textContent`), 'Before dictated after');
+  assert.ok(await shown('.tw-composer .tw-voice-composer button'), 'voice file recording remains accessible');
+  await setEditor(selector, '');
+}
 async function assertDialogCentered(selector = 'dialog.tw-dialog[open]') {
   await wait(`document.querySelector(${JSON.stringify(selector)})?.getAnimations().every(animation => animation.playState === 'finished')`);
   const geometry = await run(`(() => {
@@ -722,6 +747,7 @@ try {
     await click(friend);
     const editor = '.friends-page .tw-message-editor';
     await wait(`document.querySelector('${editor}')`);
+    await checkDictation(editor);
     await setEditor(editor, 'Draft for the review');
     const settings = '.desktop-window-toolbar button[aria-label="Conversation settings"][aria-haspopup="dialog"]';
     const dialog = 'dialog.tw-friend-dialog[open]';
@@ -936,6 +962,7 @@ try {
   // The shared input card keeps the chat's editor, keyboard behavior and send command.
   const composerInput = '.teams-conversation .tw-message-editor';
   const editorHeight = () => run(`document.querySelector(${JSON.stringify(composerInput)}).getBoundingClientRect().height`);
+  await checkDictation(composerInput);
   const initialHeight = await editorHeight();
   await setEditor(composerInput, Array.from({ length: 8 }, () => 'Draft line').join('\n'));
   await wait(`document.querySelector(${JSON.stringify(composerInput)}).getBoundingClientRect().height > ${initialHeight}`);
@@ -1040,6 +1067,17 @@ try {
   await wait(`document.querySelector('${railTeams}').getAttribute('aria-label') === 'Teams'`);
   assert.equal(await run(`Boolean(document.querySelector('${railTeams} .desktop-rail-count'))`), false);
   result.badgeFollowsReading = true;
+
+  // A late transcript must never cross conversations, or replace an existing draft.
+  await setEditor(composerInput, 'Keep this draft');
+  await click('.tw-composer .tw-dictate');
+  await wait(`document.querySelector('.tw-dictation canvas')`);
+  await click(row('lunch-group'));
+  await wait(`document.querySelector('${row('lunch-group')}[aria-current="page"]') && !document.querySelector('.tw-dictation canvas')`);
+  assert.doesNotMatch(await run(`document.querySelector('${composerInput}').textContent`), /late cancelled/);
+  await click(row('chan-general'));
+  await wait(`document.querySelector('${composerInput}')?.textContent === 'Keep this draft'`);
+  await setEditor(composerInput, '');
 
   // The View menu's Teams (the key ⌘3) takes the keyboard to the open conversation in the sidebar, and leaves it where it is when it is in Teams already.
   await click(row('lunch-group'));

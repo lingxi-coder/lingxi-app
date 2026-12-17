@@ -1,13 +1,21 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { type ComponentType, createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useTeamsText } from './i18n.js';
 import { Icon } from './ui';
 import { startBrowserTeamVoice, VOICE_SECONDS, type StartTeamVoice, type TeamVoiceSession } from './voice-capture.js';
+
+export interface DictationProps {
+  disabled: boolean;
+  onBusy(busy: boolean): void;
+  captureSelection(): (text: string) => void;
+}
+export const TeamDictation = createContext<ComponentType<DictationProps> | null>(null);
 
 export const TeamVoiceCapture = createContext<StartTeamVoice>(startBrowserTeamVoice);
 
 export function VoiceComposer({ locale, disabled, onBusy, onFile }: {
   locale: string; disabled: boolean; onBusy(busy: boolean): void; onFile(file: File): void;
 }) {
+  const dictation = useContext(TeamDictation);
   const t = useTeamsText(locale), capture = useContext(TeamVoiceCapture);
   const [phase, setPhase] = useState<'idle' | 'requesting' | 'recording' | 'finishing'>('idle');
   const [seconds, setSeconds] = useState(0), [problem, setProblem] = useState('');
@@ -84,7 +92,7 @@ export function VoiceComposer({ locale, disabled, onBusy, onFile }: {
       aria-label={label} title={label} aria-pressed={phase === 'recording'}
       disabled={phase === 'requesting' || phase === 'finishing' || (disabled && phase === 'idle')}
       onClick={() => phase === 'recording' ? void stop() : void start()}>
-      <Icon name={phase === 'recording' ? 'stop' : 'mic'} size={18} />
+      <Icon name={phase === 'recording' ? 'stop' : dictation ? 'waveform' : 'mic'} size={18} />
     </button>
     {problem && <span className="tw-media-error" role="alert">{problem}</span>}
   </div>;

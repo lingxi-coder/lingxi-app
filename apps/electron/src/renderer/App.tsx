@@ -67,6 +67,7 @@ import {
   type CSSProperties,
 } from 'react';
 
+import { DesktopDictationProvider } from './components/DesktopDictationProvider';
 import { useBridge } from './bridge/useBridge.js';
 import {
   BetaComposer,
@@ -1146,22 +1147,26 @@ export function App() {
             <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
-          {page === 'teams' && <Suspense fallback={<TeamLoadingFallback locale={locale} snapshot={teams.snapshot} />}>
-            <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
-              inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
-              channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
-              isCurrentChannelInvite={invite => activeChannelInvite.current === invite}
-              onChannelInviteDismissed={dismissChannelInvite} onChannelInviteHandled={completeChannelInvite}
-              onResumeChannelInvite={() => setChannelInviteVisible(true)} onChannelTeamCodeUsed={() => setChannelTeamCode(undefined)}
-              onCloseServices={closeBotServices} onVisibleService={setVisibleService} />
-          </Suspense>}
+          <DesktopDictationProvider bridge={bridge} onSettings={() => openSettings({ pageId: 'voice' })}>
+            {page === 'teams' && <Suspense fallback={<TeamLoadingFallback locale={locale} snapshot={teams.snapshot} />}>
+              <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
+                inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
+                channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
+                isCurrentChannelInvite={invite => activeChannelInvite.current === invite}
+                onChannelInviteDismissed={dismissChannelInvite} onChannelInviteHandled={completeChannelInvite}
+                onResumeChannelInvite={() => setChannelInviteVisible(true)} onChannelTeamCodeUsed={() => setChannelTeamCode(undefined)}
+                onCloseServices={closeBotServices} onVisibleService={setVisibleService} />
+            </Suspense>}
+          </DesktopDictationProvider>
           <DesktopInboxToast notice={inboxNotice} onPresented={presentInboxNotice}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
               dismissInboxNotice(notice);
               void openInboxNotification(notice).catch(() => setLocalAppNavigationError(locale.startsWith('zh') ? '此会话暂时不可用。' : 'This conversation is unavailable.'));
             }} />
-          {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget}
-            addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
+          <DesktopDictationProvider bridge={bridge} onSettings={() => openSettings({ pageId: 'voice' })}>
+            {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget}
+              addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
+          </DesktopDictationProvider>
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
           {page === 'datasets' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{teamsText(locale)('tw_dsw_loading')}</p>}>
             <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar} toolbarTarget={datasetsToolbar}

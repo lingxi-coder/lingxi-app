@@ -1,3 +1,4 @@
+import { defaultNativeAudioSnapshot } from '../../src/shared/nativeAudio';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotUi } from '../../src/shared/bots';
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
@@ -256,6 +257,12 @@ const settings: any = {
 };
 let activeSession: { projectPath: string; sessionId: string; mode: 'code'; projectId: string | null } = { projectPath, sessionId: 'project-session', mode: 'code', projectId: projectPath };
 const botRuntimes: Array<{ sessionId: string; projectPath: string; botId: string }> = [];
+const fixtureAudio = {
+  ...defaultNativeAudioSnapshot(), localeTag: 'en-US', recognizerAvailable: true,
+  permissions: { speech: 'authorized', microphone: 'granted' },
+  capabilities: { supported_operations: ['listen', 'record'], readiness: [] },
+};
+let finishAudio: (text: string) => void = () => {};
 let revision = 1;
 let fresh = 0;
 const runtime = (session: { projectPath: string; sessionId: string }, botId?: string) => ({
@@ -283,6 +290,19 @@ let links = 0;
 
 (window as any)[DESKTOP_BRIDGE_GLOBAL] = {
   platform: 'darwin', isElectron: true,
+  audio: {
+    onEvent: () => () => {}, onRealtimeState: () => () => {},
+    request: async () => ({ snapshot: fixtureAudio }),
+    retainFlow: async (_session: string, _lease: string, retain: boolean) => { calls.push(['retain', retain]); },
+    execute: async (operation: { type: string }) => {
+      calls.push(['audio', operation.type]);
+      return new Promise(resolve => {
+        finishAudio = text => resolve({ snapshot: fixtureAudio, result: { type: 'transcript', text } });
+      });
+    },
+    finishListen: async () => finishAudio('dictated'),
+    cancel: async () => finishAudio('late cancelled transcript'),
+  },
   onApplicationMenu: (listener: (action: string) => void) => {
     (window as any).applicationMenuAction = listener;
     return () => { delete (window as any).applicationMenuAction; };

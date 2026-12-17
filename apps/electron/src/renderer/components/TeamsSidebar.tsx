@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { TeamSidebar } from '../../../../../packages/teams/TeamSidebar';
+import { TeamSidebar, TeamSidebarHeader } from '../../../../../packages/teams/TeamSidebar';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
 import { tr } from '../i18n/locale';
 import { renderTeamAvatar } from './TeamAvatar';
@@ -17,23 +17,23 @@ export interface TeamsSidebarProps {
   /** Show the Teams page. Pressing anything in the sidebar brings it forward, since the page can be showing something else (Apps, say) while the mode is Teams. */
   onShowTeams(): void;
   onOpenSettings(opener?: HTMLButtonElement): void;
-  /** Show Bot services in the Teams page, and go back to the Team when a conversation is chosen. */
-  onOpenServices(): void;
   onConversationSelected(id: string): void;
   onOpenDetails?(id: string, opener?: HTMLElement): void;
 }
 
 /** The sidebar in Teams mode: the workspace's own sidebar, or a way to sign in when there is no account to open it for. */
-export function TeamsSidebar({ teams, locale, query, initialInvite, isCurrentInvite, onInviteHandled, onShowTeams, onOpenSettings, onOpenServices, onConversationSelected, onOpenDetails }: TeamsSidebarProps) {
+export function TeamsSidebar({ teams, locale, query, initialInvite, isCurrentInvite, onInviteHandled, onShowTeams, onOpenSettings, onConversationSelected, onOpenDetails }: TeamsSidebarProps) {
   const { workspace, snapshot, signedIn } = teams;
   if (!signedIn) return <nav className="no-drag teams-sidebar desktop-sidebar-list" aria-label={tr('teams_title')} style={listStyle}><TeamsSignIn compact /></nav>;
-  if (!workspace || !snapshot) return <div className="no-drag teams-sidebar" style={hostStyle} aria-busy="true" />;
+  if (!workspace || !snapshot) return <div className="no-drag teams-sidebar" style={hostStyle} aria-busy="true">
+    <div className="tw-scope tw-sidebar"><TeamSidebarHeader locale={locale} /></div>
+  </div>;
   return (
     // The capture sees the press before the control does, so the page is already the Teams page when the control opens a dialog or the panel.
     <div className="no-drag teams-sidebar" style={hostStyle} onClickCapture={onShowTeams}>
       <TeamSidebar key={snapshot.uid} workspace={workspace} snapshot={snapshot} locale={locale} query={query} renderAvatar={renderTeamAvatar}
         initialInvite={initialInvite} isCurrentInvite={isCurrentInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings} showTeamHomeShortcut={false}
-        onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} settingsInDialog />
+        onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} settingsInDialog />
     </div>
   );
 }
@@ -42,7 +42,7 @@ const listStyle: CSSProperties = { flex: 1, minHeight: 0, overflowY: 'auto', pad
 const hostStyle: CSSProperties = { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' };
 
 /** The places in the sidebar that can take the keyboard focus, best first: the open conversation, a row, the team switcher, any button. */
-const FOCUS_TARGETS = ['[data-row][aria-current="page"]', '[data-row][tabindex="0"]', '.tw-switcher', 'button'];
+const FOCUS_TARGETS = ['[data-row][aria-current="page"]', '[data-row][tabindex="0"]', '.tw-switcher:enabled', 'button:enabled'];
 
 /** Put the keyboard focus in the Teams sidebar, where a person who came to it with a key can carry on. Answers whether there was anywhere to put it. */
 export function focusTeamsSidebar(root: ParentNode = document): boolean {

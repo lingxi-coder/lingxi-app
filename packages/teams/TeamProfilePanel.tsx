@@ -12,17 +12,16 @@ interface TeamProfilePanelProps {
   workspace: TeamsWorkspace;
   snapshot: TeamsSnapshot;
   locale: string;
-  inDialog?: boolean;
   vertical?: boolean;
   renderAvatar?: RenderAvatar;
   status?: ReactNode;
   onAddFriend?(member: TeamMember): void;
   onInviteFriends?(): void;
-  onNavigate?(conversationId: string): void;
+  onOpenSettings?(opener: HTMLButtonElement): void;
 }
 
-export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDialog, vertical,
-  renderAvatar, status, onAddFriend, onInviteFriends, onNavigate = controller.finishNavigation }: TeamProfilePanelProps) {
+export function TeamProfilePanel({ controller, workspace, snapshot, locale, vertical,
+  renderAvatar, status, onAddFriend, onInviteFriends, onOpenSettings }: TeamProfilePanelProps) {
   const t = useTeamsText(locale);
   const { team, uid, directory } = snapshot;
   const { section, revision } = controller.teamRequest ?? {};
@@ -53,10 +52,10 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
   if (!team) return null;
   if (showManagement) return <div ref={panel} className="tw-team-management">
     <button ref={backButton} type="button" className="tw-link tw-settings-back" onClick={() => setManaging(false)}>{t('tw_back_profile')}</button>
-    <TeamSettingsPage embedded inDialog={inDialog} visible={visible} workspace={workspace} snapshot={snapshot} locale={locale}
+    <TeamSettingsPage embedded visible={visible} workspace={workspace} snapshot={snapshot} locale={locale}
       initialSection={section} sectionRequest={revision} vertical={vertical} renderAvatar={renderAvatar}
       status={status} botsOnly={!canManage} onClose={() => setManaging(false)}
-      onOpenChat={() => onNavigate(workspace.getSnapshot().selectedConversationId)}
+      onOpenChat={() => controller.finishNavigation(workspace.getSnapshot().selectedConversationId)}
       onAddFriend={onAddFriend} onInviteFriends={onInviteFriends} />
   </div>;
 
@@ -64,12 +63,13 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
     {status}
     {snapshot.detail?.profile?.description ? <p className="tw-profile-description">{snapshot.detail.profile.description}</p> : null}
     {canManage ? <button ref={manageButton} type="button" className="tw-primary"
-      onClick={() => setManaging(true)}>{t('teams_settings_manage_team')}</button> : null}
+      aria-haspopup={onOpenSettings ? 'dialog' : undefined}
+      onClick={event => onOpenSettings ? onOpenSettings(event.currentTarget) : setManaging(true)}>{t('teams_settings_manage_team')}</button> : null}
     {visible ? <>
       <ChannelDirectory workspace={workspace} snapshot={snapshot} locale={locale} navigationRevision={controller.revision}
         onOpen={(id, channelGeneration) => {
           workspace.openConversation(team.id, id, { joined: true, channelGeneration });
-          onNavigate(id);
+          controller.finishNavigation(id);
         }} />
       <h3>{t('teams_members')}</h3>
       <ul className="tw-channel-roster">{directory.map(member => <li key={member.uid}>
@@ -79,7 +79,7 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
           onClick={() => onAddFriend(member)}>{t('friends_menu_view_profile')}</button> : null}
       </li>)}</ul>
     </> : null}
-    {!canManage ? <TeamSettingsPage embedded inDialog={inDialog} visible={false} workspace={workspace} snapshot={snapshot} locale={locale}
+    {!canManage ? <TeamSettingsPage embedded visible={false} workspace={workspace} snapshot={snapshot} locale={locale}
       profileActionsOnly onClose={controller.close} onOpenChat={() => {}} /> : null}
   </div>;
 }

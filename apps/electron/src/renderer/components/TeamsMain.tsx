@@ -99,6 +99,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
         </aside>
       }>
         <TeamDetailsDrawer conversationOnly={!!snapshot.conversation}
+          onOpenSettings={opener => settings.show(conversationTarget ?? { scope: 'team', teamId: snapshot.selectedTeamId }, opener)}
           onInviteFriends={friends.workspace ? () => setInviting(memberScope) : undefined} controller={details} workspace={workspace} snapshot={snapshot} locale={locale}
           renderAvatar={renderTeamAvatar} onClose={details.close} onAddFriend={addFriend} width={drawer.width} onWidthChange={drawer.setWidth} />
       </Suspense> : undefined}>

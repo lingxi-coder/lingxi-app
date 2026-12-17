@@ -382,17 +382,47 @@ scenario('An inline preview aborts when the still-mounted row leaves and reads a
   const file = attachment('inline.png', 'image/png', bytesOf(10));
   const store = { subscribe: () => () => {}, getSnapshot: () => 0 };
   const page = await mount(store, () => createElement(MessageFiles, { api, scope, files: [file], locale: 'en' }));
+  const frame = page.oneByLabel('View inline.png');
+  assert.equal(page.byClass('tw-file-placeholder').length, 1, 'the frame exists before the observer runs');
   assert.equal(requests.length, 0);
   await page.during(() => intersect(true));
+  assert.equal(page.oneByClass('tw-file-picture'), frame);
+  assert.equal(frame.props['aria-busy'], true);
   assert.equal(requests[0]?.aborted, false);
   await page.during(() => intersect(false));
   assert.equal(requests[0]?.aborted, true);
+  assert.equal(page.oneByClass('tw-file-picture'), frame);
   assert.match(page.text(), /inline\.png/);
   await page.during(() => intersect(true));
   assert.equal(requests.length, 2);
   assert.equal(requests[1]?.aborted, false);
   await page.unmount();
   assert.equal(requests[1]?.aborted, true);
+});
+
+scenario('a large picture keeps its frame through explicit loading and a failed download retry', async context => {
+  withDom(context);
+  const intersect = observePreview(context);
+  const bytes = new Uint8Array(3 * 1024 * 1024 + 1);
+  const file = attachment('large.png', 'image/png', bytes);
+  const calls: string[] = [], stored = new Map<string, Uint8Array>();
+  const read = reader(stored, calls);
+  const api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
+  const store = { subscribe: () => () => {}, getSnapshot: () => 0 };
+  const page = await mount(store, () => createElement(MessageFiles, { api, scope, files: [file], locale: 'en' }));
+  context.after(() => page.unmount());
+  await page.during(() => intersect(true));
+  const frame = page.oneByLabel('Show picture');
+  assert.deepEqual(calls, [], 'a large image does not download automatically');
+  await page.click(frame);
+  assert.equal(page.oneByLabel('Retry · large.png'), frame);
+  assert.equal(page.find(node => node.props.role === 'alert').length, 1);
+  stored.set(file.attachmentId, bytes);
+  await page.click(frame);
+  await until(() => page.find(node => node.type === 'img').length === 1, 'large image retry');
+  assert.equal(page.oneByLabel('View large.png'), frame);
+  assert.equal(page.find(node => node.type === 'dialog').length, 0);
+  assert.equal(calls.length, 2);
 });
 
 scenario('A loaded preview releases its URL offscreen and preserves the same accessible, sized slot', async context => {
@@ -415,14 +445,12 @@ scenario('A loaded preview releases its URL offscreen and preserves the same acc
   const tile = page.oneByLabel('View album.png');
   await page.during(() => intersect(true));
   assert.deepEqual([...live], ['blob:album-1']);
-  const image = page.find(node => node.type === 'img')[0]!;
-  await page.during(() => image.props.onLoad({ currentTarget: { naturalWidth: 640, naturalHeight: 360 } }));
+  assert.equal(page.find(node => node.type === 'img')[0]!.props.src, 'blob:album-1');
   await page.during(() => intersect(false));
   assert.deepEqual([...live], []);
   assert.equal(page.oneByLabel('View album.png'), tile);
-  const placeholder = page.find(node => node.type === 'img')[0]!;
-  assert.deepEqual([placeholder.props.width, placeholder.props.height, placeholder.props.alt], [640, 360, '']);
-  assert.equal(placeholder.props.style.aspectRatio, '640 / 360');
+  assert.equal(page.byClass('tw-file-placeholder').length, 1);
+  assert.equal(page.find(node => node.type === 'img').length, 0, 'no image bytes retained by the placeholder');
 
   await page.click(tile);
   assert.deepEqual([...live], ['blob:album-2']);

@@ -19,6 +19,10 @@ test('Teams loading keeps a single status and a stable sidebar while conversatio
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_LOADING: '1' })).teamLoading, true);
 });
 
+test('Teams reserves the same space for the team mark and pictures throughout loading and re-entry', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAM_PICTURES: '1' })).pictures, true);
+});
+
 test('Teams chat bubbles, dataset action and settings window work together', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAMS_CHAT_CHROME: '1' })).chatChrome, true);
 });

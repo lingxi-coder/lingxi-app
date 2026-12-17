@@ -41,6 +41,12 @@ const ownerBot = botCard({ autoReply: { daily: 7 }, ...(teamBotUi ? {
 } : {}) });
 const sharedBotIdentity = `shared_bot:${ownerBot.sharedBotId}`;
 fake.teams = [team('team-aaaa', { name: 'Acme', role: 'owner', memberCount: 3 }), team('team-bbbb', { name: 'Beta', generation: 2, memberCount: 2 })];
+if (params.has('profileDelay')) {
+  fake.teams[0]!.name = 'LingXi assistant validation workspace';
+  const detail = fake.detail;
+  const photo = new Promise<string>(resolve => Object.assign(window, { finishProfile: resolve }));
+  fake.detail = async id => ({ ...await detail(id), profile: { description: '', avatar: await photo, version: 1 } });
+}
 fake.bots = [ownerBot];
 if (teamBotUi) fake.bots.push(
   botCard({ sharedBotId: 'review-bot', name: 'Design review', description: 'Collects feedback and tracks outstanding reviews.',
@@ -108,7 +114,21 @@ if (collaborationRouting) { friends.cards.push(card('casey', { state: 'incoming'
 };
 // Like the service: a message that is sent joins its thread, and every open watch of the conversation is told.
 const baseMessages = fake.messages;
+if (params.has('pictures')) {
+  const channel = fake.conversations.get('team-aaaa')![0]!;
+  channel.title = 'Morning Meeting';
+  channel.description = 'Daily check-in, priorities and blockers.';
+  Object.assign(window, { preparePicture(byteLength: number, sha256: string, post: boolean, text: string) {
+    const picture = { attachmentId: 'file-picture', name: 'appcion.png', mime: 'image/png' as const, byteLength, sha256 };
+    fake.threads.set(channel.id, [message(7, { text, attachments: [picture], createdAt: ago(1), channelPost: post || undefined })]);
+  } });
+}
 fake.messages = async <T,>(command: any): Promise<T> => {
+  if (params.has('pictures') && command.action === 'readAttachmentParts') {
+    const data = await new Promise<string>(resolve => Object.assign(window, { finishPicture: resolve }));
+    Reflect.deleteProperty(window, 'finishPicture');
+    return { attachmentId: command.payload.attachmentId, index: 0, parts: 1, data: [data] } as T;
+  }
   if (command.action === 'deleteSharedBot') {
     calls.push(['messages', command]);
     fake.bots = fake.bots.filter(bot => bot.sharedBotId !== command.payload.sharedBotId);

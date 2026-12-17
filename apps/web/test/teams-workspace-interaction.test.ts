@@ -1697,7 +1697,7 @@ scenario('channel access keeps edited admission across a failed refresh and save
   assert.equal(focus.at(-1), 'Manage channel');
 });
 
-scenario('desktop dialogs show Team and Channel profiles before management', async context => {
+scenario('desktop settings open directly on General and expose each allowed section', async context => {
   const { workspace, snapshot } = await open(context, fake => {
     const original = fake.messages;
     fake.messages = async <T>(command: MessageCommand) => command.action === 'channelSettings' && command.request.op === 'get'
@@ -1717,23 +1717,48 @@ scenario('desktop dialogs show Team and Channel profiles before management', asy
   const page = await mount(workspace, current => createElement(DesktopSettings, { current }));
   context.after(() => page.unmount());
   await page.click(page.button('Open Team profile'));
-  assert.ok(page.has('Manage team'));
-  assert.equal(page.has('Members & roles'), false);
-  await page.click(page.button('Manage team'));
-  assert.ok(page.has('Members & roles'));
-  await page.click(page.button('Back to profile'));
-  assert.ok(page.has('Manage team'));
+  const sections = () => page.find(node => node.type === 'button' && node.props['aria-current'] === 'page').map(textOf);
+  assert.deepEqual(sections(), ['General']);
+  for (const title of ['Members & roles', 'Team channel directory', 'Invites', 'Assign channel duties', 'Bots']) assert.ok(page.has(title), title);
+  assert.equal(page.has('Manage team'), false);
+  await page.click(page.button('Members & roles'));
+  assert.deepEqual(sections(), ['Members & roles']);
   await page.click(page.oneByLabel('Close'));
 
   workspace.selectConversation('chan-general');
   await until(() => snapshot().conversation?.id === 'chan-general', 'the selected channel');
   await page.click(page.button('Open Channel profile'));
-  assert.ok(page.has('Manage channel'));
-  assert.equal(page.has('Visibility and join requests'), false);
-  await page.click(page.button('Manage channel'));
-  assert.ok(page.has('Visibility and join requests'));
-  await page.click(page.button('Back to profile'));
-  assert.ok(page.has('Manage channel'));
+  assert.deepEqual(sections(), ['General']);
+  for (const title of ['Members', 'Edit duties', 'Visibility and join requests', 'Invite links', 'Posting', 'Bots']) assert.ok(page.has(title), title);
+  assert.equal(page.has('Manage channel'), false);
+  assert.ok(page.has('Leave channel'));
+  await page.click(page.button('Members'));
+  assert.deepEqual(sections(), ['Members']);
+  assert.match(page.text(), /Bob/);
+});
+
+scenario('ordinary channel members see read-only details, members and participating Bots without management actions', async context => {
+  const { fake, workspace, snapshot } = await open(context, setup => {
+    setup.teams[0]!.role = 'member';
+    setup.conversations.get('team-aaaa')![0]!.description = 'Planning notes';
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().conversation?.id === 'chan-general', 'the channel');
+  const page = await mount(workspace, current => createElement(ChannelPanelContent, {
+    workspace, snapshot: current, conversation: current.conversation!, locale: 'en', inDialog: true,
+  }));
+  context.after(() => page.unmount());
+  assert.match(page.text(), /Planning notes/);
+  assert.equal(page.find(node => node.type === 'input' && node.props.readOnly).length, 1);
+  assert.ok(page.has('Leave channel'));
+  assert.doesNotMatch(page.text(), /Edit duties|Visibility and join requests|Invite links|Posting|Save/);
+  await page.click(page.button('Members'));
+  assert.match(page.text(), /Bob/);
+  assert.equal(page.has('Remove'), false);
+  await page.click(page.button('Bots'));
+  assert.match(page.text(), /Fixture Bot/);
+  assert.equal(page.has('Remove Bot'), false);
+  assert.ok(!fake.commands.some(command => command.action === 'channelSettings' && command.request.op === 'get'));
 });
 
 scenario('a fresh channel admission closes the former management draft', async context => {

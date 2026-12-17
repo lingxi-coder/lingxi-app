@@ -9,7 +9,6 @@ import { useTeamsText } from './i18n.js';
 type Api = Pick<MessageApi, 'messages'>;
 /** Pictures up to this size are shown without being asked for; a larger one waits for a click. */
 const AUTO_PREVIEW_BYTES = 3 * 1024 * 1024;
-const EMPTY_PICTURE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const blobOf = (file: MessageAttachment, bytes: Uint8Array<ArrayBuffer>) => new Blob([bytes], { type: file.mime });
 /** Hand a file to the browser to save under its own name. */
 export function saveFile(file: MessageAttachment, bytes: Uint8Array<ArrayBuffer>): void {
@@ -77,7 +76,6 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState('');
   const [url, setUrl] = useState(''), [previewBusy, setPreviewBusy] = useState(false), [previewError, setPreviewError] = useState('');
   const [near, setNear] = useState(false), [requested, setRequested] = useState(false);
-  const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
   const [attempt, setAttempt] = useState(0);
   const previewRow = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -140,34 +138,43 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
 
   if (file.revoked) return <li className="tw-file" data-state="revoked"><Icon name="file" /><span className="tw-file-text"><b>{file.name}</b><small>{t('teams_file_taken_back')}</small></span></li>;
   const size = fileSize(file.byteLength, locale);
-  const error = actionError || previewError;
+  const retry = () => setAttempt(n => n + 1);
   const viewPicture = () => {
     setOpen(true);
     setRequested(true);
-    if (previewError) setAttempt(n => n + 1);
+    if (previewError) retry();
   };
-  // Keep the inline picture's dimensions after releasing its bytes to preserve the scroll position.
-  const previewImage = (url || dimensions) && <img src={url || EMPTY_PICTURE} alt={url ? file.name : ''}
-    width={dimensions?.width} height={dimensions?.height}
-    style={dimensions ? { aspectRatio: `${dimensions.width} / ${dimensions.height}`, blockSize: tile ? undefined : 'auto' } : undefined}
-    onLoad={url && !dimensions ? ({ currentTarget: { naturalWidth: width, naturalHeight: height } }) => {
-      if (width && height) setDimensions({ width, height });
-    } : undefined} />;
-  const pictureStatus = previewError ? <p role="alert">{messageErrorText(previewError, locale)} <button type="button" onClick={() => setAttempt(n => n + 1)}>{t('common_retry')}</button></p>
-    : !url && <p role="status">{t('teams_loading')}</p>;
+  // The message carries no pixel dimensions. The frame owns the layout, including before
+  // intersection, while decoding, and after we release a URL outside the viewport.
+  const manual = !automatic && !requested && !tile;
+  const failure = previewError && messageErrorText(previewError, locale);
+  const preview = picture && <button type="button" className="tw-file-picture" title={file.name}
+    aria-label={failure ? `${t('common_retry')} · ${file.name}` : manual ? t('tw_file_show_picture') : t('tw_file_view_fmt', file.name)}
+    aria-busy={previewBusy}
+    onClick={() => {
+      if (previewError && near) retry();
+      else if (manual && near) setRequested(true);
+      else viewPicture();
+    }}>
+    {url && !previewError ? <img src={url} alt={file.name} onError={() => setPreviewError('ATTACHMENT_DAMAGED')} />
+      : <span className="tw-file-placeholder"><Icon name="image" size={24} />
+        {failure ? <span role="alert">{!tile && failure} {t('common_retry')}</span>
+          : manual ? t('tw_file_show_picture') : tile ? (previewBusy ? t('teams_loading') : file.name) : null}</span>}
+  </button>;
+  const fullPicture = open && picture && <div className="tw-picture-view">
+    {failure ? <p role="alert">{failure} <button type="button" onClick={retry}>{t('common_retry')}</button></p>
+      : url ? <img className={tile ? 'tw-post-image-full' : 'tw-file-full'} src={url} alt={file.name} />
+        : <p role="status">{t('teams_loading')}</p>}
+  </div>;
   const actions = <>
     {file.mime === 'text/plain' ? <button type="button" disabled={busy} onClick={() => void read(bytes => { setText(new TextDecoder().decode(bytes.subarray(0, 256 * 1024))); setOpen(true); })}>{t('common_open')}</button> : null}
     <button type="button" className="tw-icon-btn" disabled={busy} aria-label={t('tw_file_save_fmt', file.name)} title={t('common_save')} onClick={() => void read(bytes => save(file, bytes))}><Icon name="download" /></button>
     {onRevoke ? <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)} title={t('tw_handover_take_back')} onClick={() => { if (open) setOpen(false); onRevoke(file); }}><Icon name="trash" /></button> : null}
   </>;
   if (tile && picture) return <li ref={previewRow} className="tw-post-tile">
-    <button type="button" className="tw-file-picture" aria-label={t('tw_file_view_fmt', file.name)} title={file.name} onClick={viewPicture}>
-      {previewImage || <span className="tw-post-placeholder"><Icon name="image" size={22} />
-        <span>{previewBusy ? t('teams_loading') : file.name}</span></span>}
-    </button>
-    {open && <Dialog title={file.name} onClose={() => setOpen(false)}>
-      {url && <img className="tw-post-image-full" src={url} alt={file.name} />}
-      {pictureStatus}
+    {preview}
+    {open && <Dialog className="tw-picture-dialog" title={file.name} onClose={() => setOpen(false)}>
+      {fullPicture}
       {actionError && <p role="alert">{messageErrorText(actionError, locale)}</p>}
       <div className="tw-post-file-controls"><small>{size}</small>{actions}
         <button type="button" data-autofocus onClick={() => setOpen(false)}>{t('common_close')}</button>
@@ -175,18 +182,12 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
     </Dialog>}
   </li>;
   return <li ref={previewRow} className="tw-file" data-kind={picture ? 'image' : 'file'}>
-    {picture && (previewImage || !automatic || previewError) ? <button type="button"
-      className={previewImage ? 'tw-file-picture' : 'tw-file-picture tw-file-placeholder'}
-      aria-label={previewImage ? t('tw_file_view_fmt', file.name) : undefined} onClick={() => {
-        if (!previewImage && !automatic && !requested && near && !previewError) setRequested(true);
-        else viewPicture();
-      }}>{previewImage || <><Icon name="image" size={20} />{t('tw_file_show_picture')}</>}</button>
-      : <Icon name={picture ? 'image' : 'file'} />}
+    {preview || <Icon name="file" />}
     <span className="tw-file-text"><b>{file.name}</b>
-      <small role={error ? 'alert' : 'status'}>{error ? messageErrorText(error, locale) : busy || previewBusy ? t('teams_loading') : size}</small></span>
+      <small role={actionError ? 'alert' : 'status'}>{actionError ? messageErrorText(actionError, locale) : busy || previewBusy ? t('teams_loading') : size}</small></span>
     <span className="tw-file-actions">{actions}</span>
-    {open ? <Dialog title={file.name} closeLabel={t('common_close')} onClose={() => setOpen(false)}>
-      {picture ? (url ? <img className="tw-file-full" src={url} alt={file.name} /> : pictureStatus) : <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>}
+    {open ? <Dialog className={picture ? 'tw-picture-dialog' : undefined} title={file.name} closeLabel={t('common_close')} onClose={() => setOpen(false)}>
+      {picture ? fullPicture : <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>}
     </Dialog> : null}
   </li>;
 }

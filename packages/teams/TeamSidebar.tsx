@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement, type Ref } from 'react';
 import { ConversationRowContent, conversationAvatarSize } from './ConversationRowContent';
 import { createsMessage, pendingPayload, type TeamConversation, type VisiblePendingMessage } from './messages.js';
 import { snippet } from './compose.js';
@@ -29,8 +29,6 @@ export interface TeamSidebarProps {
   onOpenDetails?(id: string, opener?: HTMLElement): void;
   settingsInDialog?: boolean;
   showTeamHomeShortcut?: boolean;
-  /** Show Bot services (Bots offered outside Teams). Without it the sidebar has no such entry. */
-  onOpenServices?(): void;
   /** An invitation opened from a link. The join dialog opens with it filled in, but never joins by itself. */
   initialInvite?: string;
   isCurrentInvite?(code: string): boolean;
@@ -49,12 +47,36 @@ export interface TeamSidebarProps {
 
 type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } | { kind: 'channel' } | { kind: 'direct' } | { kind: 'botDm' } | null;
 
+/** Keep the same switcher slot before the account workspace, cached list and team photo arrive. */
+export function TeamSidebarHeader({ snapshot, locale, switcherRef, open = false, onToggle, menu }: {
+  snapshot?: TeamsSnapshot; locale: string; switcherRef?: Ref<HTMLButtonElement>; open?: boolean;
+  onToggle?(): void; menu?: ReactElement;
+}) {
+  const t = useTeamsText(locale);
+  const heading = snapshot && teamHeading(snapshot);
+  const loading = !snapshot || teamLoadingState(snapshot);
+  const otherUnread = snapshot ? snapshot.totalUnread - (snapshot.unreadByTeam[snapshot.selectedTeamId] ?? 0) : 0;
+  return <header className="tw-sidebar-head">
+    <div className="tw-switcher-wrap">
+      <button ref={switcherRef} type="button" className="tw-switcher" aria-haspopup="menu" aria-expanded={open}
+        disabled={!snapshot} onClick={onToggle}>
+        {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot?.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} />
+          : <span className="tw-team-mark tw-team-placeholder" aria-hidden="true"><Icon name="users" size={24} /></span>}
+        <span className="tw-switcher-name" title={heading?.name}>{heading?.name ?? t(loading ? 'teams_title' : 'tw_sidebar_no_team')}</span>
+        {otherUnread > 0 ? <UnreadBadge count={otherUnread} locale={locale} /> : null}
+        <Icon name="chevronDown" size={14} />
+      </button>
+      {menu}
+    </div>
+  </header>;
+}
+
 /**
  * The left column of the Teams workspace: team switcher, and the open team's
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
-export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, settingsInDialog, showTeamHomeShortcut = true, onOpenServices, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
+export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, settingsInDialog, showTeamHomeShortcut = true, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -149,9 +171,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
 
   const select = (id: string) => { workspace.selectConversation(id); onConversationSelected?.(id); };
 
-  const otherUnread = snapshot.totalUnread - (snapshot.unreadByTeam[snapshot.selectedTeamId] ?? 0);
   const team = snapshot.team;
-  const heading = teamHeading(snapshot);
   const teamItems: MenuItem[] | undefined = switcherOpen ? [
     ...(snapshot.teamPreview?.teams ?? snapshot.teams).map(value => ({
       id: `team:${value.id}`, label: value.name, radio: true, checked: value.id === switcherId,
@@ -165,20 +185,10 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   const loading = teamLoadingState(snapshot);
 
   return <nav className="tw-scope tw-sidebar" aria-label={t('teams_title')}>
-    <header className="tw-sidebar-head">
-      <div className="tw-switcher-wrap">
-        <button ref={switcherRef} type="button" className="tw-switcher" aria-haspopup="menu" aria-expanded={switcherOpen}
-          onClick={() => setSwitcherOpen(open => !open)}>
-          {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} />
-            : loading ? <span className="tw-team-mark tw-team-placeholder"><Icon name="users" /></span> : null}
-          <span className="tw-switcher-name">{heading?.name ?? t(loading ? 'teams_title' : 'tw_sidebar_no_team')}</span>
-          {otherUnread > 0 ? <UnreadBadge count={otherUnread} locale={locale} /> : null}
-          <Icon name="chevronDown" size={14} />
-        </button>
-        {teamItems ? <PopupMenu label={t('teams_title')} items={teamItems} anchor={switcherRef}
-          onClose={restore => { setSwitcherOpen(false); if (restore) switcherRef.current?.focus(); }} /> : null}
-      </div>
-    </header>
+    <TeamSidebarHeader snapshot={snapshot} locale={locale} switcherRef={switcherRef} open={switcherOpen}
+      onToggle={() => setSwitcherOpen(open => !open)}
+      menu={teamItems && <PopupMenu label={t('teams_title')} items={teamItems} anchor={switcherRef}
+        onClose={restore => { setSwitcherOpen(false); if (restore) switcherRef.current?.focus(); }} />} />
     {team && showTeamHomeShortcut ? <button type="button" className="tw-home" aria-current={!selectedId ? 'page' : undefined} onClick={() => select('')}>{t('tw_sidebar_home')}</button> : null}
     {!snapshot.loadError && !loading && !snapshot.teams.length && !snapshot.conversations.length ? <div className="tw-empty">
         <h2>{t('tw_sidebar_welcome')}</h2>
@@ -211,7 +221,6 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
         })}
       </div>}
 
-    {onOpenServices ? <button type="button" className="tw-sidebar-services" onClick={onOpenServices}><Icon name="bot" />{t('services_title')}</button> : null}
     {dialog?.kind === 'createTeam' ? <CreateTeamDialog workspace={workspace} snapshot={snapshot} locale={locale} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'joinTeam' ? <JoinTeamDialog key={dialog.code} workspace={workspace} snapshot={snapshot} locale={locale} initialCode={dialog.code}
       isCurrent={() => currentDialog.current === dialog && (!dialog.code || isCurrentInvite?.(dialog.code) !== false)} onClose={() => {

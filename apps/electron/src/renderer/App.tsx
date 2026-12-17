@@ -394,7 +394,6 @@ export function App() {
   const [serviceInboxTarget, setServiceInboxTarget] = useState<{ serviceId: string; sessionId: string }>();
   const [visibleService, setVisibleService] = useState<{ serviceId: string; sessionId: string; generation: number }>();
   const [chatTopbar, setChatTopbar] = useState<HTMLDivElement | null>(null);
-  const openBotServices = useCallback(() => { dismissTeamSurfaces(); setBotServices(true); }, [dismissTeamSurfaces]);
   const closeBotServices = useCallback(() => setBotServices(false), []);
   const onTeamConversationSelected = useCallback((id: string) => {
     cancelLocalAppNavigation();
@@ -1091,7 +1090,7 @@ export function App() {
               ? <FriendsPanel friends={friends} locale={locale} initialCode={friendTarget?.kind === 'add' ? friendTarget.code : undefined}
                   onCodeHandled={handledFriendCode} onShowFriends={showFriends} onAddFriend={openAddFriend} />
               : <TeamsSidebar teams={teams} locale={locale} query={search} initialInvite={teamInvite} onInviteHandled={handledTeamInvite} isCurrentInvite={isCurrentTeamInvite}
-                  onShowTeams={showTeams} onOpenSettings={openTeamSettings} onOpenServices={openBotServices} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
+                  onShowTeams={showTeams} onOpenSettings={openTeamSettings} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
                     showTeams();
                     cancelLocalAppNavigation();
                     closeBotServices();

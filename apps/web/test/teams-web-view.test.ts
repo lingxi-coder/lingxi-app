@@ -199,7 +199,7 @@ for (const [locale, words] of Object.entries(OWN_WORDS)) {
   });
 }
 
-scenario('layout: the conversation header shares its link; a copy says so, and a failed copy says that instead', async context => {
+scenario('layout: channel sharing in details reports successful and failed copies', async context => {
   const { workspace } = await open(context);
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const copied: string[] = [];
@@ -208,6 +208,8 @@ scenario('layout: the conversation header shares its link; a copy says so, and a
   context.after(() => { if (saved) Object.defineProperty(globalThis, 'navigator', saved); });
   const page = await mount(workspace, layout(workspace)); context.after(() => page.unmount());
   workspace.selectConversation('chan-general'); await settle(); await page.during(() => undefined);
+  assert.equal(page.find(node => node.props['aria-label'] === 'Share link').length, 0);
+  await page.click(page.oneByClass('tw-conv-identity-button'));
   await page.click(page.oneByLabel('Share link'));
   assert.deepEqual(copied, ['https://lingxios.net/open/team/chat?conversation=chan-general&team=team-aaaa']);
   assert.equal(textOf(page.oneByClass('tw-link-share-status')), 'Link copied');

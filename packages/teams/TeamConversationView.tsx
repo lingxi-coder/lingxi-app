@@ -25,7 +25,7 @@ import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
 import { MessageFiles } from './MessageFiles';
 import { PostActions } from './PostActions';
 import { retainPostPages, updatePost, type CachedPostPage, type PostPage } from './post-history.js';
-import type { MessageAttachment } from './attachments.js';
+import { isImage, type MessageAttachment } from './attachments.js';
 import { executionCommand, visibleTaskMessageIds } from './execution.js';
 import { canEditMessage, canRetryBotHostError, channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, supportsChatSchedules, type TeamConversation, type TeamMessage,
   type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
@@ -793,16 +793,13 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const auto = friend || hasChannelSettings ? { bots: [], on: [] } : autoReplyBots(conversation, snapshot);
   const limitable = friend || hasChannelSettings ? [] : scopedBots(conversation, snapshot);
   const logBots = friend ? [] : triageBots(conversation, snapshot.bots, uid, team.generation).filter(bot => !triageDenied.includes(bot.sharedBotId));
-  // A friendship's Bot DM (D22) has no link of its own: its pair team is not one the Teams workspace opens.
-  // The header offers the conversation's link, which opens it in the app where installed and on the web otherwise; a
-  // friendship's Bot DM (reached with Back) has no link of its own.
-  const link = !(onBack && conversation.kind === 'bot_dm') ? conversationShareLink(team.id, conversation) : null;
+  // Channel actions live in the details panel. A friend's Bot DM has no link of its own.
+  const link = channel || (onBack && conversation.kind === 'bot_dm') ? null : conversationShareLink(team.id, conversation);
 
   const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const canAddVisualization = participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const openIdentity = friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
   const detailsLabel = t(channel ? onOpenConversationSettings ? 'tw_channel_details' : 'tw_channel_details_settings' : 'teams_conversation_details');
-  const settingsLabel = t(channel ? 'tw_channel_settings' : 'tw_conversation_settings');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
   const renderComposer = (onAddVisualization?: () => void, checkVisualization?: () => void) => {
     if (sharedPostId && !reply && !editing && !answerDraft) {
@@ -863,8 +860,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" /></button> : null}
         {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" /></button> : null}
         {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" /></button> : null}
-        {onOpenConversationSettings && !friend ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog"
-          aria-label={settingsLabel} title={settingsLabel} onClick={event => onOpenConversationSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
+        {onOpenConversationSettings && !friend && !channel ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog"
+          aria-label={t('tw_conversation_settings')} title={t('tw_conversation_settings')} onClick={event => onOpenConversationSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
         {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn"
           data-conversation-details={onOpenConversationSettings ? '' : undefined}
           aria-expanded={!!detailsOpen} aria-controls={detailsOpen ? panelId : undefined}
@@ -1148,7 +1145,7 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
   const markdown = message.author.kind === 'shared_bot' && !message.recalled && renderMarkdown !== undefined;
   const hasFiles = !!(message.attachments?.length || pending?.fileCount);
   const filesOnly = !message.text && !message.recalled && hasFiles;
-  const body = message.visualization?.title === message.text ? null : markdown ? <MessageMarkdown text={message.text} render={renderMarkdown} /> : filesOnly ? null : <p className="tw-msg-body">
+  const body = filesOnly || message.visualization?.title === message.text ? null : markdown ? <MessageMarkdown text={message.text} render={renderMarkdown} /> : <p className="tw-msg-body">
     {message.recalled ? <em>{t('teams_message_recalled')}</em> : message.mentionEntities?.length || message.formats?.length
       ? messageInlineText(message.text, message.formats ?? [], message.mentionEntities) : message.text}
   </p>;
@@ -1212,14 +1209,15 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
     </li>;
   }
 
+  const pictures = !message.recalled && message.attachments?.some(file => !file.revoked && isImage(file));
+  const bubbleClass = author.kind === 'user' ? 'tw-msg-bubble' : 'tw-msg-agent';
+  const text = <>{quoteContent}{inlineTime ? <div className="tw-msg-text-line">{body}{meta}</div> : body}{pendingFiles}</>;
   return <li className="tw-msg" data-grouped={grouped} data-mine={mine} data-kind={author.kind} {...messageAttributes}>
     {!mine ? <div className="tw-msg-lead">{!grouped ? <Avatar identity={author} size={32} render={renderAvatar} /> : null}</div> : null}
     <div className="tw-msg-main">
-      <div className={author.kind === 'user' ? 'tw-msg-bubble' : 'tw-msg-agent'}>
+      <div className={pictures ? 'tw-msg-pictures' : bubbleClass}>
         {!mine && !grouped ? authorHeader : null}
-        {quoteContent}
-        {inlineTime ? <div className="tw-msg-text-line">{body}{meta}</div> : body}
-        {pendingFiles}
+        {pictures ? (body || quoteContent || pendingFiles) && <div className={bubbleClass}>{text}</div> : text}
         {children}
         {bot ? (meta || actions) && <div className="tw-msg-footer">{meta}{actions}</div> : inlineTime ? null : meta}
       </div>

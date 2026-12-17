@@ -55,7 +55,7 @@ async page => {
     }
     await boot('chat');
     await open();
-    await drawer.locator('li').filter({ hasText: 'Bob' }).getByRole('button', { name: 'Add friend' }).click();
+    await drawer.getByRole('button', { name: 'Bob · View profile', exact: true }).click();
     await page.locator('dialog[open]').waitFor();
     await page.evaluate(() => window.panelFixture.send());
     await page.waitForTimeout(750);

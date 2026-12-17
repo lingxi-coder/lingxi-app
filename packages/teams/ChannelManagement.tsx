@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChannelSettings as BotSettings } from './ChannelSettings';
+import { ChannelRoster } from './ConversationPeople';
 import { CHANNEL_DUTIES, channelCommand, channelInviteLink, DEFAULT_POSTING, type ApplicationStatus, type ChannelAccess,
   type ChannelDuty, type ChannelGrant, type ChannelInvite, type DirectoryChannel, type ChannelManagement as Management, type ChannelPatch, type ChannelPosting, type ChannelProfile, type ChannelRequest } from './channel-settings';
 import { teamsText, useTeamsText } from './i18n';
@@ -238,6 +239,14 @@ function membershipGeneration(generations: Record<string, number> | undefined, u
 
 function activeGrant(grant: ChannelGrant | undefined) { return !!grant && (grant.delegate || grant.duties.length > 0); }
 
+export function channelAdmins(directory: readonly TeamMember[], principalIds: ReadonlySet<string>, grants: TeamConversation['channelGrants']) {
+  return new Set(directory.filter(member => {
+    const principal = `user:${member.uid}`;
+    const grant = grants?.[principal];
+    return principalIds.has(principal) && grant?.generation === member.generation && activeGrant(grant);
+  }).map(member => member.uid));
+}
+
 function ChannelDutyEditor({ management, snapshot, locale, busy, save, renderAvatar }: {
   management: Management; snapshot: TeamsSnapshot; locale: string; busy: boolean;
   save(member: TeamMember, grant: DutyDraft): Promise<boolean>; renderAvatar?: RenderAvatar;
@@ -358,16 +367,16 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const editProfile = can('editProfile');
   const hasBots = participant && people.some(person => person.kind === 'bot');
   const sections: { id: Section; text: string; icon: IconName }[] = [
-    ...(editProfile ? [{ id: 'general', text: t(inDialog ? 'settings_group_general' : 'teams_settings_duty_profile'), icon: 'sliders' } as const] : []),
-    ...(can('manageMembers') ? [{ id: 'members', text: t('teams_members'), icon: 'person' } as const] : []),
-    ...(assign || delegating ? [{ id: 'admins', text: t('teams_settings_edit_duties'), icon: 'lock' } as const] : []),
+    ...(inDialog || editProfile ? [{ id: 'general', text: t(inDialog ? 'settings_group_general' : 'teams_settings_duty_profile'), icon: 'sliders' } as const] : []),
+    ...(inDialog || can('manageMembers') ? [{ id: 'members', text: t('teams_members'), icon: 'person' } as const] : []),
+    ...(assign || delegating ? [{ id: 'admins', text: t('teams_settings_edit_duties'), icon: 'edit' } as const] : []),
     ...(can('manageAccess') || can('approveMembers') ? [{ id: 'access', text: t('teams_settings_duty_access'), icon: 'lock' } as const] : []),
     ...(can('manageInvites') ? [{ id: 'invites', text: t('teams_settings_channel_invite_links'), icon: 'link' } as const] : []),
     ...(can('managePosting') ? [{ id: 'posting', text: t('teams_settings_channel_posting'), icon: 'send' } as const] : []),
-    ...(canDetach ? [{ id: 'bots', text: t('remote_bots'), icon: 'bot' } as const] : []),
+    ...(canDetach || inDialog && hasBots ? [{ id: 'bots', text: t('remote_bots'), icon: 'bot' } as const] : []),
   ];
   const active = sections.find(item => item.id === section) ?? sections[0];
-  const inSettings = managing && !!active;
+  const inSettings = (inDialog || managing) && !!active;
   useLayoutEffect(() => {
     if (!moveFocus.current) return;
     moveFocus.current = false;
@@ -426,19 +435,16 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const liveManagement = management && (assign || delegating) && {
     ...management, assign: management.assign && assign, delegate: management.delegate && !!delegating, duties: management.duties.filter(can),
   };
-  const knownAdmins = useMemo(() => new Set(directory.filter(member => {
-    const principal = `user:${member.uid}`;
-    const grant = conversation.channelGrants?.[principal];
-    return principalIds.has(principal) && grant?.generation === member.generation && activeGrant(grant);
-  }).map(member => member.uid)), [directory, principalIds, conversation.channelGrants]);
-  const roster = (showActions: boolean, onlyBots = false) => <ul className="tw-settings-fields tw-channel-roster" aria-label={t(onlyBots ? 'remote_bots' : 'teams_members')}>{(onlyBots ? people.filter(person => person.kind === 'bot') : people).map(person => {
+  const knownAdmins = useMemo(() => channelAdmins(directory, principalIds, conversation.channelGrants),
+    [directory, principalIds, conversation.channelGrants]);
+  const roster = (onlyBots = false) => <ul className="tw-settings-fields tw-channel-roster" aria-label={t(onlyBots ? 'remote_bots' : 'teams_members')}>{(onlyBots ? people.filter(person => person.kind === 'bot') : people).map(person => {
     const member = membersById.get(person.id);
     const bot = botsById.get(person.id);
     return <li key={person.kind + ':' + person.id}>
       <ChannelMemberIdentity identity={person} admin={person.kind === 'user' && knownAdmins.has(person.id)}
         teamRole={person.self ? team.role : member?.role} locale={locale} renderAvatar={renderAvatar} />
       {onAddFriend && person.kind === 'user' && !person.self && member ? <button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
-      {showActions && can('manageMembers') && person.kind === 'user' && !person.self && member?.role !== 'owner'
+      {can('manageMembers') && person.kind === 'user' && !person.self && member?.role !== 'owner'
         && (team.role === 'owner' || !knownAdmins.has(person.id)) ?
         <button type="button" disabled={busy || snapshot.offline} onClick={() => setConfirmation({ title: t('tw_channel_remove_fmt', person.name),
           action: () => void run({ op: 'remove', conversationId: id, uid: person.id, actorChannelGeneration,
@@ -446,7 +452,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
             setBlocked(result.blockedBy ?? []);
             if (!result.blockedBy?.length) setNotice(t('tw_channel_member_removed'));
           }) })}>{t('teams_confirm_remove_button')}</button> : null}
-      {showActions && person.kind === 'bot' && (can('manageBots') || bot?.maintainer.uid === snapshot.uid) ?
+      {person.kind === 'bot' && (can('manageBots') || bot?.maintainer.uid === snapshot.uid) ?
         <button type="button" disabled={busy || snapshot.offline} onClick={() => setConfirmation({ title: t('tw_channel_remove_fmt', person.name),
           action: () => void run({ op: 'detachBot', conversationId: id, actorChannelGeneration, botId: person.id }, () => setNotice(t('tw_channel_bot_removed'))) })}>
           {t('teams_settings_channel_remove_bot')}
@@ -460,7 +466,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const blockedNotice = blocked.length ? <div role="alert"><p>{t('teams_settings_channel_bot_dependency')}</p>
     <ul>{blocked.map(bot => <li key={bot.id}>{bot.name}</li>)}</ul></div> : null;
   return <section ref={page} className="tw-panel-settings" aria-label={t('tw_channel_settings')}>
-    {inSettings ? <button type="button" className="tw-link tw-settings-back" onClick={() => {
+    {inDialog ? null : inSettings ? <button type="button" className="tw-link tw-settings-back" onClick={() => {
         moveFocus.current = true; setManaging(false); setError(''); setNotice('');
       }}>{t('tw_back_profile')}</button> :
       <div className="tw-profile-content">
@@ -469,7 +475,8 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
           moveFocus.current = true; setManaging(true);
         }}>{t('teams_settings_manage_channel')}</button> : null}
         {notifications}
-        <h3>{t('teams_members')}</h3>{roster(false)}
+        <ChannelRoster people={people} members={membersById} admins={knownAdmins} selfRole={team.role}
+          locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
         {hasBots && !canDetach ? <details className="tw-panel-disclosure">
           <summary>{t('remote_bots')}</summary>
           <BotSettings workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} />
@@ -508,6 +515,14 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
             }} /></label>
           </fieldset>{save(!profileChanges || !values.title.trim())}
         </form> : null}
+        {inDialog && active.id === 'general' ? <div className="tw-settings-group">
+          {!editProfile ? <div className="tw-settings-fields">
+            <label>{t('teams_settings_channel_name')}<input value={conversation.title} readOnly /></label>
+            {description}
+          </div> : null}
+          {notifications}
+          {leave}
+        </div> : null}
         {active.id === 'posting' ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
           if (canSavePosting) void run({ op: 'posting', conversationId: id, actorChannelGeneration, posting: postingChanges }, () => {
@@ -542,7 +557,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
             </div> : null}
           </fieldset>{save(!canSavePosting)}
         </form> : null}
-        {active.id === 'members' ? roster(true) : null}
+        {active.id === 'members' ? roster() : null}
         {active.id === 'access' ? <div className="tw-settings-group">
           {mayManageAccess ? <form className="tw-form" onSubmit={event => {
             event.preventDefault();
@@ -593,7 +608,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         {active.id === 'admins' && liveManagement && (liveManagement.assign || liveManagement.delegate) ? <ChannelDutyEditor key={id} management={liveManagement} snapshot={snapshot}
           renderAvatar={renderAvatar} locale={locale} busy={busy || snapshot.offline}
           save={(member, grant) => run({ op: 'duties', conversationId: id, uid: member.uid, memberGeneration: member.generation, actorChannelGeneration, ...grant }, reloadManagement)} /> : null}
-        {active.id === 'bots' ? <>{!inDialog || canDetach ? roster(true, inDialog) : null}
+        {active.id === 'bots' ? <>{hasBots ? roster(true) : null}
           <BotSettings workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} /></> : null}
     </SettingsLayout> : null}
     {confirmation ? <Dialog title={confirmation.title} onClose={() => setConfirmation(undefined)}>

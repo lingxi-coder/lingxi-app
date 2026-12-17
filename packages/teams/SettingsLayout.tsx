@@ -65,7 +65,7 @@ export function SettingsLayout<Id extends string>({ label, sections, active, onS
       : <nav ref={navigation} className="tw-settings-nav" aria-label={label}>
       {inDialog ? null : <p>{label}</p>}
       {sections.map(item => <button key={item.id} type="button" aria-current={active.id === item.id ? 'page' : undefined}
-        onClick={() => onSelect(item.id)}><Icon name={item.icon} />{item.text}</button>)}
+        title={inDialog ? item.text : undefined} onClick={() => onSelect(item.id)}><Icon name={item.icon} />{inDialog ? <span>{item.text}</span> : item.text}</button>)}
     </nav>}
     <div ref={content} className="tw-settings-section" {...(tabs ? { role: 'tabpanel', id: id + '-body', 'aria-labelledby': id + '-' + active.id, tabIndex: 0 } : {})}>
       <div className="tw-settings-heading">

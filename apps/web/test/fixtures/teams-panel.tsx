@@ -41,7 +41,8 @@ fake.teams = [team(teamId, { role: memberViewer ? 'member' : 'owner', name: 'Fie
 fake.details.set(teamId, { team: fake.teams[0], members: members('alice', 'bob', 'carol'), invites: [] });
 fake.bots = [botCard({ ...(memberViewer ? { maintainer: { uid: 'bob', generation: 1 } } : {}), examples: ['Draft a progress update'] })];
 fake.conversations.set(teamId, [
-  conversation(channel, { title: 'General project discussion and planning', participants: ['user:alice', 'user:bob', 'shared_bot:assistant-fixture'], lastSeq: 1, lastReadSeq: 1 }),
+  conversation(channel, { title: 'General project discussion and planning', participants: ['user:alice', 'user:bob', 'shared_bot:assistant-fixture'],
+    lastSeq: 1, lastReadSeq: 1, personalConfirmed: true, manualUnreadRevision: 0, unreadCount: 0 }),
   conversation('design', { title: 'Design reviews' }),
   conversation('legacy', { title: 'Legacy channel', participants: [] }),
   conversation('fixture-bot', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', 'shared_bot:assistant-fixture'] }),
@@ -52,7 +53,7 @@ const send = () => {
   const seq = thread.length + 1;
   thread.push(message(seq));
   const channels = fake.conversations.get(teamId)!;
-  channels[0] = { ...channels[0], lastSeq: seq, lastChangeSeq: seq };
+  channels[0] = { ...channels[0], lastSeq: seq, lastChangeSeq: seq, unreadCount: seq - channels[0].lastReadSeq };
   for (const watch of fake.open(teamId)) fake.deliver(watch);
 };
 const workspace = new TeamsWorkspace(fake.api, uid, { storage: memoryStorage, environment: window, initialTeamId: teamId, initialConversationId: channel });

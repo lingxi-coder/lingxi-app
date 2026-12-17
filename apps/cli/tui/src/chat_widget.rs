@@ -11121,16 +11121,19 @@ mod tests {
         assert!(!setup_view_is_open(&widget));
     }
 
-    /// A host that never wired the settings read (headless, embedders, tests)
-    /// must not have its `/fusion` dispatch hijacked by a wizard that would be
-    /// reading nothing.
+    /// Hosts without a settings reader must respect the build flag and never open setup.
     #[test]
-    fn an_unwired_settings_slot_never_hijacks_a_dispatch() {
+    fn unwired_fusion_settings_respect_the_build_flag() {
         let mut widget = widget();
-        assert!(matches!(
-            widget.handle_slash("/fusion review the locking".into()),
-            Some(ChatOutcome::DispatchSlash(..))
-        ));
+        let outcome = widget.handle_slash("/fusion review the locking".into());
+        #[cfg(lingxi_fusion)]
+        assert!(matches!(outcome, Some(ChatOutcome::DispatchSlash(..))));
+        #[cfg(not(lingxi_fusion))]
+        {
+            assert!(matches!(outcome, Some(ChatOutcome::Continue)));
+            assert!(!widget.turn_running());
+        }
+        assert!(!setup_view_is_open(&widget));
     }
 
     /// A fake shell-expansion provider for the TUI expansion smoke tests: the

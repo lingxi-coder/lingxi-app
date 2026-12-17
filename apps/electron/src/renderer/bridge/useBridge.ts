@@ -34,6 +34,7 @@ import type { SlashCommandTerminalResult } from './slashCommandTerminals.js';
 import { createProviderAccountSnapshotRefresh, providerAccountRecoveryState, watchCredentialRecovery } from './credentialRecovery.js';
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
 import { hostMicrophonePermissionReader } from '../../shared/microphoneAccess.js';
+import { subscribeMicrophoneGrantChanges } from '../audio/microphoneLifecycle.js';
 import type {
   MicrophonePermissionStatus as VoicePermissionStatus,
 } from '../../shared/microphoneAccess.js';
@@ -2360,6 +2361,22 @@ export function useBridge(): UseBridge {
       };
     }
   }, [capture, host]);
+
+  // A user may fix a denial in System Settings without leaving the current chat.
+  const { microphone, speech } = audioSnapshot.permissions;
+  const recognitionSource = bootstrap?.settings.voice?.recognition.source ?? 'automatic';
+  const permissionDenied = microphone === 'denied' || (
+    (recognitionSource === 'system' || recognitionSource === 'automatic') && (speech === 'denied' || speech === 'restricted')
+  );
+  useEffect(() => {
+    if (!host?.audio || !permissionDenied) return;
+    let refreshing = false;
+    return subscribeMicrophoneGrantChanges(() => {
+      if (refreshing) return;
+      refreshing = true;
+      void audioRequest({ type: 'get_snapshot' }).finally(() => { refreshing = false; });
+    }, { window, document });
+  }, [host, audioRequest, permissionDenied]);
 
   const audioExecute = useCallback(async (
     operation: AudioOperationDto,

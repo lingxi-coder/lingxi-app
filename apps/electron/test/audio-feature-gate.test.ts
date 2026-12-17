@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { audioFeatureGate, audioConversationGate, voiceStateAfterAudioFailure, audioSetupGuidance } from '../src/renderer/audio/audioFeatureGate';
+import { audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance } from '../src/renderer/audio/audioFeatureGate';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot } from '../src/shared/nativeAudio';
 import { tr } from '../src/renderer/i18n/locale';
@@ -21,7 +21,45 @@ test('recoverable microphone permission keeps input visible and supplies an acti
   assert.equal(gate.visible, true);
   assert.equal(gate.ready, false);
   assert.equal(gate.reason, tr('desktop_audio_gate_microphone'));
-  assert.equal(gate.reasonCode, 'permission_denied');
+  assert.equal(gate.reasonCode, 'permission_required');
+  assert.equal(canStartAudio(gate), true);
+});
+
+test('first click can request microphone and system speech, together or separately', () => {
+  const config = audioConfigurationDefaults();
+  const snapshot = defaultNativeAudioSnapshot();
+  snapshot.capabilities!.supported_operations = ['listen', 'speak'];
+  snapshot.capabilities!.readiness = [{ operation: 'listen', state: 'needs_permission' }];
+  snapshot.voices = [{ id: 'v', label: 'Voice', languageTag: 'en-US', source: 'system', familyId: 'fixture' }];
+  for (const microphone of ['prompt', 'granted'] as const) {
+    snapshot.permissions = { microphone, speech: 'not_determined' };
+    assert.equal(canStartAudio(audioFeatureGate(config, snapshot, 'listen')), true);
+    assert.equal(canStartAudio(audioConversationGate(config, snapshot)), true);
+  }
+  snapshot.voices = [];
+  assert.equal(canStartAudio(audioConversationGate(config, snapshot)), false, 'voice chat still needs usable output');
+  snapshot.capabilities!.readiness = [{ operation: 'listen', state: 'busy' }];
+  assert.equal(canStartAudio(audioFeatureGate(config, snapshot, 'listen')), false);
+  snapshot.capabilities!.readiness = [{ operation: 'listen', state: 'needs_permission' }];
+  config.recognition.source = 'offline';
+  snapshot.permissions.microphone = 'prompt';
+  assert.equal(canStartAudio(audioFeatureGate(config, snapshot, 'listen')), false, 'no offline model installed');
+});
+
+test('denied permissions keep the settings action and never start a second prompt', () => {
+  const config = audioConfigurationDefaults();
+  const snapshot = defaultNativeAudioSnapshot();
+  snapshot.capabilities!.supported_operations = ['listen'];
+  for (const permissions of [
+    { microphone: 'denied', speech: 'not_determined' },
+    { microphone: 'granted', speech: 'denied' },
+    { microphone: 'prompt', speech: 'restricted' },
+  ] as const) {
+    snapshot.permissions = permissions;
+    const gate = audioFeatureGate(config, snapshot, 'listen');
+    assert.equal(canStartAudio(gate), false);
+    assert.equal(gate.reasonCode, 'permission_denied');
+  }
 });
 
 test('provider unsupported hides input even when native recognition is ready', () => {
@@ -89,4 +127,7 @@ test('a supported provider recognizer uses native capture readiness independentl
   snapshot.sessionContext = { sessionId: 's', profileId: 'p' };
   snapshot.providerCapabilities = [{ profileId: 'p', providerId: 'openai', kind: 'recognition', supported: true, readiness: 'ready', defaultModelId: 'stt', modelIds: ['stt'] }];
   assert.equal(audioFeatureGate(config, snapshot, 'listen').ready, true);
+  snapshot.permissions = { microphone: 'prompt', speech: 'denied' };
+  snapshot.capabilities!.readiness = [{ operation: 'record', state: 'needs_permission' }];
+  assert.equal(canStartAudio(audioFeatureGate(config, snapshot, 'listen')), true);
 });

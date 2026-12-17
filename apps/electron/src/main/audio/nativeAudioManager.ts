@@ -22,6 +22,7 @@ import type { ProviderAudioHost, ProviderAudioSession } from './providerAudioHos
 import type { DiagnosticBuffer } from '../host-utils.js';
 import type { MicrophonePermissionStatus } from '../../shared/microphoneAccess.js';
 import { offlineVoiceModelById } from '../../shared/voiceModelCatalog.js';
+import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute.js';
 import { audioConfigurationDefaults, normalizeAudioConfiguration, type AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
 import {
   defaultNativeAudioSnapshot,
@@ -212,6 +213,10 @@ export interface NativeAudioManagerOptions {
   isForeground?: () => boolean;
   suspendTeardownTimeoutMs?: number;
   closeAckRetryMs?: number;
+}
+
+function needsAuthorization(snapshot: NativeAudioSnapshot, permission: AudioPermission): boolean {
+  return permission === 'microphone' ? snapshot.permissions.microphone === 'prompt' : snapshot.permissions.speech === 'not_determined';
 }
 
 function launchPermissionHelper(appPath: string, permissions: AudioPermission[]): Promise<void> {
@@ -1219,20 +1224,24 @@ export class NativeAudioManager {
         await this.ensureHelper();
         const afterHelperStartup = terminalFailure();
         if (afterHelperStartup) return afterHelperStartup;
-        if (request.operation.type === 'start_recording' && this.opts.isPackaged) {
-          await this.resolvePackagedPermissions(['microphone'], () => terminalFailure() === null);
-        }
-        const afterMicrophonePermission = terminalFailure();
-        if (afterMicrophonePermission) return afterMicrophonePermission;
-        if (
-          request.operation.type === 'listen'
-          && this.opts.isPackaged
-        ) {
-          await this.resolvePackagedPermissions(['microphone'], () => terminalFailure() === null);
+        const capturing = request.operation.type === 'start_recording' || request.operation.type === 'listen';
+        if (capturing && (this.opts.isPackaged || request.owner.type === 'ui')) {
+          const stillActive = () => terminalFailure() === null;
+          const microphone = await this.resolveCapturePermission('microphone', stillActive);
           const afterMicrophonePermission = terminalFailure();
           if (afterMicrophonePermission) return afterMicrophonePermission;
-          if (operationConfiguration.recognition.source === 'automatic' || operationConfiguration.recognition.source === 'system') {
-            await this.resolvePackagedPermissions(['speech'], () => terminalFailure() === null);
+          if (microphone.permissions.microphone !== 'granted') {
+            return failedWithoutResource('permission_denied', 'Microphone access is required');
+          }
+          const source = operationConfiguration.recognition.source;
+          if (request.operation.type === 'listen' && (source === 'automatic' || source === 'system')) {
+            const speech = await this.resolveCapturePermission('speech', stillActive);
+            const afterSpeechPermission = terminalFailure();
+            if (afterSpeechPermission) return afterSpeechPermission;
+            if (speech.permissions.speech !== 'authorized'
+              && resolveNativeAudioRoute(operationConfiguration, speech, 'recognition', request.operation.language).effective?.source !== 'offline') {
+              return failedWithoutResource('permission_denied', 'Speech recognition permission is required');
+            }
           }
         }
         const beforeNativeAdmission = terminalFailure();
@@ -2173,6 +2182,16 @@ export class NativeAudioManager {
     return this.getSnapshot();
   }
 
+  private async resolveCapturePermission(permission: AudioPermission, shouldContinue: () => boolean): Promise<NativeAudioSnapshot> {
+    if (this.opts.isPackaged) return this.resolvePackagedPermissions([permission], shouldContinue);
+    // Development builds have no signed permission app. Use the same helper command as Voice settings.
+    const current = this.getSnapshot();
+    if (!shouldContinue() || !needsAuthorization(current, permission)) return current;
+    const response = await this.request({ type: 'request_authorization', permissions: [permission] });
+    if (response.type === 'error') throw new Error(response.error.message);
+    return response.snapshot;
+  }
+
   private async resolvePackagedPermissions(
     permissions: AudioPermission[],
     shouldContinue: () => boolean = () => true,
@@ -2201,16 +2220,17 @@ export class NativeAudioManager {
       if (!this.opts.requestMicrophoneAccess) {
         throw new Error('outer application microphone authorization is unavailable');
       }
-      await this.opts.requestMicrophoneAccess();
+      const microphone = await this.opts.requestMicrophoneAccess();
       if (!shouldContinue()) return this.getSnapshot();
+      if (microphone === 'denied' && !permissions.includes('speech')) {
+        this.applySnapshot({ ...this.snapshot, permissions: { ...this.snapshot.permissions, microphone } });
+        return this.getSnapshot();
+      }
     }
     const before = await this.refreshHelperSnapshot();
     if (!shouldContinue()) return before;
-    const unresolved = permissions.filter((permission, index) => {
-      if (permissions.indexOf(permission) !== index) return false;
-      if (permission === 'microphone') return before.permissions.microphone === 'prompt';
-      return before.permissions.speech === 'not_determined';
-    });
+    const unresolved = permissions.filter((permission, index) =>
+      permissions.indexOf(permission) === index && needsAuthorization(before, permission));
     if (unresolved.length === 0) return before;
     if (!shouldContinue()) return before;
     await this.launchPermissionHelper(this.helperAppPath(), unresolved);

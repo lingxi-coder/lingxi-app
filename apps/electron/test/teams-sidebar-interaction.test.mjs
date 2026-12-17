@@ -27,6 +27,10 @@ test('Teams chat bubbles, dataset action and settings window work together', asy
   assert.equal((await runFixture({ LINGXI_TEST_TEAMS_CHAT_CHROME: '1' })).chatChrome, true);
 });
 
+test('Bot chat starts native dictation on first use and refreshes a denied grant on return', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_BOT_DICTATION: '1' })).dictation, true);
+});
+
 test('Team Bot rows open details and composer focus keeps the editor background', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_BOT_UI: '1' })).teamBotUi, true);
 });

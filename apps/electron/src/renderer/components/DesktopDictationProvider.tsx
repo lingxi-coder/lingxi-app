@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { TeamDictation, type DictationProps } from '../../../../../packages/teams/VoiceComposer';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../../shared/generatedAudioConfiguration';
 import type { NativeAudioFlowLease } from '../../shared/nativeAudio';
-import { audioFeatureGate, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { audioFeatureGate, audioSetupGuidance, canStartAudio, type AudioFeatureGate, type AudioSetupGuidance } from '../audio/audioFeatureGate';
 import type { UseBridge } from '../bridge/bridgeTypes';
 import { tr } from '../i18n/locale';
 import { AudioSetupGuide } from './AudioSetupGuide';
@@ -11,21 +11,23 @@ import { DictationRecorderBar } from './DictationRecorderBar';
 import { Icon } from './Icon';
 
 type Host = { bridge: UseBridge; onSettings(): void };
-const DictationHost = createContext<Host | null>(null);
+const DictationHost = createContext<(Host & { gate: AudioFeatureGate }) | null>(null);
 
 export function DesktopDictationProvider({ children, ...host }: Host & { children: ReactNode }) {
   if (!children) return null;
   const { audioSnapshot, bootstrap } = host.bridge;
   const prefs = bootstrap?.settings.voice ?? audioConfigurationDefaults();
-  const visible = audioFeatureGate(prefs, audioSnapshot, 'listen').visible ||
+  const gate = audioFeatureGate(prefs, audioSnapshot, 'listen');
+  const visible = gate.visible ||
     (prefs.recognition.source === 'provider' && audioSnapshot.capabilities?.supported_operations.includes('record'));
-  return <DictationHost.Provider value={host}>
+  return <DictationHost.Provider value={{ ...host, gate }}>
     <TeamDictation.Provider value={visible ? DesktopDictation : null}>{children}</TeamDictation.Provider>
   </DictationHost.Provider>;
 }
 
 function DesktopDictation({ disabled, captureSelection, onBusy }: DictationProps) {
-  const { bridge, onSettings } = useContext(DictationHost)!;
+  const { bridge, onSettings, gate } = useContext(DictationHost)!;
+  const canDictate = canStartAudio(gate);
   const [listening, setListening] = useState(false);
   const [guide, setGuide] = useState<AudioSetupGuidance | null>(null);
   const active = useRef<{ lease?: NativeAudioFlowLease; started: boolean; finishing: boolean }>();
@@ -48,11 +50,13 @@ function DesktopDictation({ disabled, captureSelection, onBusy }: DictationProps
     return () => { document.removeEventListener('visibilitychange', hide); cancel(); };
   }, [audioCancel, onBusy]);
   useEffect(() => setGuide(null), [revision]);
+  useEffect(() => {
+    if (canDictate) setGuide(current => current?.titleKey === 'audio_guide_permission_title' ? null : current);
+  }, [canDictate]);
 
   async function start() {
     if (active.current || disabled) return;
-    const gate = audioFeatureGate(prefs, bridge.audioSnapshot, 'listen');
-    if (!gate.ready) {
+    if (!canDictate) {
       setGuide(audioSetupGuidance('unavailable', gate.reasonCode ?? gate.reason));
       return;
     }

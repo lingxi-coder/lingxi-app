@@ -1,28 +1,29 @@
 import type { AudioOperationKindDto } from '@lingxi/bridge-client';
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
-import { resolveAudioLanguage, resolveAudioRoute } from '../../shared/generatedAudioConfiguration.js';
+import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute.js';
 import type { NativeAudioSnapshot } from '../../shared/nativeAudio.js';
-import { offlineVoiceModels } from '../../shared/voiceModelCatalog.js';
 import { tr } from '../i18n/locale';
 
-export interface AudioFeatureGate { visible: boolean; ready: boolean; reason?: string; reasonCode?: string }
+export interface AudioFeatureGate {
+  visible: boolean;
+  ready: boolean;
+  canRequestPermission?: boolean;
+  reason?: string;
+  reasonCode?: string;
+}
+
+/** Start the native operation on a user gesture so its permission wait shares cancellation and ownership. */
+export function canStartAudio(gate: AudioFeatureGate): boolean {
+  return gate.ready || gate.canRequestPermission === true;
+}
 
 /** Settings remain reachable even when a usage operation is unsupported. */
 export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: NativeAudioSnapshot, operation: AudioOperationKindDto): AudioFeatureGate {
   const kind = operation === 'listen' ? 'recognition' : 'speech';
   const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
   if (preference.source !== 'provider' && !snapshot.capabilities?.supported_operations.includes(operation)) return { visible: false, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' };
-  const route = resolveAudioRoute({
-    kind, preference, language: resolveAudioLanguage(configuration.language, snapshot.localeTag),
-    systemStatus: kind === 'speech' ? snapshot.voices.some((voice) => voice.source === 'system') ? 'available' : 'unavailable'
-      : snapshot.permissions.speech === 'authorized' && snapshot.recognizerAvailable ? 'available'
-        : snapshot.permissions.speech === 'not_determined' ? 'permissionRequired'
-          : snapshot.permissions.speech === 'denied' || snapshot.permissions.speech === 'restricted' ? 'denied' : 'unavailable',
-    offlineModels: offlineVoiceModels.map((entry) => ({ id: entry.id, kind: entry.kind === 'stt' ? 'recognition' : 'speech', languages: entry.languages, installed: snapshot.models.some((model) => model.modelId === entry.id && model.state.type === 'ready') })),
-    sessionContext: snapshot.sessionContext, providerCapabilities: snapshot.providerCapabilities,
-  });
+  const route = resolveNativeAudioRoute(configuration, snapshot, kind);
   if (route.reason === 'providerOperationUnsupported') return { visible: false, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: route.reason };
-  const permissionMissing = operation === 'listen' && snapshot.permissions.microphone !== 'granted';
   // Provider transcription uses native capture; provider speech uses native playback.
   // Their model readiness comes from the hosted route, not the helper's recognizer.
   const operationReadiness = preference.source === 'provider'
@@ -30,16 +31,30 @@ export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: 
       ? snapshot.capabilities?.readiness.find((entry) => entry.operation === 'record')?.state
       : snapshot.activeRecordingCount > 0 || snapshot.activePlaybackCount > 0 ? 'busy' : 'ready'
     : snapshot.capabilities?.readiness.find((entry) => entry.operation === operation)?.state;
-  const ready = route.status === 'ready' && !permissionMissing && (!operationReadiness || operationReadiness === 'ready');
-  const deviceReason = operationReadiness === 'busy' ? tr('desktop_audio_gate_busy')
-    : operationReadiness === 'missing_model' ? tr('desktop_audio_gate_missing_model')
-      : operationReadiness === 'needs_permission' ? tr('voice_needs_permission_setup')
-        : tr('desktop_audio_gate_unavailable');
-  const reasonCode = permissionMissing ? 'permission_denied' : route.reason === 'ready'
-    ? operationReadiness === 'busy' ? 'busy' : operationReadiness === 'needs_permission' ? 'permission_denied' : 'systemUnavailable'
+  if (operationReadiness === 'busy') return { visible: true, ready: false, reasonCode: 'busy', reason: tr('desktop_audio_gate_busy') };
+  if (operation === 'listen') {
+    const microphone = snapshot.permissions.microphone;
+    const speechBlocked = route.reason === 'systemDenied' || (route.fallbackReason === 'systemDenied' && !route.effective);
+    if (microphone === 'denied' || microphone === 'unavailable' || speechBlocked) {
+      return { visible: true, ready: false, reasonCode: 'permission_denied',
+        reason: microphone === 'granted' ? tr('voice_needs_permission_setup') : tr('desktop_audio_gate_microphone') };
+    }
+    const needsPrompt = microphone === 'prompt' || route.status === 'permissionRequired';
+    if (needsPrompt && (route.status === 'ready' || route.status === 'permissionRequired')
+      && (!operationReadiness || operationReadiness === 'ready' || operationReadiness === 'needs_permission')) {
+      return { visible: true, ready: false, canRequestPermission: true, reasonCode: 'permission_required',
+        reason: microphone === 'prompt' ? tr('desktop_audio_gate_microphone') : tr('voice_needs_permission_setup') };
+    }
+  }
+  const ready = route.status === 'ready' && (!operationReadiness || operationReadiness === 'ready');
+  const deviceReason = operationReadiness === 'missing_model' ? tr('desktop_audio_gate_missing_model')
+    : operationReadiness === 'needs_permission' ? tr('voice_needs_permission_setup')
+      : tr('desktop_audio_gate_unavailable');
+  const reasonCode = route.reason === 'ready'
+    ? operationReadiness === 'needs_permission' ? 'permission_denied' : 'systemUnavailable'
     : /offline|language|CompatibleOfflineModel/i.test(route.reason) ? 'missing_model' : route.reason;
   return { visible: true, ready, ...(ready ? {} : {
-    reason: permissionMissing ? tr('desktop_audio_gate_microphone') : route.reason === 'ready' ? deviceReason : tr('desktop_audio_gate_unavailable'),
+    reason: route.reason === 'ready' ? deviceReason : tr('desktop_audio_gate_unavailable'),
     reasonCode,
   }) };
 }
@@ -48,7 +63,8 @@ export function audioConversationGate(configuration: AudioConfigurationV4, snaps
   if (configuration.conversation.mode === 'realtime') return { visible: snapshot.realtimeReadiness?.supported === true, ready: snapshot.realtimeReadiness?.ready === true, reason: snapshot.realtimeReadiness?.reason, reasonCode: snapshot.realtimeReadiness?.reason };
   const input = audioFeatureGate(configuration, snapshot, 'listen');
   const output = audioFeatureGate(configuration, snapshot, 'speak');
-  return { visible: input.visible && output.visible, ready: input.ready && output.ready, reason: input.reason ?? output.reason, reasonCode: input.reasonCode ?? output.reasonCode };
+  const gate = canStartAudio(input) && !output.ready ? output : input;
+  return { ...gate, visible: input.visible && output.visible };
 }
 
 /** A temporary failed attempt does not change the device's declared support. */

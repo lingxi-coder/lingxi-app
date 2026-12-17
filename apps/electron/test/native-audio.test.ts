@@ -720,6 +720,85 @@ test('packaged Listen requests Speech only for automatic/system recognition and 
   assert.deepEqual(rawRecording.result, { type: 'recording_started', handle: 'raw-recording-handle' });
 });
 
+for (const outcome of ['granted', 'microphone denied', 'speech denied', 'offline fallback'] as const) {
+  test(`first desktop dictation asks in order before opening the microphone: ${outcome}`, async () => {
+    const helper = new FakeHelperProcess();
+    const prompts: string[] = [];
+    const manager = new NativeAudioManager({
+      isPackaged: true, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
+      helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
+      diagnostics: new DiagnosticBuffer(), spawnHelper: () => helper as any, verifyPackagedHelper: () => {},
+      requestMicrophoneAccess: async () => {
+        prompts.push('microphone');
+        return outcome === 'microphone denied' ? 'denied' : 'granted';
+      },
+      launchPermissionHelper: async (_path, permissions) => { prompts.push(...permissions); },
+    });
+    const respond = async (index: number, permissions: NativeAudioSnapshot['permissions']) => {
+      const envelope = await envelopeAt(helper, index);
+      assert.equal(envelope.command?.type, 'get_snapshot');
+      const state = snapshot({ capabilities: AUDIO_CAPABILITIES, permissions,
+        models: outcome === 'offline fallback' ? [{ modelId: 'sherpa.moonshine-tiny-en', state: { type: 'ready' } }] : [],
+      });
+      helper.stdout.write(JSON.stringify({ id: envelope.id, type: 'response', result: { type: 'snapshot', snapshot: state } }) + '\n');
+    };
+    try {
+      const init = manager.request({ type: 'get_snapshot' });
+      await respond(0, { microphone: 'prompt', speech: 'not_determined' });
+      await init;
+      assert.deepEqual(prompts, [], 'reading capabilities must not prompt');
+      const listen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'composer');
+      if (outcome !== 'microphone denied') {
+        await respond(1, { microphone: 'granted', speech: 'not_determined' });
+        await respond(2, { microphone: 'granted', speech: 'not_determined' });
+        await respond(3, { microphone: 'granted', speech: outcome === 'granted' ? 'authorized' : 'denied' });
+      }
+      if (outcome === 'granted' || outcome === 'offline fallback') {
+        const active = await envelopeAt(helper, 4);
+        assert.equal(active.kind, 'engine_request');
+        assert.equal(JSON.parse(helper.writes[4]).request.operation.type, 'listen');
+        helper.stdout.write(JSON.stringify({ id: active.id, type: 'response', result: {
+          type: 'engine_result', snapshot: manager.getSnapshot(), result: { type: 'transcript', text: 'hello', language: 'en-US' },
+        } }) + '\n');
+        assert.equal((await listen).result.type, 'transcript');
+      } else {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(helper.writes.length, outcome === 'microphone denied' ? 1 : 4, 'denial must stop before native capture');
+        const { result } = await listen;
+        assert.equal(result.type, 'failed_without_resource');
+        assert.equal(result.error.kind, 'permission_denied');
+      }
+      assert.deepEqual(prompts, outcome === 'microphone denied' ? ['microphone'] : ['microphone', 'speech']);
+    } finally {
+      await manager.dispose();
+    }
+  });
+}
+
+test('development dictation asks the helper for only the outstanding permission', async () => {
+  const helper = new FakeHelperProcess();
+  const manager = new NativeAudioManager({
+    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
+    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(), spawnHelper: () => helper as any,
+  });
+  try {
+    const listen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'composer');
+    const initial = await envelopeAt(helper, 0);
+    helper.stdout.write(JSON.stringify({ id: initial.id, type: 'response', result: {
+      type: 'snapshot', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES, permissions: { microphone: 'granted', speech: 'not_determined' } }),
+    } }) + '\n');
+    const prompt = await envelopeAt(helper, 1);
+    assert.deepEqual(prompt.command, { type: 'request_authorization', permissions: ['speech'] });
+    helper.stdout.write(JSON.stringify({ id: prompt.id, type: 'response', result: {
+      type: 'authorization', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES, permissions: { microphone: 'granted', speech: 'denied' } }),
+    } }) + '\n');
+    assert.equal((await listen).result.type, 'failed_without_resource');
+    assert.equal(helper.writes.length, 2);
+  } finally {
+    await manager.dispose();
+  }
+});
+
 test('cancellation while packaged Speech permission is pending prevents later native Listen admission', async () => {
   const helper = new FakeHelperProcess();
   let finishSpeechPermission!: () => void;

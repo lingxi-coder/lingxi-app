@@ -613,6 +613,34 @@ try {
     return;
   }
 
+  if (process.env.LINGXI_TEST_BOT_DICTATION === '1') {
+    const guide = '[data-testid="audio-setup-guide"]';
+    const mic = '.tw-composer .tw-dictate';
+    const audioCalls = async () => (await calls()).filter(([type]) => type === 'audio');
+    for (const microphone of ['prompt', 'denied']) {
+      await load(`?saved=teams&theme=light&microphone=${microphone}`);
+      await configureFixtureWindow(win);
+      await wait(`document.querySelector('${row('bot-chat')}')`);
+      await click(row('bot-chat'));
+      await wait(`document.querySelector('${mic}')`);
+      assert.deepEqual(await audioCalls(), []);
+      if (microphone === 'denied') {
+        await click(mic);
+        await wait(`document.querySelector('${guide}')`);
+        assert.deepEqual(await audioCalls(), []);
+        await run(`window.grantMicrophone(); window.dispatchEvent(new Event('focus'))`);
+        await wait(`!document.querySelector('${guide}')`);
+        assert.deepEqual(await audioCalls(), [], 'returning to the window must not start capture');
+      }
+      await checkDictation('.teams-conversation .tw-message-editor');
+      assert.deepEqual(await audioCalls(), [['audio', 'listen'], ['audio', 'listen']]);
+      assert.equal(await shown(guide), false);
+    }
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ dictation: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
   if (process.env.LINGXI_TEST_TEAM_BOT_UI === '1') {
     await load('?saved=teams&theme=light&teamBotUi=1');
     await configureFixtureWindow(win);

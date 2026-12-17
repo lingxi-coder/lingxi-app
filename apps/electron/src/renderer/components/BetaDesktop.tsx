@@ -18,7 +18,7 @@ import './HomeViews.css';
 import { ImagePreview } from './ImagePreview';
 import { localAppAuthoringPrompt, localAppDraftDisposition, type LocalAppDraft } from '../bridge/localAppChat';
 import { NeedsInputBadge, sessionNeedsInput } from './NeedsInputBadge';
-import { audioFeatureGate, audioConversationGate, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
 import { DictationRecorderBar } from './DictationRecorderBar';
 export { DictationRecorderBar } from './DictationRecorderBar';
 import { AudioSetupGuide } from './AudioSetupGuide';
@@ -1943,10 +1943,16 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   const audio = nativeAudioApi();
   const voicePrefs = bridge.bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const inputAudioGate = audioFeatureGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot(), 'listen');
+  const canDictate = canStartAudio(inputAudioGate);
   const conversationAudioGate = audioConversationGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot());
   const voicePrefsRef = useRef({ configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 });
   voicePrefsRef.current = { configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 };
   useEffect(() => { setAudioGuidance(null); }, [bridge.bootstrap?.settings.voiceRevision, activeSessionId]);
+  useEffect(() => {
+    if (!canDictate) return;
+    setVoiceState(state => state === 'denied' ? 'idle' : state);
+    setAudioGuidance(guide => guide?.titleKey === 'audio_guide_permission_title' ? null : guide);
+  }, [canDictate]);
   const modelPickerVisibility = bridge.bootstrap?.settings.modelPickerVisibility;
   const dictationOwner = useRef<NativeAudioOwner | null>(null);
   const dictationSessionId = useRef<string | null>(null);
@@ -2559,7 +2565,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   }, [audio, bridge.audioCancel]);
 
   const startStandardListening = async () => {
-    if (!inputAudioGate.ready && inputAudioGate.reason) {
+    if (!canDictate) {
       setAudioGuidance(audioSetupGuidance('unavailable', inputAudioGate.reasonCode ?? inputAudioGate.reason));
       return;
     }
@@ -2822,10 +2828,6 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       void stopFlowMode();
       return;
     }
-    if (voiceState === 'denied') {
-      setAudioGuidance(audioSetupGuidance('permission_denied'));
-      return;
-    }
     if (standardListeningRef.current && dictationSessionId.current !== activeAudioSessionId.current) {
       setAudioGuidance(audioSetupGuidance('unavailable', 'Another conversation owns the audio session.'));
       return;
@@ -2842,7 +2844,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       void stopFlowMode();
       return;
     }
-    if (!conversationAudioGate.ready) {
+    if (!canStartAudio(conversationAudioGate)) {
       setAudioGuidance(audioSetupGuidance('unavailable', conversationAudioGate.reasonCode ?? conversationAudioGate.reason));
       return;
     }

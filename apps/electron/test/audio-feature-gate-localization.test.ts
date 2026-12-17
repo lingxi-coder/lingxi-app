@@ -49,7 +49,7 @@ test('saved audio guidance re-renders in every selected language without reclass
 test('localized gate explanations retain stable permission, model, and busy guidance categories', () => {
   const snapshot = defaultNativeAudioSnapshot();
   snapshot.capabilities!.supported_operations = ['listen'];
-  snapshot.permissions.microphone = 'prompt';
+  snapshot.permissions.microphone = 'denied';
   snapshot.permissions.speech = 'authorized';
   snapshot.recognizerAvailable = true;
   for (const locale of DESKTOP_LOCALES) inLocale(locale, () => {

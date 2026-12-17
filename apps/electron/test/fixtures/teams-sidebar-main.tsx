@@ -262,6 +262,9 @@ const fixtureAudio = {
   permissions: { speech: 'authorized', microphone: 'granted' },
   capabilities: { supported_operations: ['listen', 'record'], readiness: [] },
 };
+let microphone = params.get('microphone') ?? 'granted';
+let speechPending = microphone !== 'granted';
+(window as any).grantMicrophone = () => { microphone = 'granted'; };
 let finishAudio: (text: string) => void = () => {};
 let revision = 1;
 let fresh = 0;
@@ -292,10 +295,15 @@ let links = 0;
   platform: 'darwin', isElectron: true,
   audio: {
     onEvent: () => () => {}, onRealtimeState: () => () => {},
-    request: async () => ({ snapshot: fixtureAudio }),
+    request: async () => ({ type: 'snapshot', snapshot: !speechPending ? fixtureAudio : {
+      ...fixtureAudio, permissions: { microphone, speech: 'not_determined' }, recognizerAvailable: false,
+      capabilities: { ...fixtureAudio.capabilities, readiness: [{ operation: 'listen', state: microphone === 'denied' ? 'unavailable' : 'needs_permission' }] },
+    } }),
     retainFlow: async (_session: string, _lease: string, retain: boolean) => { calls.push(['retain', retain]); },
     execute: async (operation: { type: string }) => {
       calls.push(['audio', operation.type]);
+      microphone = 'granted';
+      speechPending = false;
       return new Promise(resolve => {
         finishAudio = text => resolve({ snapshot: fixtureAudio, result: { type: 'transcript', text } });
       });

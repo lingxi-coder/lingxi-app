@@ -65,7 +65,7 @@ test('the voice page reads the real OS microphone grant, not the page permission
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
-    resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') } },
+    resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },
   });
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-microphone-electron-'));
   const childOutput = [];

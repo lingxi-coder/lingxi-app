@@ -469,7 +469,17 @@ async function main() {
       window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'ENTER' });
     };
     const rapidTarget = 'packaged-host-cua-valuexy';
-    sendText(rapidTarget);
+    // Establish both prefixes checked at the first acknowledgement. Native
+    // input delivery is asynchronous, and both host posts remain gated.
+    for (let i = 0; i < 2; i++) {
+      sendText(rapidTarget[i]);
+      const prefix = JSON.stringify(rapidTarget.slice(0, i + 1));
+      await wait(`(() => {
+        const s = window.__modUiClientFixture.rapidInputSnapshot();
+        return s.value === ${prefix} && s.rapidPostOrdinal === 1;
+      })()`, 'native input reaches the held host post');
+    }
+    sendText(rapidTarget.slice(2));
     await wait(`document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === '${rapidTarget}' && window.__modUiClientFixture.rapidInputSnapshot().rapidPostOrdinal === 1`, 'rapid local edits while first Host post is delayed');
     await run(`(() => {
       window.__rapidEnterDelivered = false;

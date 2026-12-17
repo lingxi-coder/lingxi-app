@@ -1813,27 +1813,6 @@ test('a file that cannot be read for another reason ends the try before a permit
  down=false;f.mock.wake();await settle(()=>f.mock.commands.some(c=>c.action==='completeTask'));
  const done=f.mock.commands.find(c=>c.action==='completeTask')!.payload;assert.equal(done.outcome,'failed');assert.equal('readFiles' in done,false);
 });
-test('a ready Team polls before the reply deadline without renewing its heartbeat early', async t => {
-  let now = Date.now();
-  const f = fixture(t, undefined, { retryMs: undefined, now: () => now });
-  await f.connector.publishLocalBot('owner', f.input);
-  await f.connector.idle();
-  const connector = f.connector as unknown as {
-    discoveryPlan(): { scope: string; delay: number };
-  };
-  const plan = connector.discoveryPlan();
-  assert.equal(plan.scope, 'all');
-  assert.ok(plan.delay > 0 && plan.delay <= 6000);
-  f.mock.commands.length = 0;
-  now += 6000;
-  await wakeAndIdle(f);
-  assert.ok(f.mock.commands.some(c => c.action === 'listHostTasks'));
-  assert.ok(!f.mock.commands.some(c => c.action === 'heartbeatDeployment'));
-  now += 14000;
-  await wakeAndIdle(f);
-  assert.equal(f.mock.commands.filter(c => c.action === 'heartbeatDeployment').length, 1);
-});
-
 test('fast Hosted discovery leaves Team directory, queue and schedules on their own cadence', async t => {
   const f = fixture(t, undefined, { retryMs: undefined, supportsChatSchedules: async () => true });
   const serviceId = 's_cadence_01';

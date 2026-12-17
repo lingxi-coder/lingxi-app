@@ -2863,7 +2863,7 @@
     <string name="teams_bots_none">此團隊尚未共享 Bot。</string>
     <string name="teams_bots_note">Bot 在維護者的 Desktop 上執行。維護者可閱讀包含其 Bot 的所有會話。團隊成員無法核准其工具操作。</string>
     <string name="teams_bot_use_all">全體團隊成員可用</string>
-    <string name="teams_bot_use_listed">僅維護者與指定成員可用</string>
+    <string name="teams_bot_use_listed">僅指定成員可使用此 Bot</string>
     <string name="teams_bot_not_permitted">無使用權限</string>
     <string name="teams_bot_not_shared">不再接收新請求。維護者可在靈犀 Desktop 重新共享此 Bot。</string>
     <string name="teams_bot_message">與 Bot 對話</string>

@@ -2863,7 +2863,7 @@
     <string name="teams_bots_none">No Bots are shared with this team yet.</string>
     <string name="teams_bots_note">Bots run on their maintainer’s Desktop. The maintainer can read every conversation containing their Bot. Team members cannot approve its tools.</string>
     <string name="teams_bot_use_all">All team members may use</string>
-    <string name="teams_bot_use_listed">Only the maintainer and listed members may use</string>
+    <string name="teams_bot_use_listed">Only selected members may use this Bot</string>
     <string name="teams_bot_not_permitted">Not permitted</string>
     <string name="teams_bot_not_shared">New requests are off. The maintainer can share this Bot again from LingXi Desktop.</string>
     <string name="teams_bot_message">Message Bot</string>

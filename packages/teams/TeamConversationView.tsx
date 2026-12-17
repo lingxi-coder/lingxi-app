@@ -20,7 +20,7 @@ import { BotDatasetTaskSettings } from './BotDatasetTaskSettings.js';
 import { snippet } from './compose.js';
 import { readBotAnswer, saveBotAnswer, type BotAnswerDraft } from './drafts.js';
 import { Composer, composerLock } from './Composer';
-import { heldReplyErrorText, messageErrorText } from './errors.js';
+import { messageErrorText } from './errors.js';
 import { ApprovalCard } from './ApprovalCard';
 import { DatasetConversationPicker, SharedDatasetCard } from './DatasetConversation.js';
 import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
@@ -80,12 +80,12 @@ export interface TeamConversationViewProps {
   snapshot: TeamsSnapshot;
   /** Show the team's Bot directory and recent work when no conversation is selected. */
   showMemberHome?: boolean;
+  onOpenMember?(member: TeamsSnapshot['directory'][number]): void;
   /** Whether the settings window or details drawer is open. */
   detailsOpen?: boolean;
   onOpenConversationSettings?(opener: HTMLButtonElement): void;
   onToggleDetails?(opener: HTMLButtonElement): void;
   panelId?: string;
-  onOpenTeamSettings?(opener: HTMLButtonElement): void;
   /** Settings covers this mounted conversation; messages underneath should not count as read. */
   covered?: boolean;
   renderAvatar?: RenderAvatar;
@@ -154,15 +154,11 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
     const heading = !snapshot.selectedConversationId && !snapshot.creation ? teamHeading(snapshot) : undefined;
     const memberHome = showMemberHome && !snapshot.loading ? homeTeam : undefined;
     const loading = memberHome || snapshot.creation ? undefined : teamLoadingState(snapshot);
-    const openSettings = homeTeam ? props.onOpenTeamSettings : undefined;
     const toggleDetails = homeTeam ? props.onToggleDetails : undefined;
-    const chrome = hasTopbar || openSettings || toggleDetails ? <ChatTopbarHeader><header className="tw-conv-head">
+    const chrome = hasTopbar || toggleDetails ? <ChatTopbarHeader><header className="tw-conv-head">
       <div className="tw-conv-identity tw-team-home-heading">
         {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
         <div className="tw-conv-title"><h2>{heading?.name ?? snapshot.team?.name ?? t('teams_title')}</h2></div>
-        {openSettings ? <button type="button" className="tw-icon-btn" data-team-settings-home="" data-team-settings-opener=""
-          aria-label={t('tw_team_settings')} title={t('tw_team_settings')} aria-haspopup={props.onOpenConversationSettings ? 'dialog' : undefined}
-          onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
       </div>
       {toggleDetails ? <div className="tw-head-actions">
         <button type="button" id={props.panelId ? props.panelId + '-opener' : undefined} className="tw-icon-btn"
@@ -220,7 +216,7 @@ type Pane = TeamConversationViewProps & { conversation: TeamConversation; model:
 const supportsVisualization = (kind: TeamConversation['kind']) =>
   kind === 'channel' || kind === 'dm' || kind === 'bot_dm';
 
-function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, onOpenConversationSettings, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
+function ConversationPane({ workspace, snapshot, conversation, model, team, onOpenMember, detailsOpen, onToggleDetails, onOpenConversationSettings, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
   const botChat = conversation.kind === 'bot_dm';
   const botPanel = useContext(BotPanelTarget);
   const [localDetails, setLocalDetails] = useState(false);
@@ -562,6 +558,13 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     conversation.participants.find(id => id.startsWith('shared_bot:'))?.slice(11) : undefined;
   const maintainedBot = conversationBot && snapshot.bots.find(bot => bot.sharedBotId === conversationBot &&
     bot.maintainer.uid === uid && bot.maintainer.generation === team.generation && bot.state === 'published');
+  const [profile, setProfile] = useState<Identity>();
+  const openProfile = (author: Identity) => {
+    if (author.id !== uid && friend?.uid === author.id && friend.onOpenProfile) return friend.onOpenProfile();
+    const member = membersById.get(author.id);
+    if (member && member.uid !== uid && onOpenMember) return onOpenMember(member);
+    setProfile(author);
+  };
   const nameOf = (id: string) => membersById.get(id)?.displayName || (id === uid ? t('teams_you') : t('teams_member'));
   const isViewer = (who: { uid: string; generation: number }) => who.uid === uid && who.generation === team.generation;
   const authorOf = (message: TeamMessage): Identity => {
@@ -799,7 +802,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const limitable = friend || hasChannelSettings ? [] : scopedBots(conversation, snapshot);
   const logBots = friend ? [] : triageBots(conversation, snapshot.bots, uid, team.generation).filter(bot => !triageDenied.includes(bot.sharedBotId));
   // Channel actions live in the details panel. A friend's Bot DM has no link of its own.
-  const link = channel || (onBack && conversation.kind === 'bot_dm') ? null : conversationShareLink(team.id, conversation);
+  const link = botChat && !onBack ? conversationShareLink(team.id, conversation) : null;
 
   const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const canAddVisualization = participant && !lock && !snapshot.offline && !!workspace.api.datasets;
@@ -817,7 +820,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" />{botChat ? t('teams_auto_reply_title') : null}</button> : null}
     {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" />{botChat ? t('teams_bot_scope_title') : null}</button> : null}
     {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" />{botChat ? t('teams_triage_title') : null}</button> : null}
-    {onOpenConversationSettings && !friend && !channel ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog"
+    {onOpenConversationSettings && botChat && !friend ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog"
       aria-label={t('tw_conversation_settings')} title={t('tw_conversation_settings')} onClick={event => onOpenConversationSettings(event.currentTarget)}><Icon name="gear" />{botChat ? t('tw_conversation_settings') : null}</button> : null}
   </>;
   const card = conversationBot ? botsById.get(conversationBot) : undefined;
@@ -906,9 +909,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         : null)}
     {snapshot.actionError && snapshot.actionError !== snapshot.messagingError ? <p className="tw-banner" role="alert" data-kind="error">{messageErrorText(snapshot.actionError, locale)}</p> : null}
     <CreationBanner workspace={workspace} snapshot={snapshot} locale={locale} />
-    {runs.error ? <p role="alert" className="tw-banner">{messageErrorText(runs.error, locale)}</p> : null}
-    {held.view.status === 'failed' && held.view.error && held.view.error !== runs.error
-      ? <div role="alert" className="tw-banner" data-kind="error"><span>{heldReplyErrorText(held.view.error, locale)}</span><button type="button" className="tw-link" onClick={held.reload}>{t('common_retry')}</button></div> : null}
+    {runs.error ? <p role="alert" className="tw-banner">{t('tw_team_tasks_failed')}</p> : null}
+
 
     <div className="tw-stream-wrap tw-chat-thread" data-posts-mode={postsMode || Boolean(sharedPostId) || undefined}>
       <div ref={scroller} className="tw-stream" role="log" aria-label={t('tw_messages')} tabIndex={0} onScroll={measure}>
@@ -973,7 +975,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                   </Fragment>)}</ol> : page && !threadLoading.has(message.id)
                     ? <p>{t('tw_channel_replies_empty')}</p> : null}
                 </>}</PostActions> : null;
-            return <Fragment key={row.key}><MessageItem discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
+            return <Fragment key={row.key}><MessageItem onProfile={openProfile} discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
               read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
               onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && participant && canEditMessage(message, uid) ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
@@ -1030,6 +1032,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       </button> : null}
     </div>
 
+    {held.view.status === 'failed' && held.view.error ?
+      <div className="tw-review-notice" role="alert">
+        <span>{t('tw_team_held_load_failed')}</span>
+        <button type="button" className="tw-link" onClick={held.reload}>{t('common_retry')}</button>
+      </div> : null}
     {supportsVisualization(conversation.kind) ? <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
       enabled={canAddVisualization}
       checkImmediately={!!sharedPostId || (!editing && !answerDraft && !canChannelSend(conversation, uid, reply))}
@@ -1037,6 +1044,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       {renderComposer}
     </VisualizationComposer> : renderComposer()}
 
+    {profile && <Dialog title={profile.name} closeLabel={t('common_close')} onClose={() => setProfile(undefined)}
+      icon={<Avatar identity={profile} size={40} render={renderAvatar} />}>
+      <p className="tw-hint">{profile.id === uid ? t('teams_you') : membersById.has(profile.id) ? t('teams_member') : t('tw_team_profile_unavailable')}</p>
+    </Dialog>}
     {datasetPickerOpen && <DatasetConversationPicker
       api={workspace.api} destination={{ team: team.id, conversation: conversation.id }} generation={team.generation}
       channel={channel ? { conversation, uid: snapshot.uid } : undefined}
@@ -1156,8 +1167,8 @@ function messageInlineText(text: string, formats: MessageFormat[], mentions: Tea
 // Match the Teams message kinds eligible for Inbox notifications.
 const notificationMessageKinds = new Set(['text', 'status', 'question', 'task_ref', 'app_ref', 'visualization']);
 
-function MessageItem({ message, grouped, author, mine, owner, quote, question, approval, locale, now, renderAvatar, renderMarkdown, onReply, onEdit, onRecall, pending, read, children, discussion, taskNotice }: {
-  message: TeamMessage; grouped: boolean; author: Identity; mine: boolean; owner: string; quote?: { author: string; text: string }; question?: boolean; /** A request to approve a change; the card under it says what. */ approval?: boolean; locale: string; renderAvatar?: RenderAvatar; renderMarkdown?: RenderMarkdown;
+function MessageItem({ message, onProfile, grouped, author, mine, owner, quote, question, approval, locale, now, renderAvatar, renderMarkdown, onReply, onEdit, onRecall, pending, read, children, discussion, taskNotice }: {
+  onProfile(author: Identity): void; message: TeamMessage; grouped: boolean; author: Identity; mine: boolean; owner: string; quote?: { author: string; text: string }; question?: boolean; /** A request to approve a change; the card under it says what. */ approval?: boolean; locale: string; renderAvatar?: RenderAvatar; renderMarkdown?: RenderMarkdown;
   onReply?(message: TeamMessage): void; onEdit?(message: TeamMessage): void; onRecall?(message: TeamMessage): void; children?: ReactNode;
   pending?: PendingDelivery; now: number; discussion?: ReactNode; taskNotice?: boolean;
   read: boolean;
@@ -1167,6 +1178,12 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
     clock: formatClock(message.createdAt, locale),
     full: message.createdAt ? new Date(message.createdAt).toLocaleString(locale) : undefined,
   }), [message.createdAt, locale]);
+  const [replyMenu, setReplyMenu] = useState(false);
+  const replyButton = useRef<HTMLButtonElement>(null);
+  const face = <Avatar identity={author} size={message.channelPost ? 40 : 32} render={renderAvatar} />;
+  const avatar = author.kind === 'user' ? <button className="tw-author-profile" type="button"
+    title={t('friends_menu_view_profile')} aria-label={`${t('friends_menu_view_profile')} · ${author.name}`}
+    aria-haspopup="dialog" onClick={() => onProfile(author)}>{face}</button> : face;
   const acts = !message.recalled && (onReply || onEdit || onRecall || pending?.actions);
   // Bot replies use Markdown. Human messages carry explicit inline formatting ranges.
   const markdown = message.author.kind === 'shared_bot' && !message.recalled && renderMarkdown !== undefined;
@@ -1192,7 +1209,12 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
   const bot = author.kind === 'bot';
   const inlineTime = !bot && !!body && !hasFiles && !!meta;
   const actions = acts ? <div className="tw-msg-actions" role="group" aria-label={t('teams_message_actions')}>
-    {onReply ? <button type="button" className="tw-icon-btn" aria-label={t('teams_message_reply')} title={t('teams_message_reply')} onClick={() => onReply(message)}><Icon name="reply" /></button> : null}
+    {onReply ? <button ref={replyButton} type="button" className="tw-icon-btn tw-reply-action"
+      aria-keyshortcuts="Shift+F10 ContextMenu" onKeyDown={event => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault(); setReplyMenu(true);
+        }
+      }} aria-label={t('teams_message_reply')} title={t('teams_message_reply')} onClick={() => onReply(message)}><Icon name="reply" /></button> : null}
     {onEdit ? <button type="button" className="tw-icon-btn" aria-label={t('teams_message_edit')} title={t('teams_message_edit')} onClick={() => onEdit(message)}><Icon name="edit" /></button> : null}
     {onRecall ? <button type="button" className="tw-icon-btn tw-danger" aria-label={t('teams_message_recall')} title={t('teams_message_recall')} onClick={() => onRecall(message)}><Icon name="trash" /></button> : null}
     {pending?.actions}
@@ -1222,7 +1244,7 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
     if (!message.recalled && onEdit) items.push({ id: 'edit', label: t('teams_message_edit'), icon: 'edit', onSelect: () => onEdit(message) });
     if (!message.recalled && onRecall) items.push({ id: 'recall', label: t('teams_message_recall'), icon: 'trash', danger: true, onSelect: () => onRecall(message) });
     return <li className={message.channelPost ? 'tw-post' : 'tw-post-comment'} data-channel-post={message.channelPost}>
-      <Avatar identity={author} size={message.channelPost ? 40 : 32} render={renderAvatar} />
+      {avatar}
       <div className="tw-post-main">
         <div className="tw-post-content" {...messageAttributes}>
           <div className="tw-post-header">{authorHeader}{items.length > 0 && <PostMenu items={items} label={t('teams_message_actions')} />}</div>
@@ -1239,8 +1261,17 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
   const pictures = !message.recalled && message.attachments?.some(file => !file.revoked && isImage(file));
   const bubbleClass = author.kind === 'user' ? 'tw-msg-bubble' : 'tw-msg-agent';
   const text = <>{quoteContent}{inlineTime ? <div className="tw-msg-text-line">{body}{meta}</div> : body}{pendingFiles}</>;
-  return <li className="tw-msg" data-grouped={grouped} data-mine={mine} data-kind={author.kind} {...messageAttributes}>
-    {!mine ? <div className="tw-msg-lead">{!grouped ? <Avatar identity={author} size={32} render={renderAvatar} /> : null}</div> : null}
+  return <li className="tw-msg" data-grouped={grouped} data-mine={mine} data-kind={author.kind} {...messageAttributes}
+    onContextMenu={onReply && !message.recalled ? event => {
+      // Preserve the native menu for selected text, links, media and editable controls.
+      if (window.getSelection?.()?.toString() || (event.target as Element).closest('a,button,input,textarea,select,img,video,audio,pre,code,[contenteditable]')) return;
+      event.preventDefault();
+      setReplyMenu(true);
+    } : undefined}
+    onDoubleClick={onReply && !message.recalled ? event => {
+      if (event.target === event.currentTarget && !window.getSelection?.()?.toString()) onReply(message);
+    } : undefined}>
+    {!mine ? <div className="tw-msg-lead">{!grouped ? avatar : null}</div> : null}
     <div className="tw-msg-main">
       <div className={pictures ? 'tw-msg-pictures' : bubbleClass}>
         {!mine && !grouped ? authorHeader : null}
@@ -1250,6 +1281,9 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
       </div>
       {deliveryError}
       {bot ? null : actions}
+      {replyMenu && onReply && !message.recalled && <PopupMenu label={t('teams_message_actions')}
+        align={mine ? 'end' : 'start'} items={[{ id: 'reply', icon: 'reply', label: t('teams_message_reply'), onSelect: () => onReply(message) }]}
+        onClose={restore => { setReplyMenu(false); if (restore) replyButton.current?.focus(); }} />}
     </div>
   </li>;
 }

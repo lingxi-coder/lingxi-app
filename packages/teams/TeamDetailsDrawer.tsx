@@ -124,7 +124,8 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const detailsLabel = t(scope === 'team' ? 'tw_team_settings' : channel ? embedded ? 'tw_channel_details_settings' : 'tw_channel_details' : 'teams_conversation_details');
   const title = scope === 'team' ? team?.name ?? label : label;
   const channelDetails = channel && scope === 'conversation';
-  const channelLink = channelDetails && team && conversationShareLink(team.id, conversation);
+  const toolsFor = scope === 'conversation' && conversation?.kind !== 'bot_dm' ? conversation : undefined;
+  const link = toolsFor && team && conversationShareLink(team.id, toolsFor);
   const header = <header className={covering ? 'tw-conv-head tw-drawer-head' : 'tw-drawer-head'}>
     {scope === 'team' && team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.profile?.avatar} />
       : conversation ? <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={channelDetails ? 32 : 40} render={renderAvatar} /> : null}
@@ -153,11 +154,11 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       active={scope} onSelect={next => controller?.setScope(next)} /> : null}
     <div className="tw-drawer-body">
       {conversationOnly && conversation?.description ? <p className="tw-profile-description">{conversation.description}</p> : null}
-      {channelDetails && (channelLink || onOpenSettings) ? <div className="tw-channel-tools">
+      {toolsFor && (link || onOpenSettings) ? <div className="tw-channel-tools">
         {onOpenSettings ? <button type="button" aria-haspopup="dialog" onClick={event => onOpenSettings(event.currentTarget)}>
-          <Icon name="gear" />{t('tw_channel_settings')}
+          {t(channel ? 'tw_channel_settings' : 'tw_conversation_settings')}
         </button> : null}
-        {channelLink ? <ShareLinkButton key={channelLink} link={channelLink} title={label} locale={locale} /> : null}
+        {link ? <ShareLinkButton showLabel key={link} link={link} title={label} locale={locale} /> : null}
       </div> : null}
       {embedded && workspace && team && controller ? <div hidden={scope !== 'team'} {...(conversation ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
         <TeamProfilePanel key={JSON.stringify([snapshot.uid, team.id, team.generation])} controller={controller} workspace={workspace}

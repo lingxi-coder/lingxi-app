@@ -234,8 +234,36 @@ scenario('The Bot document dialog renders its body through the host Markdown ren
 scenario('Publication confirms explicit role, native files, membership audience, costs and quotas', async context => {
   const published: unknown[] = [];
   const { workspace } = await open(context, { localBots: async () => [{ instanceId: 'local-new', name: 'Travel', description: '', model: 'Configured model' }], selectSharedFiles: async () => [{ token: 'trusted-token', kind: 'file', name: 'Trip notes.txt', bytes: 18, sha256: 'a'.repeat(64), mediaType: 'text/plain' }], publishLocalBot: async input => { published.push(input); return { sharedBotId: input.sharedBotId, revision: 1 }; } });
-  const page = await mount(workspace, directory(workspace)); context.after(() => page.unmount()); await page.click(page.button('Load local Bots')); await page.type(page.find(n => n.type === 'select')[0], 'local-new'); await page.type(page.find(n => n.type === 'textarea')[0], 'Help prepare a family trip.'); await page.click(page.button('Select read-only files / SKILL.md')); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox')[0]); await page.submit(); assert.match(page.text(), /Trip notes.txt/); assert.equal(page.button('Publish Bot').props.disabled, true); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1)); await page.click(page.button('Publish Bot'));
+  const page = await mount(workspace, directory(workspace)); context.after(() => page.unmount()); await page.click(page.button('Load local Bots')); await page.type(page.find(n => n.type === 'select')[0], 'local-new'); await page.type(page.find(n => n.type === 'textarea')[0], 'Help prepare a family trip.'); await page.click(page.button('Select read-only files / SKILL.md')); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox' && textOf(n.parent) === 'Bob')[0]); await page.submit();
+  assert.match(page.text(), /Audience: Bob/); assert.doesNotMatch(page.text(), /Audience: Alice/);
+  assert.match(page.text(), /Trip notes.txt/); assert.equal(page.button('Publish Bot').props.disabled, true); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1)); await page.click(page.button('Publish Bot'));
   assert.equal(published.length, 1); const value = published[0] as Record<string, unknown>; assert.deepEqual(value.fileTokens, ['trusted-token']); assert.equal(value.role, 'Help prepare a family trip.'); assert.equal(value.instanceId, 'local-new'); assert.notEqual(value.sharedBotId, value.instanceId); assert.deepEqual(value.usePolicy, { mode: 'listed', members: [{ uid: 'bob', generation: 1 }] }); assert.deepEqual(value.quotas, { team: 100, member: 20, bot: 100 });
+});
+scenario('Listed publication requires explicit maintainer selection and never carries a grant across rejoining', async context => {
+  const published: unknown[] = [];
+  const { workspace } = await open(context, {
+    localBots: async () => [{ instanceId: 'local-fixture', name: 'Travel', description: '' }],
+    selectSharedFiles: async () => [],
+    publishLocalBot: async input => { published.push(input.usePolicy); return { sharedBotId: input.sharedBotId, revision: 2 }; },
+  });
+  const page = await mount(workspace, snapshot => directory(workspace)({ ...snapshot, bots: [botCard({
+    maintainer: { uid: 'alice', generation: 1 },
+    usePolicy: { mode: 'listed', members: [{ uid: 'bob', generation: 1 }, { uid: 'owner', generation: 2 }] },
+  })] }));
+  context.after(() => page.unmount());
+  await page.click(page.button('Load local Bots'));
+  await page.type(page.find(n => n.type === 'select')[0], 'local-fixture');
+  const box = (label: string) => page.find(n => n.type === 'input' && n.props.type === 'checkbox' && textOf(n.parent) === label)[0];
+  assert.equal(box('Alice · Maintainer').props.checked, false);
+  assert.equal(box('Bob').props.checked, true);
+  assert.equal(box('Owner').props.checked, false);
+  await page.check(box('Alice · Maintainer'));
+  await page.type(page.find(n => n.type === 'textarea')[0], 'Travel tips');
+  await page.submit();
+  assert.match(page.text(), /Audience: Alice, Bob/);
+  await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1));
+  await page.click(page.button('Publish Bot'));
+  assert.deepEqual(published, [{ mode: 'listed', members: [{ uid: 'alice', generation: 1 }, { uid: 'bob', generation: 1 }] }]);
 });
 scenario('Publication refresh preserves role and native file drafts', async context => {
   const { fake, workspace } = await open(context, { localBots: async () => [{ instanceId: 'local-new', name: 'Travel', description: '' }], selectSharedFiles: async () => [{ token: 'native-token', kind: 'file', name: 'notes.txt', bytes: 4, sha256: 'a'.repeat(64), mediaType: 'text/plain' }], publishLocalBot: async () => ({ sharedBotId: 'shared-new', revision: 1 }) });
@@ -433,7 +461,7 @@ scenario('Changed member generation invalidates a confirmed publication review',
   let sends = 0;
   const { fake, workspace } = await open(context, { localBots: async () => [{ instanceId: 'local-new', name: 'Travel', description: '' }], selectSharedFiles: async () => [], publishLocalBot: async () => { sends++; return { sharedBotId: 'shared-new', revision: 1 }; } });
   const page = await mount(workspace, directory(workspace)); context.after(() => page.unmount());
-  await page.click(page.button('Load local Bots')); await page.type(page.find(n => n.type === 'select')[0], 'local-new'); await page.type(page.find(n => n.type === 'textarea')[0], 'Trip role'); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox')[0]); await page.submit(); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1)); assert.equal(page.button('Publish Bot').props.disabled, false);
+  await page.click(page.button('Load local Bots')); await page.type(page.find(n => n.type === 'select')[0], 'local-new'); await page.type(page.find(n => n.type === 'textarea')[0], 'Trip role'); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox' && textOf(n.parent) === 'Bob')[0]); await page.submit(); await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1)); assert.equal(page.button('Publish Bot').props.disabled, false);
   const detail = await fake.detail('team-test'); detail.members = detail.members.map(member => member.uid === 'bob' ? { ...member, generation: 2 } : member); fake.details.set('team-test', detail);
   await page.during(() => workspace.refresh()); assert.equal(page.button('Publish Bot').props.disabled, true); assert.match(page.text(), /memberships changed/); assert.equal(sends, 0);
 });

@@ -106,7 +106,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
         <div className="teams-conversation" ref={settings.setSurface}>
           {!settings.open ? status : null}
           {channelInvite && !currentChannelInvite && onResumeChannelInvite ? <button type="button" className="tw-link" onClick={onResumeChannelInvite}>{t('teams_settings_resume_channel_invite')}</button> : null}
-          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} showMemberHome={false}
+          <DesktopTeamVoice><TeamConversationView onOpenMember={addFriend} workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} showMemberHome={false}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
             panelId={details.id} covered={details.covered || settings.open || !!addingCurrent || currentInvite || !!currentChannelInvite}
             onOpenConversationSettings={opener => { if (conversationTarget) settings.show(conversationTarget, opener); }}

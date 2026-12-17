@@ -690,7 +690,7 @@ scenario('the friend menu: View profile, Remove friend and Block, the last two b
   const page = await mount(workspace, view(workspace, FriendsMain)); context.after(() => page.unmount());
   await until(() => !!snapshot().chat?.workspace?.getSnapshot().conversation, 'the chat'); await page.during(() => undefined);
   await page.click(page.oneByLabel('More'));
-  assert.deepEqual(page.find(node => node.props.role === 'menuitem').map(textOf), ['View profile', 'Remove friend', 'Block']);
+  assert.deepEqual(page.find(node => node.props.role === 'menuitem').map(textOf), ['View profile', 'Conversation settings', 'Remove friend', 'Block']);
   await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'View profile')[0]);
   await until(() => fake.readProfiles.includes('bob'), 'the friend\'s profile'); await page.during(() => undefined);
   assert.ok(textOf(dialogs(page)[0]).includes('@rob') && textOf(dialogs(page)[0]).includes('Friends since'), 'a fresh name and the date they became friends');

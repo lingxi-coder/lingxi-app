@@ -523,10 +523,10 @@ scenario('A list that cannot be read says so and does not hide the line everyone
   const failing = await openChat(context, { bots: [mine()], replies: [], tasks: () => [waitingTask()] });
   const inner = failing.fake.messages;
   let attempts = 0;
-  failing.fake.messages = async <T>(command: MessageCommand) => { if (command.action === 'listHeldReplies') { attempts += 1; throw new Error('SERVICE_UNAVAILABLE'); } return inner<T>(command); };
+  failing.fake.messages = async <T>(command: MessageCommand) => { if (command.action === 'listHeldReplies') { attempts += 1; throw new Error(attempts === 1 ? 'INVALID_INPUT' : 'SERVICE_UNAVAILABLE'); } return inner<T>(command); };
   failing.fake.signal({ bots: true });
   await until(() => alerts(failing.page).length === 1, 'the failure');
-  assert.equal(textOf(alerts(failing.page)[0]!), `${messageErrorText('SERVICE_UNAVAILABLE', 'en')}Retry`); assert.match(failing.page.text(), /Waiting for approval/);
+  assert.equal(textOf(alerts(failing.page)[0]!), 'Couldn’t load Bot replies awaiting approval. Retry only refreshes this list.Retry'); assert.match(failing.page.text(), /Waiting for approval/);
   // Retry asks again (the notice stays while the service still fails), and a read that works takes the notice away.
   const asked = attempts;
   await failing.page.click(buttons(failing.page, 'Retry')[0]!);

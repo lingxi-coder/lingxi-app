@@ -66,6 +66,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
     [viewport, setViewport] = useState(560);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchToggle = useRef<HTMLButtonElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const [actionKey, setActionKey] = useState(''),
     [error, setError] = useState('');
   const [height, setHeight] = useState(74),
@@ -110,6 +111,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   }
   const start = Math.max(0, indexAt(scroll) - 3);
   const end = Math.min(rows.length, indexAt(scroll + viewport) + 5);
+  useLayoutEffect(() => { if (actionKey) actions.current?.focus(); }, [actionKey]);
   const current = useMemo(() => actionKey ? rows.find(row => row.key === actionKey) : undefined, [rows, actionKey]);
   useLayoutEffect(() => {
     const node = box.current;
@@ -340,10 +342,22 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   type="button"
                   className="lx-inbox-row"
                   data-row-key={row.key}
+                  aria-expanded={actionKey === row.key}
+                  aria-keyshortcuts="Shift+F10 ContextMenu"
+                  onContextMenu={event => {
+                    event.preventDefault();
+                    setActionKey(old => old === row.key ? '' : row.key);
+                  }}
                   data-unread={unread || undefined}
                   aria-current={row.key === activeKey ? 'page' : undefined}
                   title={[title, byline, displayedPreview, context].filter(Boolean).join(' · ')}
                   onKeyDown={(event) => {
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                      event.preventDefault();
+                      setActionKey(row.key);
+                      if (actionKey === row.key) actions.current?.focus();
+                      return;
+                    }
                     const idx = start + i;
                     const next = { ArrowDown: idx + 1, ArrowUp: idx - 1, Home: 0, End: rows.length - 1 }[
                       event.key
@@ -432,7 +446,13 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
         </button>
       ) : null}
       {current ? (
-        <div className="lx-inbox-actions-bar" role="group" aria-label={current.title}>
+        <div ref={actions} tabIndex={-1} className="lx-inbox-actions-bar" onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setActionKey('');
+            box.current?.querySelector<HTMLButtonElement>('.lx-inbox-row[aria-expanded="true"]')?.focus();
+          }
+        }} role="group" aria-label={current.title}>
           <strong>{current.title}</strong>
           <button
             type="button"

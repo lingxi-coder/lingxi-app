@@ -274,7 +274,8 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
   assert.match(css, /\.tw-scope \.tw-icon-btn[^{]*\{[^}]*width:\s*28px/, 'icon buttons are 28px wide');
   assert.match(css, /\.tw-scope :focus-visible[^{]*\{[^}]*outline:\s*none/, 'keyboard focus does not draw an outer ring');
   assert.match(css, /prefers-reduced-motion:\s*reduce\)\s*\{[^}]*transition:\s*none/, 'motion can be turned off');
-  for (const hidden of ['.tw-row-more', '.tw-msg-actions']) {
+  assert.doesNotMatch(css, /\.tw-row-more\s*\{[^}]*position:\s*absolute/);
+  for (const hidden of ['.tw-msg-actions']) {
     assert.match(css, new RegExp(`${hidden.replace('.', '\\.')}[^{]*\\{[^}]*opacity:\\s*0`), `${hidden} starts hidden`);
     assert.match(css, new RegExp(`:focus-within [^{]*${hidden.replace('.', '\\.')}|\\.tw-row:focus-within ${hidden.replace('.', '\\.')}`), `${hidden} also shows on focus-within`);
   }
@@ -366,7 +367,7 @@ test('sidebar: team switcher, three sections with their add buttons, rows with p
   assert.match(markup, /role="img" aria-label="4 unread">4</, 'unread = lastSeq - lastReadSeq');
   assert.match(markup, /<time class="tw-row-time" dateTime="[^"]+">11:40/, 'a row shows its newest message time'); assert.doesNotMatch(markup, /aria-label="0 unread"/);
   assert.match(markup, /data-unread="true" data-kind="channel"/); assert.doesNotMatch(markup, /Teams connected/);
-  assert.equal(count(markup, /class="tw-row-more"/g), 1, 'the row menu exists where it has something to offer: only the unread row, for "Mark as read"');
+  assert.doesNotMatch(markup, /tw-row-more/);
 });
 
 test('sidebar: roving tabindex gives the list one tab stop, the open conversation if there is one', async context => {
@@ -383,7 +384,7 @@ test('sidebar: roving tabindex gives the list one tab stop, the open conversatio
 test('sidebar: unread rows have a row menu, zh text, and details when the host offers them', async context => {
   const { workspace, snapshot } = await open(); context.after(() => workspace.close());
   const unreadOnly = html(sidebar(workspace, snapshot(), { onOpenDetails() {} }));
-  assert.equal(count(unreadOnly, /class="tw-row-more"/g), 4, 'with details every row has the menu');
+  assert.equal(count(unreadOnly, /aria-keyshortcuts="Shift\+F10 ContextMenu"/g), 4);
   const zh = html(sidebar(workspace, snapshot(), { locale: 'zh-Hans' }));
   for (const text of ['频道', '群聊', 'Bot 对话', '新建频道', '与 Bot 对话']) assert.ok(zh.includes(text), text);
   assert.doesNotMatch(zh, /已连接/);
@@ -406,7 +407,7 @@ test('a manually unread group with no incoming count has an accessible dot and a
   assert.match(markup, /data-unread="true" data-kind="group"/);
   assert.match(markup, /class="tw-badge tw-badge-dot" role="img" aria-label="Unread"><\/span>/);
   assert.doesNotMatch(markup, /aria-label="0 unread"/);
-  assert.match(markup, /aria-label="Conversation actions"/);
+  assert.match(markup, /aria-keyshortcuts="Shift\+F10 ContextMenu"/);
   workspace.selectConversation('group-bob');
   await until(() => snapshot().conversation?.id === 'group-bob');
   assert.match(html(view(workspace, snapshot())), /aria-label="Mark as read"/);

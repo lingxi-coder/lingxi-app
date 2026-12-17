@@ -129,10 +129,10 @@
   .tw-row-time { overflow: hidden; text-overflow: ellipsis; }
   .tw-row-bottom { grid-column: 1 / -1; text-align: start; }
   .tw-row + .tw-row::before, .lx-inbox-entry[data-divider]::before { inset-inline-start: var(--row-inset); }
-  .tw-row .tw-row-more, .lx-inbox .lx-inbox-entry .lx-inbox-actions {
-    inset-block-end: auto;
-    inset-block-start: .45rem;
-  }
+}
+/* Touch users have an inline action at the trailing edge. Desktop rows own the context menu. */
+@media (hover: hover) and (pointer: fine) {
+  .tw-scope .tw-row > .tw-row-more, .lx-inbox .lx-inbox-entry > .lx-inbox-actions { display: none; }
 }
 @media (forced-colors: active) {
   .tw-row-bottom :is(.tw-badge, .lx-inbox-chip[data-unread]) { border: 1px solid ButtonText; }

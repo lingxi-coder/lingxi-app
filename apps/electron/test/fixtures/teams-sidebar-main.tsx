@@ -1,3 +1,4 @@
+import { PROVIDER_FORMS } from '../../../../packages/teams/data-providers';
 import { defaultNativeAudioSnapshot } from '../../src/shared/nativeAudio';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotUi } from '../../src/shared/bots';
@@ -231,8 +232,14 @@ const desktopTeams = {
   detail: async (_uid: string, teamId: string) => fake.api.detail(teamId),
   execute: async (_uid: string, command: any) => fake.api.execute(command),
   messages: async (_uid: string, command: any) => fake.api.messages(command),
+  dataProviders: async (_uid: string, command: { action: string }) => {
+    if (command.action === 'list') return { providers: [] };
+    if (command.action === 'forms') return { available: true, forms: PROVIDER_FORMS };
+    throw new Error('Unexpected connection operation in settings fixture');
+  },
   datasets: async (_uid: string, request: unknown) => {
     calls.push(['datasets', request]);
+    if ((request as any).command?.action === 'listProviders') return { providers: [] };
     return { resources: [], cursor: null, audience: {}, audienceDigest: '' };
   },
   data: async () => ({ datasets: [], sources: [] }),

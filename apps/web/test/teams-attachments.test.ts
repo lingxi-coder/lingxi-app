@@ -326,6 +326,8 @@ scenario('A message shows its files: a picture in place, a document to open and 
     message(3, { text: '', recalled: true, attachments: [attachment('secret.png', 'image/png', bytesOf(9))] }),
   ], command => read(command));
   await until(() => calls.includes(`${picture.attachmentId}:0`), 'the picture being read'); await page.during(() => {});
+  assert.match(page.text(), /Loading/);
+  await page.during(() => page.find(n => n.type === 'img' && n.props.alt === 'photo.png')[0].props.onLoad());
   const rows = page.find(n => n.type === 'li' && classes(n).includes('tw-file'));
   assert.deepEqual(rows.map(n => textOf(n).replace(/\s+/gu, ' ')), ['photo.png4 KB', 'notes.txt21 BOpen', 'old.pdfTaken back by its sender', 'mine.pdf60 B']);
   assert.equal(page.find(n => n.type === 'img' && n.props.alt === 'photo.png' && String(n.props.src).startsWith('blob:')).length, 1, 'the picture itself');
@@ -420,9 +422,19 @@ scenario('a large picture keeps its frame through explicit loading and a failed 
   stored.set(file.attachmentId, bytes);
   await page.click(frame);
   await until(() => page.find(node => node.type === 'img').length === 1, 'large image retry');
+  assert.equal(frame.props['aria-busy'], true);
+  const image = () => page.find(node => node.type === 'img')[0]!;
+  await page.during(() => image().props.onError());
+  assert.equal(page.oneByLabel('Retry · large.png'), frame);
+  assert.equal(page.find(n => n.props.role === 'alert').length, 1);
+  await page.click(frame);
+  await until(() => page.find(n => n.type === 'img').length === 1);
+  await page.during(() => image().props.onLoad());
+  assert.equal(frame.props['aria-busy'], false);
+  assert.equal(page.byClass('tw-file-placeholder').length, 0);
   assert.equal(page.oneByLabel('View large.png'), frame);
   assert.equal(page.find(node => node.type === 'dialog').length, 0);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 scenario('A loaded preview releases its URL offscreen and preserves the same accessible, sized slot', async context => {

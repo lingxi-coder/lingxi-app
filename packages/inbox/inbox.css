@@ -253,15 +253,6 @@
 .lx-inbox .lx-inbox-actions:is(:hover, :focus-visible, [aria-expanded='true']) {
   background: color-mix(in srgb, currentColor 12%, var(--surface, Canvas));
 }
-@media (hover: hover) and (pointer: fine) {
-  .lx-inbox .lx-inbox-actions {
-    position: absolute;
-    inset-inline-start: calc(var(--row-inset) + var(--row-face) - 22px);
-    inset-block-end: 4px;
-    background: var(--surface, Canvas);
-  }
-  .lx-inbox-entry:not(:hover, :focus-within) .lx-inbox-actions[aria-expanded='false'] { opacity: 0; pointer-events: none; }
-}
 .lx-inbox-actions-bar {
   display: flex;
   flex-wrap: wrap;

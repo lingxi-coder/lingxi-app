@@ -1,3 +1,4 @@
+import { conversationShareLink } from './share.js';
 import { useEffect, useMemo, useRef, useState, type ReactElement, type Ref } from 'react';
 import { ConversationRowContent, conversationAvatarSize } from './ConversationRowContent';
 import { createsMessage, pendingPayload, type TeamConversation, type VisiblePendingMessage } from './messages.js';
@@ -251,36 +252,81 @@ function ConversationRow({ conversation, label, snapshot, renderAvatar, selected
   onPrefetch(id: string): void; onCancelPrefetch(id: string): void;
 }): ReactElement {
   const t = useTeamsText(locale);
-  const mainRef = useRef<HTMLButtonElement>(null), moreRef = useRef<HTMLButtonElement>(null), origin = useRef<'main' | 'more'>('more');
+  const mainRef = useRef<HTMLButtonElement>(null);
+  const [notice, setNotice] = useState('');
+  const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; pointer: number }>();
+  const suppressClick = useRef(false);
+  const cancelHold = () => {
+    clearTimeout(hold.current?.timer);
+    hold.current = undefined;
+  };
+  useEffect(() => cancelHold, [conversation.id, snapshot.authority]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 2400);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const link = menuOpen && snapshot.team && conversationShareLink(snapshot.team.id, conversation);
+  const copyLink = async () => {
+    if (!link) return;
+    try { await navigator.clipboard.writeText(link); setNotice(t('teams_share_link_copied')); }
+    catch { setNotice(t('teams_share_link_failed')); }
+  };
   const unread = unreadCount(conversation);
   const markedUnread = unread > 0 || conversation.manualUnread === true;
   const time = formatListTime(at, now, locale);
-  const hasActions = markedUnread || !!onOpenDetails;
-  const items: MenuItem[] | undefined = menuOpen && hasActions ? [
+  const items: MenuItem[] | undefined = menuOpen ? [
     ...(markedUnread ? [{ id: 'read', label: t('tw_mark_as_read'), icon: 'check' as const, disabled: snapshot.offline, onSelect: () => onMarkRead(conversation.id) }] : []),
     ...(onOpenDetails ? [{ id: 'details', label: t(settingsInDialog ? conversation.kind === 'channel' ? 'tw_channel_settings' : 'tw_conversation_settings' : 'teams_conversation_details'), icon: settingsInDialog ? 'gear' as const : 'info' as const,
-      onSelect: () => onOpenDetails(conversation.id, (origin.current === 'more' ? moreRef : mainRef).current ?? undefined) }] : []),
+      onSelect: () => onOpenDetails(conversation.id, mainRef.current ?? undefined) }] : []),
+    { id: 'open', label: t('tw_home_open'), onSelect: () => onSelect(conversation.id) },
+    ...(link && typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function' ? [{ id: 'link', label: t('tw_team_copy_link'),
+      detail: conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined, onSelect: copyLink }] : []),
   ] : undefined;
-  const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : conversation.id); };
+  const open = () => { cancelHold(); onMenu(conversation.id); };
   return <li className="tw-row" data-selected={selected} data-unread={markedUnread} data-kind={conversation.kind}>
     <button ref={mainRef} type="button" className="tw-row-main" data-row={conversation.id} title={[label, formatPreview({ byline, preview }, locale)].join('\n')} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
-      onClick={() => onSelect(conversation.id)} onFocus={event => {
+      onPointerDown={event => {
+        cancelHold();
+        suppressClick.current = false;
+        if (event.button !== 0 || !event.isPrimary) return;
+        const timer = setTimeout(() => { suppressClick.current = true; open(); }, 520);
+        hold.current = { timer, x: event.clientX, y: event.clientY, pointer: event.pointerId };
+      }}
+      onPointerMove={event => {
+        const start = hold.current;
+        if (start && (start.pointer !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 9)) cancelHold();
+      }}
+      onPointerCancel={cancelHold} onPointerUp={event => {
+        if (event.pointerId === hold.current?.pointer) cancelHold();
+      }}
+      onClick={event => {
+        if (suppressClick.current && event.detail !== 0) { suppressClick.current = false; event.preventDefault(); return; }
+        if (menuOpen) onMenu('');
+        else onSelect(conversation.id);
+      }} onFocus={event => {
         onFocusRow(conversation.id);
         if (event.currentTarget.matches(':focus-visible')) onPrefetch(conversation.id);
       }}
       onBlur={() => onCancelPrefetch(conversation.id)}
       onPointerEnter={event => { if (event.pointerType === 'mouse') onPrefetch(conversation.id); }}
-      onPointerLeave={event => { if (event.pointerType === 'mouse') onCancelPrefetch(conversation.id); }}
-      onContextMenu={hasActions ? event => { event.preventDefault(); open('main'); } : undefined}>
+      onPointerLeave={event => { cancelHold(); if (event.pointerType === 'mouse') onCancelPrefetch(conversation.id); }}
+      aria-haspopup="menu" aria-expanded={menuOpen} aria-keyshortcuts="Shift+F10 ContextMenu"
+      onKeyDown={event => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          open();
+        }
+      }}
+      onContextMenu={event => { event.preventDefault(); open(); }}>
       <ConversationRowContent
         avatar={conversation.kind === 'channel' ? <Avatar identity={{ kind: 'user', id: conversation.id, name: label }} size={conversationAvatarSize} />
           : <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={conversationAvatarSize} render={renderAvatar} />}
         title={label} time={time} dateTime={at} byline={byline} preview={preview}
         badges={<UnreadBadge count={unread} manual={conversation.manualUnread} locale={locale} />} />
     </button>
-    {hasActions ? <button ref={moreRef} type="button" className="tw-row-more" aria-label={t('tw_sidebar_conversation_actions')} aria-haspopup="menu" aria-expanded={menuOpen}
-      tabIndex={tabStop ? 0 : -1} onClick={() => open('more')}><Icon name="more" /></button> : null}
-    {items ? <PopupMenu label={label} items={items} anchor={moreRef} align="end"
-      onClose={restore => { onMenu(''); if (restore) (origin.current === 'more' ? moreRef : mainRef).current?.focus(); }} /> : null}
+    {notice ? <span className="tw-row-notice" role="status">{notice}</span> : null}
+    {items ? <PopupMenu label={label} items={items} anchor={mainRef} align="end"
+      onClose={restore => { onMenu(''); if (restore) mainRef.current?.focus(); }} /> : null}
   </li>;
 }

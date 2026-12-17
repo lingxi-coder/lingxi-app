@@ -1,4 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
+import { conversationShareLink } from './share';
 import { nowFriends } from './AddFriendView';
 import { ChatPageHeading, ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
 import { FriendConversationSettings, FriendLeaveDialog, FriendProfileDialog } from './friend-dialogs';
@@ -105,8 +106,8 @@ function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, render
     <button ref={botsRef} type="button" className="tw-icon-btn" aria-expanded={panel} aria-controls={botsId} aria-label={t('friends_bots_title')} title={t('friends_bots_title')}
       onClick={() => setPanel(open => !open)}><Icon name="bot" /></button>
     {settingsInDialog ? <button type="button" className="tw-icon-btn" aria-haspopup="dialog" aria-label={t('tw_conversation_settings')}
-      title={t('tw_conversation_settings')} onClick={() => setSettings(true)}><Icon name="gear" /></button>
-      : <FriendMenu workspace={workspace} chat={chat} locale={locale} onProfile={() => setProfile(true)} />}
+      title={t('tw_conversation_settings')} onClick={() => setSettings(true)}><Icon name="more" /></button>
+      : <FriendMenu onSettings={() => setSettings(true)} workspace={workspace} chat={chat} locale={locale} onProfile={() => setProfile(true)} />}
   </>;
   const friendCard = snapshot.cards.find(value => value.uid === chat.uid);
   return <div className="tw-friends-chat">
@@ -118,7 +119,7 @@ function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, render
         onBack={friendChat ? undefined : toChat} />
     </div>
     {panel && friendChat ? <FriendBotsPanel id={botsId} pair={pair} view={view} chat={chat} locale={locale} renderAvatar={renderAvatar} onClose={close} /> : null}
-    {settings && friendChat ? <FriendConversationSettings workspace={workspace} chat={chat} locale={locale} renderAvatar={renderAvatar}
+    {settings && friendChat ? <FriendConversationSettings link={chat.teamId ? conversationShareLink(chat.teamId, conversation) : null} workspace={workspace} chat={chat} locale={locale} renderAvatar={renderAvatar}
       onClose={() => setSettings(false)} onProfile={() => setProfile(true)} onBots={() => { setPanel(true); setSettings(false); }} /> : null}
     {profile && friendChat ? <FriendProfileDialog workspace={workspace} uid={chat.uid} name={chat.name} handle={chat.handle}
       since={friendCard?.since} photo={friendCard?.avatar} locale={locale} renderAvatar={renderAvatar} onClose={() => setProfile(false)} /> : null}
@@ -126,13 +127,14 @@ function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, render
 }
 
 /** D10: View profile, Remove friend, Block. */
-function FriendMenu({ workspace, chat, locale, onProfile }: Pick<FriendsViewProps, 'workspace' | 'locale'> & { chat: FriendChat; onProfile(): void }): ReactElement {
+function FriendMenu({ workspace, chat, locale, onProfile, onSettings }: Pick<FriendsViewProps, 'workspace' | 'locale'> & { chat: FriendChat; onProfile(): void; onSettings(): void }): ReactElement {
   const t = useTeamsText(locale);
   const [menu, setMenu] = useState(false);
   const [dialog, setDialog] = useState<'remove' | 'block'>();
   const moreRef = useRef<HTMLButtonElement>(null);
   const items: MenuItem[] = [
     { id: 'profile', label: t('friends_menu_view_profile'), onSelect: onProfile },
+    { id: 'settings', label: t('tw_conversation_settings'), onSelect: onSettings },
     { id: 'remove', label: t('friends_menu_remove'), danger: true, separated: true, onSelect: () => setDialog('remove') },
     { id: 'block', label: t('friends_menu_block'), danger: true, onSelect: () => setDialog('block') },
   ];

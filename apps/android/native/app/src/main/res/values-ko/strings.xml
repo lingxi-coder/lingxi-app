@@ -2863,7 +2863,7 @@
     <string name="teams_bots_none">이 팀에는 아직 공유된 Bot이 없습니다.</string>
     <string name="teams_bots_note">Bot은 메인테이너의 Desktop에서 실행됩니다. 메인테이너는 자신의 Bot이 포함된 모든 대화를 읽을 수 있습니다. 팀원은 해당 도구 작업을 승인할 수 없습니다.</string>
     <string name="teams_bot_use_all">모든 팀원이 사용 가능</string>
-    <string name="teams_bot_use_listed">메인테이너와 지정된 멤버만 사용 가능</string>
+    <string name="teams_bot_use_listed">선택한 멤버만 이 Bot을 사용할 수 있습니다</string>
     <string name="teams_bot_not_permitted">사용 권한 없음</string>
     <string name="teams_bot_not_shared">새 요청을 받지 않습니다. 메인테이너가 LingXi Desktop에서 다시 공유할 수 있습니다.</string>
     <string name="teams_bot_message">Bot과 대화</string>

@@ -305,8 +305,8 @@ function ProviderFields({ form, fields, values, plane, busy, d, onChange, onPick
       <select value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => onChange(field.name, event.currentTarget.value)}>
         {(field.options ?? []).map(option => <option key={option} value={option}>{OPTION_KEYS[option] ? d(OPTION_KEYS[option]!) : option}</option>)}
       </select></label>;
-    return <label key={field.name}>{label}{field.required && <span aria-hidden="true"> *</span>}
-      <input type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'} autoComplete="off" spellCheck={false}
+    return <label key={field.name} data-field={field.name}><span>{label}{field.required && <span aria-hidden="true"> *</span>}</span>
+      <input aria-required={field.required} type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'} autoComplete="off" spellCheck={false}
         value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => onChange(field.name, event.currentTarget.value)} />
       {fieldHints(form, field, plane, d, value).map(hint => <span key={hint} className="tw-hint">{hint}</span>)}
     </label>;
@@ -401,26 +401,30 @@ export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved
 
   const available = plane === 'cloud' || catalog?.available !== false;
   return <Modal title={row ? d('form_edit_title') : d('form_add_title')} locked={busy} onClose={onClose}>
-    <form className="tw-form tw-dp-form" onSubmit={event => void submit(event)} noValidate>
-      {!available && <p role="alert" className="tw-error">{d('form_unavailable')}</p>}
-      {!row && providers && cloud && <fieldset className="tw-dp-plane" disabled={busy}>
-        <legend>{d('plane_legend')}</legend>
-        <label className="tw-check"><input type="radio" name={`${id}-plane`} checked={plane === 'desktop'} disabled={catalog?.available === false}
-          onChange={() => choosePlane('desktop')} /> {d('plane_desktop')}</label>
-        <label className="tw-check"><input type="radio" name={`${id}-plane`} checked={plane === 'cloud'} onChange={() => choosePlane('cloud')} /> {d('plane_cloud')}</label>
-        <p className="tw-hint">{d(plane === 'cloud' ? 'plane_cloud_note' : 'plane_desktop_note')}</p>
-      </fieldset>}
-      {!row && !providers && <p className="tw-hint">{d('plane_cloud_note')}</p>}
-      {!row && <label>{d('form_kind')}<select value={kind} disabled={busy || !forms} onChange={event => { setKind(event.currentTarget.value as ProviderKind); setProblem(''); }}>
-        {(forms ?? []).map(entry => <option key={entry.kind} value={entry.kind}>{entry.name}</option>)}
-      </select></label>}
-      <label>{d('form_name')}<input value={name} maxLength={80} disabled={busy} autoFocus onChange={event => { attempt.current = undefined; setName(event.currentTarget.value); }} /></label>
-      {row && <label className="tw-check"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)} /> {d('form_enabled')}</label>}
-      {row && <label className="tw-check"><input type="checkbox" checked={change} disabled={busy} onChange={event => setChange(event.target.checked)} /> {d('form_change_connection')}</label>}
-      {row?.secretSet !== undefined && <p className="tw-hint">{row.secretSet ? d('secret_saved') : d('secret_none')}. {change && d('form_change_hint')}</p>}
-      {row?.ca && !change && <p className="tw-hint">{d('p_ca')}: {d('ca_added')}</p>}
-      {change && form && <ProviderFields form={form} fields={form.fields} values={values} plane={plane} busy={busy} d={d} onChange={set} onPick={(field, type) => void pick(field, type)}
-        {...(providers ? { onChooseCertificate: certificateDialog(providers)! } : {})} />}
+    <form className="tw-form tw-dp-form" data-adding={!row || undefined} onSubmit={event => void submit(event)} noValidate>
+      <div className="tw-provider-scroll">
+        {!available && <p role="alert" className="tw-error">{d('form_unavailable')}</p>}
+        {!row && providers && cloud && <fieldset className="tw-dp-plane" disabled={busy}>
+          <legend>{d('plane_legend')}</legend>
+          <label className="tw-check"><input type="radio" name={`${id}-plane`} checked={plane === 'desktop'} disabled={catalog?.available === false}
+            onChange={() => choosePlane('desktop')} /> {d('plane_desktop')}</label>
+          <label className="tw-check"><input type="radio" name={`${id}-plane`} checked={plane === 'cloud'} onChange={() => choosePlane('cloud')} /> {d('plane_cloud')}</label>
+          <p className="tw-hint">{d(plane === 'cloud' ? 'plane_cloud_note' : 'plane_desktop_note')}</p>
+        </fieldset>}
+        {!row && !providers && <p className="tw-hint">{d('plane_cloud_note')}</p>}
+        <div className="tw-provider-fields">
+          {!row && <label>{d('form_kind')}<select value={kind} disabled={busy || !forms} onChange={event => { setKind(event.currentTarget.value as ProviderKind); setProblem(''); }}>
+            {(forms ?? []).map(entry => <option key={entry.kind} value={entry.kind}>{entry.name}</option>)}
+          </select></label>}
+          <label>{d('form_name')}<input value={name} maxLength={80} disabled={busy} autoFocus onChange={event => { attempt.current = undefined; setName(event.currentTarget.value); }} /></label>
+          {row && <label className="tw-check"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)} /> {d('form_enabled')}</label>}
+          {row && <label className="tw-check"><input type="checkbox" checked={change} disabled={busy} onChange={event => setChange(event.target.checked)} /> {d('form_change_connection')}</label>}
+          {row?.secretSet !== undefined && <p className="tw-hint">{row.secretSet ? d('secret_saved') : d('secret_none')}. {change && d('form_change_hint')}</p>}
+          {row?.ca && !change && <p className="tw-hint">{d('p_ca')}: {d('ca_added')}</p>}
+          {change && form && <ProviderFields form={form} fields={form.fields} values={values} plane={plane} busy={busy} d={d} onChange={set} onPick={(field, type) => void pick(field, type)}
+            {...(providers ? { onChooseCertificate: certificateDialog(providers)! } : {})} />}
+        </div>
+      </div>
       {problem && <p role="alert" className="tw-error">{problem}</p>}
       {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
       <div className="tw-dialog-actions">

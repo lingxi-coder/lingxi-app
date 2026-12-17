@@ -1,3 +1,4 @@
+import { ShareLinkButton } from './ShareLinkButton';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { LookupCard, nowFriends, requestSentTo } from './AddFriendView';
 import { friendsErrorText, offerErrorText } from './errors.js';
@@ -124,7 +125,8 @@ export function FriendProfileDialog({ workspace, uid, name, handle, since, photo
   </Dialog>;
 }
 
-export function FriendConversationSettings({ workspace, chat, locale, renderAvatar, onClose, onProfile, onBots }: {
+export function FriendConversationSettings({ workspace, chat, locale, renderAvatar, onClose, onProfile, onBots, link }: {
+  link?: string | null;
   workspace: FriendsWorkspace; chat: FriendChat; locale: string; renderAvatar?: RenderAvatar;
   onClose(): void; onProfile(): void; onBots(): void;
 }): ReactElement {
@@ -133,6 +135,7 @@ export function FriendConversationSettings({ workspace, chat, locale, renderAvat
   return <Dialog className="tw-friend-dialog" title={t('tw_conversation_settings')} subtitle={chat.name} closeLabel={t('common_close')}
     icon={<Avatar identity={{ kind: 'user', id: chat.uid, name: chat.name }} size={40} render={renderAvatar} />} onClose={onClose}>
     <div className="tw-friend-settings-actions">
+      {link ? <ShareLinkButton showLabel link={link} title={chat.name} locale={locale} /> : null}
       <div>
         <button type="button" aria-haspopup="dialog" onClick={onProfile}><Icon name="person" /><span>{t('friends_menu_view_profile')}</span><Icon name="chevronRight" size={14} /></button>
         <button type="button" onClick={onBots}><Icon name="bot" /><span>{t('friends_bots_title')}</span><Icon name="chevronRight" size={14} /></button>

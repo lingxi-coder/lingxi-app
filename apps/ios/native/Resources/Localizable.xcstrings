@@ -109941,31 +109941,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅维护者与指定成员可用"
+            "value": "仅指定成员可使用此 Bot"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "僅維護者與指定成員可用"
+            "value": "僅指定成員可使用此 Bot"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only the maintainer and listed members may use"
+            "value": "Only selected members may use this Bot"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メンテナーと指定したメンバーのみ利用可能"
+            "value": "選択したメンバーのみがこの Bot を利用できます"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "메인테이너와 지정된 멤버만 사용 가능"
+            "value": "선택한 멤버만 이 Bot을 사용할 수 있습니다"
           }
         }
       }

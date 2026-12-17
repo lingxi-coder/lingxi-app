@@ -410,7 +410,7 @@ function fieldProblemText(problem: ReturnType<typeof fieldProblem>, t: TeamsText
 
 // ---------------------------------------------------------------------------------------------------- create
 
-function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, onCreated, onCancel }: {
+export function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, onCreated, onCancel }: {
   call: Call; locale: string; schemaDraft?: string; onLock(locked: boolean): void; onChanged(): void; onCreated(dataset: string, title: string): void; onCancel(): void;
 }): ReactElement {
   const t = useTeamsText(locale);

@@ -74,7 +74,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
   const automatic = file.byteLength <= AUTO_PREVIEW_BYTES;
   const [open, setOpen] = useState(false), [text, setText] = useState<string>();
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState('');
-  const [url, setUrl] = useState(''), [previewBusy, setPreviewBusy] = useState(false), [previewError, setPreviewError] = useState('');
+  const [url, setUrl] = useState(''), [decoded, setDecoded] = useState(''), [previewError, setPreviewError] = useState('');
   const [near, setNear] = useState(false), [requested, setRequested] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const previewRow = useRef<HTMLLIElement>(null);
@@ -117,7 +117,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
     if (!showingPreview) return;
     const request = new AbortController();
     let made = '';
-    setPreviewBusy(true);
+    setDecoded('');
     setPreviewError('');
     void downloadAttachment(api, scope, file, request.signal).then(bytes => {
       if (request.signal.aborted) return;
@@ -125,12 +125,12 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
       setUrl(made);
     }).catch(failure => {
       if (!request.signal.aborted) setPreviewError(failure instanceof Error ? failure.message : 'SERVICE_UNAVAILABLE');
-    }).finally(() => { if (!request.signal.aborted) setPreviewBusy(false); });
+    });
     return () => {
       request.abort();
       if (made) URL.revokeObjectURL(made);
       setUrl('');
-      setPreviewBusy(false);
+      setDecoded('');
     };
   // One file, one membership.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,7 +138,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
 
   if (file.revoked) return <li className="tw-file" data-state="revoked"><Icon name="file" /><span className="tw-file-text"><b>{file.name}</b><small>{t('teams_file_taken_back')}</small></span></li>;
   const size = fileSize(file.byteLength, locale);
-  const retry = () => setAttempt(n => n + 1);
+  const retry = () => { setUrl(''); setPreviewError(''); setAttempt(n => n + 1); };
   const viewPicture = () => {
     setOpen(true);
     setRequested(true);
@@ -148,23 +148,29 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
   // intersection, while decoding, and after we release a URL outside the viewport.
   const manual = !automatic && !requested && !tile;
   const failure = previewError && messageErrorText(previewError, locale);
+  const loaded = !!url && url === decoded && !failure;
+  const loading = <span className="tw-picture-loading" role="status"><span aria-hidden="true" />{t('teams_loading')}</span>;
+  const image = url && !failure ? <img key={url} src={url} alt={file.name} style={loaded ? undefined : { visibility: 'hidden' }}
+    onLoad={() => setDecoded(url)} onError={() => setPreviewError('ATTACHMENT_DAMAGED')} /> : null;
   const preview = picture && <button type="button" className="tw-file-picture" title={file.name}
     aria-label={failure ? `${t('common_retry')} · ${file.name}` : manual ? t('tw_file_show_picture') : t('tw_file_view_fmt', file.name)}
-    aria-busy={previewBusy}
+    aria-busy={!manual && !failure && !loaded}
     onClick={() => {
       if (previewError && near) retry();
       else if (manual && near) setRequested(true);
       else viewPicture();
     }}>
-    {url && !previewError ? <img src={url} alt={file.name} onError={() => setPreviewError('ATTACHMENT_DAMAGED')} />
-      : <span className="tw-file-placeholder"><Icon name="image" size={24} />
-        {failure ? <span role="alert">{!tile && failure} {t('common_retry')}</span>
-          : manual ? t('tw_file_show_picture') : tile ? (previewBusy ? t('teams_loading') : file.name) : null}</span>}
+    {image}
+    {!loaded && <span className="tw-file-placeholder">
+      {failure ? <span role="alert">{failure} {t('common_retry')}</span>
+        : manual ? t('tw_file_show_picture') : loading}
+    </span>}
   </button>;
   const fullPicture = open && picture && <div className="tw-picture-view">
     {failure ? <p role="alert">{failure} <button type="button" onClick={retry}>{t('common_retry')}</button></p>
-      : url ? <img className={tile ? 'tw-post-image-full' : 'tw-file-full'} src={url} alt={file.name} />
-        : <p role="status">{t('teams_loading')}</p>}
+      : <>{url && <img key={url} className={tile ? 'tw-post-image-full' : 'tw-file-full'} src={url} alt={file.name}
+          style={loaded ? undefined : { visibility: 'hidden' }} onError={() => setPreviewError('ATTACHMENT_DAMAGED')} />}
+        {!loaded && loading}</>}
   </div>;
   const actions = <>
     {file.mime === 'text/plain' ? <button type="button" disabled={busy} onClick={() => void read(bytes => { setText(new TextDecoder().decode(bytes.subarray(0, 256 * 1024))); setOpen(true); })}>{t('common_open')}</button> : null}
@@ -184,7 +190,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
   return <li ref={previewRow} className="tw-file" data-kind={picture ? 'image' : 'file'}>
     {preview || <Icon name="file" />}
     <span className="tw-file-text"><b>{file.name}</b>
-      <small role={actionError ? 'alert' : 'status'}>{actionError ? messageErrorText(actionError, locale) : busy || previewBusy ? t('teams_loading') : size}</small></span>
+      <small role={actionError ? 'alert' : 'status'}>{actionError ? messageErrorText(actionError, locale) : busy ? t('teams_loading') : size}</small></span>
     <span className="tw-file-actions">{actions}</span>
     {open ? <Dialog className={picture ? 'tw-picture-dialog' : undefined} title={file.name} closeLabel={t('common_close')} onClose={() => setOpen(false)}>
       {picture ? fullPicture : <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>}

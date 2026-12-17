@@ -2863,7 +2863,7 @@
     <string name="teams_bots_none">このチームにはまだ Bot が共有されていません。</string>
     <string name="teams_bots_note">Bot はメンテナーの Desktop 上で動作します。メンテナーは自分の Bot を含むすべての会話を読めます。チームメンバーはそのツール操作を承認できません。</string>
     <string name="teams_bot_use_all">チーム全員が利用可能</string>
-    <string name="teams_bot_use_listed">メンテナーと指定したメンバーのみ利用可能</string>
+    <string name="teams_bot_use_listed">選択したメンバーのみがこの Bot を利用できます</string>
     <string name="teams_bot_not_permitted">利用権限がありません</string>
     <string name="teams_bot_not_shared">新しいリクエストは受け付けていません。メンテナーが LingXi Desktop から再共有できます。</string>
     <string name="teams_bot_message">Bot とチャット</string>

@@ -109,9 +109,9 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
             panel.dismiss();
           }}>{t('tw_back_conversations')}</button></ChatTopbarControl> : null}
           {!panel.open ? status : null}
-          <TeamConversationView notificationTarget={notificationTarget} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
+          <TeamConversationView onOpenMember={addFriend} notificationTarget={notificationTarget} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
             panelId={panel.id} covered={panel.covered || activePane === 'list' || !!addingCurrent || currentInvite || !!channelInvite}
-            onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId }, opener)} detailsOpen={panel.open}
+            detailsOpen={panel.open}
             onToggleDetails={opener => {
               panel.toggle(snapshot.conversation ? { scope: 'conversation', teamId, conversationId: snapshot.conversation.id } : { scope: 'team', teamId }, opener);
             }} />

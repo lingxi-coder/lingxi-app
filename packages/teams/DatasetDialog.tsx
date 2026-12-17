@@ -11,6 +11,13 @@ export function Modal({ title, locked, onClose, children }: { title: string; loc
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
   return <dialog ref={ref} className="tw-dialog tw-dsw-dialog no-drag" aria-labelledby={heading}
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return;
+      if ((event.target as Element).closest('dialog') !== event.currentTarget) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!locked) event.currentTarget.close();
+    }}
     onCancel={event => { if (locked) event.preventDefault(); }}
     onClose={event => { if (event.currentTarget === event.target) onClose(); }}>
     <div className="tw-dialog-panel">

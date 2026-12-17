@@ -913,7 +913,7 @@ scenario('sidebar: choosing a row opens it, the team menu switches teams, the ro
   assert.equal(snapshot().selectedConversationId, 'dm-bob'); assert.deepEqual(chosen, ['dm-bob']);
   assert.equal(row('dm-bob').props['aria-current'], 'page'); assert.equal(row('dm-bob').props.tabIndex, 0);
   // The row menu.
-  await page.click(page.oneByLabel('Conversation actions'));
+  assert.equal(await page.key(row('chan-general'), 'F10', { shiftKey: true }), true);
   const menu = page.find(node => node.props.role === 'menu'); assert.equal(menu.length, 1);
   await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Mark as read')[0]);
   await until(() => commandsOf(fake, 'read').length === 1, 'the read command');
@@ -1822,4 +1822,118 @@ scenario('a channel captures its first confirmed read revision and preserves lat
   assert.deepEqual(started, [10001]);
   await mark(20003);
   assert.deepEqual(started, [10001, 20003]);
+});
+
+scenario('Team rows: long press, movement cancellation, context menu and keyboard preserve selection', async context => {
+  const { workspace, snapshot } = await open(context);
+  const opened: string[] = [];
+  const page = await mount(workspace, current => createElement(TeamSidebar, {
+    workspace, snapshot: { ...current, conversations: [...current.conversations,
+      conversation('bot-chat', { kind: 'bot_dm', participants: ['user:alice', 'shared_bot:assistant-fixture'] })] },
+    locale: 'en', settingsInDialog: true, onOpenDetails: (id: string) => opened.push(id),
+  }));
+  context.after(() => page.unmount());
+  const row = (id: string) => page.find(n => n.props['data-row'] === id)[0];
+  assert.equal(page.byClass('tw-row-more').length, 0);
+  const down = { isPrimary: true, button: 0, pointerId: 1, clientX: 1, clientY: 2 };
+  const before = snapshot().selectedConversationId;
+  const group = row('dm-bob');
+  group.props.onPointerDown(down);
+  group.props.onPointerMove({ ...down, clientY: 24 });
+  await page.during(() => new Promise(resolve => setTimeout(resolve, 560)));
+  assert.equal(page.byClass('tw-menu').length, 0);
+  group.props.onPointerDown(down);
+  await page.during(() => new Promise(resolve => setTimeout(resolve, 560)));
+  group.props.onPointerUp(down);
+  await page.during(() => group.props.onClick({ detail: 1, preventDefault() {} }));
+  assert.equal(snapshot().selectedConversationId, before);
+  const choose = async (label: string) => page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === label)[0]);
+  await choose('Conversation settings');
+  await page.during(() => row('chan-general').props.onContextMenu({ preventDefault() {} }));
+  await choose('Channel settings');
+  assert.ok(await page.key(row('bot-chat'), 'ContextMenu'));
+  await choose('Conversation settings');
+  assert.deepEqual(opened, ['dm-bob', 'chan-general', 'bot-chat']);
+  await page.click(group);
+  assert.equal(snapshot().selectedConversationId, 'dm-bob');
+});
+
+scenario('Directory distinguishes invite-only membership, denied reads and transport errors without joining', async context => {
+  let failure = '';
+  const { workspace } = await open(context, fake => {
+    const original = fake.messages;
+    fake.messages = async <T>(command: MessageCommand) => {
+      if (command.action !== 'channelSettings') return original<T>(command);
+      if (command.request.op === 'myApplications') return { applications: [] } as T;
+      assert.equal(command.request.op, 'directory');
+      if (failure) throw new Error(failure);
+      return { channels: [] } as T;
+    };
+  });
+  const page = await mount(workspace, snapshot => createElement(ChannelDirectory, { workspace, snapshot, locale: 'en', onOpen() {} }));
+  context.after(() => page.unmount());
+  assert.match(page.text(), /Invite-only channels/);
+  assert.match(page.text(), /No channels are listed/);
+  failure = 'PERMISSION_DENIED';
+  await page.click(page.button('Refresh'));
+  assert.match(page.text(), /permission to view/);
+  assert.doesNotMatch(page.text(), /No channels are listed/);
+  failure = 'SERVICE_UNAVAILABLE';
+  await page.click(page.button('Refresh'));
+  assert.equal(page.find(n => n.props.role === 'alert').length, 1);
+  assert.doesNotMatch(page.text(), /permission to view|No channels are listed/);
+});
+
+scenario('Team data settings use owner scope, reject personal fallbacks, and never grant access by opening', async context => {
+  const calls: any[] = [];
+  const { workspace } = await open(context, fake => {
+    fake.api.datasets = async <T>(request: any) => {
+      calls.push(request.command);
+      if (request.command.action === 'listProviders') return { providers: [] } as T;
+      if (request.command.action === 'create') return {} as T;
+      return { resources: [{ reference: { kind: 'dataset', dataset: 'fixture-team' } },
+        { reference: { kind: 'dataset', dataset: 'via-chat' }, via: 'grant' }], cursor: null } as T;
+    };
+  });
+  const page = await mount(workspace, snapshot => createElement(TeamSettingsPage, {
+    workspace, snapshot, locale: 'en', initialSection: 'data', onClose() {}, onOpenChat() {},
+  }));
+  context.after(() => page.unmount());
+  assert.deepEqual(calls.map(c => c.scope), [{ kind: 'mine', team: 'team-aaaa' }]);
+  assert.match(page.text(), /fixture-team/);
+  assert.doesNotMatch(page.text(), /via-chat/);
+  await page.click(page.button('New dataset'));
+  await page.type(page.find(n => n.type === 'input' && n.props.autoFocus)[0], 'Sample');
+  await page.type(page.oneByLabel('Field name 1'), 'Title');
+  await page.submit(page.oneByClass('tw-dsw-create'));
+  assert.equal(calls.find(c => c.action === 'create')?.team, 'team-aaaa');
+  await page.click(page.button('Data providers'));
+  assert.equal(calls.at(-1).action, 'listProviders');
+  assert.match(page.text(), /your account/);
+  const count = calls.length;
+  const member = await mount(workspace, snapshot => createElement(TeamSettingsPage, {
+    workspace, snapshot: { ...snapshot, team: { ...snapshot.team!, role: 'admin' } }, locale: 'en', initialSection: 'data', onClose() {}, onOpenChat() {},
+  }));
+  context.after(() => member.unmount());
+  assert.doesNotMatch(member.text(), /Data providers|Data settings/);
+  assert.equal(calls.length, count);
+});
+
+scenario('Message avatar opens only the matching Team member and never submits a message', async context => {
+  const { workspace, snapshot, fake } = await open(context);
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length > 0);
+  const opened: string[] = [];
+  const page = await mount(workspace, conversationView(workspace, { onOpenMember: (member: { uid: string }) => opened.push(member.uid) }));
+  context.after(() => page.unmount());
+  assert.deepEqual(opened, []);
+  await page.click(page.byClass('tw-author-profile')[0]);
+  assert.deepEqual(opened, ['bob']);
+  assert.ok(await page.key(page.byClass('tw-reply-action')[0], 'F10', { shiftKey: true }));
+  await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Reply')[0]);
+  assert.match(page.oneByClass('tw-context').children.map(textOf).join(''), /Replying to.*Bob/);
+  const row = page.byClass('tw-msg')[2];
+  await page.during(() => row.props.onDoubleClick({ target: row, currentTarget: row }));
+  assert.match(textOf(page.oneByClass('tw-context')), /Three/);
+  assert.equal(fake.commands.filter(command => command.action === 'submit').length, 0);
 });

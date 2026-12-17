@@ -81,7 +81,8 @@ async function openChannelSettings() {
   await wait(`document.querySelector(${JSON.stringify(channelSettings)})`);
 }
 async function openChannelRowSettings() {
-  await press(`${row('chan-general')} + .tw-row-more`);
+  assert.equal(await shown(`${row('chan-general')} + .tw-row-more`), false);
+  await run(`document.querySelector('${row('chan-general')}').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
   const menuItem = `Array.from(document.querySelectorAll('${sidebar} [role="menuitem"]')).find(item => item.textContent.trim() === 'Channel settings')`;
   await wait(menuItem);
   await run(menuItem + '.click()');
@@ -196,6 +197,8 @@ try {
       await click(row('chan-general'));
       await wait(`window.finishPicture && document.querySelector('.tw-file, .tw-post-gallery')`);
       const pending = await picture();
+      assert.equal(await shown('.tw-file-placeholder [role="status"]'), true);
+      assert.equal(await shown('.tw-file-placeholder svg, .tw-file-picture [role="alert"], .tw-file-picture img'), false);
       assert.ok(pending.frame?.[0] > 100 && pending.frame[1] > 80);
       assert.equal(await shown('.tw-msg-bubble .tw-file-picture, .tw-msg-agent .tw-file-picture'), false);
       assert.equal(await shown('.tw-msg-bubble'), !!caption);
@@ -228,6 +231,8 @@ try {
         await wait(`!document.querySelector('${drawer}')`);
       }
       await click(row('lunch-group'));
+      await wait(`document.querySelector('${row('lunch-group')}[aria-current="page"]')`);
+      assert.equal(await shown(`${row('lunch-group')} + .tw-row-more`), false);
       await wait(`!document.querySelector('.tw-file-picture') && document.querySelector('.tw-msg')`);
     }
     if (screenshots) writeFileSync(join(screenshots, 'dimensions.json'), JSON.stringify(readings, null, 2));
@@ -444,8 +449,36 @@ try {
     await openTeamSettings();
     await wait(`document.querySelector(${JSON.stringify(settingsDialog)})?.matches(':modal')`);
     await assertDialogCentered(settingsDialog);
-    assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Team channel directory', 'Invites', 'Assign channel duties', 'Bots']);
+    assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Team channel directory', 'Invites', 'Assign channel duties', 'Data providers', 'Data settings', 'Bots']);
     assert.equal(await sidebarWidth(), initialWidth);
+    await pickSettingsSection(teamSettings, 'Data settings');
+    await wait(`document.querySelector('${teamSettings} .tw-team-data')?.textContent.includes('No datasets yet')`);
+    await pickSettingsSection(teamSettings, 'Data providers');
+    const addSource = `${teamSettings} .tw-team-data .tw-primary:enabled`;
+    await wait(`document.querySelector('${addSource}')`);
+    await press(addSource);
+    const providerForm = '.tw-dsw-dialog[open] .tw-dp-form[data-adding]';
+    await wait(`document.querySelector('${providerForm} input[type="password"]')`);
+    for (const [width, height] of [[1280, 850], [480, 445]]) {
+      await setViewport(width, height);
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      const result = await run(`(() => {
+        const form = document.querySelector('${providerForm}');
+        const scroller = form.querySelector('.tw-provider-scroll');
+        const save = form.querySelector('button[type=submit]');
+        const top = save.getBoundingClientRect().top;
+        scroller.scrollTop = scroller.scrollHeight;
+        return { fits: scroller.scrollWidth <= scroller.clientWidth + 1, pinned: top === save.getBoundingClientRect().top && top + save.offsetHeight <= innerHeight,
+          scrolls: scroller.scrollTop > 0, radio: form.querySelectorAll('input[type=radio]').length };
+      })()`);
+      assert.ok(result.fits && result.pinned && result.radio === 2 && (height > 500 || result.scrolls), JSON.stringify(result));
+      if (screenshots) { mkdirSync(screenshots, { recursive: true }); writeFileSync(join(screenshots, 'add-source-' + width + '.png'), (await win.webContents.capturePage()).toPNG()); }
+    }
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await wait(`!document.querySelector('${providerForm}') && document.querySelector('${teamSettings}')`);
+    await setViewport(1280, 850);
+    await pickSettingsSection(teamSettings, 'General');
     const columns = () => run(`getComputedStyle(document.querySelector('${layout}')).gridTemplateColumns.split(' ').length`);
     assert.equal(await columns(), 2);
     await run(`(() => {
@@ -463,6 +496,7 @@ try {
     await click(inviteMember);
     await wait(`document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')})?.textContent === 'Invites'`);
     assert.equal(await run(`document.querySelector('${teamSettings} .tw-invites button[type="submit"]:enabled').textContent`), 'Create invite link');
+    if (screenshots) writeFileSync(join(screenshots, 'team-invites.png'), (await win.webContents.capturePage()).toPNG());
     await pickSettingsSection(teamSettings, 'General');
     assert.equal(await run(`document.querySelector(${JSON.stringify(field)}).value`), 'Fieldwork Studio');
     await click(`${teamSettings} button[type="submit"]`);
@@ -576,6 +610,17 @@ try {
     await load('?saved=teams&theme=dark&friends=1');
     await wait(`document.querySelector('${row('chan-general')}')`);
     await openTeamSettings();
+    await pickSettingsSection(teamSettings, 'Data providers');
+    await wait(`document.querySelector('${addSource}')`);
+    await press(addSource);
+    await wait(`document.querySelector('${providerForm} input[type="password"]')`);
+    await click(providerForm + ' input[type=radio]:not(:checked)');
+    await wait(`document.querySelector('${providerForm} .tw-dp-plane p').textContent.includes('TLS')`);
+    if (screenshots) {
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      writeFileSync(join(screenshots, 'add-source-dark.png'), (await win.webContents.capturePage()).toPNG());
+    }
+    await click(providerForm + ' .tw-dialog-actions button[type=button]');
     await pickSettingsSection(teamSettings, 'Members & roles');
     await wait(`document.querySelector('${inviteMember}:enabled')`);
     await setViewport(600, 700);
@@ -844,6 +889,16 @@ try {
     };
     const groupRow = row('lunch-group');
     await wait(`document.querySelector(${JSON.stringify(groupRow)})`);
+    await click(groupRow);
+    await wait(`document.querySelector('${groupRow}[aria-current="page"]')`);
+    assert.equal(await shown('.desktop-window-toolbar .tw-link-share, .desktop-window-toolbar [aria-label="Conversation settings"]'), false);
+    assert.equal(await shown(`${groupRow} + .tw-row-more`), false);
+    await wait(`document.querySelector('${detailsButton}')`);
+    await press(detailsButton);
+    await wait(`document.querySelector('${drawer} .tw-link-share')`);
+    assert.equal(await shown(`${drawer} .tw-channel-tools button[aria-haspopup="dialog"]`), true);
+    await press(detailsButton);
+    await wait(`!document.querySelector('${drawer}')`);
     await run(`(() => { const row = document.querySelector(${JSON.stringify(groupRow)}); row.focus(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); })()`);
     await wait(`document.querySelector('${sidebar} [role="menuitem"]')`);
     assert.equal(await run(`document.querySelector('${sidebar} [role="menuitem"]').textContent.trim()`), 'Conversation settings');
@@ -1065,6 +1120,7 @@ try {
   await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await run(`document.querySelector(${JSON.stringify(reply)}).focus({ preventScroll: true })`);
   await wait(`getComputedStyle(document.querySelector(${JSON.stringify(reply)}).parentElement).opacity === '1'`);
+  assert.equal(await run(`getComputedStyle(document.querySelector(${JSON.stringify(reply)}).parentElement).boxShadow`), 'none');
   await click(reply);
   await wait(`document.querySelector('.tw-composer .tw-context-text')?.textContent.includes('Standup in five') && document.activeElement === document.querySelector('.tw-composer .tw-message-editor')`);
   await click('.tw-composer .tw-context button');

@@ -235,7 +235,15 @@ const FriendRow = memo(function FriendRow({ card, uid, locale, tag, now, renderA
     aria-posinset={index + 1} aria-setsize={count} style={height ? { position: 'absolute', top: index * height, insetInline: 0 } : undefined}>
     {/* The browser raises `contextmenu` for the Menu key and Shift+F10 on the focused row too. */}
     <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} title={card.displayName} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
-      onClick={() => workspace.openChat(card.uid)} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
+      onClick={() => workspace.openChat(card.uid)} onFocus={() => onFocusRow(card.uid)} aria-haspopup={'menu'} aria-expanded={menuOpen}
+      aria-keyshortcuts={'Shift+F10 ContextMenu'}
+      onKeyDown={event => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          if (!menuOpen) open('main');
+        }
+      }}
+      onContextMenu={event => { event.preventDefault(); open('main'); }}>
       <ConversationRowContent
         avatar={<Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={conversationAvatarSize} render={renderAvatar} photo={card.avatar} />}
         title={card.displayName} time={time} dateTime={card.lastMessage?.at}
@@ -244,7 +252,7 @@ const FriendRow = memo(function FriendRow({ card, uid, locale, tag, now, renderA
     </button>
     <button ref={moreRef} type="button" className="tw-row-more" aria-label={`${t('tw_more')}: ${card.displayName}`} title={t('tw_more')}
       aria-haspopup="menu" aria-expanded={menuOpen} tabIndex={tabStop ? 0 : -1} onFocus={() => onFocusRow(card.uid)} onClick={() => open('more')}><Icon name="more" /></button>
-    {menuOpen ? <PopupMenu label={card.displayName} items={items} anchor={moreRef} align="end"
+    {menuOpen ? <PopupMenu label={card.displayName} items={items} anchor={origin.current === 'more' ? moreRef : mainRef} align="end"
       onClose={restore => { onMenu(''); if (restore) (origin.current === 'more' ? moreRef : mainRef).current?.focus(); }} /> : null}
   </li>;
 });

@@ -1,3 +1,5 @@
+import { TeamDataSettings } from './TeamDataSettings';
+import { dataText } from './data-text';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotDirectory } from './BotDirectory';
 import { ChannelDirectory, TeamChannelAdmins, useInvitationPages } from './ChannelManagement';
@@ -12,7 +14,7 @@ import { TeamProfileSettings } from './TeamProfileSettings';
 import { Avatar, Dialog, Icon, platformNotice, TeamMark, type RenderAvatar } from './ui';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace';
 
-export type TeamSettingsSection = 'general' | 'members' | 'invites' | 'channelAdmins' | 'channels' | 'bots';
+export type TeamSettingsSection = 'general' | 'members' | 'invites' | 'channelAdmins' | 'channels' | 'bots' | 'providers' | 'data';
 
 /** Owners manage everyone but themselves and other owners; admins manage plain members. */
 export const canManageMember = (viewerRole: TeamRole, viewerUid: string, member: Pick<TeamMember, 'uid' | 'role'>): boolean =>
@@ -73,6 +75,10 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     ...(onOpenChannel ? [{ id: 'channels' as const, text: t('teams_settings_channel_directory'), icon: 'panel' as const }] : []),
     ...(canInvite ? [{ id: 'invites' as const, text: t('teams_invites'), icon: 'link' as const }] : []),
     ...(canAssign ? [{ id: 'channelAdmins' as const, text: t('teams_settings_duty_assign_channel'), icon: 'lock' as const }] : []),
+    ...(team?.role === 'owner' && detail?.team.role === 'owner' && detail.team.id === team.id && detail.team.generation === team.generation && workspace.api.datasets ? [
+      { id: 'providers' as const, text: dataText(locale)('providers_title'), icon: 'dataset' as const },
+      { id: 'data' as const, text: t('tw_team_data_settings'), icon: 'sliders' as const },
+    ] : []),
     ] : []),
     { id: 'bots', text: t('remote_bots'), icon: 'bot' },
   ];
@@ -139,7 +145,9 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
         <Icon name="plus" />{t('tw_team_invite_member')}
       </button> : null}>
       {error && !confirmation ? <p role="alert" className="tw-error">{teamsErrorText(error, locale)}</p> : null}
-      <div hidden={active.id !== 'general'}>
+      {visible && (active.id === 'providers' || active.id === 'data') && <TeamDataSettings
+        key={JSON.stringify([uid, team.id, team.generation, active.id])} api={workspace.api} team={team.id} page={active.id} locale={locale} />}
+      <div className="tw-team-general" hidden={active.id !== 'general'}>
         {active.id === 'general' && !detail ? loading : null}
         <TeamProfileSettings workspace={workspace} snapshot={snapshot} team={team} locale={locale} />
         <section className="tw-team-settings-membership" aria-label={t('teams_team_details')}>
@@ -195,7 +203,8 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       {active.id === 'channels' && visible && onOpenChannel ? <ChannelDirectory workspace={workspace} snapshot={snapshot} locale={locale} showHeading={false}
         navigationRevision={sectionRequest} onOpen={onOpenChannel} /> : null}
       {active.id === 'invites' ? detail ? <div className="tw-invites">
-        {onInviteFriends ? <button type="button" disabled={busy} onClick={onInviteFriends}>{t('friends_invite_action')}</button> : null}
+        {onInviteFriends ? <button className="tw-invite-friends" type="button" aria-haspopup="dialog" disabled={busy} onClick={onInviteFriends}><Icon name="person" />{t('friends_invite_action')}<Icon name="chevronRight" size={14} /></button> : null}
+        <h4>{t('tw_team_new_link')}</h4>
         <InviteFields locale={locale} busy={busy || invitations.busy} onCreate={options => {
           const role = team.role === 'owner' ? inviteRole : 'member';
           return workspace.submitInvite({ teamId: team.id, generation: team.generation }, { ...options, role },
@@ -206,6 +215,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
             <option value="member">{t('teams_member')}</option><option value="admin">{t('teams_admin')}</option>
           </select></label> : null}
         </InviteFields>
+        <h4>{t('tw_team_links')} <span>{invitations.invites.length}{invitations.nextInviteId ? '+' : ''}</span></h4>
         <InvitationList locale={locale} busy={busy || invitations.busy} links={invitations.invites} url={link => inviteLink(link.code, workspace.api.inviteProjectId)}
           subtitle={link => role((link as TeamInvite).role)}
           canRevoke={link => team.role === 'owner' || (link as TeamInvite).role === 'member'}

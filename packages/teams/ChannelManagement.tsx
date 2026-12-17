@@ -757,12 +757,15 @@ export function ChannelDirectory({ workspace, snapshot, locale, navigationRevisi
   const applicationByChannel = new Map(applications.map(row => [row.conversationId, row]));
   const directoryIds = new Set(channels.map(channel => channel.id));
   const loadError = directory.error ?? applicationPages.error;
-  const error = actionError || (loadError ? channelError(loadError, locale) : '');
+  const denied = /PERMISSION[_-]DENIED|FORBIDDEN|MEMBERSHIP_REQUIRED|CHANNEL_TEAM_REQUIRED/i.test(String(directory.error));
+  const error = actionError || (denied ? t('tw_team_directory_denied') : loadError ? channelError(loadError, locale) : '');
   return <section className="tw-profile-directory">
     {showHeading ? <h3>{t('teams_settings_channel_directory')}</h3> : null}
+    <p className="tw-hint">{t('tw_team_directory_hint')}</p>
     <button type="button" className="tw-link" disabled={busy} onClick={() => { setActionError(''); setRefresh(value => value + 1); }}>{t('teams_settings_refresh')}</button>
     {error ? <p role="alert" className="tw-error">{error}</p> : null}
-    {!directory.page && !directory.error ? <p role="status">{t('teams_loading')}</p> : null}
+    {!directory.page && !directory.error || applicationPages.loading && !applicationPages.data ? <p role="status">{t('teams_loading')}</p>
+      : !error && !channels.length && !directory.page?.nextChannelId ? <p className="tw-empty-line" role="status">{t('tw_team_directory_empty')}</p> : null}
     <ul className="tw-channel-roster">{channels.map(channel => {
       const application = applicationByChannel.get(channel.id);
       const admission = directoryAdmission(channel, application);

@@ -96,15 +96,24 @@ export async function runPackagedSidecarSmoke(root, platform, arch) {
   ], {
     cwd: workspace,
     env: sanitizedEnvironment(tempRoot),
-    stdio: ['pipe', 'pipe', 'pipe'],
+    stdio: ['pipe', 'ignore', 'pipe'],
   });
   let stderr = '';
+  let launchError;
+  child.once('error', (error) => { launchError = error; });
+  child.stdin.once('error', (error) => { launchError = error; });
   child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-  child.stdin.end('{"provider_keys":{}}\n');
+  child.stdin.end('{"plugin_secrets":{}}\n');
 
   try {
     const lockfile = await waitFor(
-      () => readdirSync(bridgeDir).find((entry) => entry.endsWith('.lock')),
+      () => {
+        if (launchError) throw launchError;
+        if (child.exitCode !== null || child.signalCode !== null) {
+          throw new Error(`packaged sidecar exited before discovery (${child.exitCode ?? child.signalCode}): ${stderr}`);
+        }
+        return readdirSync(bridgeDir).find((entry) => entry.endsWith('.lock'));
+      },
       'packaged keyless sidecar lockfile',
     );
     assert.ok(lockfile, 'packaged sidecar must publish a discovery lockfile');

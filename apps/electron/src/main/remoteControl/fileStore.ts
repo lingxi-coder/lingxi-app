@@ -219,7 +219,17 @@ async function readJson(path: string): Promise<unknown> {
 async function atomicJson(dir: string, name: string, value: unknown): Promise<void> {
   const temp = join(dir, `${name}.tmp`);
   const file = await open(temp, 'w', 0o600);
-  try { await file.writeFile(JSON.stringify(value)); await file.sync(); } finally { await file.close(); }
+  try {
+    await file.writeFile(JSON.stringify(value));
+    await file.sync();
+    if (process.platform === 'win32') {
+      // Flush the published file through its original writable handle. Node
+      // cannot flush a Windows directory handle opened for reading.
+      await rename(temp, join(dir, name));
+      await file.sync();
+      return;
+    }
+  } finally { await file.close(); }
   await rename(temp, join(dir, name));
   const directory = await open(dir, 'r');
   try { await directory.sync(); } finally { await directory.close(); }
@@ -234,7 +244,7 @@ async function digest(path: string): Promise<string> {
 
 async function durableDirectory(path: string): Promise<void> {
   const created = await mkdir(path, { recursive: true, mode: 0o700 });
-  if (!created) return;
+  if (!created || process.platform === 'win32') return;
   const stop = dirname(resolve(created));
   for (let current = resolve(path);; current = dirname(current)) {
     const directory = await open(current, 'r');

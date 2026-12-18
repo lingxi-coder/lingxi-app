@@ -138,8 +138,11 @@ export function withFileRefreshIntents(store: CodexSessionStore, directory: () =
       const target = await path(id);
       const handle = await open(target, 'wx', 0o600);
       try { await handle.writeFile(value); await handle.sync(); } finally { await handle.close(); }
-      const parent = await open(await directory(), 'r');
-      try { await parent.sync(); } finally { await parent.close(); }
+      // Windows flushes the exclusively created intent through the writable handle above.
+      if (process.platform !== 'win32') {
+        const parent = await open(await directory(), 'r');
+        try { await parent.sync(); } finally { await parent.close(); }
+      }
     },
     async delete(id) {
       if (!isIntent(id)) return store.delete(id);

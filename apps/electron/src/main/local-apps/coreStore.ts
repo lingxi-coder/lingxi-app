@@ -30,7 +30,8 @@ async function syncStagedTree(path: string): Promise<void> {
     for (const name of await fs.readdir(path)) await syncStagedTree(join(path, name));
     if (process.platform === 'win32') return;
   } else if (!stat.isFile()) throw new Error('Application staging contains a special file');
-  const handle = await fs.open(path, 'r');
+  // Windows FlushFileBuffers requires write access. Open without truncating the staged file.
+  const handle = await fs.open(path, process.platform === 'win32' ? 'r+' : 'r');
   try { await handle.sync(); } finally { await handle.close(); }
 }
 /** Only the Rust library owns identities, releases, consent digests and run records. */

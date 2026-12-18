@@ -58,7 +58,7 @@ agent = { workspace = true }
 # Canonical pricing-model id for the stream-json per-model usage block
 # (`canonicalModel`, cc 2.1.218 `yo(r)` = `firstPartyNameToCanonical`).
 cost = { workspace = true }
-dirs = "5"
+dirs = "6"
 tui = { path = "../tui" }
 tui-core = { path = "../tui-core" }
 session = { workspace = true }

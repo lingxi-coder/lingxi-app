@@ -104,7 +104,7 @@ local-app = { workspace = true }
 cost = { workspace = true }
 # S2: resolve `~/.claude` (claude_home) + the global `.mcp.json` path, and the
 # F2-04 `~/.claude/bridge/<port>.lock` discovery dir.
-dirs = "5"
+dirs = "6"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "io-util", "io-std", "process"] }
 # `CancellationToken` (the per-turn cancel seam) is available in the default
 # surface of tokio-util 0.7 — no extra feature needed.
@@ -145,7 +145,7 @@ tool-computer-use = { workspace = true }
 # = true)]`, so the "client never answers" deadline is exercised by advancing the
 # runtime's clock rather than by sleeping for the real timeout.
 tokio = { workspace = true, features = ["test-util"] }
-tokio-tungstenite = "0.21"
+tokio-tungstenite = "0.24"
 http = "1"
 once_cell = "1"
 # S2: deterministic sandbox dirs for the boot/assembly + end-to-end serve tests.

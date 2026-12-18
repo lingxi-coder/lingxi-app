@@ -13,6 +13,12 @@ criteria = "safe-to-deploy"
 version = "0.16.1"
 notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/app.md (SHA-256 a94233dd5f64c5423496237ba2aea0ffe73199a30119c6bb609d95ac7e76335b). Dependency implementations are outside this review."
 
+[[audits.asn1-rs-impl]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 bbdb0c80d2326e53701e5d27762b8dc99663817ce95be2623437fc39931b192c). See package-specific limits in the report."
+
 [[audits.borrow-or-share]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -151,6 +157,12 @@ criteria = "safe-to-deploy"
 version = "0.3.1"
 notes = "AI-assisted full exact-version source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-04/round4/lane-b/review.md (SHA-256 b31087777a0c9affb9e1ac74a92f7bd43ad75fc57382b929cd916a6b09caad8d); cross-review: supply-chain/reviews/2026-11-04/round4/lane-a/cross-opaque-debug.md (SHA-256 d8ea3898a465d9c4ef154a44af91f5a674f552cf1e2239d14bb99907c06afc4f). Package-local documented semantics and explicit caller/dependency limitations are recorded; no consumer or toolchain certification."
 
+[[audits.ptr_meta_derive]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.3.2"
+notes = "Single AI source review with metadata probes, supply-chain/reviews/2026-12-18/ptr-meta-derive.md (SHA-256 79db13c488c198211422da51ad16f473217960597e1f42c948924fc3365b1124). Assumes a trusted ptr_meta path and sound field metadata implementations."
+
 [[audits.rand_xorshift]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -162,6 +174,12 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "1.2.1"
 notes = "AI-assisted full exact package source review and independent cross-review. Primary: supply-chain/reviews/2026-11-03/round3/lane-b/review.md (SHA-256 81f9752102d7bc822e3783ae770bb3c1d045426062e108685cfb8fcb20783867); cross-review: supply-chain/reviews/2026-11-03/round3/lane-a/cross-lane-b.md (SHA-256 223935f928dc70f0bfafb659e8eafb783596db8c4e390f1f0ffcf20cdbea7d90). All 23 shipped unsafe marker implementations and feature gates reviewed under documented aliasing, lifetime and mutation contracts; downstream unsafe implementations and consumers require separate review."
+
+[[audits.substring]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.4.5"
+notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 bbdb0c80d2326e53701e5d27762b8dc99663817ce95be2623437fc39931b192c). See package-specific limits in the report."
 
 [[audits.tower-service]]
 who = "Codex AI-assisted"
@@ -210,6 +228,12 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.4.72"
 notes = "AI-assisted full exact-version source review and independent root cross-review. Evidence: supply-chain/reviews/2026-11-04/round6/wasm-bindgen-futures/review.md (SHA-256 9dc0ce4c3e96388c45bf50bdb3e93b8041da6290afdb73b9f6119ac80035fb37); cross-review: supply-chain/reviews/2026-11-04/round6/wasm-bindgen-futures/root-cross-review.md (SHA-256 4e51b9cadda7ae9ae95bba7273c7e386061703de0abcb1a28838e7023c5c003c). Scope is this exact re-export package; js-sys, wasm-bindgen, their macros and consumers require separate audits."
+
+[[audits.wasm-bindgen-macro]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.122"
+notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 bbdb0c80d2326e53701e5d27762b8dc99663817ce95be2623437fc39931b192c). See package-specific limits in the report."
 
 [[audits.windows-link]]
 who = "Codex (AI)"

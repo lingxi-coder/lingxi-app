@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -265,6 +266,7 @@ export function prepareMacGStreamerRuntime(sidecar, frameworksDirectory, expecte
   for (const item of replacementsByDestination.values()) {
     const destination = item.destination;
     if (item.plugin) copyFileSync(item.source, destination);
+    chmodSync(destination, 0o755);
     // The universal SDK ships local symbols with build-machine paths.
     // Strip only staged dylibs, keeping exports and the SDK intact.
     run('/usr/bin/strip', ['-S', '-x', destination]);

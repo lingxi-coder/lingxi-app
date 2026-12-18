@@ -7,7 +7,7 @@
 #
 # All engine round-trip tests are KEYLESS: with no ANTHROPIC_API_KEY the engine
 # is expected to terminate in an Error / TurnEnded event, which is exactly what
-# the round-trip tests assert. No secret is required by any job here.
+# the round-trip tests assert. Only the main push Market checkout needs a read-only token.
 
 name: clients
 
@@ -340,7 +340,29 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Set up Node for the isolated Market service
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Check out the pinned Market device fixture
+        id: market
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          repository: lingxi-coder/local-app-market
+          ref: ec2ff728b3625487554df8e016ec9aa5e2e5cd7d
+          path: .ci-market
+          token: ${{ secrets.LOCAL_APP_MARKET_READ_TOKEN }}
+          persist-credentials: false
+
       - name: Full distribution app lifecycle, repair and process recovery
+        # Keep collecting independent failures if the private checkout failed.
+        if: "!cancelled() && (success() || steps.market.outcome == 'failure')"
+        env:
+          LOCAL_APP_MARKET_CHECKOUT: ${{ steps.market.outcome == 'success' && format('{0}/.ci-market', github.workspace) || '' }}
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 35
         with:
@@ -408,9 +430,31 @@ jobs:
             --runtime-root "$(python3 scripts/lib/runtime_source.py --root)" \
             --native-root apps/android/native/app/build/mobileLinuxNative/play/native-support
 
+      - name: Set up Node for the isolated Market service
+        if: matrix.suite == 'regressions' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Check out the pinned Market device fixture
+        id: market
+        if: matrix.suite == 'regressions' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          repository: lingxi-coder/local-app-market
+          ref: ec2ff728b3625487554df8e016ec9aa5e2e5cd7d
+          path: .ci-market
+          token: ${{ secrets.LOCAL_APP_MARKET_READ_TOKEN }}
+          persist-credentials: false
+
       # Exercise Goal on API 30 and guest runtime regressions on the same
       # API 35 Google APIs image as the SDK's android-x86-runtime workflow.
       - name: Android emulator ${{ matrix.suite }}
+        # Keep collecting independent failures if the private checkout failed.
+        if: "!cancelled() && (success() || steps.market.outcome == 'failure')"
+        env:
+          LOCAL_APP_MARKET_CHECKOUT: ${{ steps.market.outcome == 'success' && format('{0}/.ci-market', github.workspace) || '' }}
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: ${{ matrix.suite == 'goal' && 30 || 90 }}
         with:

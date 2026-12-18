@@ -173,15 +173,15 @@ class UnifiedLocalAppsAcceptanceTest {
         val endpoint = InstrumentationRegistry.getArguments().getString("localAppMarketRoot")
             ?: error("Start the isolated TLS market fixture and pass localAppMarketRoot")
         require(URI(endpoint).host == "127.0.0.1")
-        val certificate = File(context.filesDir, "local-app-acceptance-fixtures/market-ca.pem")
-        val ca = certificate.inputStream().use { java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(it) }
+        val encoded = requireNotNull(InstrumentationRegistry.getArguments().getString("localAppMarketCa"))
+        val ca = android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE).inputStream().use {
+            java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(it)
+        }
         val keys = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply { load(null, null); setCertificateEntry("local-acceptance", ca) }
         val trust = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(keys) }
         val tls = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
-        val previousTLS = javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory()
-        javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(tls.socketFactory)
         val apps = UnifiedLocalApps.get(context)
-        val market = UnifiedAppMarket(context, apps, endpoint)
+        val market = UnifiedAppMarket(context, apps, "$endpoint/api/v2")
         val created = mutableListOf<String>(); val sources = mutableListOf<File>()
         suspend fun fixture(path: String, post: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
             val url = URI(endpoint).resolve("/__test/$path").toURL()
@@ -195,7 +195,9 @@ class UnifiedLocalAppsAcceptanceTest {
             }
         }
         NativeAppActivityHost(android.content.Intent(context, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)).use {
+            val previousTLS = javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory()
             try {
+                javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(tls.socketFactory)
                 market.capabilities()
                 val state = fixture("state"); val remote = state.getString("appId")
                 val installed = market.install(remote); created.add(installed.id)
@@ -230,6 +232,17 @@ class UnifiedLocalAppsAcceptanceTest {
                 val reviewed = fixture("state")
                 val pending = market.install(remote, apps.get(installed.id))
                 assertEquals(updated.currentRevision, pending.currentRevision)
+                if (!com.lingxi.code.BuildConfig.MOBILE_LINUX_FULL) {
+                    assertEquals(updated.latestRevision, pending.latestRevision)
+                    assertEquals(advanced.getString("compatibleVersion"), pending.marketOrigin?.releaseId)
+                    assertNotEquals(reviewed.getString("executableVersion"), pending.marketOrigin?.releaseId)
+                    fixture("takedown", true)
+                    try { market.install(remote, pending); fail("Unavailable listings cannot update") }
+                    catch (_: com.lingxi.code.market.MarketException) { }
+                    assertTrue(http(second, "", entry = true).second.decodeToString().contains("NATIVE-MARKET-V2"))
+                    assertEquals("retain across market releases", note.readText())
+                    return@use
+                }
                 val candidate = apps.release(pending.id, pending.latestRevision)
                 assertEquals(updated.marketOrigin?.releaseId, pending.marketOrigin?.releaseId)
                 assertEquals(reviewed.getString("executableVersion"), candidate.marketOrigin?.releaseId)

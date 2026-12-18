@@ -50,7 +50,7 @@ def run_goal(command, *, cwd, timeout):
             raise
 
 
-def android_direct_apps():
+def android_direct_apps(market_args=None):
     # Require a single emulator and fresh installs. Never replace a developer's app.
     serial = subprocess.check_output(["adb", "-e", "get-serialno"], text=True).strip()
     if not re.fullmatch(r"emulator-[0-9]+", serial):
@@ -71,9 +71,15 @@ def android_direct_apps():
         subprocess.run([*adb, "shell", "pm", "grant", "com.lingxi.code.direct.debug",
                         "android.permission.POST_NOTIFICATIONS"], check=True, timeout=30)
     # Run the release lifecycle first, as it activates the bundled rootfs.
-    for case in DIRECT_APPS:
+    market_case = "UnifiedLocalAppsAcceptanceTest#marketInstallUpdateRemixReviewAndTakedown"
+    cases = (*DIRECT_APPS, market_case) if market_args else DIRECT_APPS
+    for case in cases:
+        extra = []
+        if case == market_case:
+            for key, value in market_args.items():
+                extra.extend(["-e", key, value])
         result = subprocess.run([
-            *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class", APP_TEST_PACKAGE + case,
+            *adb, "shell", "am", "instrument", "-w", "-r", *extra, "-e", "class", APP_TEST_PACKAGE + case,
             "com.lingxi.code.direct.debug.test/androidx.test.runner.AndroidJUnitRunner",
         ], capture_output=True, text=True, timeout=300)
         if result.returncode and "device offline" in result.stderr:
@@ -112,7 +118,14 @@ def android(address, port, rootfs_evidence, variant, include_regressions, regres
     if not regressions_only:
         android_goal(command, results, address, port)
     if include_regressions or regressions_only:
-        android_regressions(command, results, paired_direct_apps)
+        market = os.environ.get("LOCAL_APP_MARKET_CHECKOUT")
+        if market:
+            from android_market_fixture import android_market
+            with android_market(Path(market)) as args:
+                flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
+                android_regressions([*command, *flags], results, paired_direct_apps)
+        else:
+            android_regressions(command, results, paired_direct_apps)
 
 
 def android_goal(command, results, address, port):
@@ -188,6 +201,7 @@ def android_failure_location(detail, classname):
 def android_regressions(command, results, paired_direct_apps):
     filters = [f"-Pandroid.testInstrumentationRunnerArguments.notClass={ANDROID_GOAL_CLASS}"]
     if paired_direct_apps:
+        filters.append("-Pandroid.testInstrumentationRunnerArguments.seedInterruptedSkillFixture=true")
         # UTP drops everything after the first comma in a notClass argument.
         filters.append(f"-Pandroid.testInstrumentationRunnerArguments.notAnnotation={APP_TEST_PACKAGE}FullDistributionOnly")
     started = time.time()
@@ -301,6 +315,11 @@ def main():
         mode.add_argument("--regressions-only", action="store_true")
     args = parser.parse_args()
     if args.platform == "android-direct-apps":
+        market = os.environ.get("LOCAL_APP_MARKET_CHECKOUT")
+        if market:
+            from android_market_fixture import android_market
+            with android_market(Path(market)) as args:
+                return android_direct_apps(args)
         return android_direct_apps()
     if (args.platform == "android" and args.paired_direct_apps
             and (args.variant != "play" or not args.regressions_only)):

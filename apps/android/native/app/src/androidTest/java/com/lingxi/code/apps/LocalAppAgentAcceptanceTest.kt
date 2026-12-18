@@ -1610,11 +1610,43 @@ class LocalAppAgentAcceptanceTest {
     }
 
     @Test fun cleanupInterruptedSkillFixtureProvider() = runBlocking<Unit> {
-        val providerId = InstrumentationRegistry.getArguments().getString("fixtureCleanupProviderId")
-            ?: error("Pass the exact interrupted test-fixture provider ID for cleanup.")
-        val accountId = InstrumentationRegistry.getArguments().getString("fixtureCleanupAccountId")
-            ?: error("Pass the exact interrupted test-fixture account UUID for cleanup.")
+        val args = InstrumentationRegistry.getArguments()
         val journal = File(context.filesDir, "ag-ui-android-skill-fixture-provider.json")
+        if (args.getString("seedInterruptedSkillFixture") == "true") {
+            check(!journal.exists()) { "An existing recovery journal must be handled separately." }
+            check(!args.containsKey("fixtureCleanupProviderId") && !args.containsKey("fixtureCleanupAccountId"))
+            val before = createSkillFixtureResources("https://127.0.0.1", "fixture", journal)
+            val seedDefault = before.originalDefaultModel.isBlank()
+            try {
+                if (seedDefault) {
+                    val baseline = before.fixtureProvider.copy(
+                        id = "agui-default-" + UUID.randomUUID().toString().take(8),
+                        isDefault = true, credentialConfigured = false,
+                    )
+                    persistProviderRowsForAcceptance(before.originalProviders + baseline)
+                }
+                val resources = createSkillFixtureResources("https://127.0.0.1", "fixture", journal)
+                try {
+                    configureSkillFixtureProvider(resources, UUID.randomUUID().toString())
+                    recoverInterruptedSkillFixture(journal)
+                    check(!journal.exists())
+                    assertEquals(JSONArray(resources.originalProvidersLlmRaw ?: "[]").toString(), providerRowsFromFreshPreferencesFile())
+                } finally {
+                    cleanupSkillFixture(resources)
+                }
+            } finally {
+                if (seedDefault && !journal.exists()) {
+                    restoreProviderSettingsRawValues(before.originalProvidersLlmPresent, before.originalProvidersLlmRaw,
+                        before.originalAudioProviderRegionPresent, before.originalAudioProviderRegionRaw)
+                    assertEquals(before.originalProvidersLlmRaw, providerRowsFromFreshPreferencesFile())
+                }
+            }
+            return@runBlocking
+        }
+        val providerId = args.getString("fixtureCleanupProviderId")
+            ?: error("Pass the exact interrupted test-fixture provider ID for cleanup.")
+        val accountId = args.getString("fixtureCleanupAccountId")
+            ?: error("Pass the exact interrupted test-fixture account UUID for cleanup.")
         if (journal.isFile) {
             assertEquals(providerId, JSONObject(journal.readText()).getString("providerId"))
             assertEquals(accountId, JSONObject(journal.readText()).getString("accountId"))

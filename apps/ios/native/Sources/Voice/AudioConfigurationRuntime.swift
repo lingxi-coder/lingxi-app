@@ -16,17 +16,29 @@ func resolveAudioLanguageForNativeDevice(
 }
 
 /// Keep AVFoundation objects on the discovery thread. Only the identifiers and
-/// the language-specific default are needed to resolve a route.
+/// immutable metadata crosses back to the UI for voice selection.
 struct SystemSpeechInventory: Sendable {
     let identifiers: [String]
     let defaultLanguage: String?
 
+    struct Voice: Sendable {
+        let identifier: String
+        let name: String
+        let language: String
+        let quality: Int
+    }
+
+    private(set) var voices: [Voice] = []
+    static let didRefresh = Notification.Name("SystemSpeechInventory.didRefresh")
     static let pending = SystemSpeechInventory(identifiers: [], defaultLanguage: nil)
 
     static func discover(language: String) -> Self {
-        let ids = AVSpeechSynthesisVoice.speechVoices().map(\.identifier)
+        let voices = AVSpeechSynthesisVoice.speechVoices().map {
+            Voice(identifier: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue)
+        }
+        let ids = voices.map(\.identifier)
         let hasDefault = ids.isEmpty && AVSpeechSynthesisVoice(language: language) != nil
-        return Self(identifiers: ids, defaultLanguage: hasDefault ? language : nil)
+        return Self(identifiers: ids, defaultLanguage: hasDefault ? language : nil, voices: voices)
     }
 
     func readiness(for language: String) -> AudioReadiness {

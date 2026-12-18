@@ -213,6 +213,8 @@ final class VoiceCapabilityModel {
     private let configurationStore: AudioConfigurationStore
     private let previewPlayback: VoicePreviewPlayback
     private let modelStore: VoiceModelStore
+    private var speechInventoryObserver: NotificationObserverRegistration?
+    private var speechInventory = SystemSpeechInventory.pending
     private var mediaRuntimeStatusObserver: NotificationObserverRegistration?
 
     var language: String
@@ -276,6 +278,17 @@ final class VoiceCapabilityModel {
         microphonePermissionStatus = Self.resolveMicrophonePermissionStatus()
         microphoneGranted = microphonePermissionStatus == .granted
         let notificationCenter = NotificationCenter.default
+        speechInventory = IOSAudioService.shared.speechInventory
+        let inventoryObserver = notificationCenter.addObserver(
+            forName: SystemSpeechInventory.didRefresh, object: nil, queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self, notification.object as? IOSAudioService === IOSAudioService.shared else { return }
+                self.speechInventory = IOSAudioService.shared.speechInventory
+                self.refreshVoiceOptions()
+            }
+        }
+        speechInventoryObserver = NotificationObserverRegistration(center: notificationCenter, observer: inventoryObserver)
         let observer = notificationCenter.addObserver(
             forName: AudioConfigurationStore.mediaRuntimeStatusDidChangeNotification,
             object: configurationStore,
@@ -478,9 +491,7 @@ final class VoiceCapabilityModel {
             kind: .speech,
             preference: preference,
             language: effectiveLanguageIdentifier,
-            systemStatus: systemVoiceIDs.isEmpty
-                ? (AVSpeechSynthesisVoice(language: effectiveLanguageIdentifier) == nil ? .unavailable : .available)
-                : .available,
+            systemStatus: speechInventory.readiness(for: effectiveLanguageIdentifier),
             offlineModels: availableOfflineModels,
             systemVoiceIds: systemVoiceIDs,
             sessionContext: cloudService.routeContext,
@@ -499,7 +510,7 @@ final class VoiceCapabilityModel {
     }
 
     private var systemVoiceIDs: [String] {
-        AVSpeechSynthesisVoice.speechVoices().map(\.identifier)
+        speechInventory.identifiers
     }
 
     private var availableOfflineModels: [AudioOfflineModelAvailability] {
@@ -759,8 +770,14 @@ final class VoiceCapabilityModel {
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: effectiveLanguageIdentifier))
         recognizerAvailable = recognizer?.isAvailable == true
         onDeviceAvailable = recognizer?.supportsOnDeviceRecognition == true
-        let effectiveLanguageIdentifier = effectiveLanguageIdentifier
         modelStates = modelStore.states
+        refreshVoiceOptions()
+        errorMessage = configurationStore.lastError?.localizedDescription ?? permissionMessage
+        IOSAudioService.shared.publishCapabilitySnapshot()
+    }
+
+    private func refreshVoiceOptions() {
+        let effectiveLanguageIdentifier = effectiveLanguageIdentifier
         let defaultVoice = SystemVoiceOption(
             id: VoiceOptionIdentity.systemDefault,
             name: String(localized: "settings_voice_default_ios"),
@@ -775,13 +792,13 @@ final class VoiceCapabilityModel {
             quality: .default,
             source: .system
         )
-        let discoveredSystemVoices = AVSpeechSynthesisVoice.speechVoices()
+        let discoveredSystemVoices = speechInventory.voices
             .map {
                 SystemVoiceOption(
                     id: "system:\($0.identifier)",
                     name: $0.name,
                     language: $0.language,
-                    quality: $0.quality,
+                    quality: AVSpeechSynthesisVoiceQuality(rawValue: $0.quality) ?? .default,
                     source: .system
                 )
             }
@@ -813,8 +830,6 @@ final class VoiceCapabilityModel {
                 }
             }
         voices = [automaticVoice] + systemVoices + offlineVoices
-        errorMessage = configurationStore.lastError?.localizedDescription ?? permissionMessage
-        IOSAudioService.shared.publishCapabilitySnapshot()
     }
 
     func requestPermissions() async {

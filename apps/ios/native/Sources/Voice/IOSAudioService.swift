@@ -50,7 +50,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
     private let onInvalidation: (@MainActor (VoiceAudioSessionCoordinator.Invalidation) async -> Void)?
     private weak var capabilityCache: IOSAudioCapabilitySnapshotCache?
     private var invalidationTask: Task<Void, Never>?
-    private var speechInventory = SystemSpeechInventory.pending
+    private(set) var speechInventory = SystemSpeechInventory.pending
     private var discoveringSpeechVoices = false
     private var scheduledCapabilityRefresh: Task<Void, Never>?
     private var capabilityObservers: [NSObjectProtocol] = []
@@ -221,6 +221,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 guard let self else { return }
                 self.discoveringSpeechVoices = false
                 self.speechInventory = inventory
+                NotificationCenter.default.post(name: SystemSpeechInventory.didRefresh, object: self)
                 self.publishCapabilitySnapshot()
                 if language != resolveAudioLanguageForNativeDevice(configured: self.configurationStore.configuration.language) {
                     self.refreshSpeechInventory()

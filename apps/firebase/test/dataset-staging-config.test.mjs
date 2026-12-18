@@ -87,3 +87,17 @@ test('waiting visualization checks have their own many-request function and Host
     assert.equal(config.hosting.rewrites[watch].function.functionId, 'teamsWatchApi');
   `], { env: { ...process.env, FIREBASE_CONFIG: JSON.stringify({ projectId: 'lingxi-5e4b2' }), GCLOUD_PROJECT: 'lingxi-5e4b2' } });
 });
+
+test('the general Teams function refuses heartbeats before loading datasets', () => {
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { EventEmitter } from 'node:events';
+    const { teamsApi, teamsPresenceApi } = await import(${JSON.stringify(entry.href)});
+    for (const [api, url, expected] of [[teamsApi, '/v1/teams/presence', 404], [teamsPresenceApi, '/v1/teams', 404],
+      [teamsPresenceApi, '/v1/teams/presence', 401]]) {
+      const res = Object.assign(new EventEmitter(), { status(value) { this.code = value; return this; }, json() {}, set() {}, send() {} });
+      await api({ method: 'POST', url, headers: {}, rawBody: Buffer.from('{}') }, res);
+      assert.equal(res.code, expected);
+    }
+  `], { env: { ...process.env, FIREBASE_CONFIG: JSON.stringify({ projectId: 'demo-team-presence' }), GCLOUD_PROJECT: 'demo-team-presence' } });
+});

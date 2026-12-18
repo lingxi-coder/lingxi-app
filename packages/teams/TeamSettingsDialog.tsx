@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useBotNames, useMemberPresence } from './MemberPresence';
+import { useMemo, useState, type ReactNode } from 'react';
 import { autoReplyBots } from './AutoReplyDialog';
 import { scopedBots } from './BotScopeDialog';
 import { ChannelPanelContent } from './ChannelManagement';
@@ -63,9 +64,14 @@ function DirectConversationSettings({ workspace, snapshot, locale, renderAvatar,
   const t = useTeamsText(locale);
   const [section, setSection] = useState<'members' | 'bots'>('members');
   const team = snapshot.team!;
-  const people = panelParticipants(conversation, snapshot, locale);
-  const roster = <ConversationPeople people={people} directory={snapshot.directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />;
-  if (!autoReplyBots(conversation, snapshot).bots.length && !scopedBots(conversation, snapshot).length) {
+  const { directory, uid } = snapshot;
+  const bots = useBotNames(snapshot.bots);
+  const people = useMemo(() => panelParticipants(conversation, { directory, bots, uid }, locale),
+    [conversation, directory, bots, uid, locale]);
+  const hasBots = autoReplyBots(conversation, snapshot).bots.length > 0 || scopedBots(conversation, snapshot).length > 0;
+  const presence = useMemberPresence(workspace, snapshot, !hasBots || section === 'members', people);
+  const roster = <ConversationPeople presence={presence} people={people} directory={snapshot.directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />;
+  if (!hasBots) {
     return <section className="tw-settings-section tw-settings-dialog-members">
       <div className="tw-settings-heading"><h2>{t('teams_members')}</h2></div>
       {roster}

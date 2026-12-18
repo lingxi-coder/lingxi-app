@@ -11,6 +11,8 @@ export type TeamDuty = typeof TEAM_DUTIES[number];
 export const hasTeamDuty = (member: Pick<TeamSummary, 'role' | 'duties'> | undefined, duty: TeamDuty) =>
   member?.role === 'owner' || (member?.role === 'admin' && member.duties?.includes(duty) === true);
 export interface TeamSummary { id: string; name: string; memberCount: number; role: TeamRole; generation: number; duties?: TeamDuty[] }
+export type PresenceScope = MessageScope & { ids: string[] };
+export type PresenceUpdate = { unverified: true } | { rows: { uid: string; online: boolean }[] } | { error: 'denied' | 'temporary' };
 export interface TeamMember { uid: string; displayName: string; role: TeamRole; generation: number; duties?: TeamDuty[]; dutyRevision?: number }
 export interface InviteLink { id: string; name: string; code: string; expiresAt: string; uses: number; maxUses: number; revoked: boolean }
 export interface InviteOptions { name: string; maxUses: number; ttlSeconds: number }
@@ -72,6 +74,8 @@ export interface TeamsApi extends MessageApi {
   services?<T>(command: import('./hosted-service.js').ServiceCommand): Promise<T>;
   serviceMessages?<T>(command: Record<string, unknown> & { serviceId: string; generation: number; action: string }): Promise<T>;
   list(): Promise<{ teams: TeamSummary[] }>;
+  heartbeat?(): Promise<{ now: number; renewAfterMs?: number }>;
+  watchPresence?(scope: PresenceScope, next: (update: PresenceUpdate) => void): () => void;
   detail(teamId: string): Promise<TeamDetail>;
   watchTeamRoster?(scope: MessageScope, next: (snapshot: TeamRosterSnapshot) => void): () => void;
   execute(command: TeamCommand): Promise<TeamResult>;
@@ -99,11 +103,14 @@ export interface DesktopTeamsApi {
   offerSharedBot(uid: string, input: OfferSharedBotInput): Promise<void>;
   acceptSharedBot(uid: string, input: AcceptSharedBotInput): Promise<{ sharedBotId: string; revision: number }>;
   list(uid: string): Promise<{ teams: TeamSummary[] }>;
+  heartbeat?(uid: string): Promise<{ now: number } | { retryAfterMs: number }>;
+  watchPresence?(uid: string, scope: PresenceScope, next: (update: PresenceUpdate) => void): () => void;
   detail(uid: string, teamId: string): Promise<TeamDetail>;
   watchTeamRoster?(uid: string, scope: MessageScope, next: (snapshot: TeamRosterSnapshot) => void): () => void;
   execute(uid: string, command: TeamCommand): Promise<TeamResult>;
   onChanged: TeamsApi['onChanged'];
-  messages<T>(uid: string, command: MessageCommand): Promise<T>;
+  messages<T>(uid: string, command: MessageCommand, readId?: string): Promise<T>;
+  cancelBotRead?(uid: string, readId: string): Promise<void>;
   historyPage?(uid:string,scope:MessageScope,conversationId:string,beforeSeq:number):Promise<TeamMessage[]>;
   services<T>(uid: string, command: import('./hosted-service.js').ServiceCommand): Promise<T>;
   serviceMessages<T>(uid: string, command: Record<string, unknown> & { serviceId: string; generation: number; action: string }): Promise<T>;
@@ -112,7 +119,7 @@ export interface DesktopTeamsApi {
   prefetchMessages?(uid: string, scope: MessageScope, conversationId: string): () => void;
 }
 export class TeamsApiError extends Error {
-  constructor(public readonly code: string, public readonly status: number) { super(code); }
+  constructor(public readonly code: string, public readonly status: number, public readonly retryAfterMs?: number) { super(code); }
 }
 const visualizationWatchPath = '/visualization-watch';
 /** A waiting `changes` check is held open by the server, so it has its own route and function. */
@@ -160,7 +167,8 @@ export function teamsTransport(base: string, token: () => Promise<string>, fetch
       return { data: await response.arrayBuffer() } as T;
     }
     const value = await response.json();
-    if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status);
+    if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status,
+      Number.isFinite(value?.error?.retryAfterMs) ? value.error.retryAfterMs : undefined);
     if (visualization?.action === 'publish' && value?.status === 'uploading'
         && response.headers.get('Accept-Post')?.split(',').some(type => type.trim() === visualizationPartType)) {
       return { ...value, binaryParts: true } as T;

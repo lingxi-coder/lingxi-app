@@ -285,11 +285,13 @@ export interface TeamsSnapshot {
   /** Each explicit example fill is observable even when its text matches the previous snapshot. */
   readonly draftFillRevision: number;
   readonly bots: SharedBotCard[];
+  readonly botIndex?: { positions: ReadonlyMap<string, number>; version: number; changed: readonly string[] };
   /** A known refusal stays blocked through status expiry/network failure until a fresh Ready projection. */
   readonly blockedBotIds: readonly string[];
   /** The Bot list has been fetched at least once for this team. */
   readonly botsLoaded: boolean;
   /** The Bot list could not be fetched, so Bot availability is unknown. */
+  readonly botChannelsDown?: number;
   readonly botsUnverified: boolean;
   /** Code of the failed Bot list read behind `botsUnverified`; empty otherwise. A friend chat reads an ended friendship from it (D25). */
   readonly botsError: string;
@@ -334,57 +336,331 @@ const isVerdict = (error: unknown): boolean => error instanceof Error && /^[A-Z]
 class BotCards {
   private closed = false;
   private running = false;
-  private again = false;
-  private deadline: ReturnType<typeof setTimeout> | undefined;
+  private queued: Set<string> | 'all' | undefined;
+  private retry?: ReturnType<typeof setTimeout>;
+  private failures = 0;
+  private loaded = false;
+  private confirmFeed?: () => void;
+  revalidateFeed(confirm: () => void) {
+    this.confirmFeed = confirm;
+    void this.refresh();
+  }
+  // Deadlines for calibrated responses never use the device wall clock.
+  private readonly deadlines = new WeakMap<SharedBotCard, number>();
+  private readonly buckets = new Map<number, { ids: Set<string>; at: number; timer: ReturnType<typeof setTimeout> }>();
+  private readonly slots = new Map<string, number>();
   private cards: SharedBotCard[] = [];
   private readonly blocked = new Set<string>();
-  private expiresAt = (bot: SharedBotCard): number | undefined => bot.statusExpiresAt;
-  private expire = (): void => {
-    const now = Date.now();
-    this.cards = this.cards.map(bot => { const at = this.expiresAt(bot); return at !== undefined && at <= now ? { ...bot, ready: false, availability: 'unverified' } : bot; });
-    this.apply(this.cards, '', [...this.blocked]);
-  };
-  constructor(private readonly api: TeamsApi, private readonly scope: MessageScope, private readonly apply: (bots: SharedBotCard[] | undefined, error?: string, blocked?: readonly string[]) => void) {}
-  readonly refresh = async (): Promise<void> => {
+  private remaining(bot: SharedBotCard) {
+    const deadline = this.deadlines.get(bot);
+    return deadline === undefined ? (bot.statusExpiresAt ?? Infinity) - Date.now() : deadline - performance.now();
+  }
+  private readonly lifetime = new AbortController();
+  private positions = new Map<string, number>();
+  indexInfo: NonNullable<TeamsSnapshot['botIndex']> = { positions: this.positions, version: 0, changed: [] };
+  private noteChanges(changed: readonly string[]) {
+    this.indexInfo = { positions: this.positions, version: this.indexInfo.version + 1, changed };
+  }
+  private readonly retryIds = new Set<string>();
+  private coveredThrough = 0;
+  private initialPending = 0;
+
+  private index() {
+    this.positions = new Map();
+    this.cards.forEach((card, i) => this.positions.set(card.sharedBotId, i));
+    this.noteChanges([]);
+  }
+  private unschedule(id: string) {
+    const key = this.slots.get(id);
+    if (key === undefined) return;
+    this.slots.delete(id);
+    const bucket = this.buckets.get(key);
+    if (bucket && bucket.ids.delete(id) && !bucket.ids.size) {
+      clearTimeout(bucket.timer);
+      this.buckets.delete(key);
+    }
+  }
+  private clearDeadlines() {
+    for (const bucket of this.buckets.values()) clearTimeout(bucket.timer);
+    this.buckets.clear();
+    this.slots.clear();
+  }
+  // Only inspect the affected second. Timers always fire at the earliest
+  // deadline in a bucket; a slow read cannot extend another card's lease.
+  private schedule(rows: SharedBotCard[]) {
+    for (const row of rows) {
+      const id = row.sharedBotId;
+      this.unschedule(id);
+      const left = this.remaining(row);
+      if (!Number.isFinite(left) || this.retryIds.has(id)) continue;
+      const at = performance.now() + left;
+      const key = Math.floor(at / 1000);
+      const old = this.buckets.get(key);
+      const ids = old?.ids ?? new Set<string>();
+      ids.add(id);
+      this.slots.set(id, key);
+      if (old && old.at <= at) continue;
+      if (old) clearTimeout(old.timer);
+      const timer = setTimeout(() => this.expire(key), Math.max(1, Math.ceil(left)));
+      this.buckets.set(key, { ids, at, timer });
+    }
+  }
+  private expire(key?: number) {
     if (this.closed) return;
-    if (this.running) { this.again = true; return; }
+    const ids = key === undefined ? [...this.slots.keys()] : [...(this.buckets.get(key)?.ids ?? [])];
+    let changed: SharedBotCard[] | undefined;
+    const due: string[] = [], later: SharedBotCard[] = [];
+    for (const id of ids) {
+      this.unschedule(id);
+      const i = this.positions.get(id);
+      if (i === undefined) continue;
+      const bot = this.cards[i]!;
+      const left = this.remaining(bot);
+      if (left <= 1000) due.push(id);
+      if (left > 0) later.push(bot);
+      else {
+        changed ??= this.cards.slice();
+        changed[i] = this.unknown(bot);
+      }
+    }
+    if (changed) {
+      this.cards = changed;
+      this.noteChanges(due);
+      this.apply(this.cards, '', [...this.blocked]);
+    }
+    this.schedule(later);
+    if (due.length) this.invalidate(due);
+  }
+  private unknown(bot: SharedBotCard): SharedBotCard {
+    return { ...bot, statusExpiresAt: undefined, hostOnline: undefined, ready: false, availability: 'unverified' };
+  }
+  recover() {
+    if (this.retry) void this.refresh();
+    else if (this.cards.some(bot => this.remaining(bot) <= 0)) this.expire();
+  }
+  private readonly queuedHints = new Map<string, import('./messages').BotHostHint>();
+  private readonly stamps = new Map<string, number>();
+  private clockOffset?: number;
+  // A routed host transition carries no permissions or execution authority.
+  // Only patch an already authorized card of the exact publication revision.
+  private project(ids: string[], hints: import('./messages').BotHostHint[]) {
+    const now = performance.now();
+    const clock = now + (this.clockOffset ?? 0);
+    const pending = new Set(ids);
+    const rows: SharedBotCard[] = [];
+    for (const hint of hints) {
+      const id = hint.id, bot = this.cards[this.positions.get(id) ?? -1];
+      if (hint.stamp < Math.max(this.coveredThrough, this.stamps.get(id) ?? 0)) { pending.delete(id); continue; }
+      if (!pending.has(id) || !bot || bot.state !== 'published' || bot.revision !== hint.revision
+        || ![hint.stamp, hint.hostUntil, hint.readyUntil].every(Number.isFinite)
+        || hint.stamp <= Math.max(this.coveredThrough, this.stamps.get(id) ?? 0)
+        || this.clockOffset === undefined || this.retryIds.has(id)) continue;
+      const serverNow = Math.max(clock, hint.stamp);
+      if (hint.hostUntil && hint.hostUntil <= serverNow) continue;
+      const hostOnline = hint.hostUntil > serverNow;
+      const maintenance = hostOnline && hint.health === 'maintenance';
+      if (hostOnline && (!hint.health && !hint.readyUntil || hint.health === 'unverified'
+        || (maintenance || hint.health === 'ready') && !(hint.healthUntil! > serverNow))) continue;
+      const ready = hostOnline && hint.readyUntil > serverNow && (!hint.health || hint.health === 'ready');
+      if (ready && (bot.dailyRemaining === undefined || !bot.quotaResetsAt || bot.quotaResetsAt <= serverNow)) continue;
+      const statusExpiresAt = !hostOnline ? undefined : Math.min(hint.hostUntil,
+        ready || maintenance ? hint.healthUntil ?? Infinity : Infinity,
+        ready ? hint.readyUntil : Infinity, ready ? bot.quotaResetsAt! : Infinity);
+      const row: SharedBotCard = { ...bot, ...(hint.computer ? { computer: hint.computer } : {}), hostOnline, ready, onlineUntil: ready ? hint.readyUntil : 0,
+        availability: maintenance ? 'maintenance' : !ready ? 'offline' : bot.dailyRemaining === 0 ? 'quota_exhausted' : 'ready', statusExpiresAt };
+      if (statusExpiresAt) this.deadlines.set(row, now + statusExpiresAt - serverNow);
+      rows.push(row);
+      this.stamps.set(id, hint.stamp);
+      pending.delete(id);
+    }
+    if (rows.length) this.merge(rows, new Set(rows.map(row => row.sharedBotId)));
+    return [...pending];
+  }
+  invalidate(ids?: string[], initialStamp?: number, hints?: import('./messages').BotHostHint[]) {
+    if (initialStamp) {
+      if (initialStamp < this.coveredThrough) return;
+      if (this.running && !this.loaded) {
+        this.initialPending = Math.max(this.initialPending, initialStamp);
+        return;
+      }
+    }
+    if (this.retry && !this.loaded) {
+      // The scheduled full revalidation covers all incoming signals.
+      return;
+    }
+    if (this.running && ids?.length && this.queued !== 'all') {
+      const byId = new Map(hints?.map(h => [h.id, h]));
+      for (const id of ids) {
+        const hint = byId.get(id), previous = this.queuedHints.get(id);
+        if (!hint) this.queuedHints.delete(id);
+        else if (!this.queued?.has(id) || previous && hint.stamp > previous.stamp) this.queuedHints.set(id, hint);
+      }
+    }
+    if (ids?.length && this.loaded && !this.running && hints?.length) {
+      ids = this.project(ids, hints);
+      if (!ids.length) return;
+    }
+    if (ids?.length && this.retry) {
+      ids = ids.filter(id => !this.retryIds.has(id));
+      if (!ids.length) return;
+    }
+    void this.refresh(ids);
+  }
+  private sameCard(left: SharedBotCard, right: SharedBotCard) {
+    const same = (a: unknown, b: unknown): boolean => {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every(k =>
+        Object.prototype.hasOwnProperty.call(b, k) && same(Reflect.get(a, k), Reflect.get(b, k)));
+    };
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    keys.delete('onlineUntil');
+    keys.delete('statusExpiresAt');
+    for (const key of keys) if (!same(Reflect.get(left, key), Reflect.get(right, key))) return false;
+    return true;
+  }
+  private merge(rows: SharedBotCard[], selected?: Set<string>) {
+    const incoming = new Map(rows.map(bot => [bot.sharedBotId, bot]));
+    const remove = new Set<string>();
+    if (!selected) {
+      for (const id of this.blocked) if (!incoming.has(id)) this.blocked.delete(id);
+      for (const id of this.positions.keys()) if (!incoming.has(id)) remove.add(id);
+    } else {
+      for (const id of selected) if (!incoming.has(id)) {
+        this.blocked.delete(id);
+        if (this.positions.has(id)) remove.add(id);
+      }
+    }
+    let changed: SharedBotCard[] | undefined;
+    let added = false;
+    for (const [id, row] of incoming) {
+      const expired = this.remaining(row) <= 0;
+      if (expired) this.retryIds.add(id);
+      const bot = expired ? this.unknown(row) : row;
+      if (row.state === 'paused' || ['paused', 'offline', 'maintenance', 'quota_exhausted'].includes(row.availability ?? '')) this.blocked.add(id);
+      else if (!expired && row.availability === 'ready' && row.ready && sharedBotUsable(row)) this.blocked.delete(id);
+      const at = this.positions.get(id);
+      if (at === undefined) {
+        (changed ??= this.cards.slice()).push(bot);
+        added = true;
+      } else {
+        const previous = this.cards[at]!;
+        if (this.sameCard(previous, bot) && (this.deadlines.has(bot) || previous.statusExpiresAt === bot.statusExpiresAt)) {
+          const deadline = this.deadlines.get(bot);
+          if (deadline !== undefined) this.deadlines.set(previous, deadline);
+          else this.deadlines.delete(previous);
+        } else (changed ??= this.cards.slice())[at] = bot;
+      }
+    }
+    for (const id of remove) { this.unschedule(id); this.stamps.delete(id); }
+    if (remove.size) changed = (changed ?? this.cards).filter(card => !remove.has(card.sharedBotId));
+    if (changed) {
+      if (added && selected) changed.sort((a, b) => a.sharedBotId < b.sharedBotId ? -1 : 1);
+      this.cards = changed;
+      if (added || remove.size) this.index();
+      else this.noteChanges([...incoming.keys()]);
+    }
+    if (changed || !this.loaded || (this.confirmFeed && !selected)) this.apply(this.cards, '', [...this.blocked]);
+    this.schedule(rows);
+  }
+  constructor(private readonly api: TeamsApi, private readonly scope: MessageScope, private readonly apply: (bots: SharedBotCard[] | undefined, error?: string, blocked?: readonly string[]) => void) {}
+  readonly refresh = async (ids?: string[]): Promise<void> => {
+    if (this.closed) return;
+    if (this.running) {
+      if (!ids) this.queued = 'all';
+      else if (this.queued !== 'all') {
+        this.queued ??= new Set();
+        for (const id of ids) this.queued.add(id);
+      }
+      return;
+    }
+    const selected = this.loaded && ids?.length ? new Set(ids) : undefined;
+    const confirmation = selected ? undefined : this.confirmFeed;
+    if (!selected) {
+      clearTimeout(this.retry);
+      this.retry = undefined;
+      this.retryIds.clear();
+    } else for (const id of selected) this.retryIds.delete(id);
     this.running = true;
     try {
+      const pending = selected ? [...selected] : [];
       const cards: SharedBotCard[] = [];
+      let watermark = Infinity;
+      const readAt = new Map<string, number>();
       let after: string | undefined;
+      let offset = 0;
       do {
-        const page: { bots: SharedBotCard[]; nextCursor?: string } = await this.api.messages(
-          executionCommand(this.scope, 'listSharedBots', after ? { after } : {}));
+        const batch = selected ? pending.slice(offset, offset + 50) : undefined;
+        if (batch) offset += batch.length;
+        const started = performance.now();
+        const page: { bots: SharedBotCard[]; nextCursor?: string; serverNow?: number; readThrough?: number } = await this.api.messages(
+          executionCommand(this.scope, 'listSharedBots', batch ? { sharedBotIds: batch } : after ? { after } : {}), this.lifetime.signal);
+        if (this.closed) return;
+        watermark = Math.min(watermark, page.readThrough ?? 0);
+        if (typeof page.serverNow === 'number' && Number.isFinite(page.serverNow)) this.clockOffset = page.serverNow - started;
         if (!Array.isArray(page.bots) || page.bots.length > 100 || (page.nextCursor !== undefined
           && (page.nextCursor !== page.bots.at(-1)?.sharedBotId || (after !== undefined && page.nextCursor <= after)))) throw new Error('INVALID_DATA');
-        cards.push(...page.bots);
-        after = page.nextCursor;
-      } while (after && !this.closed);
-      if (!this.closed) {
-        for (const bot of cards) {
-          if (bot.state === 'paused' || ['paused', 'offline', 'maintenance', 'quota_exhausted'].includes(bot.availability ?? '')) this.blocked.add(bot.sharedBotId);
-          else if (bot.availability === 'ready' && bot.ready && sharedBotUsable(bot) && (this.expiresAt(bot) ?? Infinity) > Date.now()) this.blocked.delete(bot.sharedBotId);
+        if (batch && page.nextCursor) throw new Error('INVALID_DATA');
+        for (const bot of page.bots) {
+          if (batch && !batch.includes(bot.sharedBotId)) continue;
+          if (typeof page.serverNow === 'number' && Number.isFinite(page.serverNow) && bot.statusExpiresAt !== undefined) {
+            this.deadlines.set(bot, started + (bot.statusExpiresAt - page.serverNow));
+          }
+          readAt.set(bot.sharedBotId, page.readThrough ?? 0);
+          cards.push(bot);
         }
-        this.cards = cards; this.expire(); clearTimeout(this.deadline);
-        const expirations = cards.map(this.expiresAt).filter((at): at is number => at !== undefined && Number.isFinite(at) && at > Date.now());
-        if (expirations.length) this.deadline = setTimeout(() => { this.expire(); void this.refresh(); }, Math.max(1, Math.min(...expirations) - Date.now()));
+        after = page.nextCursor;
+      } while ((after || offset < pending.length) && !this.closed);
+      if (!this.closed) {
+        if (!selected) this.coveredThrough = watermark;
+        for (const [id, stamp] of readAt) if (stamp) this.stamps.set(id, stamp);
+        if (confirmation && confirmation === this.confirmFeed) confirmation();
+        this.merge(cards, selected);
+        if (confirmation === this.confirmFeed) this.confirmFeed = undefined;
+        this.loaded = true;
+        if (this.initialPending && this.initialPending >= this.coveredThrough) this.queued = 'all';
+        this.initialPending = 0;
+        if (this.retryIds.size) this.retryLater();
+        else this.failures = 0;
       }
     } catch (error) {
       if (!this.closed) {
         // Keep only previously blocked cards on a transient read failure. Their status is unknown,
         // but forgetting the known refusal would enable new submissions. Authorization verdicts purge cards.
-        if (isVerdict(error)) {
-          this.cards = []; this.blocked.clear(); this.again = false;
-          clearTimeout(this.deadline); this.deadline = undefined;
+        clearTimeout(this.retry); this.retry = undefined; this.retryIds.clear();
+        this.loaded = false;
+        this.initialPending = this.coveredThrough = 0;
+        this.clearDeadlines();
+        this.queued = undefined;
+        if (isVerdict(error) && !['RATE_LIMITED', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'NETWORK_ERROR'].includes(codeOf(error))) {
+          this.cards = []; this.blocked.clear();
         } else {
-          this.cards = this.cards.filter(bot => this.blocked.has(bot.sharedBotId)).map(bot => ({ ...bot, ready: false, availability: 'unverified' as const }));
+          this.retryLater();
+          this.cards = this.cards.filter(bot => this.blocked.has(bot.sharedBotId)).map(bot => this.unknown(bot));
         }
+        this.index();
         this.apply(this.cards.length ? this.cards : undefined, codeOf(error), [...this.blocked]);
       }
     }
-    finally { this.running = false; if (this.again && !this.closed) { this.again = false; void this.refresh(); } }
+    finally {
+      this.running = false;
+      const queued = this.queued;
+      this.queued = undefined;
+      const hints = [...this.queuedHints.values()];
+      this.queuedHints.clear();
+      if (queued && !this.closed) {
+        if (queued === 'all') void this.refresh();
+        else this.invalidate([...queued], undefined, hints);
+      }
+    }
   };
-  close(): void { this.closed = true; clearTimeout(this.deadline); }
+  private retryLater() {
+    if (this.retry) return;
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(5, this.failures++));
+    this.retry = setTimeout(() => { this.retry = undefined; void this.refresh([...this.retryIds]); }, delay * (0.8 + Math.random() * 0.2));
+  }
+  close(): void { this.closed = true; this.lifetime.abort(); this.clearDeadlines(); clearTimeout(this.retry); }
 }
 
 /**
@@ -446,6 +722,9 @@ export class TeamsWorkspace {
   private bots: SharedBotCard[] = EMPTY_BOTS;
   private blockedBotIds: readonly string[] = [];
   private botsLoaded = false;
+  private botChannelsDown = 0;
+  private botTransportDown = 0;
+  private botFeedDown = false;
   private botsUnverified = false;
   private botsError = '';
   private readonly conversationByTeam = new Map<string, string>();
@@ -499,7 +778,25 @@ export class TeamsWorkspace {
     }));
     if (!this.pair) this.stops.push(api.onChanged(event => this.changed(event)));
     // Held for the workspace's whole life: the Web adapter stops every message listener when its last callback leaves.
-    this.stops.push(api.onMessagesChanged(signal => { if (!signal || signal.bots) void this.botCards?.refresh(); }));
+    this.stops.push(api.onMessagesChanged(signal => {
+      if (signal?.botTeam && (signal.botTeam !== this.messagingTeam?.id || signal.botGeneration !== this.messagingTeam?.generation)) return;
+      if (signal?.botFeedDown !== undefined) {
+        const previous = this.botTransportDown;
+        const down = signal.botChannelsDown ?? (signal.botFeedDown ? 3 : 0);
+        this.botTransportDown = down;
+        const restored = (previous & ~down) || (signal.botRecovered ? 3 & ~down : 0);
+        const mask = this.botChannelsDown;
+        this.botChannelsDown |= down | restored;
+        this.botFeedDown = this.botChannelsDown === 3;
+        if (restored) this.botCards?.revalidateFeed(() => {
+          this.botChannelsDown = this.botTransportDown;
+          this.botFeedDown = this.botChannelsDown === 3;
+        });
+        if (mask !== this.botChannelsDown) this.publish();
+        return;
+      }
+      if (!signal || signal.bots) this.botCards?.invalidate(signal?.botIds, signal?.initialBotStamp, signal?.botHints);
+    }));
     void this.refresh();
   }
 
@@ -1061,10 +1358,12 @@ export class TeamsWorkspace {
     const messaging = account?.model ?? new TeamMessaging(this.api, this.storage(), this.uid, scope);
     const stop = messaging.onChanged(() => { if (this.messaging === messaging) this.publish(); });
     const online = () => {
+      this.botCards?.recover();
       if (messaging.isClosed) { this.reconnect(); return; }
       void messaging.refresh(); void this.refresh();
     };
     const focus = () => {
+      this.botCards?.recover();
       if (messaging.isClosed) { this.reconnect(); return; }
       void messaging.refresh(); if (this.error) void this.refresh();
     };
@@ -1077,7 +1376,7 @@ export class TeamsWorkspace {
     };
     this.messaging = messaging;
     this.messagingTeam = 'role' in team ? team : undefined;
-    this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = ''; this.actionError = '';
+    this.botTransportDown = this.botChannelsDown = 0; this.botFeedDown = false; this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = ''; this.actionError = '';
     void messaging.start().catch(() => { if (this.messaging === messaging) { this.actionError = 'STORAGE_FAILED'; this.publish(); } });
     const remembered = this.conversationByTeam.get(team.id);
     const admission = this.confirmedAdmissions.get(team.id);
@@ -1104,7 +1403,7 @@ export class TeamsWorkspace {
     this.releaseMessaging?.();
     this.botCards?.close();
     this.releaseMessaging = undefined; this.botCards = undefined; this.messaging = undefined; this.messagingTeam = undefined;
-    this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = '';
+    this.botTransportDown = this.botChannelsDown = 0; this.botFeedDown = false; this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = '';
   }
 
   /** Keep one directory-only listener per other team, up to the limit; the selected team uses its controller. */
@@ -1184,7 +1483,7 @@ export class TeamsWorkspace {
       draftFiles: this.draftFileLists.get(this.draftKey(selected)) ?? EMPTY_FILES,
       draftText: this.draft(selected),
       draftFillRevision: this.draftFillRevision,
-      bots: this.bots, blockedBotIds: this.blockedBotIds, botsLoaded: this.botsLoaded, botsUnverified: this.botsUnverified, botsError: this.botsError,
+      bots: this.bots, botIndex: this.botCards?.indexInfo, blockedBotIds: this.blockedBotIds, botsLoaded: this.botsLoaded, botChannelsDown: this.botChannelsDown, botsUnverified: this.botsUnverified || this.botFeedDown, botsError: this.botsError,
       unreadByTeam, totalUnread: Object.values(unreadByTeam).reduce((sum, value) => sum + value, 0),
     };
   }

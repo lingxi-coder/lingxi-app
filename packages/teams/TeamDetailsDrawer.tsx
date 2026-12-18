@@ -1,3 +1,4 @@
+import { useBotNames, useMemberPresence } from './MemberPresence';
 import { PanelTabs } from './SettingsLayout';
 import { channelAdmins, ChannelPanelContent } from './ChannelManagement';
 import { ChannelRoster, ConversationPeople } from './ConversationPeople';
@@ -59,7 +60,8 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const heading = useRef<HTMLHeadingElement>(null);
   const drag = useRef<{ x: number; width: number }>();
   const [ownWidth, setOwnWidth] = useState(() => clampDrawerWidth(defaultWidth ?? DRAWER_DEFAULT));
-  const { conversation, directory, bots, uid } = snapshot;
+  const { conversation, directory, uid } = snapshot;
+  const bots = useBotNames(snapshot.bots);
   const hasConversation = !!conversation;
   const channel = conversation?.kind === 'channel';
   const showRoster = !embedded || !!conversation && !channel;
@@ -75,6 +77,10 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const mode = controller?.mode ?? 'docked';
   const covering = mode === 'overlay' || mode === 'expanded';
   const team = snapshot.team;
+  const people = useMemo(() => roster?.people ?? (showRoster && conversation
+    ? panelParticipants(conversation, { directory, bots, uid }, locale) : []),
+  [roster, showRoster, conversation, directory, bots, uid, locale]);
+  const presence = useMemberPresence(workspace, snapshot, showRoster && scope === 'conversation' && !!conversation, people);
   useEffect(() => {
     if (!restoreLayoutFocus.current) return;
     restoreLayoutFocus.current = false;
@@ -115,8 +121,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
     setWidth(next);
   };
 
-  const label = conversation ? conversationLabel(conversation, directory, uid, { bots, locale }) : team?.name ?? '';
-  const people = roster?.people ?? (showRoster && conversation ? panelParticipants(conversation, snapshot, locale) : []);
+  const label = conversation ? conversationLabel(conversation, directory, uid, { bots: snapshot.bots, locale }) : team?.name ?? '';
   const memberCount = channel && !showRoster ? (conversation.participants.length
     ? conversation.participants.filter(id => id.startsWith('user:')).length : directory.length)
     : people.filter(person => person.kind === 'user').length;
@@ -168,11 +173,11 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       {embedded && workspace && conversation && channel ? <div hidden={scope !== 'conversation'} role="tabpanel" id={id + '-body-conversation'} aria-labelledby={id + '-conversation'}>
         <ChannelPanelContent key={conversation.id} vertical={vertical} onAddFriend={onAddFriend} visible={controller?.open && scope === 'conversation'} workspace={workspace} snapshot={snapshot} conversation={conversation} locale={locale} renderAvatar={renderAvatar} />
       </div> : null}
-      {roster ? <ChannelRoster {...roster} selfRole={team?.role} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
+      {roster ? <ChannelRoster presence={presence} {...roster} selfRole={team?.role} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
       : showRoster ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}>
         {conversation?.kind === 'bot_dm' ? <div ref={mountBotPanel} /> : null}
         {conversationOnly ? <h3 className="tw-drawer-members-heading">{t('teams_members')}</h3> : null}
-        <ConversationPeople people={people} directory={directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
+        <ConversationPeople presence={presence} people={people} directory={directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
       </div> : null}
     </div>
   </aside>;

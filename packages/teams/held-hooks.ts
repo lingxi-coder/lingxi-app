@@ -49,6 +49,7 @@ export function useHeldReplies(api: Pick<TeamsApi, 'messages' | 'onMessagesChang
     next.start();
     if (onlineNow.current) void next.load();
     const stop = api.onMessagesChanged(signal => {
+      if (signal?.presenceOnly) return;
       if (!onlineNow.current) return;
       if (conversationId && signal?.conversationId && signal.conversationId !== conversationId) return;
       if (!signal || signal.bots || (conversationId && signal.conversationId === conversationId)) void next.load();

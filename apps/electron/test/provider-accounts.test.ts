@@ -776,3 +776,65 @@ test('shutdown cancels interactive sign-in and rejects a queued mutation before 
   await Promise.all([rejectedSignIn, rejectedQueue]);
   assert.equal(f.storage.values.size, 0);
 });
+
+test('a cancelled host probe stops credential collection without poisoning subsequent launches',async()=>{
+  const f=fixture(), controller=new AbortController();
+  try {
+    const added=await f.service.command({action:'add',expectedRevision:0,providerId:'openai',executionBindingId:'openai',authKind:'api_key'},'private');
+    f.publish=async()=>{controller.abort();};
+    await assert.rejects(f.service.launch(controller.signal),{name:'AbortError'});
+    f.publish=async()=>{};
+    assert.ok((await f.service.launch()).providerAccountCredentials[added.accounts[0]!.accountId]);
+  } finally {await f.service.dispose();}
+});
+
+test('team readiness shares scoped credential reads only within an active session and revision', async t => {
+  const f = fixture();
+  t.after(() => f.service.dispose());
+  const added = await f.service.command({action:'add', expectedRevision:0, providerId:'openai',
+    executionBindingId:'openai', authKind:'api_key', displayName:'selected'}, 'test-key');
+  const target = added.accounts[0]!.credentialRef.secretRef;
+  const directory = await f.registry({action:'add', expectedRevision:1, accountId:B, providerId:'other',
+    executionBindingId:'other', authKind:'api_key', displayName:'unrelated'});
+  f.storage.values.set(directory.accounts[1]!.credentialRef.secretRef, f.storage.values.get(target)!);
+  let locks = 0;
+  const options = (f.service as any).options;
+  options.withAccountMutationLock = async (_ref: string, operation: () => Promise<unknown>) => {
+    locks++;
+    return operation();
+  };
+  const baseline = t.mock.method(f.storage, 'resolve');
+  await Promise.all(Array.from({length:100}, () => f.service.launch()));
+  assert.equal(baseline.mock.calls.filter(call => directory.accounts.some(a => a.credentialRef.secretRef === call.arguments[0])).length,200);
+  assert.equal(locks,200);
+  locks = 0;
+  baseline.mock.restore();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reads: string[] = [];
+  const original = f.storage.resolve;
+  f.storage.resolve = async ref => {
+    if (directory.accounts.some(a => a.credentialRef.secretRef === ref)) { reads.push(ref); await gate; }
+    return original(ref);
+  };
+  const controller = new AbortController();
+  const check = (session = 'a', signal = new AbortController().signal) =>
+    f.service.probeTeamAccount('openai', [{profile_name:'openai'}], signal, session);
+  const cancelled = check('a', controller.signal);
+  const callers = Array.from({length:100}, () => check());
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(cancelled, { name:'AbortError' });
+  assert.deepEqual(reads,[target]);
+  assert.equal(locks,1);
+  const other = check('b');
+  await new Promise(resolve => setImmediate(resolve));
+  f.mutateRevision();
+  const next = check();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads,[target,target,target]);
+  release();
+  assert.ok((await Promise.all([...callers,other,next])).every(Boolean));
+  f.storage.values.delete(target);
+  assert.equal(await check(),false);
+});

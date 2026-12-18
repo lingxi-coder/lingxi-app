@@ -17,11 +17,14 @@ export function SharedHostPanel({ api, teamId, bots, locale, busy, attempt }: {
   const cards = bots.map(bot => `${bot.sharedBotId}:${bot.revision}:${bot.ready}`).join('|');
   useEffect(() => {
     let current = true;
-    void api.hostStatus!().then(value => { if (current) setStatus(value); }, () => { if (current) setStatus(undefined); });
-    return () => { current = false; };
+    const timer = setTimeout(() => {
+      void api.hostStatus!().then(value => { if (current) setStatus(value); }, () => { if (current) setStatus(undefined); });
+    }, 40);
+    return () => { current = false; clearTimeout(timer); };
   }, [api, cards, reads]);
   if (!status || !bots.length) return null;
-  const served = (bot: SharedBotCard) => status.bots.find(value => value.teamId === teamId && value.sharedBotId === bot.sharedBotId);
+  const byId = new Map(status.bots.filter(value => value.teamId === teamId).map(value => [value.sharedBotId, value]));
+  const served = (bot: SharedBotCard) => byId.get(bot.sharedBotId);
   const line = (host: SharedHostBot | undefined) => {
     if (!host) return t('tw_host_elsewhere');
     if (host.state === 'ready') return host.running ? t('tw_host_answering_fmt', host.running) : t('tw_host_answering');

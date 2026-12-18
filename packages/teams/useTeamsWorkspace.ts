@@ -1,3 +1,4 @@
+import { useHeartbeat } from './MemberPresence';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { TeamsApi } from './index.js';
 import { TeamsWorkspace, type TeamsSnapshot, type TeamsWorkspaceOptions } from './workspace.js';
@@ -31,5 +32,6 @@ export function useTeamsWorkspace(api: TeamsApi | undefined, uid: string | undef
   }, [api, uid]);
   const workspace = openedWorkspace?.uid === uid && openedWorkspace?.api === api ? openedWorkspace : undefined;
   const snapshot = useSyncExternalStore<TeamsSnapshot | undefined>(workspace ? workspace.subscribe : noSubscription, workspace ? workspace.getSnapshot : noSnapshot);
+  useHeartbeat(snapshot?.teams.length ? api : undefined, uid, snapshot?.authority);
   return { workspace, snapshot, signedIn: !!api && !!uid };
 }

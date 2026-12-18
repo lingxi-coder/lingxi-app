@@ -186,6 +186,275 @@ export function endTeam(tx, ref, members, now) {
   for (const member of members) tx.delete(member);
 }
 
+const presenceLeaseMs = 90000;
+const presenceRetentionMs = 86400000;
+
+function publicPresence(team, uid) {
+  return team.collection('memberPresence').doc(uid);
+}
+
+// A join can occur between renewals. Serialize with both heartbeat and expiry
+// so a new team sees the same state even when no further transition occurs.
+async function seedPresence(tx, db, team, uid, now) {
+  const lease = await tx.get(db.collection('teamPresence').doc(uid));
+  if (Array.isArray(lease.get('teamIds'))) tx.update(lease.ref, { teamIds: FieldValue.arrayUnion(team.id) });
+  const state = lease.get('online');
+  if (state === false || (state === true && Number.isFinite(lease.get('dueAt'))))
+    tx.set(publicPresence(team, uid), { online: state && lease.get('dueAt') > now });
+}
+
+// Older writers did not fence the membership list. Only trust this format
+// for a bounded period, even for continuously connected accounts.
+const indexLifetime = 300000;
+const safeTeam = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value);
+function freshTeams(lease, now) {
+  const ids = lease?.teamIds;
+  const at = lease?.membershipAt ?? lease?.indexAt;
+  return lease?.indexVersion === 1 && Number.isSafeInteger(at)
+    && now >= at && now - at < indexLifetime
+    && Array.isArray(ids) && ids.length <= USER_TEAM_LIMIT && ids.every(safeTeam)
+    && new Set(ids).size === ids.length;
+}
+function repairPages(ids) {
+  const pages = {};
+  let count = 0;
+  for (let i = 0; i < ids.length; i += 200) pages['page' + count++] = ids.slice(i, i + 200);
+  return { ...pages, cursor: 0, count };
+}
+
+function obsoleteTeams(tx, db, uid, previous, ids) {
+  const keep = new Set(ids);
+  const prior = previous instanceof Set ? previous : new Set(Array.isArray(previous) ? previous.filter(safeTeam) : []);
+  const stale = [...prior].filter(id => !keep.has(id));
+  if (stale.length > USER_TEAM_LIMIT) {
+    // One job write even in a full sweep. Each subsequent read projects
+    // just the cursor and one page instead of rewriting the remaining IDs.
+    tx.set(db.collection('presenceRepairs').doc(), { uid, ...repairPages(stale.slice(USER_TEAM_LIMIT)) });
+  }
+  return stale.slice(0, USER_TEAM_LIMIT);
+}
+
+export async function drainPresenceRepair(db, ref) {
+  let cursor = 0;
+  while (cursor !== null) {
+    const key = 'page' + cursor;
+    cursor = await db.runTransaction(async tx => {
+      const [header] = await tx.getAll(ref, { fieldMask: ['uid', 'cursor', 'count', key, 'ids'] });
+      const job = header.data();
+      if (!job) return null;
+      // Resume safely after a retry or concurrent delivery.
+      if (!job.ids && cursor !== job.cursor) return job.cursor;
+      const ids = job.ids ?? job[key];
+      const keep = new Set((await presenceTeams(tx, db, job.uid)).docs.map(doc => doc.id));
+      for (const id of ids.slice(0, 200)) {
+        if (!keep.has(id)) tx.delete(publicPresence(db.collection('teams').doc(id), job.uid));
+      }
+      if (job.ids && ids.length > 200) {
+        // Convert a legacy job once, without adding writes to each page.
+        tx.set(ref, { uid: job.uid, ...repairPages(ids.slice(200)) });
+        return 0;
+      }
+      if (cursor + 1 < job.count) {
+        tx.update(ref, { cursor: cursor + 1, [key]: FieldValue.delete() });
+        return cursor + 1;
+      }
+      tx.delete(ref);
+      return null;
+    });
+  }
+}
+
+function presenceTeams(tx, db, uid) {
+  return tx.get(db.collection('users').doc(uid).collection('teams').limit(USER_TEAM_LIMIT).select());
+}
+
+// Scan outside the transaction to avoid overlapping range locks. Fence each
+// write by the scanned version and read memberships inside the transaction.
+// Re-read only contended pages, so steady drains pay no second lease read.
+// At most 20 * (20 memberships + 1 private record) writes per transaction.
+const presencePageSize = 20;
+
+// Membership index events from mixed-version writers can arrive out of
+// order. Read current authority before repairing, never replay event values.
+export async function reconcilePresenceMembership(db, uid, teamId, added, at) {
+  if (!safeTeam(teamId)) return;
+  const gate = db.collection('teamPresence').doc(uid);
+  await db.runTransaction(async tx => {
+    const old = (await tx.get(gate)).data();
+    if (!old || typeof old.online !== 'boolean') return;
+    const now = at ?? Date.now();
+    const fresh = freshTeams(old, now);
+    const target = publicPresence(db.collection('teams').doc(teamId), uid);
+    // A remove/rejoin can restore the very same ID without its projection.
+    // Fence the event against current authority, including a cache hit.
+    const [member, projection] = await tx.getAll(
+      db.collection('users').doc(uid).collection('teams').doc(teamId), target, { fieldMask: ['online'] });
+    const online = old.online && old.dueAt > now;
+    if (fresh && old.teamIds.includes(teamId) === member.exists) {
+      if (member.exists && projection.get('online') !== online) tx.set(target, { online });
+      if (!member.exists && projection.exists) tx.delete(target);
+      return;
+    }
+    const ids = (await presenceTeams(tx, db, uid)).docs.map(d => d.id);
+    const prior = new Set(Array.isArray(old.teamIds) ? old.teamIds.filter(safeTeam) : []);
+    const stale = new Set(obsoleteTeams(tx, db, uid, prior, ids));
+    if (!member.exists && projection.exists) stale.add(teamId);
+    for (const id of stale) tx.delete(publicPresence(db.collection('teams').doc(id), uid));
+    for (const id of ids) {
+      if (id === teamId ? projection.get('online') !== online : !prior.has(id))
+        tx.set(publicPresence(db.collection('teams').doc(id), uid), { online });
+    }
+    // Reconciliation checked only added projections. It must not postpone
+    // verification of unchanged teams by the next due heartbeat.
+    tx.update(gate, { teamIds: ids, membershipAt: now, indexVersion: 1 });
+  });
+}
+export const presenceShardCount = 8;
+export const presenceShard = uid => createHash('sha256').update(uid).digest()[0] % presenceShardCount;
+
+// A blocked SDK request cannot be cancelled mid-commit. Bound the wait,
+// fence late transactions before staging writes, and keep the version preconditions.
+async function withinBudget(work, deadline) {
+  const remaining = Math.min(15000, deadline - Date.now());
+  if (remaining <= 0) throw Error('PRESENCE_DEADLINE');
+  let timer;
+  try {
+    const value = await Promise.race([work(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('PRESENCE_DEADLINE')), remaining);
+    })]);
+    if (Date.now() >= deadline) throw Error('PRESENCE_DEADLINE');
+    return value;
+  } finally { clearTimeout(timer); }
+}
+
+// A conflict rechecks this group only, never the entire candidate page.
+async function commitPresenceGroup(db, candidates, field, now, deadline, validated) {
+  const commit = recheck => db.runTransaction(async tx => {
+    if (Date.now() >= deadline) throw Error('PRESENCE_DEADLINE');
+    const current = recheck ? await tx.getAll(...candidates.map(doc => doc.ref)) : candidates;
+    const leases = current.filter(doc => doc.exists && doc.get(field) <= now);
+    // The version precondition also fences joins, removals and team deletion.
+    const indexes = await Promise.all(leases.map(async doc => {
+      const old = doc.data();
+      if (recheck ? freshTeams(old, now) : validated.has(doc)) return { ids: old.teamIds, reads: 0, indexAt: old.membershipAt ?? old.indexAt };
+      const ids = (await presenceTeams(tx, db, doc.id)).docs.map(d => d.id);
+      return { ids, oldIds: old.teamIds, reads: ids.length };
+    }));
+    if (Date.now() >= deadline) throw Error('PRESENCE_DEADLINE');
+    leases.forEach((doc, index) => {
+      const purgeAt = doc.get('renewedAt') + presenceRetentionMs;
+      const stale = purgeAt <= now;
+      const version = { lastUpdateTime: doc.updateTime };
+      const { ids, oldIds } = indexes[index];
+      const dropped = obsoleteTeams(tx, db, doc.id, oldIds, ids);
+      if (stale) tx.delete(doc.ref, version);
+      else tx.update(doc.ref, { online: false, dueAt: FieldValue.delete(), purgeAt,
+        teamIds: ids, indexVersion: 1, membershipAt: FieldValue.delete(), indexAt: indexes[index].indexAt ?? now }, version);
+      for (const id of dropped) tx.delete(publicPresence(db.collection('teams').doc(id), doc.id));
+      for (const id of ids) {
+        const ref = publicPresence(db.collection('teams').doc(id), doc.id);
+        if (stale) tx.delete(ref);
+        else tx.set(ref, { online: false });
+      }
+    });
+    return { count: leases.length, memberships: indexes.reduce((n, page) => n + page.reads, 0), recheck };
+  }, { maxAttempts: 2 });
+  try { return await commit(false); }
+  catch (error) {
+    if (![5, 9, 10].includes(error?.code)) throw error;
+    return commit(true);
+  }
+}
+
+// A single lookahead on the mixed page avoids eight empty shard queries when
+// exactly 20 leases are due. The extra candidate remains indexed until claimed.
+async function drainPresence(db, field, now, deadline, maxPages, errors) {
+  const pending = Array.from({ length: presenceShardCount }, (_, shard) => shard);
+  const metrics = { processed: 0, oldestLagMs: 0, pages: 0, capped: false, failedShards: [], probeFailed: false, rechecks: 0 };
+  const leases = db.collection('teamPresence');
+  const budget = () => metrics.pages < maxPages && Date.now() < deadline;
+  async function drainPage(query, mixed, group) {
+    metrics.pages++;
+    const scan = mixed || metrics.oldestLagMs < 10000 ? presencePageSize : 100;
+    const result = await withinBudget(() => query.where(field, '<=', now).limit(scan + Number(mixed)).get(), deadline);
+    if (result.empty) return false;
+    metrics.oldestLagMs = Math.max(metrics.oldestLagMs, now - result.docs[0].get(field));
+    const docs = result.docs.slice(0, scan);
+    const validated = new Set();
+    for (let offset = 0; offset < docs.length;) {
+      if (Date.now() >= deadline) { metrics.capped = true; return false; }
+      // A repair may delete old projections as well as write new ones.
+      let budget = 440, end = offset;
+      while (end < docs.length && end - offset < group.size) {
+        const data = docs[end].data();
+        if (freshTeams(data, now)) validated.add(docs[end]);
+        const cost = 1 + (validated.has(docs[end]) ? data.teamIds.length : USER_TEAM_LIMIT
+          + (Array.isArray(data.teamIds) ? Math.min(USER_TEAM_LIMIT, data.teamIds.length) : 0));
+        if (cost > budget) break;
+        budget -= cost;
+        end++;
+      }
+      const chunk = docs.slice(offset, end);
+      const { count, memberships, recheck } = await withinBudget(
+        () => commitPresenceGroup(db, chunk, field, now, Math.min(deadline, Date.now() + 15000), validated), deadline);
+      metrics.processed += count;
+      if (recheck) metrics.rechecks += chunk.length;
+      // Aim for at most 80 membership reads per commit on dense teams.
+      group.size = recheck ? 4 : Math.max(4, Math.min(presencePageSize, Math.floor(80 * count / Math.max(1, memberships))));
+      offset += chunk.length;
+    }
+    return mixed ? result.size > presencePageSize : result.size === scan;
+  }
+
+  if (!budget()) return { ...metrics, capped: true };
+  const initial = { size: 4 };
+  try {
+    if (!await drainPage(leases.where('shard', 'in', [...pending]), true, initial)) return metrics;
+  } catch (error) {
+    if (!budget() && error?.message === 'PRESENCE_DEADLINE') errors.push(error);
+    // The query or one group failed. Already committed groups no longer
+    // match the query. Retry the remaining work independently by shard.
+    metrics.probeFailed = true;
+  }
+  const groups = pending.map(() => ({ size: initial.size }));
+  async function worker() {
+    while (pending.length && budget()) {
+      const shard = pending.shift();
+      try {
+        if (await drainPage(leases.where('shard', '==', shard), false, groups[shard])) pending.push(shard);
+      } catch (error) {
+        metrics.failedShards.push(shard);
+        errors.push(error);
+      }
+    }
+  }
+  // Each shard has at most one worker. Spend the extra concurrency only
+  // when the oldest lease is already lagging, never on the idle path.
+  const workers = metrics.oldestLagMs >= 10000 ? presenceShardCount : 4;
+  await Promise.all(Array.from({ length: workers }, worker));
+  metrics.capped ||= pending.length > 0;
+  return metrics;
+}
+
+export async function sweepMemberPresence(db, now = Date.now(), { maxPages = 4000, report } = {}) {
+  const start = Date.now(), errors = [];
+  const run = async (field, deadline) => {
+    try { return await drainPresence(db, field, now, deadline, maxPages, errors); }
+    catch (error) {
+      errors.push(error);
+      return { processed: 0, capped: true, failedShards: [], probeFailed: true };
+    }
+  };
+  // Start both queues before awaiting either one. A slow shard must not
+  // consume the other queue's entire window.
+  const [expiry, cleanup] = await Promise.all([
+    run('dueAt', start + 40000), run('purgeAt', start + 50000),
+  ]);
+  report?.({ expiry, cleanup, elapsedMs: Date.now() - start });
+  if (errors.length) throw new AggregateError(errors, 'Presence sweep incomplete');
+  return expiry.processed + cleanup.processed;
+}
+
 /** Admits `user` to an ordinary team in the caller's transaction. The caller has done its own authorization (an invite
  * link, or a friend's team offer) and all its reads; `team` and `epoch` are the snapshots of the team and of the user's
  * membership epoch. Every way into a team ends here, so the member limit, the team limit, the new generation and the
@@ -199,6 +468,7 @@ export async function admitMember(tx, db, { team, epoch, user, role, now, offer,
   const generation = (epoch.data()?.generation ?? 0) + 1;
   if (!Number.isSafeInteger(generation)) fail(409, 'GENERATION_LIMIT');
   const resolveOffer = await prepareOfferResolution(tx, offer, now.getTime(), offerAccepted ? 'accepted' : 'unavailable');
+  await seedPresence(tx, db, team.ref, user.uid, now.getTime());
   tx.set(epoch.ref, { generation });
   tx.create(team.ref.collection('members').doc(user.uid), { ...profile(user), role, generation, duties: [], joinedAt: now, lastActiveAt: now });
   tx.create(db.doc(`users/${user.uid}/teams/${team.id}`), { role, generation, joinedAt: now });
@@ -228,6 +498,38 @@ export class TeamsStore {
       }
       return { teams };
     }, { readOnly: true });
+  }
+  // Only trusted writes reach the team projection. The private gate serializes
+  // devices across instances. The index is updated atomically on join/leave.
+  async heartbeat(user, body) {
+    z.object({}).strict().parse(body);
+    const gate = this.db.collection('teamPresence').doc(user);
+    const renewedAt = await this.db.runTransaction(async tx => {
+      const previous = (await tx.get(gate)).data();
+      // A queued attempt or transaction retry may cross the expiry boundary.
+      const now = this.clock();
+      const continuing = previous?.online === true && previous.dueAt > now;
+      if (continuing && now - previous.renewedAt < 20000) return previous.renewedAt;
+      const index = continuing && freshTeams(previous, now) ? null : await presenceTeams(tx, this.db, user);
+      const teamIds = index ? index.docs.map(doc => doc.id) : previous.teamIds;
+      const verify = index || !Number.isSafeInteger(previous.indexAt) || now < previous.indexAt || now - previous.indexAt >= indexLifetime;
+      if (verify) {
+        const refs = teamIds.map(id => publicPresence(this.team(id), user));
+        const projections = continuing && refs.length ? await tx.getAll(...refs, { fieldMask: ['online'] }) : [];
+        for (const id of obsoleteTeams(tx, this.db, user, previous?.teamIds, teamIds)) tx.delete(publicPresence(this.team(id), user));
+        refs.forEach((ref, i) => {
+          if (projections[i]?.get('online') !== true) tx.set(ref, { online: true });
+        });
+      }
+      tx.set(gate, { shard: presenceShard(user), online: true, renewedAt: now, dueAt: now + presenceLeaseMs,
+        teamIds, indexVersion: 1, indexAt: verify ? now : previous.indexAt,
+        ...(!index && previous.membershipAt != null ? { membershipAt: previous.membershipAt } : {}) });
+      return now;
+    });
+    // A second device can align to the committed lease instead of extending
+    // it immediately. Leave at least half the lease for retries and jitter.
+    const now = this.clock();
+    return { now, renewAfterMs: Math.max(1000, renewedAt + 40000 - now) };
   }
   async detail(user, tid) {
     id.parse(tid);
@@ -299,6 +601,7 @@ export class TeamsStore {
         }
         const memberships = await tx.get(this.db.collection(`users/${user.uid}/teams`).limit(USER_TEAM_LIMIT));
         if (memberships.size >= USER_TEAM_LIMIT) fail(409, 'TEAM_LIMIT');
+        await seedPresence(tx, this.db, ref, user.uid, this.clock());
         tx.create(ref, { name: input.name, kind: 'ordinary', createdBy: user.uid, state: 'active', memberCount: 1, createdAt: now, updatedAt: now });
         tx.create(ref.collection('membershipEpochs').doc(user.uid), { generation: 1 });
         tx.create(ref.collection('members').doc(user.uid), { ...profile(user), role: 'owner', joinedAt: now, lastActiveAt: now, generation: 1 });
@@ -383,9 +686,15 @@ export class TeamsStore {
       if (input.action === 'delete') {
         if (role !== 'owner') fail(403, 'OWNER_REQUIRED');
         const members = await tx.get(ref.collection('members').limit(TEAM_MEMBER_LIMIT));
+        const leases = await tx.getAll(...members.docs.map(member => this.db.collection('teamPresence').doc(member.id)));
+        for (const lease of leases) if (Array.isArray(lease.get('teamIds')))
+          tx.update(lease.ref, { teamIds: FieldValue.arrayRemove(ref.id) });
         endTeam(tx, ref, members.docs.map(member => member.ref), now);
         tx.delete(teamProfileRef(ref));
-        for (const member of members.docs) tx.delete(this.index(member.id, ref.id));
+        for (const member of members.docs) {
+          tx.delete(this.index(member.id, ref.id));
+          tx.delete(ref.collection('memberPresence').doc(member.id));
+        }
         return { ok: true };
       }
       const targetUid = input.action === 'leave' ? user.uid : input.uid;
@@ -448,12 +757,15 @@ export class TeamsStore {
           tx.get(channelsFor(ref, targetUid).select().limit(1)),
           tx.get(applicationsFor(ref, targetUid, input.generation).select().limit(1)),
         ]);
+        const lease = await tx.get(this.db.collection('teamPresence').doc(targetUid));
+        if (Array.isArray(lease.get('teamIds'))) tx.update(lease.ref, { teamIds: FieldValue.arrayRemove(ref.id) });
         if (!channels.empty || !applications.empty) {
           // Membership is revoked immediately. A new generation may not inherit these legacy UID ACLs.
           tx.set(ref.collection('membershipEpochs').doc(targetUid),
             { generation: input.generation, channelCleanupGeneration: input.generation }, { merge: true });
           tx.set(ref.collection('membershipCleanups').doc(targetUid), { generation: input.generation, page: 0 });
         }
+        tx.delete(ref.collection('memberPresence').doc(targetUid));
         tx.delete(targetRef);
         tx.delete(this.index(targetUid, ref.id));
         tx.update(ref, { memberCount: team.data().memberCount - 1, updatedAt: now });
@@ -526,14 +838,44 @@ async function visualizationBody(request, path) {
   return body;
 }
 
-export function createTeamsHandler({ store, friends, inbox, botData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
+export function heartbeatLimiter(capacity = 10000, clock = Date.now) {
+  const windows = new Map();
+  return (uid, onLimit) => {
+    const now = clock();
+    const current = windows.get(uid);
+    if (current && now < current.end) {
+      if (++current.count <= 8) return true;
+      onLimit?.(current.end - now);
+      return false;
+    }
+    // Insertion order follows expiry. Refreshing an existing key never evicts
+    // a different account, and expired windows leave before active windows.
+    if (current) windows.delete(uid);
+    else if (windows.size >= capacity) windows.delete(windows.keys().next().value);
+    windows.set(uid, { end: now + 30000, count: 1 });
+    return true;
+  };
+}
+
+const temporaryIdentityErrors = new Set([
+  'auth/internal-error', 'auth/network-request-failed', 'auth/too-many-requests',
+  'app/network-error', 'app/network-timeout', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN',
+]);
+
+export function createTeamsHandler({ presenceOnly = false, store, friends, inbox, botData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
   // The legacy text caps exclude a leading UTF-8 BOM, which the decoder skips.
   const utf8BomBytes = 3;
+  // Bound repeated requests before touching Firestore, including malformed requests.
+  const allowHeartbeat = heartbeatLimiter();
+  const renewals = new Map();
+  const recent = new Map();
   return async request => {
     const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
     const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers });
     try {
+      const path = new URL(request.url).pathname;
+      if ((path === '/v1/teams/presence') !== presenceOnly) fail(404, 'NOT_FOUND');
       const origin = request.headers.get('Origin');
       if (origin && !origins.includes(origin)) fail(403, 'ORIGIN_NOT_ALLOWED');
       if (origin) headers.set('Access-Control-Allow-Origin', origin);
@@ -543,7 +885,6 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
           ? 'Authorization, Content-Type, ' + partHeader : 'Authorization, Content-Type');
         return new Response(null, { status: 204, headers });
       }
-      const path = new URL(request.url).pathname;
       if (datasetRuns && path === '/v2/dataset-runs' && request.method === 'POST') {
         const raw = await boundedBody(request, 131072 + utf8BomBytes);
         if (Buffer.byteLength(raw) > 131072) fail(413, 'REQUEST_TOO_LARGE');
@@ -557,7 +898,9 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
         let user;
         try { user = await verifyToken(bearer[1]); }
         catch (error) {
-          if (error instanceof LingxiDataError && error.status === 503) fail(503, 'SERVICE_UNAVAILABLE');
+          if ((error instanceof LingxiDataError && error.status === 503) ||
+            temporaryIdentityErrors.has(error?.code) || temporaryIdentityErrors.has(error?.cause?.code))
+            fail(503, 'SERVICE_UNAVAILABLE');
           fail(401, 'INVALID_SESSION');
         }
         if (!uid.safeParse(user?.uid).success) fail(401, 'INVALID_SESSION');
@@ -599,6 +942,42 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
         }
         if (datasetCommand && body?.action !== 'share') return reply(await datasetCommand(bearer[1], body));
         return reply(await datasets(store.db, await identity(), bearer[1], body));
+      }
+      if (presenceOnly) {
+        if (request.method !== 'POST') fail(404, 'NOT_FOUND');
+        const raw = await boundedBody(request, 256);
+        let body;
+        try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
+        z.object({}).strict().parse(body);
+        const user = await identity();
+        allowHeartbeat(user.uid, retryAfterMs => {
+          headers.set('Retry-After', String(Math.ceil(retryAfterMs / 1000)));
+          throw Object.assign(new TeamsError(429, 'RATE_LIMITED'), { retryAfterMs });
+        });
+        // After authentication and rate limiting, reuse only a committed
+        // scheduling hint. Never move the actual renewal deadline forward.
+        const cached = recent.get(user.uid);
+        if (cached) {
+          const age = Math.max(performance.now() - cached.at, (store.clock?.() ?? Date.now()) - cached.result.now);
+          if (age >= 0 && age < 5000 && age + 1000 < cached.result.renewAfterMs)
+            return reply({ ...cached.result, renewAfterMs: Math.floor(cached.result.renewAfterMs - age) });
+          recent.delete(user.uid);
+        }
+        let job = renewals.get(user.uid);
+        if (!job) {
+          const at = performance.now();
+          job = Promise.resolve().then(() => store.heartbeat(user.uid, body))
+            .then(result => {
+              if (Number.isFinite(result.renewAfterMs)) {
+                if (recent.size >= 10000) recent.delete(recent.keys().next().value);
+                recent.set(user.uid, { at, result });
+              }
+              return result;
+            })
+            .finally(() => renewals.delete(user.uid));
+          renewals.set(user.uid, job);
+        }
+        return reply(await job);
       }
       const user = await identity();
       if (inbox) {

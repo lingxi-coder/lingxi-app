@@ -1,7 +1,7 @@
 import { activeChannelGeneration, channelGrant, requireChannelGeneration } from './team-duties.mjs';
 import { mentionFields, mentionMemberRefs } from './team-mentions.mjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { admissionId, memberRef as memberSchema, publishedInputPermits, replyRoundId, sameMember, sharedBotPermits } from './team-execution-contract.mjs';
 import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
@@ -33,6 +33,324 @@ const grantPermit = (command, targetEpoch) => command.payload.permitNonce === un
     command.payload.deploymentId, command.payload.taskId, targetEpoch, command.payload.permitNonce);
 const nowDay = now => new Date(now).toISOString().slice(0, 10);
 const memberIdentity = (uid, member) => ({ uid, generation: member.generation });
+// Private to the backend. Never expose the device key or session to directory readers.
+const hostKey = (uid, hostId) => hash([uid, hostId]);
+const presenceExpiry = () => new Date(Date.now() + 86400000);
+const retirementExpiry = () => new Date(Date.now() + 30 * 86400000);
+
+// Reserve the machine's generation before the first heartbeat. A process
+// joining additional bindings inherits the same generation.
+function sessionNumber(session) {
+  const value = /^v2_(\d{1,16})_/.exec(session ?? '');
+  return value && Number.isSafeInteger(+value[1]) ? +value[1] : 0;
+}
+
+// A binding may still have local health after its machine has changed sessions.
+function currentHost(d, lease, now) {
+  if (lease?.phase && d?.order?.phase !== lease.phase) return false;
+  if (!d?.hostSession) return !lease?.session || !sessionNumber(lease.session);
+  return lease?.session === d.hostSession && lease.generation === d.hostGeneration && lease.until > now;
+}
+
+async function hostGates(tx, db, deployments, now) {
+  const keys = deployments.map(d => d?.hostId && d.owner?.uid ? hostKey(d.owner.uid, d.hostId) : undefined);
+  const refs = [...new Set(keys.filter(Boolean))].map(key => db.doc('botHostPresence/' + key));
+  const leases = new Map((refs.length ? await tx.getAll(...refs) : []).map(doc => [doc.id, doc.data()]));
+  return deployments.map((d, i) => currentHost(d, leases.get(keys[i]), now));
+}
+
+async function reserveHost(tx, db, uid, hostId, session) {
+  const key = hostKey(uid, hostId), ref = db.doc('botHostPresence/' + key);
+  const old = (await tx.get(ref)).data();
+  if (session && old?.session === session)
+    return { presenceKey: key, hostGeneration: old.generation ?? 0, hostSession: session };
+  const serial = sessionNumber(session);
+  if (sessionNumber(old?.session) && serial <= sessionNumber(old.session)) deny(409, 'HOST_RETIRED');
+  const generation = Math.max(old?.generation ?? 0, old?.reserved ?? 0) + 1;
+  if (session) {
+    if ((await tx.get(ref.collection('retired').doc(session))).exists) deny(409, 'HOST_RETIRED');
+    if (old?.session) tx.set(ref.collection('retired').doc(old.session), { generation, expiresAt: retirementExpiry() });
+    // One durable invalidation for the entire host, even if no heartbeat follows.
+    const revision = randomId();
+    tx.set(ref, { reserved: generation, generation, session, phase: 0, revision }, { merge: true });
+    tx.set(db.doc('botHostEvents/' + key), { generation, revision, source: [], at: Date.now(), fenced: true, phase: 0,
+      ...(Number.isSafeInteger(old?.until) ? { until: old.until } : {}) });
+  } else tx.set(ref, { reserved: generation }, { merge: true });
+  return { presenceKey: key, hostGeneration: generation, ...(session ? { hostSession: session } : {}) };
+}
+
+function queuePresence(targets, team, bot) {
+  const { sharedBotId, maintainer, usePolicy } = bot.identity;
+  const add = member => {
+    const key = JSON.stringify([team.path, member?.uid, member?.generation]);
+    let entry = targets.get(key);
+    if (!entry) {
+      entry = { team, member, ids: new Set() };
+      targets.set(key, entry);
+    }
+    entry.ids.add(sharedBotId);
+  };
+  if (usePolicy.mode === 'all' || team.parent.id !== 'teams') add();
+  else for (const reader of [maintainer, ...usePolicy.members]) add(reader);
+}
+
+async function authorizedTargets(tx, targets, known) {
+  const privateTargets = [...targets.values()].filter(t => {
+    if (!t.member) return false;
+    const path = t.team.collection('members').doc(t.member.uid).path;
+    if (!known?.has(path)) return true;
+    if (known.get(path)?.generation !== t.member.generation) t.ids.clear();
+    return false;
+  });
+  if (privateTargets.length) {
+    const members = await tx.getAll(...privateTargets.map(t => t.team.collection('members').doc(t.member.uid)),
+      { fieldMask: ['generation'] });
+    members.forEach((doc, i) => {
+      if (doc.get('generation') !== privateTargets[i].member.generation) privateTargets[i].ids.clear();
+    });
+  }
+  return targets;
+}
+
+function sendPresence(tx, targets, hints) {
+  for (const { team, member, ids } of targets.values()) {
+    if (!ids.size) continue;
+    const botIds = [...ids].sort();
+    const collection = !member ? team.collection('signals') : team.collection('members').doc(member.uid)
+      .collection('botViews').doc(String(member.generation)).collection('changes');
+    // Task wakeups must survive an immediately following status update.
+    const name = botIds.length === 1
+      ? (member ? botIds[0] : 'presence.' + botIds[0])
+      : hash(['presence-slot', botIds[0]]);
+    const grouped = botIds.length > 1;
+    const data = { updatedAt: FieldValue.serverTimestamp(), presenceOnly: true,
+      botIds, presenceExpiresAt: presenceExpiry() };
+    if (hints?.size) {
+      const values = botIds.map(id => hints.get(team.path + '/' + id)).filter(Boolean);
+      if (values.length) data.hints = values;
+    }
+    if (grouped) {
+      // Overwrite resets numeric transforms. Preserve only the slot counter,
+      // replacing the entire authorized payload on each update.
+      tx.set(collection.doc(name), { ...data, sequence: FieldValue.increment(1),
+        hints: data.hints ?? FieldValue.delete() }, { merge: true });
+    } else tx.set(collection.doc(name), data);
+  }
+}
+
+function remainingHints(doc, ids) {
+  const hints = doc.get('hints');
+  const keep = new Set(ids);
+  if (!Array.isArray(hints)) return FieldValue.delete();
+  const rows = hints.filter(h => keep.has(h?.id) && Number.isSafeInteger(h.revision)
+    && Number.isFinite(h.hostUntil) && Number.isFinite(h.readyUntil));
+  return rows.length ? rows : FieldValue.delete();
+}
+
+// Remove historical private stamps after a policy change. Re-read the
+// current policy before deleting so delayed events respect re-grants.
+export async function prunePrivateBotSignals(team, before, after) {
+  if (before?.usePolicy?.mode === 'all') {
+    if (after?.state === 'published' && after.usePolicy.mode === 'all') return;
+    const id = before.sharedBotId;
+    let again;
+    do {
+      again = await team.firestore.runTransaction(async tx => {
+        const current = (await tx.get(team.collection('sharedBots').doc(id))).get('identity');
+        if (current?.state === 'published' && current.usePolicy.mode === 'all') return false;
+        const signals = team.collection('signals');
+        const page = await tx.get(signals.where('botIds', 'array-contains', id).limit(400));
+        for (const doc of page.docs) {
+          if (!doc.get('presenceOnly')) continue;
+          const botIds = doc.get('botIds').filter(key => key !== id);
+          if (!botIds.length) tx.delete(doc.ref);
+          else tx.update(doc.ref, { botIds, hints: remainingHints(doc, botIds), sequence: FieldValue.increment(1) });
+        }
+        return page.size === 400;
+      });
+    } while (again);
+    return;
+  }
+  if (before?.usePolicy?.mode !== 'listed') return;
+  const retained = new Set(after?.state === 'published'
+    ? [after.maintainer, ...(after.usePolicy.members ?? [])].map(directoryMember) : []);
+  const pending = [before.maintainer, ...before.usePolicy.members].filter(member => !retained.has(directoryMember(member)));
+  const id = before.sharedBotId;
+  const worker = async () => {
+    while (pending.length) {
+      const member = pending.pop();
+      const changes = team.collection('members').doc(member.uid).collection('botViews').doc(String(member.generation)).collection('changes');
+      await team.firestore.runTransaction(async tx => {
+        const current = (await tx.get(team.collection('sharedBots').doc(id))).get('identity');
+        if (current?.state === 'published' && (same(current.maintainer, member) ||
+            current.usePolicy.members?.some(value => same(value, member)))) return;
+        const page = await tx.get(changes.where('botIds', 'array-contains', id).limit(400));
+        const legacy = await tx.get(changes.doc(id));
+        for (const doc of page.docs) {
+          const ids = doc.get('botIds').filter(key => key !== id);
+          if (ids.length) tx.update(doc.ref, { botIds: ids, hints: remainingHints(doc, ids), sequence: FieldValue.increment(1) });
+          else tx.delete(doc.ref);
+        }
+        if (legacy.exists && !legacy.get('botIds')) tx.delete(legacy.ref);
+        if (page.size === 400) pending.push(member);
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+}
+
+const hostFields = ['presenceKey', 'enabled', 'owner', 'hostId', 'sharedBotId', 'signalledRevision', 'ready',
+  'onlineUntil', 'hostGeneration', 'hostSession', 'order', 'healthUntil', 'healthReason', 'computer'];
+
+async function deliverHostPage(tx, key, event, source, page, pending) {
+  const refs = new Map(), bindings = [], obsolete = [];
+  for (const doc of page.docs) {
+    const d = doc.data(), team = doc.ref.parent.parent;
+    if (!d || d.presenceKey !== key) continue;
+    if (!d.enabled || team?.parent.id !== 'teams' || hostKey(d.owner.uid, d.hostId) !== key) {
+      obsolete.push(doc.ref);
+      continue;
+    }
+    if (source.has(doc.ref.path) || d.signalledRevision === event.revision) continue;
+    const owner = team.collection('members').doc(d.owner.uid);
+    const card = team.collection('sharedBots').doc(d.sharedBotId);
+    for (const ref of [team, owner, card]) refs.set(ref.path, ref);
+    bindings.push({ doc, d, team, owner, card });
+  }
+  const dependencies = refs.size ? await tx.getAll(...refs.values(), { fieldMask: ['state', 'kind', 'generation', 'identity'] }) : [];
+  const byPath = new Map(dependencies.map(doc => [doc.ref.path, doc.data()]));
+  const targets = new Map();
+  const hints = new Map();
+  let through, truncated = false, consumed = 0;
+  for (const { doc, d, team, owner, card } of bindings) {
+    const bot = byPath.get(card.path);
+    if (byPath.get(team.path)?.state !== 'active' || byPath.get(owner.path)?.generation !== d.owner.generation
+        || bot?.identity.state !== 'published' || bot.identity.activeDeploymentId !== doc.id
+        || !same(bot.identity.maintainer, d.owner)) continue;
+    const additions = new Map();
+    queuePresence(additions, team, bot);
+    let count = targets.size;
+    for (const id of additions.keys()) if (!targets.has(id)) count++;
+    if (count > 440) { truncated = true; break; }
+    for (const [id, entry] of additions) {
+      const prior = targets.get(id);
+      if (prior) prior.ids.add(d.sharedBotId);
+      else targets.set(id, entry);
+    }
+    // Only count authorized bindings actually consumed by this page.
+    // Counts affect batching only, never authorization or lease validity.
+    if (pending && event.fenced && event.phase && d.hostGeneration === event.generation &&
+        d.hostSession && !d.order && bot.identity.usePolicy.mode === 'listed' && bot.identity.usePolicy.members.length >= 100) {
+      const slot = hash(team.path);
+      pending[slot] = (pending[slot] ?? 0) + 1;
+    }
+    // Only send the recipient's published Bot status. No device or session identifiers.
+    if (Number.isSafeInteger(event.until)) {
+      const valid = (d.hostSession ? d.hostGeneration === event.generation : !event.fenced)
+        && (!event.phase || d.order?.phase === event.phase);
+      hints.set(team.path + '/' + d.sharedBotId, { id: d.sharedBotId, revision: bot.identity.revision,
+        ...(byPath.get(team.path)?.kind !== 'pair' && d.computer ? { computer: d.computer } : {}),
+        hostUntil: event.until, readyUntil: valid && d.ready ? d.onlineUntil : 0,
+        ...(event.until ? { health: !valid ? 'offline' : d.ready ? 'ready' : d.healthReason ? 'maintenance' : 'offline',
+          healthUntil: valid ? d.healthUntil ?? 0 : 0 } : {}) });
+    }
+    through = doc.ref.path;
+    consumed = page.docs.indexOf(doc) + 1;
+  }
+  sendPresence(tx, await authorizedTargets(tx, targets, byPath), hints);
+  for (const ref of obsolete) tx.update(ref, { presenceKey: FieldValue.delete() });
+  return { truncated, through, consumed, targets };
+}
+
+// Wide teams can receive their waves several seconds apart. A completed
+// group is released immediately. Missing reports never extend the deadline.
+export function hostFollowupDelay(count, wide = false, expected = 0) {
+  if (expected > 0 && count >= expected) return 0;
+  if (wide && expected > count) return Math.min(9500, 500 + 4500 * Math.ceil((expected - count) / 4));
+  return wide && count >= 4 ? 4250 : count > 1 ? 1250 : 350;
+}
+
+export function followupComplete(batch) {
+  return batch?.expected > 0 && batch.paths?.length >= batch.expected;
+}
+
+export async function flushHostFollowups(db, ref, createdAt) {
+  let more;
+  do {
+    more = await db.runTransaction(async tx => {
+      const snapshot = await tx.get(ref);
+      if (createdAt && !snapshot.createTime?.isEqual(createdAt)) return false;
+      const batch = snapshot.data();
+      if (!batch?.paths?.length) return false;
+      const { key, revision, paths } = batch;
+      const [notice, live] = await tx.getAll(db.doc('botHostEvents/' + key), db.doc('botHostPresence/' + key));
+      const event = notice.data(), lease = live.data();
+      if (event?.revision !== revision || lease?.revision !== revision ||
+          lease.generation !== event.generation || lease.phase !== event.phase) {
+        tx.delete(ref);
+        return false;
+      }
+      // Steady renewals update only the lease. The original event may be
+      // minutes old by the time another team finishes starting up.
+      event.until = lease.until;
+      const docs = await tx.getAll(...paths.slice(0, 40).map(path => db.doc(path)), {
+        fieldMask: hostFields,
+      });
+      const { truncated, consumed } = await deliverHostPage(tx, key, event, new Set(), { docs });
+      const remaining = paths.slice(truncated ? consumed : docs.length);
+      if (!remaining.length) tx.delete(ref);
+      else tx.update(ref, { paths: remaining });
+      return remaining.length > 0;
+    });
+  } while (more);
+}
+
+// Collection group queries sort by path segment, not by a flattened string.
+function afterCheckpoint(path, cursor) {
+  if (!cursor) return true;
+  const segments = cursor.split('/');
+  for (const [i, part] of path.split('/').entries()) {
+    const cmp = Buffer.compare(Buffer.from(part), Buffer.from(segments[i]));
+    if (cmp) return cmp > 0;
+  }
+  return false;
+}
+
+// Every transaction advances a durable watermark together with its writes.
+// Concurrent deliveries serialize on the progress document, not on a trigger.
+export async function notifyBotHostChange(db, key, event) {
+  const source = new Set(event.source);
+  const notice = db.doc('botHostEvents/' + key), progress = db.doc('botHostProgress/' + key);
+  const query = db.collectionGroup('deployments').where('presenceKey', '==', key).orderBy(FieldPath.documentId())
+    .select(...hostFields);
+  let more;
+  do {
+    more = await db.runTransaction(async tx => {
+      const [latest, checkpoint] = await tx.getAll(notice, progress);
+      if (latest.get('revision') !== event.revision || latest.get('delivered')) return false;
+      const saved = checkpoint.get('revision') === event.revision ? checkpoint.data() : undefined;
+      if (saved?.done) return false;
+      const limit = saved?.limit ?? 40;
+      const page = await tx.get((saved?.path ? query.startAfter(db.doc(saved.path)) : query).limit(limit));
+      // The lease can advance without another event. Refresh delayed live
+      // pages only after the earliest possible silent renewal.
+      let projected = event;
+      if (event.until > 0 && Date.now() - event.at >= 20000) {
+        const live = (await tx.get(db.doc('botHostPresence/' + key))).data();
+        if (live?.revision !== event.revision || live.generation !== event.generation || (live.phase ?? 0) !== (event.phase ?? 0)) return false;
+        projected = { ...event, until: live.until };
+      }
+      const pending = { ...saved?.pending };
+      const { truncated, through, consumed, targets } = await deliverHostPage(tx, key, projected, source, page, pending);
+      const done = !truncated && page.size < limit;
+      const path = truncated ? through : page.docs.at(-1)?.ref.path;
+      tx.set(progress, { revision: event.revision, done, pending, ...(path ? { path } : {}),
+        limit: truncated ? Math.max(1, consumed) : Math.min(40, limit + (targets.size < 200 ? 8 : 0)) });
+      return !done;
+    });
+  } while (more);
+}
+
 const directoryMember = member => hash([member.uid, member.generation]);
 /** Who the paged directory query finds a Bot for: its maintainer, and everyone or each listed member of its use policy. */
 export const directoryReaders = bot => [...new Set([directoryMember(bot.maintainer),
@@ -218,7 +536,7 @@ export async function recallProtectedAnswer(tx, team, conversationId, messageId,
       if (lock?.get('taskId') === taskRef.id) tx.delete(lockRef);
       if (task.state === 'awaiting_approval') tx.delete(team.collection('heldReplies').doc(taskRef.id));
     }
-    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
   };
 }
 
@@ -475,6 +793,11 @@ export class SharedBotsStore {
     if (Buffer.byteLength(JSON.stringify({ identity: identityRecord, name: p.name, description: p.description, examples: p.examples ?? [], grants, scope })) > 750000) deny(400, 'PUBLICATION_TOO_LARGE');
     // One data identity per Bot: publishing again never replaces the items.
     const listRef = team.collection('lists').doc(p.sharedBotId), newList = !!p.sharedList && !(await tx.get(listRef)).exists;
+    const replaced = existing?.identity.activeDeploymentId;
+    const oldRef = replaced && replaced !== d.deploymentId ? team.collection('deployments').doc(replaced) : null;
+    const old = oldRef ? (await tx.get(oldRef)).data() : null;
+    const reservation = await reserveHost(tx, this.db, identity.uid, d.hostId, p.hostSession);
+    if (old?.sharedBotId === p.sharedBotId) tx.update(oldRef, { enabled: false, presenceKey: FieldValue.delete() });
     tx.set(ref, { identity: identityRecord, directoryReaders: directoryReaders(identityRecord),
       name: p.name, description: p.description, examples: p.examples ?? [], grants, quotas: p.quotas,
       ...(existing?.lastHandoverRevision === undefined ? {} : { lastHandoverRevision: existing.lastHandoverRevision }),
@@ -483,14 +806,29 @@ export class SharedBotsStore {
       acceptDelegation: p.acceptDelegation ?? 'none', acceptFrom: p.acceptFrom ?? [], delegateTo: p.delegateTo ?? [], delegation: p.delegation ?? null });
     if (newList) tx.create(listRef, { schemaVersion: 1, listId: p.sharedBotId, dataRevision: 0, items: [], nextItem: 1, updatedAt: now });
     handover.end('cancelled', now, 'republished');
-    tx.set(deploymentRef, { ...d, ready: false, onlineUntil: 0 });
-    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(deploymentRef, { ...d, ...reservation, ready: false, onlineUntil: 0 });
+    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { sharedBotId: p.sharedBotId, revision: identityRecord.revision, grantIds: grants.map(g => g.grantId) };
   }
   async directory({ tx, team, identity, now, teamDirectory, command: { payload: p } }) {
     const collection = team.collection('sharedBots'), pageSize = 100;
+    let readThrough;
+    if (p.hostOnly) {
+      const ids = p.sharedBotIds ?? [p.sharedBotId];
+      const docs = await tx.getAll(...ids.map(id => collection.doc(id)), {
+        fieldMask: ['identity', 'name', 'description', 'lastHandoverRevision'],
+      });
+      return { bots: docs.flatMap(doc => {
+        const b = doc.data();
+        if (!b || !ownerOf(b, identity)) return [];
+        const { state, revision, maintainer } = b.identity;
+        return [{ sharedBotId: doc.id, state, revision, maintainer, restricted: b.identity.usePolicy.mode !== 'all', name: b.name, description: b.description,
+          scheduleOwnerSince: b.lastHandoverRevision ?? 0 }];
+      }) };
+    }
     const visible = [];
     const consider = doc => {
+      readThrough ??= doc.readTime?.toMillis();
       if (!doc.exists) return;
       const bot = doc.data(), owned = ownerOf(bot, identity);
       // Paused Bots keep their audience. Drafts and retired Bots are private to the maintainer.
@@ -508,7 +846,9 @@ export class SharedBotsStore {
       // Others' drafts and retired Bots still match the query but are not shown. Read on until a full page is
       // visible or the Bots run out, so a page of hidden Bots never ends the listing early.
       for (let after = p.after; ;) {
-        const { docs } = await tx.get(after ? query.startAfter(after) : query);
+        const snapshot = await tx.get(after ? query.startAfter(after) : query);
+        readThrough ??= snapshot.readTime?.toMillis();
+        const { docs } = snapshot;
         docs.forEach(consider);
         if (visible.length > pageSize || docs.length <= pageSize) break;
         after = docs.at(-1).id;
@@ -516,7 +856,7 @@ export class SharedBotsStore {
     }
     const nextCursor = visible.length > pageSize ? visible[pageSize - 1].id : undefined;
     if (nextCursor) visible.length = pageSize;
-    if (!visible.length) return { bots: [] };
+    if (!visible.length) return { serverNow: now, ...(readThrough ? { readThrough } : {}), bots: [] };
     const memberIds = new Set(visible.flatMap(({ bot, transfer }) => transfer
       ? [bot.identity.maintainer.uid, transfer.to.uid] : [bot.identity.maintainer.uid]));
     // Match submit's actual counters, never their cached limit. Only this membership's counter is read or projected.
@@ -527,15 +867,21 @@ export class SharedBotsStore {
     const [deployments, members, counters] = await Promise.all([
       tx.getAll(...visible.map(({ bot }) => team.collection('deployments').doc(bot.identity.activeDeploymentId)), { fieldMask: [
         'enabled', 'executionVersion', 'sharedBotId', 'owner', 'ready', 'onlineUntil', 'checkedAt', 'healthUntil',
-        'healthReason', 'capabilities', 'computer', 'instanceId',
+        'healthReason', 'capabilities', 'computer', 'instanceId', 'hostId', 'hostGeneration', 'hostSession', 'order',
       ] }),
       tx.getAll(...[...memberIds].map(id => team.collection('members').doc(id)), { fieldMask: ['generation'] }),
       tx.getAll(...quotaIds.map(id => team.collection('requestQuotas').doc(id)), { fieldMask: ['used'] }),
     ]);
+    const hostKeys = deployments.map(doc => {
+      const d = doc.data();
+      return d?.enabled && d.hostId && d.owner?.uid ? hostKey(d.owner.uid, d.hostId) : undefined;
+    });
+    const refs = [...new Set(hostKeys.filter(Boolean))].map(key => this.db.doc('botHostPresence/' + key));
+    const hosts = new Map((refs.length ? await tx.getAll(...refs) : []).map(doc => [doc.id, doc.data()]));
     const memberGenerations = new Map(members.map(doc => [doc.id, doc.get('generation')]));
     const used = index => counters[index].get('used') ?? 0;
     const quotaResetsAt = Date.parse(`${day}T00:00:00.000Z`) + 86400000;
-    return { ...(nextCursor ? { nextCursor } : {}), bots: visible.map(({ id, bot: b, owned, transfer }, index) => {
+    return { serverNow: now, ...(readThrough ? { readThrough } : {}), ...(nextCursor ? { nextCursor } : {}), bots: visible.map(({ id, bot: b, owned, transfer }, index) => {
       const d = deployments[index].data();
       const activeOwner = memberGenerations.get(b.identity.maintainer.uid) === b.identity.maintainer.generation;
       const activeDeployment = !!d?.enabled && d.executionVersion === 2 && d.sharedBotId === id && same(d.owner, b.identity.maintainer);
@@ -545,26 +891,34 @@ export class SharedBotsStore {
         : undefined;
       const dailyRemaining = Math.max(0, Math.min(b.quotas.team - used(0), b.quotas.member - used(1), b.quotas.bot - used(index + 2)));
       const freshHealth = Number.isSafeInteger(d?.checkedAt) && d.checkedAt <= now && d?.healthUntil > now;
+      // A sibling deployment can keep this machine reachable, never this Bot executable.
+      const host = hosts.get(hostKeys[index]);
+      const knownHost = activeOwner && activeDeployment && b.identity.state === 'published'
+        && Number.isSafeInteger(host?.at) && host.at <= now && Number.isSafeInteger(host.until);
+      const hostOnline = knownHost && host.until > now;
       // Preserve the existing execution gate. Projection is advisory; submit's transaction is the admission authority.
-      const ready = activeOwner && b.identity.state === 'published' && activeDeployment && !!d.ready && d.onlineUntil > now;
+      const validSession = currentHost(d, host, now);
+      const ready = validSession && activeOwner && b.identity.state === 'published' && activeDeployment && !!d.ready && d.onlineUntil > now;
       const availability = !activeOwner ? 'offline' : b.identity.state === 'paused' ? 'paused' : b.identity.state !== 'published' ? 'offline'
-        : !activeDeployment ? 'offline' : freshHealth && !d.ready && ['bot', 'runtime', 'model'].includes(d.healthReason) ? 'maintenance'
+        : !activeDeployment || !validSession ? 'offline' : freshHealth && !d.ready && ['bot', 'runtime', 'model'].includes(d.healthReason) ? 'maintenance'
         : !(d.onlineUntil > now) ? 'offline' : !freshHealth ? 'unverified'
         : dailyRemaining === 0 ? 'quota_exhausted' : 'ready';
       // A member must refresh even if a host stops reporting while unhealthy. Expose only the safe expiry, not its cause.
-      const statusExpiresAt = availability === 'maintenance' ? d.healthUntil
+      const executionExpiry = availability === 'maintenance' ? d.healthUntil
         : ['ready', 'quota_exhausted', 'unverified'].includes(availability)
           ? Math.min(d.onlineUntil, quotaResetsAt, ...(freshHealth ? [d.healthUntil] : [])) : undefined;
+      const statusExpiresAt = hostOnline ? Math.min(host.until, executionExpiry ?? Infinity) : executionExpiry;
       const persona = p.sharedBotId && activeOwner && owned ? b.grants.find(grant => grant.kind === 'persona') : undefined;
       return { sharedBotId: id, name: b.name, description: b.description, revision: b.identity.revision,
         ...(persona ? { persona: { resourceId: persona.resourceId, revision: persona.revision, digest: persona.digest } } : {}),
         permitted: activeOwner && identityPermitted(b, identity), ready, availability, dailyRemaining, quotaResetsAt, examples: b.examples ?? [],
+        ...(knownHost ? { hostOnline } : {}),
         ...(statusExpiresAt === undefined ? {} : { statusExpiresAt }),
         ...(activeDeployment && typeof d.capabilities?.durableWait === 'boolean' && typeof d.capabilities?.writeOperations === 'boolean'
           ? { capabilities: { durableWait: d.capabilities.durableWait, writeOperations: d.capabilities.writeOperations, delegation: d.capabilities.delegation === true } } : {}),
         ...(teamDirectory && activeOwner && activeDeployment && d.computer ? { computer: d.computer } : {}),
         maintainer: b.identity.maintainer, usePolicy: b.identity.usePolicy, state: b.identity.state,
-        onlineUntil: d?.onlineUntil ?? 0, quotas: b.quotas, ...(b.sharedList ? { sharedList: { title: b.sharedList.title, ...(b.sharedList.approval === 'requester' ? { approval: 'requester' } : {}) } } : {}),
+        onlineUntil: validSession ? d?.onlineUntil ?? 0 : 0, quotas: b.quotas, ...(b.sharedList ? { sharedList: { title: b.sharedList.title, ...(b.sharedList.approval === 'requester' ? { approval: 'requester' } : {}) } } : {}),
         ...(b.autoReply ? { autoReply: { daily: b.autoReply.daily } } : {}),
         ...(scopeSize(b.scope) ? { scope: b.scope } : {}),
         ...(b.acceptDelegation && b.acceptDelegation !== 'none' ? { acceptDelegation: b.acceptDelegation, ...(b.acceptFrom?.length ? { acceptFrom: b.acceptFrom } : {}) } : {}),
@@ -582,10 +936,14 @@ export class SharedBotsStore {
   /** Callers verify the actor, maintainer and revision before applying the same team-sharing stop. */
   async pausePublication(tx, team, ref, bot, now) {
     const revision = bot.identity.revision + 1, handover = await this.handover(tx, team, bot);
+    if (bot.identity.activeDeploymentId) {
+      const deployment = team.collection('deployments').doc(bot.identity.activeDeploymentId);
+      if ((await tx.get(deployment)).exists) tx.update(deployment, { presenceKey: FieldValue.delete() });
+    }
     tx.update(ref, { 'identity.state': 'paused', 'identity.revision': revision, transfer: FieldValue.delete(),
       transferDraft: FieldValue.delete(), sourceRevision: FieldValue.delete() });
     handover.end('cancelled', now, 'paused');
-    tx.set(team.collection('signals').doc(ref.id), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(ref.id), { updatedAt: FieldValue.serverTimestamp() });
     return { sharedBotId: ref.id, revision };
   }
   async deleteBot({ tx, team, identity, command: { payload: p }, now }) {
@@ -599,10 +957,10 @@ export class SharedBotsStore {
     tx.create(team.collection('deletedSharedBots').doc(p.sharedBotId), { revision, deletedAt: now });
     tx.delete(ref);
     if (deployment.data()?.sharedBotId === p.sharedBotId) {
-      tx.update(deploymentRef, { enabled: false, ready: false, onlineUntil: 0, computer: FieldValue.delete() });
+      tx.update(deploymentRef, { enabled: false, presenceKey: FieldValue.delete(), ready: false, onlineUntil: 0, computer: FieldValue.delete() });
     }
     handover.end('cancelled', now, 'deleted');
-    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { sharedBotId: p.sharedBotId, revision };
   }
   /** Change handover authority without reading or deleting package bytes. */
@@ -686,7 +1044,7 @@ export class SharedBotsStore {
     tx.create(ref, t);
     tx.update(botRef, { transfer: { transferId: t.transferId, to: t.to, state: 'offered', expiresAt: t.expiresAt },
       transferDraft: FieldValue.delete() });
-    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return this.transferView(t, 'offered', bot);
   }
   /** A handover with its Bot, for one of its two parties. */
@@ -710,7 +1068,7 @@ export class SharedBotsStore {
     if (state === 'offered') {
       tx.update(ref, { state: 'accepted', acceptedAt: now });
       tx.update(botRef, { 'transfer.state': 'accepted' });
-      tx.set(team.collection('signals').doc(t.sharedBotId), { updatedAt: new Date(now) });
+      tx.set(team.collection('signals').doc(t.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     }
     return this.transferView(t, 'accepted', bot);
   }
@@ -748,13 +1106,14 @@ export class SharedBotsStore {
     // The inputs are the ones published at `sourceRevision`: documents made from them since then stay readable.
     // What the earlier maintainer shared of their own Desktop does not go with the Bot: the new one publishes their own scope.
     const transferred = { ...bot.identity, maintainer: identity, revision, activeDeploymentId: d.deploymentId };
+    const reservation = await reserveHost(tx, this.db, identity.uid, d.hostId, p.hostSession);
     tx.set(botRef, { ...kept, identity: transferred, directoryReaders: directoryReaders(transferred), grants, scope: emptyScope,
       lastHandoverRevision: revision,
       sourceRevision: bot.sourceRevision ?? bot.identity.revision, publishedAt: now });
-    tx.update(team.collection('deployments').doc(bot.identity.activeDeploymentId), { enabled: false, ready: false, onlineUntil: 0 });
-    tx.set(deploymentRef, { ...d, ready: false, onlineUntil: 0 });
+    tx.update(team.collection('deployments').doc(bot.identity.activeDeploymentId), { enabled: false, presenceKey: FieldValue.delete(), ready: false, onlineUntil: 0 });
+    tx.set(deploymentRef, { ...d, ...reservation, ready: false, onlineUntil: 0 });
     tx.update(ref, { state: 'completed', completedAt: now, newRevision: revision, deploymentId: d.deploymentId, grantIds });
-    tx.set(team.collection('signals').doc(t.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(t.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { sharedBotId: t.sharedBotId, revision, grantIds };
   }
   /** The maintainer takes the offer back, or the member it was made to declines. Asked again, the answer is the same. */
@@ -766,30 +1125,133 @@ export class SharedBotsStore {
     tx.update(ref, { state, endedAt: now });
     if (bot?.transfer?.transferId === t.transferId) {
       tx.update(botRef, { transfer: FieldValue.delete() });
-      tx.set(team.collection('signals').doc(t.sharedBotId), { updatedAt: new Date(now) });
+      tx.set(team.collection('signals').doc(t.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     }
     return this.transferView({ ...t, state }, state, bot);
   }
-  async checkHost(tx, team, identity, p) {
+  async checkHost(tx, team, identity, p, activating = false) {
     const ref = team.collection('deployments').doc(p.deploymentId), doc = await tx.get(ref), deployment = doc.data();
+    // Only a newer installation session may reconcile a committed but locally lost epoch.
+    const recover = activating && deployment?.accountEpoch > p.accountEpoch
+      && sessionNumber(p.hostSession) > sessionNumber(deployment.hostSession);
     if (!deployment || !same(deployment.owner, identity) || deployment.hostId !== p.hostId
-      || deployment.accountEpoch !== p.accountEpoch || !deployment.enabled || deployment.executionVersion !== 2) deny(403, 'DEPLOYMENT_REQUIRED');
+      || (!recover && deployment.accountEpoch !== p.accountEpoch) || !deployment.enabled || deployment.executionVersion !== 2) deny(403, 'DEPLOYMENT_REQUIRED');
     const bot = (await tx.get(team.collection('sharedBots').doc(deployment.sharedBotId))).data();
     if (!bot || bot.identity.activeDeploymentId !== p.deploymentId || !ownerOf(bot, identity)
       || bot.identity.state !== 'published') deny(403, 'DEPLOYMENT_REQUIRED');
     return { ref, deployment, bot };
   }
   async heartbeat({ tx, team, identity, command: { payload: p }, now, teamDirectory }) {
-    const { ref, deployment } = await this.checkHost(tx, team, identity, p);
-    tx.update(ref, { ready: p.ready, onlineUntil: p.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
-      healthReason: p.healthReason ?? FieldValue.delete(), chatSchedules: p.chatSchedules ?? FieldValue.delete(),
-      ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
-    if (deployment.ready !== p.ready || deployment.healthReason !== p.healthReason
-      || deployment.chatSchedules !== p.chatSchedules || (p.ready && deployment.onlineUntil <= now)
-      || (teamDirectory && p.computer && !same(deployment.computer ?? null, p.computer))) {
-      tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
+    const reports = [p, ...(p.siblings ?? [])];
+    // Drain every sibling's authorization read before aborting a transaction.
+    // Otherwise a denial can race the remaining SDK reads during rollback.
+    const reader = batchDocumentReads(tx);
+    const results = await Promise.allSettled(reports.map(item => this.checkHost(reader, team, identity, item)));
+    const denied = [];
+    const checked = results.flatMap((result, i) => {
+      if (result.status === 'fulfilled') {
+        const item = reports[i];
+        if (!sessionNumber(item.order?.session) || result.value.deployment.hostSession)
+          return [{ ...result.value, item }];
+        // A legacy binding cannot silently acquire an ordered session.
+        if (!p.siblings) deny(403, 'DEPLOYMENT_REQUIRED');
+        denied.push(item.deploymentId);
+        return [];
+      }
+      if (!p.siblings || result.reason?.code !== 'DEPLOYMENT_REQUIRED') throw result.reason;
+      denied.push(reports[i].deploymentId);
+      return [];
+    });
+    // Single-item denials throw above. A wholly revoked batch needs no split retry.
+    if (!checked.length) return { now, onlineUntil: 0, accepted: [], denied };
+
+    const key = hostKey(identity.uid, p.hostId);
+    const lease = this.db.doc('botHostPresence/' + key);
+    const previous = (await tx.get(lease)).data();
+    const live = p.ready || !!p.healthReason;
+    const order = p.order;
+    const switching = previous?.session && previous.session !== order?.session;
+    const stale = (retired = false) => ({ now, onlineUntil: checked[0].deployment.onlineUntil, stale: true, retired, ...(p.siblings ? { accepted: [], denied } : {}) });
+    if (switching && sessionNumber(previous.session)) return stale(true);
+    if (switching && (!live || !order || (await tx.get(lease.collection('retired').doc(order.session))).exists)) return stale(true);
+    if (!switching && order && previous?.phase > order.phase) return stale();
+    const accepted = checked.flatMap(({ ref, deployment, bot, item }) => {
+      const last = deployment.order;
+      if (deployment.hostSession && deployment.hostSession !== item.order?.session) return [];
+      if (switching && (last || (deployment.hostGeneration ?? 0) <= (previous.generation ?? 0))) return [];
+      if (last && (!item.order || last.session !== item.order.session || last.sequence >= item.order.sequence)) return [];
+      return [{ ref, deployment, bot, item }];
+    });
+    if (!accepted.length) return stale(!!switching);
+    const generation = Math.max(previous?.generation ?? 0, ...accepted.map(a => a.deployment.hostGeneration ?? 0));
+    const transition = (previous?.until > now) !== live
+      || !!(order && previous?.phase !== undefined && previous.phase !== order.phase);
+    const revision = transition ? randomId() : previous?.revision;
+    // Reuse a pending page even after the nominal debounce window. If the
+    // cursor has passed this binding, collect first reports by team instead.
+    const firstWave = team.parent.id === 'teams' && live && sessionNumber(order?.session) > 0
+      && accepted.some(({ deployment }) => !deployment.order);
+    const checkpoint = firstWave && !transition && revision
+      ? (await tx.get(this.db.doc('botHostProgress/' + key))).data() : undefined;
+    const late = [];
+    const targets = new Map(), hints = new Map();
+    const hostUntil = !live ? 0 : !previous || transition || previous.phase !== order?.phase
+      || previous.session !== order?.session || now - previous.at >= 20000 ? now + 90000 : previous.until;
+    for (const a of accepted) {
+      const { deployment, item, bot } = a;
+      a.changed = transition || deployment.order?.phase !== item.order?.phase || deployment.ready !== item.ready || deployment.healthReason !== item.healthReason
+        || deployment.chatSchedules !== item.chatSchedules || (item.ready && deployment.onlineUntil <= now)
+        || (item.healthReason && !(deployment.healthUntil > now))
+        || (teamDirectory && item.computer && !same(deployment.computer ?? null, item.computer));
+      const collected = firstWave && !deployment.order && revision;
+      if (collected && checkpoint?.revision === revision &&
+          (checkpoint.done || !afterCheckpoint(a.ref.path, checkpoint.path))) late.push(a.ref.path);
+      a.direct = a.changed && !collected;
+      if (a.direct) {
+        queuePresence(targets, team, bot);
+        const id = bot.identity.sharedBotId;
+        hints.set(team.path + '/' + id, { id, revision: bot.identity.revision, hostUntil,
+          ...(teamDirectory && item.computer ? { computer: item.computer } : {}),
+          readyUntil: item.ready ? now + 90000 : 0, healthUntil: now + 90000,
+          health: item.ready ? 'ready' : item.healthReason ? 'maintenance' : 'offline' });
+      }
     }
-    return { onlineUntil: p.ready ? now + 90000 : 0, now };
+    if (targets.size > 440) deny(409, 'RECHECK_DEPLOYMENTS');
+    await authorizedTargets(tx, targets);
+    if (switching) tx.set(lease.collection('retired').doc(previous.session), { generation, expiresAt: retirementExpiry() });
+    if (!previous || transition || previous.session !== order?.session || previous.phase !== order?.phase
+        || (live && now - previous.at >= 20000)) {
+      tx.set(lease, { generation, reserved: Math.max(generation, previous?.reserved ?? 0), at: now, until: live ? now + 90000 : 0,
+        ...(revision ? { revision } : {}), ...(order ? { session: order.session, phase: order.phase } : {}) });
+    }
+    if (late.length) tx.set(this.db.doc('botHostFollowups/' + hash([key, revision, team.path])), {
+      key, revision, paths: FieldValue.arrayUnion(...late),
+      expected: checkpoint.pending?.[hash(team.path)] ?? 0,
+      wide: accepted.some(({ bot }) => bot.identity.usePolicy.mode === 'listed' && bot.identity.usePolicy.members.length >= 100),
+    }, { merge: true });
+    if (transition) tx.set(this.db.doc('botHostEvents/' + key), {
+      generation, revision, source: accepted.filter(a => a.direct).map(({ ref }) => ref.path), at: now, until: live ? now + 90000 : 0, fenced: !!sessionNumber(order?.session), phase: order?.phase ?? 0,
+    });
+    for (const { ref, item, direct } of accepted) {
+      tx.update(ref, { presenceKey: team.parent.id === 'teams' ? key : FieldValue.delete(), ...(item.order ? { order: item.order } : {}),
+        ...(direct && revision ? { signalledRevision: revision } : {}),
+        ready: item.ready, onlineUntil: item.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
+        healthReason: item.healthReason ?? FieldValue.delete(), chatSchedules: item.chatSchedules ?? FieldValue.delete(),
+        ...(teamDirectory && item.computer ? { computer: item.computer } : {}) });
+    }
+    sendPresence(tx, targets, hints);
+    return { onlineUntil: p.ready ? now + 90000 : 0, now,
+      ...(p.siblings ? { accepted: accepted.map(({ ref }) => ref.id), denied } : {}) };
+  }
+  // Existing receipts and final results remain readable. Only new effects
+  // require the session and wake phase that obtained the running permit.
+  async assertEffectHost(tx, deployment, task, now) {
+    // Missing phase is a legacy grant, never a wildcard for an ordered host.
+    if ((task.grantPhase ?? null) !== (deployment.order?.phase ?? null) ||
+        task.accountEpoch !== deployment.accountEpoch ||
+        (task.grantGeneration ?? 0) !== (deployment.hostGeneration ?? 0))
+      deny(403, 'TASK_REVOKED');
+    if (!(await hostGates(tx, this.db, [deployment], now))[0]) deny(403, 'TASK_REVOKED');
   }
   async hostChatSchedule({ tx, team, identity, command: { payload: p }, now, verified, replayed }) {
     const { bot, deployment } = await this.checkHost(tx, team, identity, p);
@@ -799,6 +1261,7 @@ export class SharedBotsStore {
       deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (!task.scheduleManagement || task.scheduledOccurrence || task.delegation) deny(403, 'SCHEDULE_DIRECT_REQUEST_REQUIRED');
     if (task.protectedAnswerIds?.length && p.action !== 'list') deny(403, 'SCHEDULE_MANAGEMENT_DENIED');
+    if (p.action !== 'list' && !replayed) await this.assertEffectHost(tx, deployment, task, now);
     const reader = batchDocumentReads(tx, [verified.member]);
     const member = await reader.get(team.collection('members').doc(task.requester.uid));
     const chat = await this.activeRequester(reader, team, task, bot, now, { member });
@@ -824,7 +1287,8 @@ export class SharedBotsStore {
     const lockRef = team.collection('chatExecutionLocks').doc(hash([schedule.sharedBotId, conversation.id]));
     if (!bot.grants.every(grant => this.grantPermits(grant, schedule.creator)))
       return { state: 'paused', reason: 'BOT_USE_REQUIRED' };
-    if (!deployment.ready || !(deployment.onlineUntil > now) || deployment.chatSchedules !== true)
+    if (!deployment.ready || !(deployment.onlineUntil > now) || deployment.chatSchedules !== true
+        || !(await hostGates(tx, this.db, [deployment], now))[0])
       return { state: 'offline', reason: 'HOST_UNAVAILABLE' };
     const [prior, lock] = knownLock ? [await tx.get(taskRef), knownLock] : await tx.getAll(taskRef, lockRef);
     if (lock.get('until') > now) return { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING',
@@ -845,12 +1309,21 @@ export class SharedBotsStore {
     tx.set(team.collection('signals').doc(schedule.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { state: 'queued', taskId };
   }
-  async activate({ tx, team, identity, command: { payload: p }, now }) {
-    const { ref, deployment } = await this.checkHost(tx, team, identity, { ...p, accountEpoch: p.expectedAccountEpoch });
-    tx.update(ref, { accountEpoch: p.newAccountEpoch, ready: false, onlineUntil: 0,
+  async activate({ tx, team, identity, command: { payload: p } }) {
+    const { ref, bot, deployment } = await this.checkHost(tx, team, identity, { ...p, accountEpoch: p.expectedAccountEpoch }, true);
+    const accountEpoch = Math.max(p.newAccountEpoch, deployment.accountEpoch + 1);
+    const targets = new Map();
+    // Legacy clients have no session event. A repeated activation of a live
+    // binding in the same session must also invalidate that binding.
+    if (!p.hostSession || (deployment.hostSession === p.hostSession && deployment.ready))
+      queuePresence(targets, team, bot);
+    await authorizedTargets(tx, targets);
+    const reservation = await reserveHost(tx, this.db, identity.uid, p.hostId, p.hostSession);
+    tx.update(ref, { ...reservation, hostSession: p.hostSession ?? FieldValue.delete(), accountEpoch, order: FieldValue.delete(),
+      signalledRevision: FieldValue.delete(), ready: false, onlineUntil: 0,
       checkedAt: FieldValue.delete(), healthUntil: FieldValue.delete(), healthReason: FieldValue.delete() });
-    tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
-    return { accountEpoch: p.newAccountEpoch };
+    sendPresence(tx, targets);
+    return { accountEpoch, hostGeneration: reservation.hostGeneration };
   }
   async conversation(tx, team, id, identity, mustParticipate = false) {
     const ref = team.collection('conversations').doc(id), doc = await tx.get(ref), value = doc.data();
@@ -924,6 +1397,7 @@ export class SharedBotsStore {
     const owners = await all(bots.map(doc => team.collection('members').doc(doc.data()?.identity.maintainer.uid ?? '_missing')));
     const deployments = await all(bots.map(doc => team.collection('deployments').doc(doc.data()?.identity.activeDeploymentId ?? '_missing')));
     // Whose Desktop is off. In a group or channel the message is still sent and the task waits for it; a Bot DM or a service says so at once.
+    const validHosts = await hostGates(tx, this.db, deployments.map(doc => doc.data()), now);
     const offlineHost = [];
     for (const [index, snapshot] of bots.entries()) {
       const bot = snapshot.data(), d = deployments[index].data();
@@ -932,7 +1406,7 @@ export class SharedBotsStore {
       // already reads. A Bot DM was created for one member and one maintainer, so after a handover a new one is opened.
       const maintainer = bot.identity.maintainer.uid;
       if (!c.memberUids.includes(maintainer) || (c.kind === 'bot_dm' && c.memberUids.some(uid => uid !== maintainer && uid !== identity.uid))) deny(409, 'BOT_MAINTAINER_CHANGED');
-      offlineHost[index] = !d?.ready || d.onlineUntil <= now;
+      offlineHost[index] = !validHosts[index] || !d?.ready || d.onlineUntil <= now;
       if (!d?.enabled || (offlineHost[index] && (service || c.kind === 'bot_dm'))) deny(409, 'HOST_UNAVAILABLE');
       if (bot.grants.some(grant => !this.grantPermits(grant, identity))) deny(403, 'INPUT_GRANT_REQUIRED');
     }
@@ -1024,11 +1498,12 @@ export class SharedBotsStore {
       all(candidates.map(id => team.collection('chatExecutionLocks').doc(hash([id, conversationId])))),
       all(candidates.map(id => team.collection('requestQuotas').doc(hash([day, 'auto', id])))),
     ]);
+    const current = await hostGates(tx, this.db, deployments.map(doc => doc.data()), now);
     const admitted = candidates.filter((_, i) => {
       const bot = bots[i].data(), d = deployments[i].data();
       return !!bot?.autoReply && (spent[i].data()?.used ?? 0) < bot.autoReply.daily && bot.identity.state === 'published' && identityPermitted(bot, identity)
         && owners[i].data()?.generation === bot.identity.maintainer.generation && c.memberUids.includes(bot.identity.maintainer.uid)
-        && !!d?.enabled && d.ready && d.onlineUntil > now && bot.grants.every(grant => this.grantPermits(grant, identity));
+        && current[i] && !!d?.enabled && d.ready && d.onlineUntil > now && bot.grants.every(grant => this.grantPermits(grant, identity));
     });
     const addressed = spokenTo.length > 0, roundId = replyRoundId(conversationId, messageId);
     const channelGeneration = c.kind === 'channel' ? activeChannelGeneration(c, identity.uid) : undefined;
@@ -1038,7 +1513,7 @@ export class SharedBotsStore {
         const i = candidates.indexOf(sharedBotId), taskId = admissionId(messageId, sharedBotId, conversationId);
         tx.create(team.collection('tasks').doc(taskId), queuedTask({ sharedBotId, taskId, conversationId, messageId, changeId, seq,
           requester: identity, channelGeneration, bot: bots[i].data(), lockUntil: locks[i].data()?.until ?? 0, now, optional: true, visibility: 'hidden', roundId, addressed }));
-        tx.set(team.collection('signals').doc(sharedBotId), { updatedAt: new Date(now) });
+        tx.set(team.collection('signals').doc(sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
         return { taskId, sharedBotId, addressed };
       });
       // A person spoke to these Bots: each answers, however many the Chat lets answer a message nobody spoke to.
@@ -1049,26 +1524,47 @@ export class SharedBotsStore {
     return publishedInputPermits(grant, identity);
   }
   async hostTasks({ tx, team, identity, command: { payload: p }, now }) {
-    const { deployment } = await this.checkHost(tx, team, identity, p);
-    let query = team.collection('tasks').where('deploymentId', '==', p.deploymentId)
+    if (p.counterOnly) {
+      // Authenticated owner, current deployment and physical installation only.
+      // A retired process cannot use this read to renew or mutate its own session.
+      const snapshot = await tx.get(team.collection('deployments').doc(p.deploymentId));
+      const d = snapshot.data();
+      if (!d || d.hostId !== p.hostId || !same(d.owner, identity)) deny(403, 'DEPLOYMENT_REQUIRED');
+      await this.checkHost(batchDocumentReads(tx, [snapshot]), team, identity, { ...p, accountEpoch: d.accountEpoch });
+      const lease = await tx.get(this.db.doc('botHostPresence/' + hostKey(identity.uid, p.hostId)));
+      return { sessionFloor: sessionNumber(lease.get('session')) };
+    }
+    const reports = [p, ...(p.siblings ?? [])];
+    const reader = batchDocumentReads(tx);
+    const checked = await Promise.allSettled(reports.map(item => this.checkHost(reader, team, identity, item)));
+    for (const result of checked) if (result.status === 'rejected') throw result.reason;
+    const byDeployment = new Map(checked.map((r, i) => [reports[i].deploymentId, r.value.deployment]));
+    let query = team.collection('tasks').where('deploymentId', p.siblings ? 'in' : '==', p.siblings ? [...byDeployment.keys()] : p.deploymentId)
       .where('state', '==', 'queued').where('deadline', '>', now).orderBy('deadline').orderBy('__name__');
     if (p.after) {
       const [deadline, id] = p.after.split(':');
       query = query.startAfter(Number(deadline), id);
     }
-    const tasks = (await tx.get(query.limit(101))).docs;
-    const nextCursor = tasks.length > 100 ? `${tasks[99].get('deadline')}:${tasks[99].id}` : null;
+    const size = p.siblings && p.sharedCursor ? 250 : 100;
+    const tasks = (await tx.get(query.limit(size + 1))).docs;
+    if (p.siblings && !p.sharedCursor && tasks.length > size) return { split: true };
+    const nextCursor = tasks.length > size ? `${tasks[size - 1].get('deadline')}:${tasks[size - 1].id}` : null;
     // A task of a reply round says where its round stands (`open` until it has said, then `won` or `promoted`) and the tier it was chosen with, so a restarted
     // host knows how sure its Bot was without judging again; only a chosen task may be started.
-    return { tasks: tasks.slice(0, 100).filter(doc => {
+    const rows = tasks.slice(0, size).filter(doc => {
       const task = doc.data();
-      return !task.scheduledOccurrence || deployment.chatSchedules === true;
-    }).map(doc => ({ ...taskView(doc.data(), now),
+      return !task.scheduledOccurrence || byDeployment.get(task.deploymentId)?.chatSchedules === true;
+    }).map(doc => ({ ...taskView(doc.data(), now), ...(p.siblings ? { deploymentId: doc.get('deploymentId') } : {}),
       messageId: doc.data().messageId, messageSeq: doc.data().messageSeq, ...(doc.data().resume ? { resume: doc.data().resume } : {}),
       ...(doc.data().scheduledOccurrence ? { scheduledOccurrence: doc.data().scheduledOccurrence } : {}),
       ...(doc.data().roundId ? { round: roundState(doc.data()) } : {}), ...(doc.data().round?.tier ? { roundTier: doc.data().round.tier } : {}),
-      ...(doc.data().addressed ? { addressed: true } : {}) })).sort((a, b) => a.messageSeq - b.messageSeq),
-      nextCursor };
+      ...(doc.data().addressed ? { addressed: true } : {}) })).sort((a, b) => a.messageSeq - b.messageSeq);
+    if (p.siblings) {
+      const queues = new Map(reports.map(item => [item.deploymentId, []]));
+      for (const { deploymentId, ...task } of rows) queues.get(deploymentId).push(task);
+      return { queues: Object.fromEntries(queues), nextCursor };
+    }
+    return { tasks: rows, nextCursor };
   }
   async hostTask({ tx, team, identity, command: { payload: p }, now }) {
     const { bot } = await this.checkHost(tx, team, identity, p);
@@ -1086,6 +1582,11 @@ export class SharedBotsStore {
       deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     if (action !== 'prepareTask' && (task.state !== 'running' || task.permitDigest !== (storedPermitDigest ?? hash(p.permitId)))) deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (action !== 'prepareTask' && task.cancelRequestedAt) deny(409, 'TASK_CANCELLED');
+    // A legacy restart may inspect a lost start receipt with its saved
+    // nonce. This grants no new effect and never bridges an ordered session.
+    if (action === 'validateTask' && task.grantPhase == null && !deployment.order && !deployment.hostSession) {
+      if (!(await hostGates(tx, this.db, [deployment], now))[0]) deny(403, 'TASK_REVOKED');
+    } else if (action !== 'prepareTask') await this.assertEffectHost(tx, deployment, task, now);
     if (action === 'prepareTask' && task.state !== 'queued') deny(409, 'TASK_ALREADY_STARTED');
     if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
     if (!this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
@@ -1251,7 +1752,8 @@ export class SharedBotsStore {
    * requester authority, source watermark, Bot×Chat lock ownership and message order. */
   async admitRun(tx, team, task, bot, deployment, watermark, now, { first = false, answerMessageId, schedule } = {}) {
     if (task.scheduledOccurrence && deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
-    if (!deployment.ready || deployment.onlineUntil <= now || !this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
+    if (!deployment.ready || deployment.onlineUntil <= now || !this.requesterAuthorized(bot, task)
+        || !(await hostGates(tx, this.db, [deployment], now))[0]) deny(403, 'TASK_REVOKED');
     const conversation = await this.validateTask(tx, team, task, { pickupAt: first ? now : undefined, schedule });
     if (!await this.sourceWatermarkCurrent(tx, conversation, task, watermark)) deny(409, 'SOURCE_CHANGED');
     const lockRef = team.collection('chatExecutionLocks').doc(hash([task.sharedBotId, task.conversationId]));
@@ -1313,7 +1815,7 @@ export class SharedBotsStore {
         ...(state === 'needs_reconciliation' ? { reconciledState: 'cancelled' } : {}), ...shown(task, null, state) });
       if (waiting) handBack(tx, team, waiting, now, 'failed', '');
     }
-    if (retired.length) tx.set(team.collection('signals').doc(retired[0].task.sharedBotId), { updatedAt: new Date(now) });
+    if (retired.length) tx.set(team.collection('signals').doc(retired[0].task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
   }
   supersede(tx, superseded, now) {
     for (const ref of superseded) tx.update(ref, { state: 'declined', declineReason: 'superseded', finishedAt: now });
@@ -1345,7 +1847,7 @@ export class SharedBotsStore {
       // every checked predecessor can yield and no active lock is in the way.
       if (mergePage) {
         this.supersede(tx, superseded, now);
-        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
       }
       return { execute: false, taskId: p.taskId };
     }
@@ -1358,7 +1860,7 @@ export class SharedBotsStore {
         if (error.code !== 'REQUEST_QUOTA_EXCEEDED') throw error;
         tx.update(ref, { state: 'cancelled', finishedAt: now, scheduleQuotaDeferred: true });
         deferScheduleQuota(tx, team, schedule, task, now);
-        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
         return { execute: false, taskId: p.taskId, state: 'cancelled' };
       }
       charge();
@@ -1375,7 +1877,7 @@ export class SharedBotsStore {
         if (staleLock) tx.delete(lockRef);
         tx.update(ref, { state: 'declined', declineReason: 'quota', finishedAt: now });
         this.supersede(tx, superseded, now);
-        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
         return { execute: false, taskId: p.taskId, state: 'declined' };
       }
       tx.set(quotaRef, { day, used: used + 1, limit });
@@ -1384,11 +1886,12 @@ export class SharedBotsStore {
     this.retirePredecessors(tx, team, retired, now);
     this.supersede(tx, superseded, now);
     tx.set(lockRef, { taskId: p.taskId, until: deadline });
-    const started = { state: 'running', startedAt: now, attemptStartedAt: now, epoch: 1, deadline, permitDigest: hash(permitId),
+    const started = { grantPhase: deployment.order?.phase ?? null, grantGeneration: deployment.hostGeneration ?? 0,
+      state: 'running', startedAt: now, attemptStartedAt: now, epoch: 1, deadline, permitDigest: hash(permitId),
       hostId: p.hostId, accountEpoch: p.accountEpoch, inputLastChangeSeq: p.expectedLastChangeSeq,
       ...(sessionPartition ? { sessionPartition } : {}) };
     tx.update(ref, started);
-    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { execute: true, permitId, task: taskView({ ...task, ...started }, now), deployment, ...scheduleContext(task, deployment),
       ...(sessionPartition ? { sessionPartition } : {}),
       inputs: bot.grants, messageId: task.messageId, messageSeq: task.messageSeq, ...(delegates.length ? { delegates } : {}),
@@ -1423,7 +1926,7 @@ export class SharedBotsStore {
       const lock = (await tx.get(lockRef)).data();
       tx.update(ref, { state: 'needs_reconciliation', finishedAt: now, resume: FieldValue.delete(), ...shown(task, null, 'needs_reconciliation') });
       if (lock?.taskId === task.taskId) tx.delete(lockRef);
-      tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+      tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
       return { ...refused, state: 'needs_reconciliation' };
     }
     if (task.botRevision !== bot.identity.revision) deny(403, 'TASK_REVOKED');
@@ -1447,18 +1950,19 @@ export class SharedBotsStore {
     if (remaining < minRunMs) {
       tx.update(ref, { state: 'failed', activeSpentMs: spent, finishedAt: now, resume: FieldValue.delete(), permitDigest: null });
       if (staleLock || lock?.taskId === task.taskId) tx.delete(lockRef);
-      tx.set(signals, { updatedAt: new Date(now) });
+      tx.set(signals, { updatedAt: FieldValue.serverTimestamp() });
       return { ...refused, state: 'failed' };
     }
     const epoch = task.epoch + 1, permitId = grantPermit(command, epoch), deadline = now + remaining;
     const physicalDispatchesSpent = Math.max(task.physicalDispatchesSpent, p.dispatchedRequests);
     const wait = !answer ? undefined : outcome ?? { waitId: task.resume.waitId, answerMessageId: task.resume.answerMessageId, answerSeq: task.resume.answerSeq,
       ...(task.resume.decision ? { decision: task.resume.decision } : {}) };
-    const next = { state: 'running', epoch, attemptStartedAt: now, activeSpentMs: spent, deadline, permitDigest: hash(permitId),
+    const next = { grantPhase: deployment.order?.phase ?? null, grantGeneration: deployment.hostGeneration ?? 0,
+      state: 'running', epoch, attemptStartedAt: now, activeSpentMs: spent, deadline, permitDigest: hash(permitId),
       hostId: p.hostId, accountEpoch: p.accountEpoch, checkpointDigest: p.checkpointDigest, physicalDispatchesSpent };
     tx.update(ref, { ...next, resume: FieldValue.delete() });
     tx.set(lockRef, { taskId: task.taskId, until: deadline });
-    tx.set(signals, { updatedAt: new Date(now) });
+    tx.set(signals, { updatedAt: FieldValue.serverTimestamp() });
     const { resume: _resume, ...rest } = task;
     return { execute: true, permitId, epoch, task: taskView({ ...rest, ...next }, now), deployment, inputs: bot.grants, ...scheduleContext(task, deployment),
       ...(task.sessionPartition ? { sessionPartition: task.sessionPartition } : {}),
@@ -1563,7 +2067,7 @@ export class SharedBotsStore {
       // The Chat is free for its Bot again at once; the deadline is now the time the maintainer has.
       tx.update(ref, { state: 'awaiting_approval', resultDigest, ...(p.mediaUnsupported ? { mediaUnsupported: true } : {}), ...(p.fileInputLimited ? { fileInputLimited: true } : {}), usage: p.usage, finishedAt: p.finishedAt, heldAt: now, deadline: expiresAt });
       if (lock?.taskId === p.taskId) tx.delete(lockRef);
-      tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+      tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
       return { taskId: task.taskId, state: 'awaiting_approval', replyId: null, artifactId: null };
     }
     const response = await this.post(tx, team, task, bot, identity, now, gate, fate, p, { resultDigest, visualization });
@@ -1689,6 +2193,7 @@ export class SharedBotsStore {
     const lock = (await tx.get(lockRef)).data();
     // Past its deadline another request may own the Chat; a late pause must not take it back.
     if (lock && lock.taskId !== task.taskId && lock.until > now) deny(409, 'TASK_EXPIRED');
+    await this.assertEffectHost(tx, deployment, task, now);
     const proposal = p.kind === 'tool_approval' ? await this.proposal(tx, team, task, bot, deployment, p.approval) : null;
     const gate = await this.outputGate(tx, team, task, bot, p), { sourceCurrent, allowed } = gate;
     if (!allowed) {
@@ -1751,7 +2256,7 @@ export class SharedBotsStore {
       tx.create(waitRef, { ...wait, messageId: null, expiresAt: now, state: 'resolved', resolvedAt: now, delegationId: null, delegationOutcome: 'refused', refusal: made.code });
       tx.update(ref, { ...paused, state: 'queued', deadline, resume: { waitId: p.waitId, refusal: made.code, target: p.delegation.target } });
       tx.set(lockRef, { taskId: task.taskId, until: deadline });
-      tx.set(signals, { updatedAt: new Date(now) });
+      tx.set(signals, { updatedAt: FieldValue.serverTimestamp() });
       return { taskId: task.taskId, state: 'queued', waitId: p.waitId, messageId: null, expiresAt: now, holdsUntil: deadline };
     }
     const expiresAt = now + p.expiresInMs;
@@ -1775,6 +2280,7 @@ export class SharedBotsStore {
     if (!p.logicalStepId.startsWith(`${task.taskId}/`)) deny(400, 'INVALID_INPUT');
     const gate = await this.outputGate(tx, team, task, bot, p);
     if (!gate.allowed || gate.restricted) return { sent: false, code: 'DELEGATION_WITHHELD' };
+    await this.assertEffectHost(tx, deployment, task, now);
     const made = await delegate(this, { tx, team, task, bot, deployment, now, gate,
       call: { logicalStepId: p.logicalStepId, target: p.target, text: p.request, expectReply: false } });
     return made.ok ? { sent: true, delegationId: made.delegationId, taskId: made.taskId, messageId: made.messageId } : { sent: false, code: made.code };
@@ -1862,7 +2368,7 @@ export class SharedBotsStore {
     if (protectedAnswerId && !task.scheduledOccurrence)
       tx.set(chatSessionRef(team, task), { partition: protectedAnswerId });
     if (!lock || lock.until <= now || lock.taskId === task.taskId) tx.set(lockRef, { taskId: task.taskId, until: deadline });
-    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     endSuperseded(tx, team, held, now);
     voidRounds(tx, team, rounds, now);
     return response;
@@ -1890,7 +2396,7 @@ export class SharedBotsStore {
       if (lock?.taskId === task.taskId) tx.delete(lockRef);
     }
     applyCancel(tx, team, task, planned, now);
-    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { taskId: task.taskId, state: state === 'running' ? 'running' : 'cancelled' };
   }
   /** The durable `prepared -> dispatched` record. Only `dispatch: true` lets the host call out; the record is never
@@ -1916,6 +2422,7 @@ export class SharedBotsStore {
         ...(existing.resultDigest ? { resultDigest: existing.resultDigest } : {}), ...(existing.reference ? { reference: existing.reference } : {}) };
       if (!replaySafe.has(existing.category) || task.cancelRequestedAt) return { operationId: p.operationId, state: 'dispatched', dispatch: false };
     }
+    await this.assertEffectHost(tx, deployment, task, now);
     if (p.dispatchedAt < task.attemptStartedAt || p.dispatchedAt > task.deadline || p.dispatchedAt > now) deny(409, 'TASK_EXPIRED');
     if (task.channelInputAudience && p.category !== 'read') deny(403, 'WRITE_OPERATIONS_UNSUPPORTED');
     if (p.category !== 'read' && !deployment.capabilities.writeOperations) deny(409, 'WRITE_OPERATIONS_UNSUPPORTED');
@@ -1961,7 +2468,7 @@ export class SharedBotsStore {
     const closes = remaining === 0 && task.state === 'needs_reconciliation';
     tx.update(ref, { unverifiedOperations: remaining,
       ...(closes ? { state: task.reconciledState ?? 'interrupted', reconciledAt: now, reconciledState: FieldValue.delete() } : {}) });
-    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return closes ? task.reconciledState ?? 'interrupted' : null;
   }
   /** The Bot's maintainer states what really happened to an operation nobody could verify automatically. */
@@ -2005,7 +2512,7 @@ export class SharedBotsStore {
     if (task.state !== 'running' || task.permitDigest !== hash(p.permitId)) deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (!bot.sharedList || !deployment.capabilities.writeOperations) deny(404, 'LIST_REQUIRED');
     const conversation = await this.activeRequester(tx, team, task, bot, now);
-    return { task, conversation, listRef: team.collection('lists').doc(task.sharedBotId) };
+    return { task, deployment, conversation, listRef: team.collection('lists').doc(task.sharedBotId) };
   }
   async taskList({ tx, team, identity, command: { payload: p }, now }) {
     const { listRef } = await this.listTask(tx, team, identity, p, now);
@@ -2014,7 +2521,7 @@ export class SharedBotsStore {
   /** Apply a task's recorded write once. The list change, the stored answer and the ledger outcome are one
    * transaction, so the operation is never dispatched-but-unsettled in this store and a repeat returns the same answer. */
   async writeTaskList({ tx, team, identity, command: { payload: p }, now, receipt }) {
-    const { task, conversation, listRef } = await this.listTask(tx, team, identity, p, now);
+    const { task, deployment, conversation, listRef } = await this.listTask(tx, team, identity, p, now);
     const operationRef = team.collection('operations').doc(p.operationId), answerRef = listRef.collection('operations').doc(`task_${p.operationId}`);
     const [operationSnapshot, answerSnapshot, listSnapshot] = await tx.getAll(operationRef, answerRef, listRef);
     const operation = operationSnapshot.data(), list = listSnapshot.data();
@@ -2022,6 +2529,7 @@ export class SharedBotsStore {
     if (!operation || operation.taskId !== task.taskId || operation.category !== 'store_idempotent'
       || operation.tool.name !== listWriteTool || operation.digest !== digest) deny(409, 'OPERATION_REQUIRED');
     if (answerSnapshot.exists) return receipt?.response ?? { ...answerSnapshot.data().answer, items: listView(list).items };
+    await this.assertEffectHost(tx, deployment, task, now);
     if (operation.state !== 'dispatched') deny(409, 'OPERATION_CONFLICT');
     if (!await this.sourceWatermarkCurrent(tx, conversation, task, task.inputLastChangeSeq)) deny(409, 'SOURCE_CHANGED');
     const author = { kind: 'shared_bot', sharedBotId: task.sharedBotId, taskId: task.taskId, requester: task.requester };
@@ -2030,7 +2538,7 @@ export class SharedBotsStore {
     if (!applied.error) { tx.set(listRef, next); recordListRevision(tx, listRef, next, applied.log, author, p.operationId, now); }
     tx.create(answerRef, { schemaVersion: 1, operationId: p.operationId, taskId: task.taskId, digest, answer, createdAt: now });
     tx.update(operationRef, { state: answer.applied ? 'succeeded' : 'failed', resultDigest: hash(answer), reference: null, settledAt: now, settledRecordedAt: now });
-    if (answer.applied) tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    if (answer.applied) tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { ...answer, items: listView(applied.error ? list : next).items };
   }
   /** A Bot's list is read and changed by the members who may use the Bot, and by its maintainer. */
@@ -2058,7 +2566,7 @@ export class SharedBotsStore {
     tx.set(ref, next);
     recordListRevision(tx, ref, next, applied.log, author, p.operationId, now);
     tx.create(answerRef, { schemaVersion: 1, operationId: p.operationId, digest, author: identity, dataRevision: next.dataRevision, createdAt: now });
-    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { sharedBotId: p.sharedBotId, dataRevision: next.dataRevision };
   }
   /** Who changed the list, when and how: its kept revisions, newest first, a page at a time. A change by the Bot names
@@ -2155,17 +2663,21 @@ export class SharedBotsStore {
       ...(artifact.replyText ? { replyText: artifact.replyText } : {}),
       author: { kind: 'user', ...identity }, createdAt: now });
     tx.create(operationRef, { schemaVersion: 1, operationId: p.operationId, revision, digest, expectedRevision: p.expectedRevision, author: identity, createdAt: now });
-    tx.set(team.collection('signals').doc(artifact.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(artifact.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { artifactId: p.artifactId, revision, digest };
   }
-  /** The host leaves an optional task unanswered before it starts. The same decline again is answered from its receipt. */
+  async assertQueuedHost(tx, deployment, now) {
+    if (!(await hostGates(tx, this.db, [deployment], now))[0]) deny(403, 'TASK_REVOKED');
+  }
+  /** A repeated decline is answered from its receipt even after takeover. */
   async decline({ tx, team, identity, command: { payload: p }, now }) {
-    const { bot } = await this.checkHost(tx, team, identity, p);
+    const { bot, deployment } = await this.checkHost(tx, team, identity, p);
     const ref = team.collection('tasks').doc(p.taskId), task = (await tx.get(ref)).data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
     if (!task.optional) deny(409, 'TASK_NOT_OPTIONAL');
     if (task.state === 'declined') return { taskId: p.taskId, state: 'declined' };
     if (task.state !== 'queued' || task.epoch !== 0) deny(409, 'TASK_ALREADY_STARTED');
+    await this.assertQueuedHost(tx, deployment, now);
     // A judgement covers the earlier messages its host was shown with this one; a revoked task's message was never judged, so the earlier ones are.
     // A task revoked or expired while its host judged it is still declined: only the earlier ones stay as they are.
     const judged = p.reason === 'triage' && await this.activeRequester(tx, team, task, bot, now).then(() => true, error => {
@@ -2179,7 +2691,7 @@ export class SharedBotsStore {
     if (retired.some(({ task: old }) => old.taskId === lock?.taskId)) tx.delete(lockRef);
     tx.update(ref, { state: 'declined', declineReason: p.reason, finishedAt: now });
     this.supersede(tx, superseded, now);
-    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+    tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { taskId: p.taskId, state: 'declined' };
   }
   /**
@@ -2187,7 +2699,7 @@ export class SharedBotsStore {
    * started a later one replaces it (a restarted host judges again), and after that the same one again is answered and a different one is refused.
    */
   async recordTriage({ tx, team, identity, command: { payload: p }, now }) {
-    await this.checkHost(tx, team, identity, p);
+    const { deployment } = await this.checkHost(tx, team, identity, p);
     const ref = team.collection('tasks').doc(p.taskId), task = (await tx.get(ref)).data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
     if (!task.optional) deny(409, 'TASK_NOT_OPTIONAL');
@@ -2195,6 +2707,7 @@ export class SharedBotsStore {
       ...(p.probability !== undefined ? { probability: Math.round(p.probability * 1000) / 1000 } : {}) };
     if (task.triage) { const { at: _at, ...kept } = task.triage; if (same(kept, triage)) return { taskId: p.taskId }; }
     if (task.state !== 'queued' || task.epoch !== 0) deny(409, task.triage ? 'TRIAGE_CONFLICT' : 'TASK_ALREADY_STARTED');
+    await this.assertQueuedHost(tx, deployment, now);
     tx.update(ref, { triage: { ...triage, at: now } });
     return { taskId: p.taskId };
   }

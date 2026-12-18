@@ -89,7 +89,7 @@ function resolveRound(tx, team, round, tasks, now) {
  * Every candidate having bid settles the round in this transaction. Answer: `{ taskId, round }`, where `round` is `open` or what became of the task.
  */
 export async function bidReply(store, { tx, team, identity, command: { payload: p }, now }) {
-  const { bot } = await store.checkHost(tx, team, identity, p);
+  const { bot, deployment } = await store.checkHost(tx, team, identity, p);
   const task = (await tx.get(taskRef(team, p.taskId))).data();
   if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
   if (!task.optional) deny(409, 'TASK_NOT_OPTIONAL');
@@ -102,6 +102,7 @@ export async function bidReply(store, { tx, team, identity, command: { payload: 
   if (!store.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
   const roundDoc = roundRef(team, task.roundId), found = (await tx.get(roundDoc)).data();
   if (!found || !belongs(task, found) || !found.candidates.some(candidate => candidate.taskId === task.taskId)) deny(404, 'ROUND_REQUIRED');
+  await store.assertQueuedHost(tx, deployment, now);
   await store.validateTask(tx, team, task);
   if (found.state !== 'open') deny(409, 'ROUND_CLOSED');
   const tasks = await tasksOf(tx, team, [found]);

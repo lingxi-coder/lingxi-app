@@ -340,3 +340,14 @@ test('teams: read watermarks must match the current membership generation', opti
   await assertFails(setDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 1, generation: 1 }));
   await assertSucceeds(setDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 1, generation: 2 }));
 });
+
+test('private Bot invalidations are readable only by that membership generation', options, async () => {
+  const path = 'teams/team-test/members/alice/botViews/1/changes';
+  await admin.doc(path + '/shared_bot01').set({ updatedAt: new Date() });
+  await assertSucceeds(getDocs(collection(user('alice'), path)));
+  await assertFails(getDocs(collection(user('bob'), path)));
+  await assertFails(setDoc(doc(user('alice'), path + '/shared_bot01'), { updatedAt: new Date() }));
+  await admin.doc('teams/team-test/members/alice').update({ generation: 2 });
+  await assertFails(getDocs(collection(user('alice'), path)));
+  await assertSucceeds(getDocs(collection(user('alice'), path.replace('/1/', '/2/'))));
+});

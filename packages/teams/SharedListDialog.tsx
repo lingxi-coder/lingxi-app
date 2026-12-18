@@ -76,6 +76,7 @@ export function SharedListDialog({ api, scope, bot, uid, members, locale, onClos
   useEffect(() => { void attempt(read); }, []);
   // Someone else, or the Bot, changed the list: show it without waiting for Refresh. What is being typed stays.
   useEffect(() => api.onMessagesChanged(signal => {
+    if (signal?.presenceOnly) return;
     if (signal && !signal.bots) return;
     void read().catch(() => undefined);
     if (opened.current) void page();

@@ -79,11 +79,17 @@ export class ChatScheduleClock {
       feed.available = false;
       if (this.head?.bot === bot) this.dirty = true;
     } else if (update.kind === 'reset') {
+      const reconnecting = !feed.available && feed.entries.size > 0;
       feed.available = true;
       const retained = new Set(update.plans.map(plan => plan.id));
       for (const id of feed.entries.keys()) if (!retained.has(id)) this.deleteEntry(feed, id);
-      for (const plan of update.plans) this.upsert(bot, botRevision, feed, plan);
-      this.dirty = true;
+      // upsert considers changed entries and deleteEntry invalidates a
+      // displaced head. Only unchanged reconnects need reconsideration.
+      for (const plan of update.plans) {
+        const prior = feed.entries.get(plan.id);
+        this.upsert(bot, botRevision, feed, plan);
+        if (reconnecting && prior && feed.entries.get(plan.id) === prior) this.consider(prior);
+      }
     } else if (feed.available) {
       for (const { id, clockVersion } of update.removed) this.removePlan(feed, id, clockVersion);
       for (const plan of update.plans) this.upsert(bot, botRevision, feed, plan);

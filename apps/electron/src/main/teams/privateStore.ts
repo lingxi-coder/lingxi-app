@@ -1,3 +1,4 @@
+import { mapLimited } from './mapLimited.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
@@ -203,6 +204,29 @@ export class TeamPrivateStore {
     this.hostId = readPrivate(path, 22);
     if (!/^[A-Za-z0-9_-]{22}$/u.test(this.hostId)) throw new Error('UNSAFE_TEAM_STORAGE');
   }
+  // Allocate once at connector start, before any network request can reorder sessions.
+  nextHostSession(): Promise<string> { return this.advanceSession(0); }
+  // A rejected connector remains retired. Only a subsequent startup may
+  // allocate a new identifier above the authenticated server watermark.
+  async rememberHostFloor(floor: number) {
+    if (!Number.isSafeInteger(floor) || floor < 1) throw new Error('INVALID_HOST_COUNTER');
+    await this.advanceSession(floor);
+  }
+  private advanceSession(floor: number): Promise<string> {
+    return this.serial(() => withProviderAccountLock(this.root, 'session.lock', async () => {
+      const path = join(this.root, 'session-counter');
+      let previous = 0;
+      try { previous = Number(await read(path, 32)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER)
+        throw new Error('UNSAFE_TEAM_STORAGE');
+      if (floor && previous >= floor) return '';
+      const next = floor || previous + 1;
+      await rename(await writeTemporary(this.root, String(next)), path);
+      await syncDirectory(this.root);
+      return 'v2_' + next + '_' + randomBytes(16).toString('base64url');
+    }));
+  }
   async owner(uid: string, occurrenceTaskId?: string): Promise<{ root: string; runtime: string; snapshots: string; bindings: string; transport: string; publications: string; executions: string; outbox: string; appCalls: string; home: string; tmp: string }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/u.test(uid)) throw new Error('BOT_ACCOUNT_UNSUPPORTED');
     await directory(this.root); const root = await directory(join(this.root, digest(uid)));
@@ -317,7 +341,9 @@ export class TeamPrivateStore {
     }
   }
   async publication(uid: string, publicationId: string): Promise<SavedPublication | undefined> {
-    return this.readPublication(uid, (await this.owner(uid)).publications, publicationId);
+    const paths = await this.owner(uid);
+    return await this.readPublication(uid, paths.publications, publicationId)
+      ?? this.readPublication(uid, await directory(join(paths.root, 'publication-history')), publicationId);
   }
   private async readPublication(uid: string, root: string, publicationId: string): Promise<SavedPublication | undefined> {
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(publicationId)) throw new Error('INVALID_INPUT');
@@ -325,10 +351,36 @@ export class TeamPrivateStore {
       if (value.schemaVersion !== 1 || !/^[a-f0-9]{64}$/u.test(value.requestDigest) || value.binding.publicationId !== publicationId || (value.action !== undefined && value.action !== 'completeTransfer')) throw new Error('UNSAFE_TEAM_STORAGE'); bindingText(value.binding,uid); return value;
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
   }
-  async publications(uid: string): Promise<SavedPublication[]> {
-    const root=(await this.owner(uid)).publications, values:SavedPublication[]=[];
-    for (const name of await listed(root)) { const value=await this.readPublication(uid,root,name); if(value)values.push(value); }
-    return values;
+  async archivePublication(uid: string, id: string) {
+    if (!/^[A-Za-z0-9_-]{8,64}$/u.test(id)) throw new Error('INVALID_INPUT');
+    const paths = await this.owner(uid), history = await directory(join(paths.root, 'publication-history'));
+    try { await rename(join(paths.publications, id), join(history, id)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    await syncDirectory(history);
+    await syncDirectory(paths.publications);
+  }
+  async archivePublications(uid: string, ids: string[], failed: (id: string) => void) {
+    const paths = await this.owner(uid), history = await directory(join(paths.root, 'publication-history'));
+    await mapLimited(ids, 4, async id => {
+      if (!/^[A-Za-z0-9_-]{8,64}$/u.test(id)) return failed(id);
+      try { await rename(join(paths.publications, id), join(history, id)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed(id); }
+    });
+    await syncDirectory(history);
+    await syncDirectory(paths.publications);
+  }
+  async publications(uid: string, pendingOnly = false, failed?: (id: string) => void,
+    due: (id: string) => boolean = () => true): Promise<SavedPublication[]> {
+    const paths = await this.owner(uid), root = paths.publications;
+    const values = await mapLimited((await listed(root)).filter(due), 4, async name => {
+      try { return await this.readPublication(uid, root, name); }
+      catch (error) { if (!failed) throw error; failed(name); return undefined; }
+    });
+    if (!pendingOnly) {
+      const history = await directory(join(paths.root, 'publication-history'));
+      values.push(...await mapLimited(await listed(history), 4, name => this.readPublication(uid, history, name)));
+    }
+    return values.filter((value): value is SavedPublication => !!value);
   }
   async savePublication(uid: string, value: SavedPublication): Promise<void> {
     bindingText(value.binding,uid); const text = JSON.stringify(value),path=join((await this.owner(uid)).publications,value.binding.publicationId);
@@ -336,8 +388,20 @@ export class TeamPrivateStore {
     try { await create(path,text); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (await read(path,128*1024)!==text) throw new Error('UNSAFE_TEAM_STORAGE');
   }
-  saveBinding(uid: string, value: SharedBotBinding): Promise<void> { return this.serial(async () => {
-    const text = bindingText(value, uid), root = (await this.owner(uid)).bindings, path = join(root, digest(JSON.stringify([value.teamId, value.sharedBotId])));
+  async discoveryFiles(uid: string) {
+    const paths = await this.owner(uid);
+    return {
+      save: (binding: SharedBotBinding) => this.writeBinding(uid, binding, paths.bindings),
+      snapshot: (key: string) => this.readSnapshot(paths.snapshots, key),
+    };
+  }
+  async saveBinding(uid: string, value: SharedBotBinding) {
+    await this.writeBinding(uid, value, (await this.owner(uid)).bindings);
+    await this.archivePublication(uid, value.publicationId);
+  }
+  private writeBinding(uid: string, value: SharedBotBinding, root: string): Promise<void> { return this.serial(async () => {
+    await directory(root, false);
+    const text = bindingText(value, uid), path = join(root, digest(JSON.stringify([value.teamId, value.sharedBotId])));
     try {
       const previous=JSON.parse(await read(path,64*1024)) as SharedBotBinding; bindingText(previous,uid);
       if (previous.revision>value.revision || previous.revision===value.revision && (previous.accountEpoch>value.accountEpoch
@@ -348,14 +412,12 @@ export class TeamPrivateStore {
   bindings(uid: string): Promise<SharedBotBinding[]> { return this.serial(async () => {
     const root = (await this.owner(uid)).bindings, names = await listed(root);
     if (names.length > 1000) throw new Error('UNSAFE_TEAM_STORAGE');
-    const values: SharedBotBinding[] = [];
-    for (const name of names) {
+    return mapLimited(names, 4, async name => {
       if (!/^[a-f0-9]{64}$/u.test(name)) throw new Error('UNSAFE_TEAM_STORAGE');
       const text = await read(join(root, name), 64 * 1024), value = JSON.parse(text) as SharedBotBinding;
       if (bindingText(value, uid) !== text || digest(JSON.stringify([value.teamId, value.sharedBotId])) !== name) throw new Error('UNSAFE_TEAM_STORAGE');
-      values.push(value);
-    }
-    return values;
+      return value;
+    });
   }); }
   saveSnapshot(uid: string, value: TeamPersonaSnapshot): Promise<string> { return this.serial(async () => {
     this.validateSnapshot(value); const text = JSON.stringify(value);
@@ -364,12 +426,16 @@ export class TeamPrivateStore {
     try { await create(path, text); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (await read(path, 4 * 1024 * 1024) !== text) throw new Error('INVALID_TEAM_SNAPSHOT'); return key;
   }); }
-  snapshot(uid: string, key: string): Promise<TeamPersonaSnapshot> { return this.serial(async () => {
+  async snapshot(uid: string, key: string): Promise<TeamPersonaSnapshot> {
+    return this.readSnapshot((await this.owner(uid)).snapshots, key);
+  }
+  private async readSnapshot(root: string, key: string): Promise<TeamPersonaSnapshot> {
     if (!/^[a-f0-9]{64}$/u.test(key)) throw new Error('INVALID_TEAM_SNAPSHOT');
-    const text = await read(join((await this.owner(uid)).snapshots, key), 4 * 1024 * 1024);
+    await directory(root, false);
+    const text = await read(join(root, key), 4 * 1024 * 1024);
     if (digest(text) !== key) throw new Error('INVALID_TEAM_SNAPSHOT');
     const value = JSON.parse(text) as TeamPersonaSnapshot; this.validateSnapshot(value); return value;
-  }); }
+  }
   async privateDataTask(uid: string, principal: { taskId: string; requesterUid: string; teamId: string; sharedBotId: string }): Promise<string> {
     if (![principal.taskId, principal.teamId, principal.sharedBotId].every(value => /^[A-Za-z0-9_-]{8,64}$/u.test(value))
       || !/^[A-Za-z0-9_-]{1,128}$/u.test(principal.requesterUid)) throw new Error('INVALID_PRIVATE_DATA_TASK');
@@ -489,11 +555,13 @@ export class TeamPrivateStore {
     }
     return true;
   }); }
-  async executions(uid: string): Promise<SavedExecution[]> {
+  async executions(uid: string, ids?: ReadonlySet<string>): Promise<SavedExecution[]> {
     const root = (await this.owner(uid)).executions, values: SavedExecution[] = [];
-    for (const name of await listed(root)) {
+    for (const name of ids ?? await listed(root)) {
       if (!/^[A-Za-z0-9_-]{8,64}$/u.test(name)) throw new Error('UNSAFE_TEAM_STORAGE');
-      let text: string; try { text = await read(join(root,name),64*1024); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+      // create() briefly links the complete temporary file and replacement
+      // can unlink a just-opened inode. Don't inspect an intermediate link count.
+      let text: string; try { text = await this.serial(() => read(join(root,name),64*1024)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
       const value = JSON.parse(text) as SavedExecution;
       // The retired single-attempt record kept no input batch, so its task cannot be continued or closed from here: it is removed.
       if ((value as { schemaVersion?: unknown }).schemaVersion === 1) { await unlink(join(root, name)).catch(() => undefined); continue; }

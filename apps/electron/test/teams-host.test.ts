@@ -10,7 +10,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { TeamsApiError } from '../../../packages/teams';
 import { ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS } from '../../../packages/teams/attachments';
 import { TeamsService, type TeamAccountContext } from '../src/main/teams/service';
-import { TeamConnector, DELIVERY_SKEW_MS, grantPermit, type TeamHostApi, type TeamLocalApps } from '../src/main/teams/connector';
+import { TeamConnector, HostWorkPool, DELIVERY_SKEW_MS, grantPermit, type TeamHostApi, type TeamLocalApps } from '../src/main/teams/connector';
 import { TeamPrivateStore, digest, type TeamModelRoute, type TeamPersonaSnapshot } from '../src/main/teams/privateStore';
 import { ChatScheduleClock, type HostSchedulePlan } from '../src/main/teams/scheduleClock';
 import { cleanScheduledWork, runTeamHost, supportsChatSchedules, TeamHostFailure, LOCAL_APPS_OFFERED, OPERATION_BYTES, type TeamHostProcessOptions, type TeamHostResult } from '../src/main/teams/process';
@@ -27,15 +27,18 @@ function snapshot():TeamPersonaSnapshot{const text='Only the published role';ret
 function fakeService(){
  const events=new EventEmitter();let context:TeamAccountContext|undefined={uid:'owner',epoch:0};const commands:any[]=[],tasks:any[]=[],reads:any[]=[],cards:any[]=[];let deployment:any,inputs:any[]=[];const publicationReceipts=new Map<string,any>();
  const service:TeamHostApi={hostContext:()=>context,assertHostContext:c=>{if(!context||c.uid!==context.uid||c.epoch!==context.epoch)throw Error('INVALID_SESSION');},list:async()=>({teams:[{id:teamId,name:'Team',memberCount:1,role:'owner',generation:1}]}),onChanged:cb=>{events.on('change',cb);return()=>events.off('change',cb);},onMessagesChanged:cb=>{events.on('messages',cb);return()=>events.off('messages',cb);},
+ onHostWake:cb=>{events.on('hostWake',cb);return()=>events.off('hostWake',cb);},
  reconcileHostSignals() {},
  watchHostChatSchedules:async()=>()=>undefined,
  hostMessages:async<T>(c,command)=>{service.assertHostContext(c);commands.push(command);const p=command.payload as any;let result:any={};
- if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=p.deployment;inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1},persona:p.inputs.find((input:any)=>input.kind==='persona')});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
+ if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=structuredClone(p.deployment);inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1},persona:p.inputs.find((input:any)=>input.kind==='persona')});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
  else if(command.action==='listSharedBots')result={bots:cards.filter(card => p.sharedBotId ? p.sharedBotId===card.sharedBotId
   : p.sharedBotIds ? p.sharedBotIds.includes(card.sharedBotId) : true)};
  else if(command.action==='checkTask')result={active:true};
  else if(command.action==='activateDeployment'){assert.equal(p.expectedAccountEpoch,deployment.accountEpoch);deployment.accountEpoch=p.newAccountEpoch;}
- else if(command.action==='listHostTasks')result={tasks:tasks.filter(t=>t.state==='queued')};
+ else if(command.action==='listHostTasks')result=p.siblings && !tasks.length
+    ? {queues:Object.fromEntries([p,...p.siblings].map(item=>[item.deploymentId,[]]))}
+    : {tasks:tasks.filter(t=>t.state==='queued')};
  else if(command.action==='getHostTask')result={...tasks.find(t=>t.taskId===p.taskId)};
  else if(command.action==='prepareTask'||command.action==='validateTask'||command.action==='startTask'){const task=tasks.find(t=>t.taskId===p.taskId);
   if(command.action==='validateTask'&&(task.state==='queued'||task._permit&&task._permit!==p.permitId))throw new TeamsApiError('EXECUTION_PERMIT_REQUIRED',403);
@@ -45,7 +48,7 @@ function fakeService(){
  return result as T;},
  hostReadChat:async(_c,request)=>{reads.push(request);if(request.mode==='changes')return {messages:[],lastSeq:1000,lastChangeSeq:1000,hasMore:false};const through=request.mode==='recent'?request.throughSeq:request.mode==='range'?request.toSeqInclusive:1;const from=request.mode==='recent'?Math.max(0,through-200):request.mode==='range'?request.fromSeqExclusive:0;
  return {messages:Array.from({length:through-from},(_,i)=>({messageId:`message${String(from+i+1).padStart(6,'0')}`,seq:from+i+1,changeSeq:from+i+1,changeId:`change${String(from+i+1).padStart(6,'0')}`,author:{kind:'user' as const,uid:i%2?'human2':'human1',displayName:'Same name'},createdAt:1700000000000+i,text:`original ${i}`})),lastSeq:1000,lastChangeSeq:1000,hasMore:from>0};},};
- return {service,commands,tasks,reads,wake:()=>events.emit('messages'),flicker:()=>events.emit('change',{invalidated:true}),switch:(uid='other',epoch=1)=>{context={uid,epoch};events.emit('change',{invalidated:true});}};
+ return {service,commands,tasks,reads,hostWake:(team:string,epoch:number,ids:string[])=>events.emit('hostWake',team,epoch,ids),wake:()=>events.emit('messages'),flicker:()=>events.emit('change',{invalidated:true}),switch:(uid='other',epoch=1)=>{context={uid,epoch};events.emit('change',{invalidated:true});}};
 }
 function fixture(t:any,run?:TeamHostProcessOptions extends never?never:(o:TeamHostProcessOptions)=>Promise<TeamHostResult>,more:Partial<ConstructorParameters<typeof TeamConnector>[0]>={}){
  const f=botFixture(t),mock=fakeService(),bot=f.store.create({name:'Personal',persona:'PRIVATE_ROLE_NOT_SHARED',model:'anthropic/synthetic'});let selected:string[]=[];
@@ -660,7 +663,7 @@ test('a transient 401 on discovery leaves a running task alone, a definitive ref
  await wakeAndIdle(f);assert.equal(runs[0]!.signal.aborted,false);
  failure=new TeamsApiError('MEMBERSHIP_REQUIRED',403);await wakeAndIdle(f);assert.equal(runs[0]!.signal.aborted,true);
 });
-test('discovery shares a team directory per pass and keeps per-Bot task polls and status', async t => {
+test('discovery shares a team directory and queue read per pass and keeps per-Bot status', async t => {
  const f = fixture(t);
  await f.connector.publishLocalBot('owner', f.input);
  for (const number of [2, 3]) {
@@ -681,7 +684,9 @@ test('discovery shares a team directory per pass and keeps per-Bot task polls an
   const start = f.mock.commands.length;
   directoryReads = 0;
   await wakeAndIdle(f);
-  return f.mock.commands.slice(start).filter(command => command.action === 'listHostTasks').map(command => command.payload.deploymentId).sort();
+  const polls = f.mock.commands.slice(start).filter(command => command.action === 'listHostTasks');
+  assert.ok(polls.length <= 1);
+  return polls.flatMap(({payload}) => [payload,...(payload.siblings ?? [])].map(item => item.deploymentId)).sort();
  };
  assert.deepEqual(await pass(), bindings.map(binding => binding.deploymentId).sort());
  assert.equal(directoryReads, 1);
@@ -693,9 +698,11 @@ test('discovery shares a team directory per pass and keeps per-Bot task polls an
 
  paused = false;
  failOnce = true;
- assert.equal((await pass()).length, 2);
- assert.equal(directoryReads, 2);
- assert.deepEqual((await f.connector.status('owner')).bots.map(bot => bot.state).sort(), ['ready','ready','unreachable']);
+ assert.deepEqual(await pass(), []);
+ assert.equal(directoryReads, 1, 'every waiter observes the same transient failure');
+ assert.deepEqual((await f.connector.status('owner')).bots.map(bot => bot.state), ['unreachable','unreachable','unreachable']);
+ assert.deepEqual(await pass(), bindings.map(binding => binding.deploymentId).sort());
+ assert.equal(directoryReads, 1);
 });
 // D24: a friendship's team (`f_` + 40 hex) is never in `list()`, and the server decides whether the friendship still stands.
 const pairTeam=`f_${'ab12'.repeat(10)}`;
@@ -705,9 +712,12 @@ const endFriendship=(f:ReturnType<typeof fixture>,team=pairTeam)=>{const origina
  f.mock.service.hostMessages=async(c,command)=>{if(command.teamId===team){reached.push(command.action as string);throw new TeamsApiError('MEMBERSHIP_REQUIRED',403);}return original(c,command);};return reached;};
 test('a friendship team is discovered although list() never has it; an ordinary team missing from list() is still skipped',async t=>{
  const pair=fixture(t),ordinary=fixture(t);
+ let unnecessary=0;
+ pair.mock.service.list=async()=>{unnecessary++;throw Error('TEAM_LIST_UNAVAILABLE');};
  await pair.connector.publishLocalBot('owner',{...pair.input,teamId:pairTeam});pair.connector.revoke();await settle(()=>sentTo(pair,'listHostTasks',pairTeam).length>=1);await pair.connector.idle();
  for(const action of ['listSharedBots','activateDeployment','heartbeatDeployment','listHostTasks'])assert.ok(sentTo(pair,action,pairTeam).length>=1,action);
  assert.ok(pair.mock.commands.every(c=>c.generation===1&&c.teamId===pairTeam));
+ assert.equal(unnecessary,0);
  // The fake's list() answers for team00001 only.
  await ordinary.connector.publishLocalBot('owner',{...ordinary.input,teamId:'team00002'});const before=ordinary.mock.commands.length;let listed=0;const list=ordinary.mock.service.list;ordinary.mock.service.list=async uid=>{listed++;return list(uid);};
  ordinary.connector.revoke();await ordinary.connector.idle();assert.ok(listed>=1);assert.equal(ordinary.mock.commands.length,before);
@@ -1515,7 +1525,7 @@ test('unready heartbeats report only the repair category and a ready heartbeat c
  runtime=true;await check();assert.equal(last().ready,true);assert.equal('healthReason' in last(),false);
  f.store.trash(f.bot.bot_id);await check();assert.deepEqual([last().ready,last().healthReason],[false,'bot']);
 });
-test('echoed team signals keep unchanged unready heartbeats on the twenty-second cadence', async t => {
+test('echoed team signals keep unchanged unready heartbeats on the forty-second cadence', async t => {
  let now = 1_800_000_000_000, model = true, runtime = true;
  const f = fixture(t, undefined, {
   now: () => now,
@@ -1543,7 +1553,7 @@ test('echoed team signals keep unchanged unready heartbeats on the twenty-second
  await wakeAndIdle(f);
  assert.deepEqual(sent(), [[false, 'model']]);
  assert.equal(echoes, 1);
- now += 19_999;
+ now += 39_999;
  await wakeAndIdle(f);
  assert.equal(sent().length, 1);
 
@@ -3108,11 +3118,11 @@ test('a serving Mac renews the heartbeat on elapsed time after its wall clock mo
   await f.connector.idle();
   const initial = beats(f).length;
   wall -= 2 * 24 * 60 * 60_000;
-  elapsed = 19_999;
+  elapsed = 39_999;
   f.mock.wake();
   await f.connector.idle();
   assert.equal(beats(f).length, initial);
-  elapsed = 20_000;
+  elapsed = 40_000;
   f.mock.wake();
   await f.connector.idle();
   assert.equal(beats(f).length, initial + 1);
@@ -3600,12 +3610,13 @@ test('all due heartbeats precede slow task pages and the last binding releases t
   f.mock.service.reconcileHostSignals = bindings => { watchers = Array.from(bindings); };
   f.mock.service.hostMessages = async <T>(context: TeamAccountContext, command: Record<string, unknown>) => {
     if (command.action === 'listHostTasks') {
-      calls.push(String((command.payload as any).deploymentId));
-      if (calls.length === 1) await gate;
+      const page = command.payload as any;
+      calls.push(...[page,...(page.siblings ?? [])].map(item => String(item.deploymentId)));
+      await gate;
     }
     return original<T>(context, command);
   };
-  now += 31_000;
+  now += 41_000;
   f.mock.wake();
   try {
     for (let i = 0; i < 100 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
@@ -3667,13 +3678,13 @@ test('a stalled renewal does not serialize heartbeats or start polling before he
     if (command.action === 'heartbeatDeployment' && calls.length === 1) await gate;
     return original<T>(context, command);
   };
-  now += 25_000;
+  now += 45_000;
   f.mock.wake();
   try {
     for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
     assert.deepEqual(calls, ['heartbeatDeployment', 'heartbeatDeployment']);
   } finally { release(); await f.connector.idle(); }
-  assert.deepEqual(calls.slice(2), ['listHostTasks', 'listHostTasks']);
+  assert.deepEqual(calls.slice(2), ['listHostTasks']);
 });
 
 test('a transient Bot policy read error cannot turn required review into automatic publication', async t => {
@@ -3830,3 +3841,570 @@ for (const mode of ['cancelled', 'expired', 'retired', 'uncertain'] as const) {
     assert.equal(detaches, Number(mode === 'cancelled'));
   });
 }
+
+test('delayed rest is bounded and cannot dispatch the remaining sleeping Bots after wake', async t => {
+  const f = fixture(t);
+  for (let i = 0; i < 6; i++) {
+    await f.connector.publishLocalBot('owner', { ...f.input, publicationId: 'publication00' + i, sharedBotId: 'sharedbot00' + i });
+    await f.connector.idle();
+  }
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  const held: number[] = [], awake: number[] = [];
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => { resume = resolve; });
+  f.mock.service.hostMessages = async <T>(context: TeamAccountContext, command: Record<string, unknown>) => {
+    if (command.action === 'heartbeatDeployment') {
+      const payload = command.payload as { ready: boolean; order: { phase: number } };
+      if (!payload.ready) {
+        const siblings = (command.payload as { siblings?: typeof payload[] }).siblings ?? [];
+        assert.ok(siblings.length <= 3);
+        held.push(payload.order.phase, ...siblings.map(item => item.order.phase));
+        await wait;
+      }
+      else {
+        const siblings = (command.payload as { siblings?: typeof payload[] }).siblings ?? [];
+        assert.ok(siblings.length <= 3);
+        awake.push(payload.order.phase, ...siblings.map(item => item.order.phase));
+      }
+    }
+    return original<T>(context, command);
+  };
+  try {
+    await f.connector.rest(100);
+    await waitFor(() => held.length === 6);
+    f.connector.awake();
+    await f.connector.idle();
+    assert.deepEqual(awake, [3, 3, 3, 3, 3, 3]);
+  } finally { resume(); }
+  await new Promise(setImmediate);
+  assert.deepEqual(held, [2, 2, 2, 2, 2, 2]);
+});
+
+test('persistent discovery failure has one attempt per batch and backs off repeated wake signals', async t => {
+  let now = 100000;
+  const f = fixture(t, undefined, { monotonicNow: () => now });
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  let attempts = 0;
+  f.mock.service.hostMessages = async (context, command) => {
+    if (command.action === 'listSharedBots') {
+      assert.equal((command.payload as { hostOnly: boolean }).hostOnly, true);
+      if (++attempts <= 2) throw new TeamsApiError('SERVICE_UNAVAILABLE', 503);
+    }
+    return original(context, command);
+  };
+  for (let i = 0; i < 8; i++) await wakeAndIdle(f);
+  assert.equal(attempts, 2);
+  now += 1100;
+  await wakeAndIdle(f);
+  assert.equal(attempts, 3);
+  assert.equal((await f.connector.status('owner')).bots[0]?.state, 'ready');
+});
+
+test('retired host leaves no stale readiness or signal watches, a later wake cannot renew it', async t => {
+  let now = 10000;
+  const f = fixture(t, undefined, { monotonicNow: () => now });
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  let calls = 0, watching = 0;
+  f.mock.service.reconcileHostSignals = items => { watching = Array.from(items).length; };
+  f.mock.service.hostMessages = async <T>(ctx:TeamAccountContext, command:Record<string,unknown>) => {
+    if (command.action === 'heartbeatDeployment' && ++calls > 1) return { stale:true, retired:true } as T;
+    return original<T>(ctx,command);
+  };
+  await f.connector.publishLocalBot('owner',f.input); await f.connector.idle();
+  assert.equal(watching, 1); now += 41000;
+  await wakeAndIdle(f);
+  assert.equal(watching, 0);
+  assert.equal((await f.connector.status('owner')).bots[0]?.state,'stopped');
+  now += 41000; await wakeAndIdle(f); assert.equal(calls,2);
+});
+
+test('targeted host signals only recheck the affected deployment', async t => {
+  const f = fixture(t);
+  await f.connector.publishLocalBot('owner',f.input);
+  await f.connector.publishLocalBot('owner',{...f.input,sharedBotId:'sharedbot002',publicationId:'publication002'});
+  await f.connector.idle();
+  const selected = (await f.privateStore.bindings('owner')).find(b => b.sharedBotId === sharedBotId)!;
+  const start = f.mock.commands.length;
+  f.mock.hostWake(teamId, selected.generation, [sharedBotId]);
+  await f.connector.idle();
+  const commands = f.mock.commands.slice(start);
+  assert.deepEqual(commands.filter(c=>c.action==='listHostTasks').map(c=>c.payload.deploymentId),[selected.deploymentId]);
+  const after = f.mock.commands.length;
+  f.mock.hostWake(teamId, selected.generation+1, [sharedBotId]);
+  await f.connector.idle();
+  assert.equal(f.mock.commands.length, after);
+});
+
+test('renewal precedes slow publication storage and a thousand old receipts need just one binding scan', async t => {
+  let now = 10000;
+  const f = fixture(t, undefined, { monotonicNow: () => now });
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  const bindings = f.privateStore.bindings.bind(f.privateStore);
+  const [receipt] = await f.privateStore.publications('owner');
+  assert.ok(receipt);
+  let scans = 0;
+  f.privateStore.bindings = uid => { scans++; return bindings(uid); };
+  const start = f.mock.commands.length;
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  let reading = false;
+  f.privateStore.publications = async () => {
+    reading = true;
+    await pause;
+    return Array.from({ length: 1000 }, () => receipt);
+  };
+  now += 41000;
+  f.mock.wake();
+  try {
+    await settle(() => reading);
+    assert.ok(f.mock.commands.slice(start).some(c => c.action === 'heartbeatDeployment'));
+  } finally { release(); }
+  await f.connector.idle();
+  assert.equal(scans, 1);
+  assert.equal(f.mock.commands.slice(start).filter(c => c.action === 'publishSharedBot').length, 0);
+});
+
+test('activation persists increasing session counters across connectors and saves the reconciled epoch', async t => {
+  const f = fixture(t);
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  const published = f.mock.commands.find(c => c.action === 'publishSharedBot').payload.hostSession;
+  f.connector.close();
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  let session = '';
+  f.mock.service.hostMessages = async <T>(ctx: TeamAccountContext, command: Record<string,unknown>) => {
+    if (command.action === 'activateDeployment') {
+      session = (command.payload as {hostSession:string}).hostSession;
+      return {accountEpoch: 4} as T;
+    }
+    return original<T>(ctx,command);
+  };
+  const connector = new TeamConnector({ ...(f.connector as any).options, privateStore: new TeamPrivateStore(f.userData) });
+  t.after(() => connector.close()); await connector.idle();
+  assert.ok(Number(session.split('_')[1]) > Number(published.split('_')[1]));
+  assert.equal((await f.privateStore.bindings('owner'))[0]?.accountEpoch,4);
+  const beat = f.mock.commands.filter(c => c.action === 'heartbeatDeployment').at(-1).payload;
+  assert.equal(beat.order.session,session);
+  assert.equal(beat.accountEpoch,4);
+});
+
+test('rest batch retries only unconfirmed bindings and drops a denied sibling', async t => {
+  const f = fixture(t);
+  for (let i=0;i<4;i++) {
+    await f.connector.publishLocalBot('owner',{...f.input, sharedBotId:'sharedbot00'+i,publicationId:'publication00'+i});
+    await f.connector.idle();
+  }
+  const batches: string[][] = [];
+  f.mock.service.hostMessages = async <T>(_ctx:TeamAccountContext, command:Record<string,unknown>) => {
+    const p = command.payload as {deploymentId:string;siblings?:Array<{deploymentId:string}>};
+    const ids = [p,...(p.siblings ?? [])].map(item => item.deploymentId);
+    batches.push(ids);
+    return (ids.length > 1 ? {accepted:ids.slice(0,2),denied:[ids[2]]} : {accepted:ids}) as T;
+  };
+  await f.connector.rest();
+  assert.equal(batches[0]?.length,4);
+  assert.deepEqual(batches.slice(1),[[batches[0]![3]]]);
+});
+
+test('targeted wake skips global I/O and an overdue full pass renews the other host binding', async t => {
+  let now=10000;
+  const f=fixture(t,undefined,{monotonicNow:()=>now});
+  await f.connector.publishLocalBot('owner',f.input);
+  await f.connector.publishLocalBot('owner',{...f.input,sharedBotId:'sharedbot002',publicationId:'publication002'});
+  await f.connector.idle();
+  const [a,b] = await f.privateStore.bindings('owner');
+  const scans = t.mock.method(f.privateStore,'bindings');
+  const deliveries = t.mock.method(f.privateStore,'deliveries');
+  const list = t.mock.method(f.mock.service,'list');
+  f.mock.hostWake(teamId,a!.generation,[a!.sharedBotId]); await f.connector.idle();
+  assert.deepEqual([scans.mock.callCount(), deliveries.mock.callCount(), list.mock.callCount()],[0,0,0]);
+  now += 41000;
+  (f.connector as any).nextFullDiscovery = performance.now()-1;
+  const offset = f.mock.commands.length;
+  f.mock.hostWake(teamId,a!.generation,[a!.sharedBotId]); await f.connector.idle();
+  assert.ok(f.mock.commands.slice(offset).some(c => c.action==='heartbeatDeployment' && c.payload.deploymentId===b!.deploymentId));
+});
+
+test('publication finishing between the binding scan and receipt scan never reactivates a live binding', async t => {
+  const f = fixture(t);
+  await f.connector.idle();
+  const read = f.privateStore.publications.bind(f.privateStore);
+  let release!: () => void, started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.privateStore.publications = async uid => { started(); await gate; return read(uid); };
+  f.mock.wake();
+  await waiting;
+  try { await f.connector.publishLocalBot('owner', f.input); }
+  finally { release(); }
+  await f.connector.idle();
+  assert.equal(f.mock.commands.filter(c => c.action === 'publishSharedBot').length, 1);
+  assert.equal(f.mock.commands.filter(c => c.action === 'activateDeployment').length, 0);
+  assert.equal((await f.privateStore.bindings('owner'))[0]?.accountEpoch, 1);
+});
+
+test('session allocation retries one transient disk error and archives confirmed publication receipts', async t=>{
+  let now=1000;
+  const f=fixture(t,undefined,{monotonicNow:()=>now});await f.connector.idle();
+  const original=f.privateStore.nextHostSession.bind(f.privateStore);
+  let calls=0;
+  f.privateStore.nextHostSession=async()=>{if(++calls===1)throw Error('EAGAIN');return original();};
+  f.connector.revoke();await f.connector.idle();
+  await wakeAndIdle(f);assert.equal(calls,1);
+  now+=1000;await wakeAndIdle(f);assert.equal(calls,2);
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  assert.equal((await f.privateStore.publications('owner',true)).length,0);
+  assert.ok(await f.privateStore.publication('owner',f.input.publicationId));
+  assert.equal((await f.connector.status('owner')).bots[0]?.state,'ready');
+});
+
+test('retired connector repairs a rolled back counter for the next startup only',async t=>{
+  const f=fixture(t);
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const original=f.mock.service.hostMessages.bind(f.mock.service);
+  let floors=0,attempts=0;
+  f.mock.service.hostMessages=async <T>(c:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    if(cmd.action==='activateDeployment'){attempts++;throw new TeamsApiError('HOST_RETIRED',409);}
+    if(cmd.action==='listHostTasks' && (cmd.payload as any).counterOnly){floors++;return {sessionFloor:100} as T;}
+    return original<T>(c,cmd);
+  };
+  f.connector.revoke();await f.connector.idle();await wakeAndIdle(f);
+  assert.deepEqual([attempts,floors],[1,1]);
+  assert.equal((await f.connector.status('owner')).bots[0]?.state,'stopped');
+  assert.match(await new TeamPrivateStore(f.userData).nextHostSession(),/^v2_101_/);
+});
+
+test('first heartbeat batches interleaved teams despite skew and reuses one snapshot per digest',async t=>{
+  const f=fixture(t);
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const base=(await f.privateStore.bindings('owner'))[0]!;
+  const bindings=Array.from({length:20},(_,i)=>({...base,teamId:'team_000'+i%2,sharedBotId:'test_bot_'+i,deploymentId:'deployment_'+i}));
+  f.privateStore.bindings=async()=>bindings.map(b=>({...b}));
+  const open=f.privateStore.discoveryFiles.bind(f.privateStore);
+  let reads=0;
+  f.privateStore.discoveryFiles=async uid=>{
+    const files=await open(uid);
+    return {save:async()=>{},snapshot:async key=>{reads++;return files.snapshot(key);}};
+  };
+  f.mock.service.list=async()=>({teams:bindings.slice(0,2).map(b=>({id:b.teamId,generation:1,role:'owner',memberCount:1,name:'Team'}))});
+  const beats:number[]=[],polls:number[]=[];
+  f.mock.service.hostMessages=async<T>(_c:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    const p=cmd.payload as any;
+    if(cmd.action==='listSharedBots')return {bots:bindings.map(b=>({sharedBotId:b.sharedBotId,revision:1,state:'published',maintainer:{uid:'owner',generation:1}}))} as T;
+    if(cmd.action==='activateDeployment'){if(p.deploymentId.endsWith('0'))await new Promise(r=>setTimeout(r,40));return {accountEpoch:2} as T;}
+    const group=[p,...(p.siblings??[])];
+    if(cmd.action==='heartbeatDeployment'){beats.push(group.length);return {accepted:group.map(x=>x.deploymentId)} as T;}
+    if(cmd.action==='listHostTasks'){polls.push(group.length);return {queues:Object.fromEntries(group.map(x=>[x.deploymentId,[]]))} as T;}
+    throw Error('UNEXPECTED_CALL');
+  };
+  await wakeAndIdle(f);
+  assert.deepEqual(beats.sort(),[2,2,4,4,4,4]);
+  assert.deepEqual(polls,[10,10]);assert.equal(reads,1);
+});
+
+test('rest uses one deadline and sends known bindings before a stalled discovery completes',async t=>{
+  const f=fixture(t);
+  await f.connector.publishLocalBot('owner',f.input);
+  await f.connector.idle();
+  const original=f.mock.service.hostMessages.bind(f.mock.service);
+  let release!:()=>void, notify!:()=>void, offline=0;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const started=new Promise<void>(resolve=>{notify=resolve;});
+  f.mock.service.hostMessages=async <T>(ctx:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    if(cmd.action==='listSharedBots'){notify();await gate;}
+    if(cmd.action==='heartbeatDeployment' && !(cmd.payload as any).ready)offline++;
+    return original<T>(ctx,cmd);
+  };
+  f.mock.wake();
+  await started;
+  try {
+    await f.connector.rest(50);
+    assert.equal(offline,1);
+  } finally { release(); }
+  await f.connector.idle();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(offline,1);
+});
+
+test('a prepared heartbeat cannot cross sleep into the next wake phase',async t=>{
+  let now=1000, probes=0, checking=false, healthy=true, release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const f=fixture(t,undefined,{monotonicNow:()=>now,modelAccounts:async()=>{
+    const ready=healthy;
+    if(checking && ++probes===4) await gate;
+    return ready?accounts():undefined;
+  }});
+  for(let i=0;i<4;i++){
+    await f.connector.publishLocalBot('owner',{...f.input,publicationId:'publication00'+i,sharedBotId:'sharedbot00'+i});
+    await f.connector.idle();
+  }
+  checking=true;now+=41000;
+  const start=f.mock.commands.length;
+  f.mock.wake();await settle(()=>probes===4);
+  await f.connector.rest(60);
+  healthy=false;f.connector.awake();release();await f.connector.idle();
+  const beats=f.mock.commands.slice(start).filter(c=>c.action==='heartbeatDeployment')
+    .flatMap(c=>[c.payload,...(c.payload.siblings??[])]).filter(p=>p.order.phase===3);
+  assert.equal(beats.length,4);
+  assert.ok(beats.every(p=>!p.ready&&p.healthReason==='model'));
+});
+
+for (const slowRenewal of [false, true]) test(slowRenewal
+  ? 'two blocked heartbeat replies allow later teams to renew'
+  : 'two blocked probes let 98 healthy bindings renew, then ten distinct team queues share four workers',async t=>{
+  let sent=0,probes=0, checking=false, release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const f=fixture(t,undefined,{modelAccounts:async()=>{
+    if(checking && !slowRenewal && [4,8].includes(++probes))await gate;
+    return accounts();
+  }});
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const base=(await f.privateStore.bindings('owner'))[0]!;
+  const bindings=Array.from({length:100},(_,i)=>({...base,teamId:'team_000'+i%10,sharedBotId:'test_bot_'+i,deploymentId:'deployment_'+i}));
+  f.privateStore.bindings=async()=>bindings.map(b=>({...b}));
+  const open=f.privateStore.discoveryFiles.bind(f.privateStore);
+  f.privateStore.discoveryFiles=async uid=>({...await open(uid),save:async()=>{}});
+  f.mock.service.list=async()=>({teams:bindings.slice(0,10).map(b=>({id:b.teamId,generation:1,role:'owner',memberCount:1,name:'Team'}))});
+  let active=0, peak=0, pages=0, shared=0;
+  const renewed=new Set<string>(),started=performance.now();
+  f.mock.service.hostMessages=async<T>(_c:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    const p=cmd.payload as any,group=[p,...(p.siblings??[])];
+    if(cmd.action==='listSharedBots')return {bots:bindings.filter(b=>b.teamId===cmd.teamId).map(b=>({
+      sharedBotId:b.sharedBotId,revision:1,state:'published',maintainer:{uid:'owner',generation:1}}))} as T;
+    if(cmd.action==='activateDeployment')return {accountEpoch:2} as T;
+    if(cmd.action==='heartbeatDeployment'){
+      if(slowRenewal && ++sent <= 2)await gate;
+      for(const item of group)renewed.add(item.deploymentId);
+      return {accepted:group.map(x=>x.deploymentId)} as T;
+    }
+    if(cmd.action==='listHostTasks'){
+      peak=Math.max(peak,++active);pages++;
+      if(p.sharedCursor&&group.length===10)shared++;
+      await new Promise(resolve=>setTimeout(resolve,10));active--;
+      return {queues:Object.fromEntries(group.map(x=>[x.deploymentId,[]])),
+        nextCursor:cmd.teamId==='team_0000'&&!p.after?'100:next_page':null} as T;
+    }
+    throw Error('UNEXPECTED_CALL');
+  };
+  checking=true;f.mock.wake();
+  try {
+    await settle(()=>renewed.size>=(slowRenewal ? 92 : 98));
+    assert.equal(renewed.size,slowRenewal ? 92 : 98);
+    console.log('healthy renewals before release',renewed.size,'ms',Math.round(performance.now()-started));
+  } finally {release();}
+  await f.connector.idle();
+  assert.equal(renewed.size,100);
+  assert.equal(peak,4);assert.equal(pages,11);assert.equal(shared,11);
+});
+
+test('publication recovery skips a damaged receipt, cools down a failed rename and archives its healthy peer',async t=>{
+  let now=1000;
+  const f=fixture(t,undefined,{monotonicNow:()=>now});
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const paths=await f.privateStore.owner('owner');
+  const valid=await f.privateStore.publication('owner',f.input.publicationId);
+  const file=(id:string)=>join(paths.publications,id);
+  const broken='broken_receipt',blocked='blocked_receipt',good='healthy_receipt';
+  writeFileSync(file(broken),'{',{mode:0o600});
+  for(const id of [blocked,good])writeFileSync(file(id),JSON.stringify({...valid,binding:{...valid!.binding,publicationId:id}}),{mode:0o600});
+  const conflict=join(paths.root,'publication-history',blocked);
+  mkdirSync(conflict,{mode:0o700});
+  await wakeAndIdle(f);
+  assert.ok(existsSync(file(blocked)));assert.ok(!existsSync(file(good)));
+  assert.ok(await f.privateStore.publication('owner',good));
+  rmdirSync(conflict);
+  await wakeAndIdle(f);assert.ok(existsSync(file(blocked)));
+  now+=61000;await wakeAndIdle(f);
+  assert.ok(!existsSync(file(blocked)));assert.ok(existsSync(file(broken)));
+});
+
+test('timed out providers hold their physical slots and cancelled waiters never start',async()=>{
+  const pool=new HostWorkPool(2);
+  const cancel=new AbortController();
+  let release!:()=>void, started=0, live=0, peak=0;
+  const gate=new Promise<void>(r=>{release=r;});
+  const work=async()=>{started++;peak=Math.max(peak,++live);await gate;live--;};
+  const jobs=Array.from({length:100},()=>pool.run(cancel.signal,work));
+  await tick();assert.equal(started,2);
+  cancel.abort();
+  const results=await Promise.allSettled(jobs);
+  assert.ok(results.every(r=>r.status==='rejected'));
+  const last=pool.run(new AbortController().signal,work);
+  await tick();assert.equal(started,2);
+  release();await last;
+  assert.equal(peak,2);assert.equal(started,3);
+});
+
+test('a healthy Bot starts while another team is still fetching its next page',async t=>{
+  const runs:TeamHostProcessOptions[]=[];
+  const f=fixture(t,hold(runs));
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const base=(await f.privateStore.bindings('owner'))[0]!;
+  const peer={...base,teamId:pairTeam};
+  f.privateStore.bindings=async()=>[base,peer];
+  const original=f.mock.service.hostMessages.bind(f.mock.service);
+  let release!:()=>void,paused=false;
+  const gate=new Promise<void>(r=>{release=r;});
+  f.mock.service.hostMessages=async<T>(c:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    if(cmd.teamId===pairTeam){
+      if(cmd.action==='activateDeployment')return {accountEpoch:base.accountEpoch+1} as T;
+      if(cmd.action==='listHostTasks'){
+        if(!(cmd.payload as any).after)return {tasks:[],nextCursor:'100:next_page'} as T;
+        paused=true;await gate;return {tasks:[]} as T;
+      }
+    }
+    return original<T>(c,cmd);
+  };
+  f.mock.tasks.push(queued());
+  f.mock.wake();
+  try {await settle(()=>paused&&runs.length===1);}
+  finally {release();await f.connector.idle();}
+  assert.equal(runs.length,1);
+});
+
+test('mixed discovery keeps friendship queues when ordinary team listing fails',async t=>{
+  const f=fixture(t);
+  await f.connector.publishLocalBot('owner',{...f.input,teamId:pairTeam});await f.connector.idle();
+  const pair=(await f.privateStore.bindings('owner'))[0]!;
+  f.privateStore.bindings=async()=>[pair,{...pair,teamId}];
+  f.mock.service.list=async()=>{throw Error('UNAVAILABLE');};
+  const before=sentTo(f,'listHostTasks',pairTeam).length;
+  await wakeAndIdle(f);
+  assert.equal(sentTo(f,'listHostTasks',pairTeam).length,before+1);
+  assert.equal(sentTo(f,'listHostTasks',teamId).length,0);
+});
+
+test('dispatch rechecks a refusal received after queue collection', async t=>{
+  const f=fixture(t,undefined,{retryMs:60000});
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const original=f.mock.service.hostMessages.bind(f.mock.service);
+  let release!:()=>void,started=0,seen=false;
+  const gate=new Promise<void>(r=>{release=r;});
+  f.mock.service.hostMessages=async<T>(c:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    if(cmd.action==='startTask'){
+      started++;await gate;return {execute:false,taskId:'task00001'} as T;
+    }
+    return original<T>(c,cmd);
+  };
+  f.mock.tasks.push(queued());f.mock.wake();
+  await settle(()=>started===1);
+  const executions=f.privateStore.executions.bind(f.privateStore);
+  f.privateStore.executions=async(uid,ids)=>{
+    if(!seen){
+      seen=true;release();
+      await settle(()=>(f.connector as any).active.size===0);
+    }
+    return executions(uid,ids);
+  };
+  await wakeAndIdle(f);
+  assert.ok(seen);
+  assert.equal(started,1);
+});
+
+test('stalled providers open only the bounded recovery lane',async()=>{
+  const pool=new HostWorkPool(16,4);
+  let release!:()=>void, active=0, peak=0,started=0;
+  const gate=new Promise<void>(r=>{release=r;});
+  const jobs=Array.from({length:100},(_,i)=>pool.run(new AbortController().signal,async()=>{
+    started++;peak=Math.max(peak,++active);
+    if(i<16)await gate;
+    else await tick();
+    active--;
+  }));
+  try {
+    await settle(()=>started===100);
+    assert.ok(peak>16 && peak<=20);
+  } finally {release();await Promise.all(jobs);}
+  assert.equal(active,0);
+});
+
+test('per request timeout begins at admission while queued requests share the group deadline',async()=>{
+  const pool=new HostWorkPool(1),budget=new AbortController();
+  let release!:()=>void, began=false;
+  const blocker=pool.run(budget.signal,()=>new Promise<void>(r=>{release=r;}));
+  await tick();
+  const next=pool.run(budget.signal,async signal=>{signal.throwIfAborted();began=true;},20);
+  await new Promise(r=>setTimeout(r,50));
+  assert.equal(began,false);
+  release();await Promise.all([blocker,next]);
+  assert.ok(began);
+  const slow=pool.run(budget.signal,signal=>new Promise<void>(r=>signal.addEventListener('abort',()=>r())),20);
+  const alive=setTimeout(()=>budget.abort(),1000);
+  try {await assert.rejects(slow,{name:'TimeoutError'});}
+  finally {clearTimeout(alive);}
+});
+
+test('schedule resets touch only one feed and reconnect restores the retained earliest plan',t=>{
+  const now=Math.floor(Date.now()/60000)*60000;
+  const clock=new ChatScheduleClock(()=>now,()=>{},()=>true,()=>now);
+  t.after(()=>clock.clear());
+  const feeds=(clock as any).feeds, values=feeds.values.bind(feeds);
+  let visits=0;
+  feeds.values=function*(){for(const feed of values()){visits++;yield feed;}};
+  for(let i=0;i<1000;i++)clock.apply('bot_'+i,1,{kind:'reset',plans:[]});
+  assert.ok(visits<=1);
+  const plan:HostSchedulePlan={id:'schedule01',conversationId,revision:1,clockVersion:1,cron:'* * * * *',timeZone:'UTC',nextRunAt:now,dispatchAt:now};
+  clock.apply('bot_0',1,{kind:'reset',plans:[plan]});
+  clock.apply('bot_0',1,{kind:'unavailable'});
+  assert.equal(clock.due(1).length,0);
+  clock.apply('bot_0',1,{kind:'reset',plans:[plan]});
+  assert.equal(clock.due(1).length,1);
+});
+
+test('a full host skips early disk probes while a sibling queue is still open',async t=>{
+  const f=fixture(t,undefined,{maxConcurrent:1});
+  await f.connector.publishLocalBot('owner',f.input);await f.connector.idle();
+  const base=(await f.privateStore.bindings('owner'))[0]!;
+  f.privateStore.bindings=async()=>[base,{...base,teamId:pairTeam}];
+  const original=f.mock.service.hostMessages.bind(f.mock.service);
+  const read=f.privateStore.executions.bind(f.privateStore);
+  let partialReads=0,blocked=false,queuedPage=false,release!:()=>void;
+  const gate=new Promise<void>(r=>{release=r;});
+  f.privateStore.executions=async(uid,ids)=>{
+    if(ids)partialReads++;
+    return read(uid,ids);
+  };
+  f.mock.service.hostMessages=async<T>(c:TeamAccountContext,cmd:Record<string,unknown>)=>{
+    if(cmd.teamId===pairTeam){
+      if(cmd.action==='activateDeployment')return {accountEpoch:base.accountEpoch+1} as T;
+      if(cmd.action==='listHostTasks'){
+        blocked=true;await gate;return {tasks:[]} as T;
+      }
+    }
+    if(cmd.action==='listHostTasks')queuedPage=true;
+    return original<T>(c,cmd);
+  };
+  // Reserve the only execution slot as a running reconciliation would.
+  (f.connector as any).probes=1;
+  f.mock.tasks.push(queued());f.mock.wake();
+  try {
+    await settle(()=>blocked&&queuedPage);
+    await new Promise(r=>setTimeout(r,250));
+    assert.equal(partialReads,0);
+  } finally {release();await f.connector.idle();(f.connector as any).probes=0;}
+  assert.equal(f.mock.commands.filter(c=>c.action==='startTask').length,0);
+});
+
+test('schedule recovery touches only deferred capability retries of the recovered binding', async t => {
+  const f = fixture(t);
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  const base = (await f.privateStore.bindings('owner'))[0]!;
+  const connector = f.connector as any;
+  for (let i = 0; i < 10000; i++) connector.defer('other'+i, base, 5000, 'NETWORK');
+  connector.defer('resume', base, 5000, 'SCHEDULE_UNSUPPORTED');
+  connector.defer('keep', base, 5000, 'SCHEDULE_CAPABILITY_UNKNOWN');
+  connector.defer('keep', base, 5000, 'NETWORK');
+  connector.defer('otherBot', {...base, sharedBotId:'other_bot'}, 5000, 'SCHEDULE_CAPABILITY_UNKNOWN');
+  const key = connector.deferred.get('resume').binding;
+  const scan = t.mock.method(connector.deferred, Symbol.iterator);
+  connector.resumeSchedules(key);
+  assert.equal(scan.mock.callCount(),0);
+  assert.equal(connector.deferred.has('resume'),false);
+  assert.equal(connector.deferred.size,10002);
+  assert.equal(connector.scheduleRetries.size,1);
+  scan.mock.restore();
+});

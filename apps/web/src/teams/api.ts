@@ -7,7 +7,7 @@ import { InboxController } from '../../../../packages/inbox/controller';
 import { AccountTeamOutbox } from '../../../../packages/teams/account-outbox';
 import { withDirectoryReads } from '../../../../packages/teams/directory-reads.js';
 import { createInboxRequest } from '../../../../packages/inbox/client';
-import { prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages, watchFirestoreTeamRoster } from '../../../../packages/teams/firestore.js';
+import { releaseIdleBotSignals, watchFirestorePresence, prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages, watchFirestoreTeamRoster } from '../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageCommand } from '../../../../packages/teams/messages';
 import { getAuth, type User } from 'firebase/auth';
 
@@ -30,6 +30,7 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
   const inbox = new InboxController({uid:user.uid,request:inboxRequest});
   inbox.startOutbox();
   const callbacks = new Set<(event: { invalidated?: boolean }) => void>();
+  const forwarded = new WeakSet<object>();
   const messageCallbacks = new Set<(signal?: MessageSignal) => void>();
   const messageStops = new Map<string, () => void>();
   const stops = new Map<string, () => void>();
@@ -81,6 +82,16 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
       window.open(botMarketLink(), '_blank', 'noopener,noreferrer');
     },
     async list() { watchIndex(); return checked<{ teams: TeamSummary[] }>(); },
+    heartbeat: () => checked<{ now: number }>('/presence', {}),
+    watchPresence(scope, next) {
+      if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
+      const key = crypto.randomUUID();
+      const stop = watchFirestorePresence(firestore, db, scope, update => {
+        if (!closed && currentUid() === user.uid && stops.has(key)) next(update);
+      });
+      stops.set(key, stop);
+      return () => { if (stops.delete(key)) stop(); };
+    },
     async detail(teamId: string) {
       if (!/^[A-Za-z0-9_-]{8,64}$/u.test(teamId)) throw new Error('INVALID_INPUT');
       return checked<TeamDetail>(`/${teamId}`);
@@ -117,6 +128,10 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
       const key = crypto.randomUUID();
       const stop = watchDirectory(scope, conversationId, snapshot => {
         if (closed) return;
+        if (snapshot.kind === 'signal' && snapshot.signal?.botTeam) {
+          if (forwarded.has(snapshot.signal)) return;
+          forwarded.add(snapshot.signal);
+        }
         next(snapshot);
         if (snapshot.kind === 'signal' || snapshot.kind === 'error') for (const callback of messageCallbacks) callback(snapshot.kind === 'signal' ? snapshot.signal : undefined);
       }, postId);
@@ -130,7 +145,7 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
       api.outbox?.close();
       clearTimeout(indexRetry); indexRetry = undefined; indexWatch?.stop?.(); indexWatch = undefined;
       inbox.close(); for (const stop of stops.values()) stop(); stops.clear(); callbacks.clear();
-      for (const stop of messageStops.values()) stop(); messageStops.clear(); messageCallbacks.clear();
+      for (const stop of messageStops.values()) stop(); messageStops.clear(); messageCallbacks.clear(); releaseIdleBotSignals(db);
     },
   };
   api.outbox = new AccountTeamOutbox(api, user.uid, undefined, typeof window === 'undefined' ? undefined : window);

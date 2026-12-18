@@ -83,6 +83,12 @@ export function desktopTeamsApi(
     acceptSharedBot: (input) => desktop.acceptSharedBot(uid, input),
     openBotMarket: () => desktop.openBotMarket(uid),
     list: () => desktop.list(uid),
+    heartbeat: desktop.heartbeat ? async () => {
+      const result = await desktop.heartbeat!(uid);
+      if ('retryAfterMs' in result) throw Object.assign(new Error('RATE_LIMITED'), result);
+      return result;
+    } : undefined,
+    watchPresence: desktop.watchPresence?.bind(desktop, uid),
     detail: (teamId) => desktop.detail(uid, teamId),
     watchTeamRoster: desktop.watchTeamRoster?.bind(desktop, uid),
     execute: (command) => desktop.execute(uid, command),
@@ -145,7 +151,18 @@ export function desktopTeamsApi(
     approveDatasetTask: (draft) => desktop.approveDatasetTask(uid, draft),
     revokeBotDatasetTask: (scope) => desktop.revokeBotDatasetTask(uid, scope),
     providers: createDataProvidersApi(command => desktop.dataProviders(uid, command)),
-    messages: (command) => desktop.messages(uid, command),
+    async messages<T>(command: Parameters<TeamsApi['messages']>[0], signal?: AbortSignal) {
+      if (!signal || !desktop.cancelBotRead || command.action !== 'listSharedBots') return desktop.messages<T>(uid, command);
+      signal.throwIfAborted();
+      const readId = crypto.randomUUID();
+      const cancel = () => { void desktop.cancelBotRead!(uid, readId).catch(() => undefined); };
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const result = await desktop.messages<T>(uid, command, readId);
+        signal.throwIfAborted();
+        return result;
+      } finally { signal.removeEventListener('abort', cancel); }
+    },
     onMessagesChanged: (callback) => desktop.onMessagesChanged(callback),
     onChanged: (callback) => desktop.onChanged(callback),
   };

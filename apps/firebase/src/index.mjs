@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { telemetryDocument, telemetryHandler, telemetryQuota } from './telemetry.mjs';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { getFunctions } from 'firebase-admin/functions';
 import { getMessaging } from 'firebase-admin/messaging';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
@@ -27,9 +28,9 @@ import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import { createPushHandler, PushStore } from './push.mjs';
-import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore, visualizationWatchPath } from './teams.mjs';
+import { PAIR_CONVERSATION_ID, drainPresenceRepair, reconcilePresenceMembership, sweepMemberPresence, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore, visualizationWatchPath } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
-import { SharedBotsStore } from './shared-bots.mjs';
+import { SharedBotsStore, followupComplete, hostFollowupDelay, flushHostFollowups, notifyBotHostChange, prunePrivateBotSignals } from './shared-bots.mjs';
 import { wakeChatSchedulesOnTaskChange } from './chat-schedules.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
@@ -128,6 +129,10 @@ async function serveTeams(req, res) {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const url = new URL(req.url, 'https://teams.internal');
+  if (url.pathname === '/v1/teams/presence') {
+    res.status(404).json({ error: 'NOT_FOUND' });
+    return;
+  }
   const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname)
     ?? (req.method === 'POST' && url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : undefined);
   if (limit && req.rawBody?.byteLength > limit) {
@@ -146,6 +151,21 @@ async function serveTeams(req, res) {
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
 }
+// Keep presence bursts out of the team command pool and skip dataset startup.
+const presenceHandler = createTeamsHandler({ presenceOnly: true, store: new TeamsStore(teamsDb), verifyToken, origins: browserOrigins });
+export const teamsPresenceApi = onRequest({
+  region: 'us-central1', minInstances: 0, maxInstances: 4, cpu: 1, concurrency: 80,
+  memory: '512MiB', timeoutSeconds: 30, invoker: 'public', serviceAccount: pushServiceAccount,
+}, async (req, res) => {
+  const url = new URL(req.url, 'https://teams.internal');
+  if (url.pathname !== '/v1/teams/presence' || !['POST', 'OPTIONS'].includes(req.method)) {
+    res.status(404).json({ error: 'NOT_FOUND' });
+    return;
+  }
+  const output = await presenceHandler(teamsHttpRequest(url, req.method, new Headers(req.headers), req.rawBody));
+  output.headers.forEach((value, key) => res.set(key, value));
+  res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
+});
 export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
   timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount,
   ...(useRenderSecret ? { secrets: [renderKey] } : {}) }, serveTeams);
@@ -296,6 +316,77 @@ export const onHostedBotAudienceCleanup = onDocumentWritten(
     const page = event.data?.after.data();
     if (page) return new HostedBotServices(teamsDb).sweepPage(teamsDb.doc(`services/${event.params.serviceId}`), page);
   });
+export const onPresenceRepair = onDocumentCreated(
+  { ...triggerOpts, retry: true, document: 'presenceRepairs/{job}' },
+  event => event.data && drainPresenceRepair(teamsDb, event.data.ref));
+export const onPresenceMembershipChange = onDocumentWritten(
+  { ...triggerOpts, document: 'users/{uid}/teams/{teamId}' },
+  event => {
+    const change = event.data;
+    if (!change || change.before.exists === change.after.exists) return;
+    return reconcilePresenceMembership(teamsDb, event.params.uid, event.params.teamId, change.after.exists);
+  });
+// Keep delay out of the four single-concurrency event handlers. The
+// immutable creation time also fences a redelivered task after path reuse.
+export const botHostDelivery = onTaskDispatched({
+  ...inboxWorkerOpts, maxInstances: 4, rateLimits: { maxConcurrentDispatches: 4 },
+}, async ({ data }) => {
+  const { key, seconds, nanos } = data;
+  if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(seconds) || !Number.isSafeInteger(nanos))
+    throw new Error('INVALID_HOST_DELIVERY');
+  await flushHostFollowups(teamsDb, teamsDb.collection('botHostFollowups').doc(key), new Timestamp(seconds, nanos));
+});
+
+export const onBotHostFollowup = onDocumentCreated(
+  { ...triggerOpts, document: 'botHostFollowups/{key}' },
+  async event => {
+    const after = event.data;
+    if (!after) return;
+    const { paths, wide, expected } = after.data();
+    const created = after.createTime;
+    const at = created.toMillis() + hostFollowupDelay(paths.length, wide, expected);
+    if (at <= Date.now()) return flushHostFollowups(teamsDb, after.ref, created);
+    const data = { key: after.id, seconds: created.seconds, nanos: created.nanoseconds };
+    const queue = getFunctions(app).taskQueue('locations/us-central1/functions/botHostDelivery');
+    try {
+      await queue.enqueue(data, { id: digest('hostDelivery', data.key, String(data.seconds), String(data.nanos)),
+        scheduleTime: new Date(at), dispatchDeadlineSeconds: 540 });
+    } catch (error) {
+      if (error.code !== 'functions/task-already-exists') throw error;
+    }
+  });
+
+export const onBotHostGroupReady = onDocumentUpdated(
+  { ...triggerOpts, document: 'botHostFollowups/{key}' },
+  async event => {
+    const change = event.data;
+    if (!change || !followupComplete(change.after.data()) || followupComplete(change.before.data())) return;
+    await flushHostFollowups(teamsDb, change.after.ref, change.after.createTime);
+  });
+export const onBotHostChange = onDocumentWritten(
+  { ...triggerOpts, document: 'botHostEvents/{key}' },
+  event => {
+    const change = event.data?.after.data();
+    // Collapse a burst before any fan-out. The transaction checks the
+    // latest revision again and only the final state needs delivery.
+    if (!change || change.delivered) return;
+    return new Promise(resolve => setTimeout(resolve, 750))
+      .then(() => notifyBotHostChange(teamsDb, event.params.key, change));
+  });
+export const sweepTeamPresence = onSchedule({
+  ...background, schedule: '* * * * *', timeZone: 'Etc/UTC', region: 'us-central1',
+  memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 1,
+}, async () => {
+  await sweepMemberPresence(teamsDb, Date.now(), {
+    report(metrics) {
+      const { expiry, cleanup } = metrics;
+      if (expiry.capped || cleanup.capped || expiry.oldestLagMs > 60000 ||
+          expiry.probeFailed || cleanup.probeFailed || expiry.failedShards.length || cleanup.failedShards.length) {
+        warn('teams.presenceBacklog', metrics);
+      } else if (expiry.processed || cleanup.processed) info('teams.presenceExpiry', metrics);
+    }
+  });
+});
 export const sweepTeamMembershipCleanups = onSchedule({
   ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3,
@@ -330,8 +421,13 @@ const botNotificationPolicyTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/sharedBots/{botId}' }, e => {
     const before = e.data.before.data()?.identity, after = e.data.after.data()?.identity;
     if (!before || (before.revision === after?.revision && before.state === after?.state)) return;
-    return enqueue({ type: 'botNotificationPolicy', kind, eventId: e.id, ...e.params },
+    const queued = enqueue({ type: 'botNotificationPolicy', kind, eventId: e.id, ...e.params },
       digest('botNotificationPolicy', e.id));
+    if (kind !== 'team' || !before.usePolicy
+        || (after?.state === 'published' && after.maintainer.uid === before.maintainer.uid
+          && after.maintainer.generation === before.maintainer.generation
+          && JSON.stringify(before.usePolicy) === JSON.stringify(after.usePolicy))) return queued;
+    return Promise.all([queued, prunePrivateBotSignals(teamsDb.doc('teams/' + e.params.sourceId), { ...before, sharedBotId: e.params.botId }, after)]);
   });
 export const onInboxTeamBotPolicy = botNotificationPolicyTrigger('teams', 'team');
 export const onInboxServiceBotPolicy = botNotificationPolicyTrigger('services', 'service');

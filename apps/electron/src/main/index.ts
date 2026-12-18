@@ -1229,8 +1229,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           binaries: teamBinaries,
           defaultModel: () => settings.getPublic().model,
           modelRoute: selected => agentExecutor.teamModelRoute(selected),
-          modelAccounts: async (credentialId, bindingId, profiles) => {
-            const accounts = await providerAccounts?.launch();
+          probeModel: (binding, profiles, signal, context) =>
+            providerAccounts?.probeTeamAccount(binding, profiles, signal, JSON.stringify([context.uid, context.epoch])) ?? Promise.resolve(false),
+          modelAccounts: async (credentialId, bindingId, profiles, probeSignal) => {
+            const accounts = await providerAccounts?.launch(probeSignal);
+            probeSignal?.throwIfAborted();
             if (!accounts) return undefined;
             const managed = accounts.providerAccounts.accounts.filter(account => account.executionBindingId === (bindingId ?? credentialId));
             if (!managed.length) return undefined;

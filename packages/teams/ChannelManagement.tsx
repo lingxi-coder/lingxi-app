@@ -1,6 +1,7 @@
+import { MemberStatus, useBotNames, useMemberPresence } from './MemberPresence';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChannelSettings as BotSettings } from './ChannelSettings';
-import { ChannelRoster } from './ConversationPeople';
+import { ChannelRoster, MemberAvatar } from './ConversationPeople';
 import { CHANNEL_DUTIES, channelCommand, channelInviteLink, DEFAULT_POSTING, type ApplicationStatus, type ChannelAccess,
   type ChannelDuty, type ChannelGrant, type ChannelInvite, type DirectoryChannel, type ChannelManagement as Management, type ChannelPatch, type ChannelPosting, type ChannelProfile, type ChannelRequest } from './channel-settings';
 import { teamsText, useTeamsText } from './i18n';
@@ -12,7 +13,7 @@ import { DutyFields, InvitationList, InviteFields } from './ManagementFields';
 import { JoinTeamFields } from './team-dialogs';
 import type { NotificationMode } from '../inbox/contracts';
 import type { TeamConversation } from './messages';
-import { Avatar, Dialog, type IconName, type RenderAvatar } from './ui';
+import { Dialog, type IconName, type RenderAvatar } from './ui';
 import { SettingsLayout, SettingsRole } from './SettingsLayout';
 import { useFriendsWorkspace } from './useFriendsWorkspace';
 import { conversationParticipants, firstById, panelParticipants, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace';
@@ -218,7 +219,7 @@ function ChannelMemberIdentity({ identity, admin, teamRole, locale, renderAvatar
 }) {
   const t = useTeamsText(locale);
   return <>
-    <Avatar identity={identity} size={32} render={renderAvatar} />
+    <MemberAvatar identity={identity} size={32} render={renderAvatar} />
     <div className="tw-person-text"><b>{identity.name}</b><div className="tw-role-line">
       {identity.kind === 'bot' ? <SettingsRole>{t('teams_bot_tag')}</SettingsRole> : <>
         {teamRole === 'owner' ? <SettingsRole elevated>{t('tw_role_team_owner')}</SettingsRole> : null}
@@ -344,10 +345,11 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const { directory, bots, uid } = snapshot;
   const membersById = useMemo(() => firstById(directory, member => member.uid), [directory]);
   const botsById = useMemo(() => firstById(bots, bot => bot.sharedBotId), [bots]);
+  const names = useBotNames(bots);
   const people = useMemo(() => conversation.participants.length
-    ? conversationParticipants(conversation, membersById, botsById, uid, locale)
-    : panelParticipants(conversation, { directory, bots, uid }, locale),
-  [conversation, membersById, botsById, directory, bots, uid, locale]);
+    ? conversationParticipants(conversation, membersById, firstById(names, bot => bot.sharedBotId), uid, locale)
+    : panelParticipants(conversation, { directory, bots: names, uid }, locale),
+  [conversation, membersById, directory, names, uid, locale]);
   const canDetach = can('manageBots') || snapshot.bots.some(bot => bot.maintainer.uid === snapshot.uid &&
     bot.maintainer.generation === team.generation && principalIds.has(`shared_bot:${bot.sharedBotId}`));
   const [managing, setManaging] = useState(false);
@@ -377,6 +379,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   ];
   const active = sections.find(item => item.id === section) ?? sections[0];
   const inSettings = (inDialog || managing) && !!active;
+  const presence = useMemberPresence(workspace, snapshot, visible && (!inSettings || active.id === 'members'), people, visible);
   useLayoutEffect(() => {
     if (!moveFocus.current) return;
     moveFocus.current = false;
@@ -443,6 +446,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
     return <li key={person.kind + ':' + person.id}>
       <ChannelMemberIdentity identity={person} admin={person.kind === 'user' && knownAdmins.has(person.id)}
         teamRole={person.self ? team.role : member?.role} locale={locale} renderAvatar={renderAvatar} />
+      {person.kind !== 'task' ? <MemberStatus bot={person.kind === 'bot'} presence={presence} uid={person.id} locale={locale} /> : null}
       {onAddFriend && person.kind === 'user' && !person.self && member ? <button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
       {can('manageMembers') && person.kind === 'user' && !person.self && member?.role !== 'owner'
         && (team.role === 'owner' || !knownAdmins.has(person.id)) ?
@@ -475,7 +479,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
           moveFocus.current = true; setManaging(true);
         }}>{t('teams_settings_manage_channel')}</button> : null}
         {notifications}
-        <ChannelRoster people={people} members={membersById} admins={knownAdmins} selfRole={team.role}
+        <ChannelRoster presence={presence} people={people} members={membersById} admins={knownAdmins} selfRole={team.role}
           locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
         {hasBots && !canDetach ? <details className="tw-panel-disclosure">
           <summary>{t('remote_bots')}</summary>

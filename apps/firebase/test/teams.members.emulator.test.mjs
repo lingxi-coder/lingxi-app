@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, getDocs, collection } from 'firebase/firestore';
-import { cleanTeamMembershipPage, createTeamsHandler, reconcileTeamMembershipCleanups, TeamsStore } from '../src/teams.mjs';
+import { doc, getDoc, setDoc, getDocs, collection, onSnapshot, query, where, documentId, limit } from 'firebase/firestore';
+import { drainPresenceRepair, reconcilePresenceMembership, presenceShard, presenceShardCount, sweepMemberPresence, cleanTeamMembershipPage, createTeamsHandler, reconcileTeamMembershipCleanups, TeamsStore } from '../src/teams.mjs';
 
 const projectId = 'demo-lingxi-teams-t0', options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 let app, db, environment, store, now;
@@ -416,4 +416,621 @@ test('team settings profile duty grants and revokes independently through HTTP',
   assert.equal((await stale.json()).error.code, 'DUTIES_CHANGED');
   assert.equal((await edit(1, 'Stale view')).status, 403);
   assert.equal((await store.detail(owner.uid, teamId)).profile.description, 'New introduction');
+});
+
+const presenceQuery = (db, ids) => query(collection(db, 'teams', teamId, 'memberPresence'),
+  where(documentId(), 'in', ids), limit(ids.length));
+
+test('presence projects only state transitions, limits renewals and revokes access', options, async () => {
+  await create();
+  await join((await invite()).code);
+  const handler = createTeamsHandler({ presenceOnly: true, store, verifyToken: async () => alice });
+  const post = body => handler(new Request('https://example.test/v1/teams/presence', {
+    method: 'POST', headers: { Authorization: 'Bearer fixture' }, body: JSON.stringify(body)
+  }));
+  assert.equal((await post({ uid: owner.uid })).status, 400);
+  assert.equal((await post({ teamId, generation: 1 })).status, 400);
+  assert.equal((await post({})).status, 200);
+  const ref = db.doc(`teams/${teamId}/memberPresence/alice`);
+  const initial = await ref.get();
+  assert.deepEqual(initial.data(), { online: true });
+  now += 10000;
+  await new TeamsStore(db, () => now).heartbeat(alice.uid, {});
+  assert.ok(initial.updateTime.isEqual((await ref.get()).updateTime));
+  now += 20000;
+  await store.heartbeat(alice.uid, {});
+  assert.ok(initial.updateTime.isEqual((await ref.get()).updateTime));
+  for (let i = 0; i < 7; i++) assert.equal((await post({})).status, 200);
+  assert.equal((await post({})).status, 429);
+  const viewer = client(owner.uid), participant = client(alice.uid);
+  assert.equal((await getDocs(presenceQuery(viewer, ['alice']))).size, 1);
+  await assertFails(getDocs(presenceQuery(client('outsider'), ['alice'])));
+  await assertFails(getDocs(collection(viewer, 'teams', teamId, 'memberPresence')));
+  await assertFails(getDoc(doc(viewer, 'teamPresence/alice')));
+  await assertFails(setDoc(doc(participant, ref.path), { online: false }));
+  await store.execute(alice, { action: 'leave', teamId, generation: 1 });
+  assert.equal((await ref.get()).exists, false);
+  await assertFails(getDocs(presenceQuery(participant, [owner.uid])));
+  now += 30000;
+  await store.heartbeat(alice.uid, {});
+  assert.equal((await ref.get()).exists, false);
+});
+
+test('presence read counts on a 200-member team, initial load and one change', options, async () => {
+  await create();
+  const batch = db.batch();
+  const ids = Array.from({ length: 200 }, (_, i) => i ? 'member' + i : owner.uid);
+  let online = true;
+  for (const id of ids) {
+    if (id !== owner.uid) batch.set(db.doc(`teams/${teamId}/members/${id}`), { generation: 1, role: 'member' });
+    batch.set(db.doc(`teams/${teamId}/memberPresence/${id}`), { online });
+  }
+  await batch.commit();
+  const viewer = client(owner.uid);
+  for (const size of [2, 20, 200]) {
+    const stops = [];
+    let initial = 0, changed = 0;
+    const delta = Promise.withResolvers();
+    try {
+      const ready = [];
+      for (let i = 0; i < size; i += 30) {
+        const q = presenceQuery(viewer, ids.slice(i, Math.min(i + 30, size)));
+        ready.push(new Promise((resolve, reject) => {
+          let first = true;
+          stops.push(onSnapshot(q, { includeMetadataChanges: true }, page => {
+            if (page.metadata.fromCache || page.metadata.hasPendingWrites) return;
+            if (first) { initial += page.size; first = false; resolve(); }
+            else if (page.docChanges().length) { changed += page.docChanges().length; delta.resolve(); }
+          }, reject));
+        }));
+      }
+      await Promise.all(ready);
+      assert.equal(initial, size);
+      await db.doc(`teams/${teamId}/memberPresence/${owner.uid}`).update({ online: !online });
+      online = !online;
+      await delta.promise;
+      assert.equal(changed, 1);
+      console.log({ size, initial, changed, queries: stops.length });
+    } finally { for (const stop of stops) stop(); }
+  }
+});
+
+test('steady renewals cost one read and one write regardless of team count', options, async () => {
+  let reads = 0, writes = 0;
+  const counted = new TeamsStore({
+    collection: path => db.collection(path), doc: path => db.doc(path),
+    runTransaction: run => db.runTransaction(tx => run({
+      get: async ref => { const page = await tx.get(ref); reads += page.size ?? 1; return page; },
+      set: (ref, data) => { writes++; tx.set(ref, data); },
+    })),
+  }, () => now);
+  for (let teams = 1; teams <= 3; teams++) {
+    const id = 'cost-team-' + teams;
+    await store.execute(owner, { action: 'create', teamId: id, name: id });
+    now += 30000;
+    reads = writes = 0;
+    await counted.heartbeat(owner.uid, {});
+    assert.deepEqual([reads, writes], teams === 1 ? [2, 2] : [1, 1]);
+    assert.deepEqual((await db.doc('teams/' + id + '/memberPresence/owner').get()).data(), { online: true });
+    console.log({ teams, reads, writes });
+    reads = writes = 0;
+    await counted.heartbeat(owner.uid, {});
+    assert.deepEqual([reads, writes], [1, 0]);
+  }
+  await store.execute(owner, { action: 'delete', teamId: 'cost-team-2' });
+  now += 30000;
+  await store.heartbeat(owner.uid, {});
+  assert.equal((await db.doc('teams/cost-team-2/memberPresence/owner').get()).exists, false);
+});
+
+test('200 steady heartbeats cause no roster changes, expiry and reconnect publish exactly once', options, async () => {
+  await create();
+  const ids = Array.from({ length: 200 }, (_, i) => i ? 'member' + i : owner.uid);
+  const team = db.doc('teams/' + teamId);
+  const batch = db.batch();
+  for (const id of ids.slice(1)) {
+    batch.create(team.collection('members').doc(id), { generation: 1, role: 'member' });
+    batch.create(db.doc('users/' + id + '/teams/' + teamId), { generation: 1 });
+  }
+  batch.update(team, { memberCount: ids.length });
+  await batch.commit();
+  const beat = async list => {
+    for (let i = 0; i < list.length; i += 10)
+      await Promise.all(list.slice(i, i + 10).map(id => store.heartbeat(id, {})));
+  };
+  await beat(ids);
+  const publicDocs = team.collection('memberPresence');
+  const original = await publicDocs.get();
+  assert.equal(original.size, 200);
+  const viewer = client(owner.uid), stops = [], changes = [];
+  let signal = Promise.withResolvers();
+  try {
+    const ready = [];
+    for (let i = 0; i < ids.length; i += 30) {
+      const chunk = ids.slice(i, i + 30);
+      ready.push(new Promise((resolve, reject) => {
+        let first = true;
+        stops.push(onSnapshot(presenceQuery(viewer, chunk), { includeMetadataChanges: true }, page => {
+          if (page.metadata.fromCache || page.metadata.hasPendingWrites) return;
+          if (first) { first = false; assert.equal(page.size, chunk.length); resolve(); return; }
+          for (const change of page.docChanges()) {
+            changes.push([change.doc.id, change.doc.get('online')]);
+            signal.resolve();
+          }
+        }, reject));
+      }));
+    }
+    await Promise.all(ready);
+    now += 30000;
+    await beat(ids);
+    const renewed = await publicDocs.get();
+    assert.equal(renewed.size, ids.length);
+    assert.ok(renewed.docs.every((doc, i) => doc.updateTime.isEqual(original.docs[i].updateTime)));
+    assert.deepEqual(changes, []);
+    console.log({ subscribers: 1, initial: original.size, renewals: ids.length, publicUpdates: changes.length });
+    now += 60000;
+    assert.equal(await sweepMemberPresence(db, now), 0, 'renewals superseded the original deadlines');
+    await beat(ids.slice(1));
+    now += 30000;
+    assert.equal(await sweepMemberPresence(db, now), 1);
+    await signal.promise;
+    assert.deepEqual(changes, [[owner.uid, false]]);
+    assert.equal(await sweepMemberPresence(db, now), 0);
+    signal = Promise.withResolvers();
+    await store.heartbeat(owner.uid, {});
+    await signal.promise;
+    assert.deepEqual(changes, [[owner.uid, false], [owner.uid, true]]);
+  } finally { for (const stop of stops) stop(); }
+  now += 90000;
+  assert.equal(await sweepMemberPresence(db, now), 200);
+  assert.ok((await publicDocs.get()).docs.every(doc => doc.get('online') === false));
+  now += 86400000;
+  assert.equal(await sweepMemberPresence(db, now), 200);
+  assert.equal((await publicDocs.get()).size, 0);
+});
+
+test('expiry and retention have independent budgets and continue without duplicate transitions', options, async () => {
+  const batch = db.batch();
+  for (let i = 0; i < 45; i++) {
+    const uid = 'burst-' + i;
+    batch.set(db.doc('teamPresence/' + uid), { shard: presenceShard(uid), online: true, renewedAt: now - 100000, dueAt: now - 10000 });
+    batch.set(db.doc('users/' + uid + '/teams/' + teamId), { generation: 1 });
+    batch.set(db.doc('teams/' + teamId + '/memberPresence/' + uid), { online: true });
+    batch.set(db.doc('teamPresence/old-' + i), { shard: presenceShard('old-' + i), online: false, renewedAt: now - 86500000, purgeAt: now - 100000 });
+  }
+  await batch.commit();
+  const reports = [];
+  const run = () => sweepMemberPresence(db, now, { maxPages: 1, report: data => reports.push(data) });
+  assert.equal(await run(), 40);
+  assert.deepEqual(reports[0].expiry, { processed: 20, pages: 1, failedShards: [], probeFailed: false, rechecks: 0, oldestLagMs: 10000, capped: true });
+  assert.deepEqual(reports[0].cleanup, { processed: 20, pages: 1, failedShards: [], probeFailed: false, rechecks: 0, oldestLagMs: 100000, capped: true });
+  assert.equal(await run(), 40);
+  assert.equal(await run(), 10);
+  assert.equal(reports[2].expiry.capped, false);
+  assert.equal(await run(), 0);
+  const roster = await db.collection('teams/' + teamId + '/memberPresence').get();
+  assert.equal(roster.size, 45);
+  assert.ok(roster.docs.every(doc => doc.get('online') === false));
+  assert.equal((await db.collection('teamPresence').get()).size, 45);
+});
+
+test('renewal between the shard scan and the commit fences both expiry and purge', options, async () => {
+  await create();
+  await store.heartbeat(owner.uid, {});
+  const gate = db.doc('teamPresence/owner');
+  const projected = db.doc('teams/' + teamId + '/memberPresence/owner');
+  const racingSweep = async () => {
+    let renewals = 0;
+    const race = {
+      collection: path => db.collection(path),
+      runTransaction: async callback => {
+        if (renewals++ === 0) await store.heartbeat(owner.uid, {});
+        return db.runTransaction(callback);
+      },
+    };
+    assert.equal(await sweepMemberPresence(race, now), 0);
+    assert.ok(renewals);
+    assert.equal((await gate.get()).get('renewedAt'), now);
+    assert.deepEqual((await projected.get()).data(), { online: true });
+  };
+  now += 91000;
+  await racingSweep();
+  now += 91000;
+  assert.equal(await sweepMemberPresence(db, now), 1);
+  assert.deepEqual((await projected.get()).data(), { online: false });
+  now += 86400000;
+  await racingSweep();
+});
+
+test('all shards drain with bounded concurrency and no extra steady version reads', options, async () => {
+  const ids = Array.from({ length: 200 }, (_, i) => 'worker' + i);
+  const batch = db.batch();
+  for (const uid of ids) {
+    batch.set(db.doc('teamPresence/' + uid), { shard: presenceShard(uid), online: true, renewedAt: now - 92000, dueAt: now - 2000 });
+    batch.set(db.doc('users/' + uid + '/teams/' + teamId), { generation: 1 });
+  }
+  await batch.commit();
+  assert.equal(new Set(ids.map(presenceShard)).size, presenceShardCount);
+  let active = 0, peak = 0, rechecks = 0, membershipReads = 0, writes = 0;
+  const measured = {
+    collection: path => db.collection(path),
+    async runTransaction(run) {
+      peak = Math.max(peak, ++active);
+      try {
+        return await db.runTransaction(tx => run({
+          get: async query => { const page = await tx.get(query); membershipReads += page.size; return page; },
+          getAll: (...refs) => { rechecks += refs.length; return tx.getAll(...refs); },
+          update: (...args) => { writes++; tx.update(...args); },
+          set: (...args) => { writes++; tx.set(...args); },
+        }));
+      } finally { active--; }
+    },
+  };
+  const scanned = await sweepMemberPresence(measured, now);
+  assert.equal(scanned, 200);
+  assert.ok(peak > 1 && peak <= 4);
+  assert.deepEqual({ membershipReads, writes, rechecks }, { membershipReads: 200, writes: 400, rechecks: 0 });
+  assert.equal((await db.collection('teams/' + teamId + '/memberPresence').where('online', '==', false).get()).size, 200);
+  console.log({ scanned, membershipReads, writes, rechecks, peak });
+});
+
+test('idle sweeps query each queue once without opening shard transactions', options, async () => {
+  let metrics;
+  assert.equal(await sweepMemberPresence(db, now, { report: result => { metrics = result; } }), 0);
+  assert.equal(metrics.expiry.pages, 1);
+  assert.equal(metrics.cleanup.pages, 1);
+});
+
+test('two devices renew the same account, only the last expired lease takes the member offline', options, async () => {
+  await create();
+  const desktop = new TeamsStore(db, () => now);
+  const web = new TeamsStore(db, () => now);
+  const ref = db.doc('teams/' + teamId + '/memberPresence/owner');
+  await desktop.heartbeat(owner.uid, {});
+  const first = await ref.get();
+  now += 60000;
+  await web.heartbeat(owner.uid, {});
+  now += 31000;
+  assert.equal(await sweepMemberPresence(db, now), 0);
+  assert.ok(first.updateTime.isEqual((await ref.get()).updateTime));
+  now += 60000;
+  assert.equal(await sweepMemberPresence(db, now), 1);
+  assert.deepEqual((await ref.get()).data(), { online: false });
+  await desktop.heartbeat(owner.uid, {});
+  assert.deepEqual((await ref.get()).data(), { online: true });
+});
+
+test('exactly 20 due leases avoid eight empty queries and a single renewal only retries its small group', options, async () => {
+  for (const race of [false, true]) {
+    const batch = db.batch();
+    const ids = Array.from({length: 20}, (_, i) => 'dense-' + race + '-' + i);
+    for (const uid of ids) {
+      batch.set(db.doc('teamPresence/' + uid), { online: true, renewedAt: now - 100000, dueAt: now - 10000, shard: presenceShard(uid) });
+      for (let i = 0; i < 20; i++) batch.set(db.doc('users/' + uid + '/teams/denseTeam' + i), { generation: 1 });
+    }
+    await batch.commit();
+    let metrics, membershipReads = 0, rechecks = 0, injected = false;
+    const wrapped = {
+      collection: name => db.collection(name),
+      async runTransaction(run) {
+        if (race && !injected) { injected = true; await store.heartbeat(ids[0], {}); }
+        return db.runTransaction(tx => run({
+          get: async q => { const page = await tx.get(q); membershipReads += page.size; return page; },
+          getAll: (...refs) => { rechecks += refs.length; return tx.getAll(...refs); },
+          update: (...args) => tx.update(...args), set: (...args) => tx.set(...args),
+        }));
+      },
+    };
+    assert.equal(await sweepMemberPresence(wrapped, now, { report: value => { metrics = value; } }), race ? 19 : 20);
+    assert.equal(metrics.expiry.pages, 1);
+    assert.equal(rechecks, race ? 4 : 0);
+    assert.equal(membershipReads, race ? 460 : 400);
+    assert.equal((await db.doc('teamPresence/' + ids[0]).get()).get('online'), race);
+  }
+});
+
+test('a failed probe falls back to shards; one failed shard does not block other shards, cleanup or metrics', options, async () => {
+  const batch = db.batch();
+  for (let shard = 0; shard < presenceShardCount; shard++) {
+    batch.set(db.doc('teamPresence/fault-' + shard), { online: true, dueAt: now - 1, renewedAt: now - 90001, shard });
+  }
+  batch.set(db.doc('teamPresence/cleanup'), { online: false, renewedAt: now - 86401000, purgeAt: now - 1000, shard: 1 });
+  await batch.commit();
+  let report;
+  const proxy = {
+    runTransaction: fn => db.runTransaction(fn),
+    collection(name) {
+      const collection = db.collection(name);
+      if (name !== 'teamPresence') return collection;
+      return { where(field, op, value) {
+        const scoped = collection.where(field, op, value);
+        return { where(time, ...args) {
+          if (time === 'dueAt' && (op === 'in' || value === 1)) throw Error('injected failure');
+          return scoped.where(time, ...args);
+        } };
+      } };
+    },
+  };
+  await assert.rejects(sweepMemberPresence(proxy, now, { report: data => { report = data; } }), AggregateError);
+  assert.equal(report.expiry.probeFailed, true);
+  assert.deepEqual(report.expiry.failedShards, [1]);
+  assert.equal(report.expiry.processed, 7);
+  assert.equal(report.cleanup.processed, 1);
+  assert.equal((await db.doc('teamPresence/cleanup').get()).exists, false);
+  assert.equal((await db.doc('teamPresence/fault-1').get()).get('online'), true);
+  assert.equal(await sweepMemberPresence(db, now), 1);
+  assert.equal(await sweepMemberPresence(db, now), 0);
+});
+
+test('two client instances coordinate the next renewal against the committed lease', options, async () => {
+  await create();
+  const other = new TeamsStore(db, () => now);
+  assert.equal((await store.heartbeat(owner.uid, {})).renewAfterMs, 40000);
+  now += 15000;
+  assert.equal((await other.heartbeat(owner.uid, {})).renewAfterMs, 25000);
+  now += 25000;
+  await other.heartbeat(owner.uid, {});
+  now += 51000;
+  assert.equal(await sweepMemberPresence(db, now), 0);
+  assert.equal((await db.doc('teams/' + teamId + '/memberPresence/owner').get()).get('online'), true);
+  await assertFails(getDoc(doc(client(owner.uid), 'botHostPresence/private')));
+});
+
+test('backlogged sweeps expand to disjoint shards and return to idle after repeated waves', options, async () => {
+  for (let wave = 0; wave < 3; wave++) {
+    const batch = db.batch();
+    for (let i = 0; i < 160; i++) {
+      batch.set(db.doc('teamPresence/burst-' + i), {
+        online: true, shard: i % 8, renewedAt: now - 110000, dueAt: now - 20000,
+      });
+    }
+    await batch.commit();
+    let current = 0, peak = 0;
+    const proxy = { collection: key => db.collection(key), async runTransaction(job) {
+      peak = Math.max(peak, ++current);
+      try { return await db.runTransaction(job); } finally { current--; }
+    } };
+    assert.equal(await sweepMemberPresence(proxy, now), 160);
+    assert.ok(peak > 4 && peak <= 8);
+    assert.equal(await sweepMemberPresence(proxy, now), 0);
+    now += 60000;
+  }
+});
+
+test('a delayed expiry probe cannot postpone cleanup and overdue work requests retry', options, async context => {
+  const fields = [];
+  let release, report, wall = now;
+  context.mock.method(Date, 'now', () => wall);
+  const slow = new Promise(resolve => { release = resolve; });
+  const proxy = { collection: () => ({ where: () => ({ where: field => ({ limit: () => ({
+    get: async () => { fields.push(field); if (field === 'dueAt') await slow; return { empty: true }; },
+  }) }) }) }) };
+  const work = sweepMemberPresence(proxy, now, { report: value => { report = value; } });
+  assert.deepEqual(fields, ['dueAt', 'purgeAt']);
+  await new Promise(setImmediate);
+  wall += 51000;
+  release();
+  await assert.rejects(work, AggregateError);
+  assert.equal(report.cleanup.pages, 1);
+  assert.equal(report.cleanup.capped, false);
+  assert.equal(report.expiry.probeFailed, true);
+});
+
+test('indexed presence follows join and removal without per-user expiry queries', options, async () => {
+  await create();
+  await store.heartbeat(alice.uid, {});
+  await join((await invite()).code);
+  const lease = db.doc('teamPresence/' + alice.uid);
+  assert.deepEqual((await lease.get()).get('teamIds'), [teamId]);
+  await store.execute(alice, { action: 'leave', teamId, generation: 1 });
+  assert.deepEqual((await lease.get()).get('teamIds'), []);
+  now += 91000;
+  let reads = 0;
+  const proxy = { collection: path => db.collection(path), runTransaction: job => db.runTransaction(tx => job({
+    get: query => { reads++; return tx.get(query); },
+    update: (...args) => tx.update(...args), set: (...args) => tx.set(...args),
+  })) };
+  assert.equal(await sweepMemberPresence(proxy,now), 1);
+  assert.equal(reads, 0);
+  assert.equal((await db.doc('teams/' + teamId + '/memberPresence/alice').get()).exists, false);
+});
+
+test('membership repair replaces old, malformed and expired indexes and removes orphan projections', options, async () => {
+  await create();
+  const gate=db.doc('teamPresence/owner'), obsolete=db.doc('teams/obsolete_team/memberPresence/owner');
+  const current=db.doc('teams/'+teamId+'/memberPresence/owner');
+  for (const bad of [{teamIds:['obsolete_team']},{indexAt:now,indexVersion:1,teamIds:['bad/path','obsolete_team','obsolete_team']},
+    {indexAt:now-310000,indexVersion:1,teamIds:['obsolete_team']}]) {
+    await gate.set({...bad,online:true,renewedAt:now-100000,dueAt:now-10000,shard:presenceShard('owner')});
+    await current.set({online:true});await obsolete.set({online:true});
+    assert.equal(await sweepMemberPresence(db,now),1);
+    assert.deepEqual((await gate.get()).get('teamIds'),[teamId]);
+    assert.equal((await gate.get()).get('indexVersion'),1);
+    assert.equal((await current.get()).get('online'),false);
+    assert.equal((await obsolete.get()).exists,false);
+  }
+  await gate.update({online:true,renewedAt:now-40000,indexAt:now-310000,teamIds:['obsolete_team']});
+  await obsolete.set({online:true});
+  await store.heartbeat(owner.uid,{});
+  assert.equal((await current.get()).get('online'),true);
+  assert.equal((await obsolete.get()).exists,false);
+});
+
+test('mixed-version membership events repair a fresh lease and late events cannot undo a rejoin', options, async () => {
+  await create();
+  await store.heartbeat(owner.uid,{});
+  const gate = db.doc('teamPresence/owner'), added='team_new_01';
+  const member = db.doc('users/owner/teams/'+added), projection=db.doc('teams/'+added+'/memberPresence/owner');
+  await member.set({generation:1});
+  await reconcilePresenceMembership(db,'owner',added,true,now);
+  assert.equal((await projection.get()).get('online'),true);
+  await member.delete();
+  await reconcilePresenceMembership(db,'owner',added,false,now);
+  assert.equal((await projection.get()).exists,false);
+  await member.set({generation:2});
+  await reconcilePresenceMembership(db,'owner',added,true,now);
+  await reconcilePresenceMembership(db,'owner',added,false,now);
+  assert.ok((await gate.get()).get('teamIds').includes(added));
+  assert.equal((await projection.get()).get('online'),true);
+  now+=91000;
+  await sweepMemberPresence(db,now);
+  assert.equal((await projection.get()).get('online'),false);
+});
+
+test('expired unswept leases restore a joined team and verify existing projections on index refresh', options, async () => {
+  await create();
+  await store.heartbeat(owner.uid,{});
+  const gate = db.doc('teamPresence/owner'), added = 'team_new_01';
+  now += 91000;
+  await db.doc('users/owner/teams/'+added).set({generation:1});
+  await reconcilePresenceMembership(db,'owner',added,true,now);
+  const projection = db.doc('teams/'+added+'/memberPresence/owner');
+  assert.equal((await projection.get()).get('online'),false);
+  await Promise.all([store.heartbeat(owner.uid,{}), sweepMemberPresence(db,now)]);
+  assert.equal((await projection.get()).get('online'),true);
+  await gate.update({indexAt:now-300001});
+  await projection.delete();
+  now += 40000;
+  await store.heartbeat(owner.uid,{});
+  assert.equal((await projection.get()).get('online'),true);
+});
+
+test('overflow repairs survive retries and protect a rejoined team past the first page',options,async()=>{
+  await create();
+  await store.heartbeat(owner.uid,{});
+  const ids=Array.from({length:222},(_,i)=>'lost_team_'+i);
+  const batch=db.batch();
+  const ref=i=>db.doc('teams/'+ids[i]+'/memberPresence/owner');
+  ids.forEach((_,i)=>batch.set(ref(i),{online:true}));
+  batch.update(db.doc('teamPresence/owner'),{teamIds:ids});
+  await batch.commit();
+  now+=40000;
+  await store.heartbeat(owner.uid,{});
+  const job=(await db.collection('presenceRepairs').where('uid','==','owner').get()).docs[0];
+  assert.equal(job.get('page0').length,200);
+  assert.equal(job.get('page1').length,2);
+  await db.doc('users/owner/teams/'+ids[220]).set({generation:2});
+  await drainPresenceRepair(db,job.ref);
+  await drainPresenceRepair(db,job.ref);
+  assert.equal((await job.ref.get()).exists,false);
+  const docs=await db.getAll(...ids.map((_,i)=>ref(i)));
+  assert.deepEqual(docs.filter(d=>d.exists).map(d=>d.ref.path),[ref(220).path]);
+});
+
+test('membership churn cannot postpone verification of existing online projections', options, async () => {
+  await create();
+  await store.heartbeat(owner.uid,{});
+  const gate = db.doc('teamPresence/owner');
+  const first = db.doc('teams/'+teamId+'/memberPresence/owner');
+  const other = db.doc('users/owner/teams/another_team');
+  const stamp = (await gate.get()).get('indexAt');
+  await first.delete();
+  for (let i=1; i<=8; i++) {
+    now += 40000;
+    if (i%4 === 0) {
+      if (i===4) await other.set({generation:1});
+      else await other.delete();
+      await reconcilePresenceMembership(db,'owner',other.id,i===4,now);
+    }
+    await store.heartbeat(owner.uid,{});
+    if (i<8) assert.equal((await gate.get()).get('indexAt'),stamp);
+  }
+  assert.equal((await first.get()).get('online'),true);
+  assert.deepEqual((await gate.get()).get('teamIds'),[teamId]);
+});
+
+test('presence repair resumes at the stored page and drains legacy jobs',options,async()=>{
+  const old=db.collection('presenceRepairs').doc(), current=db.collection('presenceRepairs').doc();
+  const a=db.doc('teams/legacy/memberPresence/owner'), b=db.doc('teams/later/memberPresence/owner');
+  await Promise.all([old.set({uid:'owner',ids:['legacy']}),current.set({uid:'owner',cursor:1,count:2,page1:['later']}),
+    a.set({online:true}),b.set({online:true})]);
+  for(const job of [old,current])await drainPresenceRepair(db,job);
+  assert.ok((await db.getAll(old,current,a,b)).every(d=>!d.exists));
+});
+
+test('a heartbeat queued before expiry sees an expired lease when the transaction actually starts',options,async()=>{
+  await create();
+  await store.heartbeat(owner.uid,{});
+  const gate=db.doc('teamPresence/owner'),added='second_team';
+  now=(await gate.get()).get('dueAt')-1;
+  let resume;
+  const blocked=new Promise(resolve=>{resume=resolve;});
+  const waiting=new TeamsStore({collection:path=>db.collection(path),doc:path=>db.doc(path),
+    runTransaction:async fn=>{await blocked;return db.runTransaction(fn);}},()=>now);
+  const renew=waiting.heartbeat(owner.uid,{});
+  now+=2;
+  await db.doc('users/owner/teams/'+added).set({generation:1});
+  await reconcilePresenceMembership(db,owner.uid,added,true,now);
+  const projection=db.doc('teams/'+added+'/memberPresence/owner');
+  assert.equal((await projection.get()).get('online'),false);
+  resume();await renew;
+  assert.equal((await projection.get()).get('online'),true);
+  assert.equal((await gate.get()).get('renewedAt'),now);
+});
+
+test('same ID mixed-version rejoin repairs a missing projection even with reversed events',options,async()=>{
+  await create();await store.heartbeat(owner.uid,{});
+  const link=db.doc('users/owner/teams/'+teamId),projection=db.doc('teams/'+teamId+'/memberPresence/owner');
+  const member=(await link.get()).data();
+  await link.delete();await projection.delete();
+  await link.set({...member,generation:2});
+  await reconcilePresenceMembership(db,owner.uid,teamId,true,now);
+  const repaired=await projection.get();
+  assert.equal(repaired.get('online'),true);
+  await reconcilePresenceMembership(db,owner.uid,teamId,false,now);
+  assert.ok((await projection.get()).updateTime.isEqual(repaired.updateTime));
+  await link.delete();
+  await reconcilePresenceMembership(db,owner.uid,teamId,true,now);
+  assert.equal((await projection.get()).exists,false);
+});
+
+test('expired unswept leases never appear online at creation or admission',options,async()=>{
+  await store.heartbeat(owner.uid,{});await store.heartbeat(alice.uid,{});
+  now+=91000;
+  await create();
+  await join((await invite()).code);
+  for(const uid of [owner.uid,alice.uid]){
+    const ref=db.doc('teams/'+teamId+'/memberPresence/'+uid);
+    assert.equal((await ref.get()).get('online'),false);
+    await store.heartbeat(uid,{});
+    assert.equal((await ref.get()).get('online'),true);
+  }
+});
+
+test('expired index events refresh membership once without postponing projection repair',options,async()=>{
+  await create();await store.heartbeat(owner.uid,{});
+  const gate=db.doc('teamPresence/owner'),stamp=now-310000;
+  await gate.update({indexAt:stamp});
+  const second=db.doc('users/owner/teams/second_team');
+  await second.set({generation:2});
+  const old=db.doc('teams/'+teamId+'/memberPresence/owner');
+  await old.delete();
+  await reconcilePresenceMembership(db,owner.uid,second.id,true,now);
+  const first=await gate.get();
+  assert.equal(first.get('membershipAt'),now);
+  assert.equal(first.get('indexAt'),stamp);
+  for(let i=0;i<3;i++)await reconcilePresenceMembership(db,owner.uid,second.id,false,now);
+  assert.ok(first.updateTime.isEqual((await gate.get()).updateTime));
+  now+=40000;
+  await store.heartbeat(owner.uid,{});
+  assert.equal((await old.get()).get('online'),true);
+});
+
+test('membership repair deduplicates a ten thousand entry corrupt index into bounded pages',options,async()=>{
+  await create();
+  await store.heartbeat(owner.uid,{});
+  const gate=db.doc('teamPresence/owner');
+  const ids=Array.from({length:10000},(_,i)=>'lost_'+(i%5000));
+  await gate.update({teamIds:[teamId,...ids,'invalid/path']});
+  await reconcilePresenceMembership(db,owner.uid,teamId,true,now);
+  assert.deepEqual((await gate.get()).get('teamIds'),[teamId]);
+  const jobs=await db.collection('presenceRepairs').where('uid','==','owner').get();
+  assert.equal(jobs.size,1);
+  const job=jobs.docs[0];
+  assert.equal(job.get('count'),25);
+  const pages=Array.from({length:25},(_,i)=>job.get('page'+i));
+  assert.ok(pages.every(page=>page.length<=200));
+  assert.deepEqual(pages.flat(),ids.slice(20,5000));
+  await reconcilePresenceMembership(db,owner.uid,teamId,true,now);
+  assert.equal((await db.collection('presenceRepairs').where('uid','==','owner').get()).size,1);
 });

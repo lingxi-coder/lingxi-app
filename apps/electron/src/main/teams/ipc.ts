@@ -33,8 +33,14 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
     };
     const navigate = (_event: unknown, _url: string, inPlace: boolean, main: boolean) => { if (main && !inPlace) release(); };
     const destroyed = () => { release(); senders.get(senderId)?.(); senders.delete(senderId); };
-    sender.on('destroyed', destroyed); sender.on('did-start-navigation', navigate);
-    senders.set(senderId, () => { sender.off('destroyed', destroyed); sender.off('did-start-navigation', navigate); });
+    sender.on('render-process-gone', release);
+    sender.on('destroyed', destroyed);
+    sender.on('did-start-navigation', navigate);
+    senders.set(senderId, () => {
+      sender.off('render-process-gone', release);
+      sender.off('destroyed', destroyed);
+      sender.off('did-start-navigation', navigate);
+    });
   };
   function readKey(senderId: number, uid: string, readId: unknown): string {
     if (typeof readId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/u.test(readId)) throw new Error('INVALID_INPUT');
@@ -65,7 +71,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           if (!command.scope || typeof command.scope !== 'object') throw new Error('INVALID_INPUT');
           trackSender(event.sender);
           if (command.type === 'watchTeamRoster') {
-            await service.watchTeamRoster(lease, command.uid, command.scope as Parameters<TeamsService['watchTeamRoster']>[2]);
+            await service.watchTeamRoster(lease, command.uid, command.scope as Parameters<TeamsService['watchTeamRoster']>[2], command.presence === true);
             break;
           }
           if (typeof command.conversationId !== 'string') throw new Error('INVALID_INPUT');
@@ -109,6 +115,9 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           if (!command.request || typeof command.request !== 'object' || Array.isArray(command.request)) throw new Error('INVALID_INPUT');
           value = await service.triageLog(command.uid, command.request as Parameters<TeamsService['triageLog']>[1]);
           break;
+        case 'heartbeat':
+          value = await service.heartbeat(command.uid);
+          break;
         case 'detail':
           if (typeof command.teamId !== 'string') throw new Error('INVALID_INPUT');
           value = await service.detail(command.teamId, command.uid);
@@ -135,6 +144,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           finally { if (reads.get(key) === controller) reads.delete(key); }
           break;
         }
+        case 'cancelBotRead':
         case 'cancelVisualizationRead':
           reads.get(readKey(event.sender.id, command.uid, command.readId))?.abort();
           break;
@@ -191,7 +201,18 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
         }
         case 'messages':
           if (!command.command || typeof command.command !== 'object') throw new Error('INVALID_INPUT');
-          value = await service.messages(command.command as Parameters<TeamsService['messages']>[0], command.uid);
+          if (command.readId === undefined) {
+            value = await service.messages(command.command as Parameters<TeamsService['messages']>[0], command.uid);
+          } else {
+            const read = command.command as Parameters<TeamsService['messages']>[0];
+            const key = readKey(event.sender.id, command.uid, command.readId);
+            if (read.action !== 'listSharedBots' || reads.has(key)) throw new Error('INVALID_INPUT');
+            trackSender(event.sender);
+            const controller = new AbortController();
+            reads.set(key, controller);
+            try { value = await service.messages(read, command.uid, controller.signal); }
+            finally { if (reads.get(key) === controller) reads.delete(key); }
+          }
           break;
         case 'services':
           if (!command.command || typeof command.command !== 'object') throw new Error('INVALID_INPUT');
@@ -213,6 +234,12 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
       // The Data service names a query's refusal in lower case (`invalid_query`); the renderer knows every code in capitals.
       const code = error instanceof Error && /^[A-Z_]{3,60}$/u.test(error.message) ? error.message
         : error instanceof Error && /^[a-z]+(?:_[a-z]+)+$/u.test(error.message) && error.message.length <= 60 ? error.message.toUpperCase() : 'SERVICE_UNAVAILABLE';
+      // Send a plain value across both IPC and contextBridge. Custom Error
+      // properties cannot be relied upon after the second boundary.
+      if (command.type === 'heartbeat' && (code === 'RATE_LIMITED' || (error as { status?: number })?.status === 429)) {
+        const delay = (error as { retryAfterMs?: number })?.retryAfterMs;
+        return { value: { retryAfterMs: Number.isFinite(delay) ? delay : 30000 } };
+      }
       return { error: code };
     }
   });
@@ -223,9 +250,15 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
   });
   const stopRosters = service.onRosterSnapshot(event => {
     const [senderId, leaseId] = event.leaseId.split(':');
-    for (const target of windows()) if (!target.isDestroyed() && String(target.webContents.id) === senderId) target.webContents.send('lingxi:teams:roster', { leaseId, snapshot: event.snapshot });
+    for (const target of windows()) if (!target.isDestroyed() && String(target.webContents.id) === senderId) target.webContents.send(event.presence ? 'lingxi:teams:presence' : 'lingxi:teams:roster', { leaseId, snapshot: event.snapshot });
   });
-  const stopMessages = service.onMessagesChanged(signal => { for (const target of windows()) if (!target.isDestroyed()) target.webContents.send('lingxi:teams:messages', signal); });
+  const stopMessages = service.onMessagesChanged(signal => {
+    for (const target of windows()) {
+      if (target.isDestroyed()) continue;
+      if (signal?.botTeam && !service.watchesBotTeam(target.webContents.id + ':', signal.botTeam, signal.botGeneration)) continue;
+      target.webContents.send('lingxi:teams:messages', signal);
+    }
+  });
   return () => {
     for (const read of reads.values()) read.abort();
     reads.clear();

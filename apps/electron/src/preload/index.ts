@@ -1,3 +1,4 @@
+import { createPresenceRouter } from './presenceRouter.js';
 import { inboxApi } from './inbox.js';
 import type { DesktopInboxApi } from '../shared/inbox.js';
 import { CH_BOTS_MARKET } from '../shared/botMarket.js';
@@ -419,6 +420,8 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): Unsubscr
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+const subscribePresence = createPresenceRouter(listener => subscribe('lingxi:teams:presence', listener));
+
 /** One of the account's three Friends collections, as plain rows on every change; a failed watch is reported once and is over. */
 function watchFriends<T>(uid: string, collection: 'friends' | 'blocks' | 'teamOffers', next: (rows: T[]) => void, failed: (code: string) => void): Unsubscribe {
   const leaseId = crypto.randomUUID();
@@ -578,6 +581,16 @@ const api: LingxiApi = {
     offerSharedBot: (uid, input) => teamsRequest({ type: 'offerSharedBot', uid, input }),
     acceptSharedBot: (uid, input) => teamsRequest({ type: 'acceptSharedBot', uid, input }),
     list: uid => teamsRequest({ type: 'list', uid }),
+    heartbeat: uid => teamsRequest({ type: 'heartbeat', uid }),
+    watchPresence: (uid, scope, next) => {
+      const leaseId = crypto.randomUUID();
+      let closed = false;
+      const stop = subscribePresence(leaseId, next);
+      void teamsRequest({ type: 'watchTeamRoster', presence: true, uid, scope, leaseId }).catch(error => {
+        if (!closed) next({ error: /INVALID_SESSION|INVALID_INPUT|MEMBERSHIP_REQUIRED/.test(error.message) ? 'denied' : 'temporary' });
+      });
+      return () => { closed = true; stop(); void teamsRequest({ type: 'unwatchTeamRoster', uid, leaseId }).catch(() => undefined); };
+    },
     detail: (uid, teamId) => teamsRequest({ type: 'detail', uid, teamId }),
     watchTeamRoster: (uid, scope, next) => {
       const leaseId = crypto.randomUUID();
@@ -597,7 +610,8 @@ const api: LingxiApi = {
     revokeScheduledDatasetTask: (uid, task) => teamsRequest({ type: 'revokeScheduledDatasetTask', uid, task }),
     revokeBotDatasetTask: (uid, scope) => teamsRequest({ type: 'revokeBotDatasetTask', uid, scope }),
     dataProviders: (uid, request) => teamsRequest({ type: 'dataProviders', uid, request }),
-    messages: (uid, command) => teamsRequest({ type: 'messages', uid, command }),
+    messages: (uid, command, readId) => teamsRequest({ type: 'messages', uid, command, readId }),
+    cancelBotRead: (uid, readId) => teamsRequest({ type: 'cancelBotRead', uid, readId }),
     services: (uid, command) => teamsRequest({ type: 'services', uid, command }),
     serviceMessages: (uid, command) => teamsRequest({ type: 'serviceMessages', uid, command }),
     onMessagesChanged: callback => subscribe('lingxi:teams:messages', callback),

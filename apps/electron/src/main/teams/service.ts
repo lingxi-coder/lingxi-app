@@ -3,8 +3,8 @@ import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
 import type { FirebaseOptions } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
-import { TeamsApiError, teamCommandPath, teamsTransport, teamVisualizationPath, type TeamCommand, type TeamDetail, type TeamResult, type TeamRosterSnapshot, type TeamSummary } from '../../../../../packages/teams';
-import { watchFirestoreTeamRoster } from '../../../../../packages/teams/firestore.js';
+import { TeamsApiError, teamCommandPath, teamsTransport, teamVisualizationPath, type TeamCommand, type TeamDetail, type TeamResult, type PresenceScope, type PresenceUpdate, type TeamRosterSnapshot, type TeamSummary } from '../../../../../packages/teams';
+import { watchFirestorePresence, watchFirestoreTeamRoster } from '../../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageSnapshot, MessageCommand, MessageScope, TeamMessage } from '../../../../../packages/teams/messages';
 import type { AcceptSharedBotInput, LocalPublishableBot, OfferSharedBotInput, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, SelectedSharedFile, TriageLogPage, TriageLogRequest, TriageTarget } from '../../../../../packages/teams/execution';
 import type { ChatReadRequest, ChatReadResult } from '../../../../../packages/teams/chat-source';
@@ -134,6 +134,10 @@ export class TeamsService {
   }
   onChanged(callback: (event: { invalidated?: boolean }) => void): () => void {
     this.events.on('change', callback); return () => { this.events.off('change', callback); };
+  }
+  onHostWake(callback: (team: string, generation: number, ids: string[]) => void): () => void {
+    this.events.on('hostWake', callback);
+    return () => { this.events.off('hostWake', callback); };
   }
   onMessagesChanged(callback: (signal?: MessageSignal) => void): () => void { this.events.on('messages', callback); return () => { this.events.off('messages', callback); }; }
   private reset(clearAuthentication = true): void {
@@ -353,11 +357,14 @@ export class TeamsService {
       this.indexRetry.unref?.();
     });
   }
+  heartbeat(expectedUid: string) {
+    return this.checked<{ now: number }>(expectedUid, '/presence', {});
+  }
   async detail(teamId: string, expectedUid: string): Promise<TeamDetail> {
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(teamId)) throw new Error('INVALID_INPUT');
     return this.checked<TeamDetail>(expectedUid, `/${teamId}`);
   }
-  async watchTeamRoster(leaseId: string, uid: string, scope: MessageScope): Promise<void> {
+  async watchTeamRoster(leaseId: string, uid: string, scope: MessageScope, presence = false): Promise<void> {
     if (typeof scope.teamId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/u.test(scope.teamId)
       || !Number.isSafeInteger(scope.generation) || scope.generation < 1) throw new Error('INVALID_INPUT');
     this.syncAccount();
@@ -368,6 +375,12 @@ export class TeamsService {
     try {
       const session = await this.connect(uid);
       if (this.rosterLeases.get(leaseId) !== lease) return;
+      if (presence) {
+        lease.stop = watchFirestorePresence(this.sdk!, session.db, scope as PresenceScope, snapshot => {
+          if (this.rosterLeases.get(leaseId) === lease) this.events.emit('roster', { leaseId, snapshot, presence: true });
+        });
+        return;
+      }
       lease.stop = watchFirestoreTeamRoster(this.sdk!, session.db, scope.teamId, snapshot => {
         if (this.rosterLeases.get(leaseId) === lease) this.events.emit('roster', { leaseId, snapshot });
       });
@@ -382,7 +395,7 @@ export class TeamsService {
       lease.stop();
     }
   }
-  onRosterSnapshot(callback: (event: { leaseId: string; snapshot: TeamRosterSnapshot }) => void): () => void {
+  onRosterSnapshot(callback: (event: { leaseId: string; snapshot: TeamRosterSnapshot | PresenceUpdate; presence?: true }) => void): () => void {
     this.events.on('roster', callback); return () => { this.events.off('roster', callback); };
   }
   /** The account's Firestore session with the SDK that opened it: Friends' owner-only listeners run in it, and nothing else here is exposed. */
@@ -390,7 +403,7 @@ export class TeamsService {
     const session = await this.connect(expectedUid);
     return { db: session.db, sdk: this.sdk! };
   }
-  async messages<T>(command: MessageCommand, expectedUid: string): Promise<T> {
+  async messages<T>(command: MessageCommand, expectedUid: string, signal?: AbortSignal): Promise<T> {
     if (this.account.snapshot().user?.uid !== expectedUid) throw new Error('INVALID_SESSION');
     if (!command || !/^[A-Za-z0-9_-]{8,64}$/u.test(command.teamId) || !Number.isSafeInteger(command.generation) || command.generation < 1) throw new Error('INVALID_INPUT');
     if ('schemaVersion' in command) {
@@ -399,7 +412,8 @@ export class TeamsService {
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'history', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
-    const result = await this.checked<T>(expectedUid, '/messages', command);
+    signal?.throwIfAborted();
+    const result = await this.checked<T>(expectedUid, '/messages', command, signal);
     if (command.action === 'deleteSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     if (['create','mutate','createConversation','submit','pauseSharedBot', 'deleteSharedBot','answerWait','cancelTask','approveReply','rejectReply','setConversationPolicy','setConversationAutoReply','setConversationBotScope','endTransfer','revokeAttachment','changeChatSchedule'].includes(command.action)) this.events.emit('messages');
     return result;
@@ -427,6 +441,11 @@ export class TeamsService {
       await this.connectMessages(uid);
       if (this.messageLeases.get(leaseId) === lease) this.syncMessageWatches();
     } catch (error) { if (this.messageLeases.get(leaseId) === lease) this.messageLeases.delete(leaseId); throw error; }
+  }
+  watchesBotTeam(prefix: string, team: string, generation?: number) {
+    for (const [key, lease] of this.messageLeases)
+      if (key.startsWith(prefix) && lease.uid === this.uid && lease.teamId === team && lease.generation === generation) return true;
+    return false;
   }
   releaseMessageWatches(prefix: string): void {
     for (const key of this.messageLeases.keys()) if (key.startsWith(prefix)) this.messageLeases.delete(key);
@@ -581,7 +600,10 @@ export class TeamsService {
         this.stops.set(key, stop);
         try {
           detach = (this.watchSnapshot ?? onSnapshot)(collection(session.db, 'teams', command.teamId, 'signals'), { includeMetadataChanges: true }, snapshot => {
-            if (current() && !snapshot.metadata.fromCache && snapshot.docChanges().length) this.events.emit('messages');
+            if (!current() || snapshot.metadata.fromCache) return;
+            const ids = snapshot.docChanges().flatMap(change =>
+              change.type === 'removed' || change.doc.data().presenceOnly ? [] : [change.doc.id]);
+            if (ids.length) this.events.emit('hostWake', command.teamId, command.generation, ids);
           }, () => {
             if (!current()) return;
             this.stops.delete(key);

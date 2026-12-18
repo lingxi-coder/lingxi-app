@@ -42,9 +42,11 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
   const source = ts.transpileModule(readFileSync(new URL('../src/main/teams/ipc.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
+  let broadcast!: (signal: object) => void;
+  const sent: number[] = [];
   const window = (id: number) => {
-    const webContents = Object.assign(new EventEmitter(), { id, mainFrame: {} });
-    return { webContents, event: { sender: webContents, senderFrame: webContents.mainFrame } };
+    const webContents = Object.assign(new EventEmitter(), { id, mainFrame: {}, send: () => sent.push(id) });
+    return { isDestroyed: () => false, webContents, event: { sender: webContents, senderFrame: webContents.mainFrame } };
   };
   const windows = [window(1), window(2)];
   type Handler = (event: typeof windows[number]['event'], input: unknown) => Promise<{ value?: unknown; error?: string }>;
@@ -57,7 +59,7 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
     if (id.includes('datasetTasks')) return {};
     throw new Error(id);
   } });
-  const signals: AbortSignal[] = [];
+  const signals: AbortSignal[] = [], released: string[] = [];
   const observe = () => () => {};
   const stop = exported.installTeamsIpc({
     datasets: (_: string, request: unknown, signal?: AbortSignal) => {
@@ -65,14 +67,27 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
       signals.push(signal);
       return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('CANCELLED')), { once: true }));
     },
-    releaseMessageWatches() {}, releaseRosterWatches() {}, close() {},
-    onChanged: observe, onMessageSnapshot: observe, onRosterSnapshot: observe, onMessagesChanged: observe,
+    messages: (_: unknown, uid: string, signal: AbortSignal) => {
+      assert.equal(uid, 'alice');
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('CANCELLED')), { once: true }));
+    },
+    heartbeat() { throw Object.assign(new Error('RATE_LIMITED'), { retryAfterMs: 22750 }); },
+    releaseMessageWatches() {}, releaseRosterWatches(prefix: string) { released.push(prefix); }, close() {},
+    onChanged: observe, onMessageSnapshot: observe, onRosterSnapshot: observe, onMessagesChanged(callback: typeof broadcast) { broadcast = callback; return () => {}; },
+    watchesBotTeam(prefix: string, team: string, generation: number) {
+      return prefix === '1:' && team === 'team-test' && generation === 1;
+    },
   }, () => windows);
+  broadcast({ bots: true, botTeam: 'team-test', botGeneration: 1 });
+  broadcast({ bots: true, botTeam: 'team-test', botGeneration: 2 });
+  assert.deepEqual(sent, [1]);
   const invoke = (command: Record<string, unknown>, index = 0) => handle(windows[index]!.event, command);
   const scope = { uid: 'alice', readId: 'read-0001' };
   const command = { ...scope, type: 'datasets', request: watch };
   const cancel = { ...scope, type: 'cancelVisualizationRead' };
   try {
+    const desktop = { heartbeat: async (uid: string) => (await invoke({ type: 'heartbeat', uid })).value } as DesktopTeamsApi;
+    await assert.rejects(desktopTeamsApi(desktop, 'alice').heartbeat!(), { message: 'RATE_LIMITED', retryAfterMs: 22750 });
     assert.equal((await invoke({ ...command, request: write })).error, 'INVALID_INPUT');
     assert.equal((await invoke({ ...command, request: write, readId: undefined })).value, 'normal');
     const first = invoke(command);
@@ -81,6 +96,19 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
     assert.equal(signals[0]!.aborted, false);
     await invoke(cancel);
     assert.equal((await first).error, 'CANCELLED');
+    const readBots = { ...scope, type: 'messages', command: { action: 'listSharedBots' } };
+    assert.equal((await invoke({ ...readBots, command: { action: 'submit' } })).error, 'INVALID_INPUT');
+    const bots = invoke(readBots);
+    await invoke({ ...scope, type: 'cancelBotRead' });
+    assert.equal((await bots).error, 'CANCELLED');
+    const crashed = invoke(command);
+    const other = invoke(command, 1);
+    windows[0]!.webContents.emit('render-process-gone');
+    assert.equal((await crashed).error, 'CANCELLED');
+    assert.deepEqual(released, ['1:']);
+    assert.equal(signals.at(-1)?.aborted, false);
+    await invoke(cancel, 1);
+    assert.equal((await other).error, 'CANCELLED');
     const next = invoke(command);
     windows[0]!.webContents.emit('did-start-navigation', {}, 'app', false, true);
     assert.equal((await next).error, 'CANCELLED');

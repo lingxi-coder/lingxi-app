@@ -144,14 +144,32 @@ def android_goal(command, results, address, port):
 
 
 def guest_exit_detail(trace, classname):
-    """Only expose the numeric return code of the two guest shell probes."""
+    """Report only an exit code and fixed guest error categories, never raw stderr."""
     if classname.rsplit(".", 1)[-1] not in {
         "UnifiedLocalAppsAcceptanceTest", "MobileLinuxProductAcceptanceTest",
         "MobileLinuxProductColdStartAcceptanceTest",
     }:
         return ""
     match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
-    return f", exit={match[1]}" if match else ""
+    if not match:
+        return ""
+    detail = f", exit={match[1]}"
+    # This trace can contain credentials, paths and UI contents. Never
+    # interpolate the matched text or print the command line.
+    for marker, category in (
+        ("can't cd", "cwd"),
+        ("cannot change directory", "cwd"),
+        ("syntax error", "shell-syntax"),
+        ("exec format error", "abi"),
+        ("no space left on device", "disk"),
+        ("permission denied", "permission"),
+        ("operation not permitted", "permission"),
+        ("no such file or directory", "missing-file"),
+        ("proot error", "proot"),
+    ):
+        if marker in trace[:match.start()].lower():
+            return f"{detail}, category={category}"
+    return detail
 
 
 def android_failure_location(detail, classname):

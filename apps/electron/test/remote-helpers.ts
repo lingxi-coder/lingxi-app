@@ -76,11 +76,14 @@ export async function until(condition: () => boolean, label = 'condition', timeo
   }
 }
 
-/** Let real asynchronous work finish while fake time passes `stepMs` per event-loop turn. */
+/** Give WebCrypto workers a real timer turn before advancing simulated deadlines. */
 export async function drive(clock: ManualClock, done: () => boolean, label = 'condition', limit = 5000, stepMs = 25): Promise<void> {
   for (let turn = 0; turn < limit; turn++) {
     if (done()) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    // A busy setImmediate loop can burn through the entire initialize
+    // timeout before a worker has even finished signing a single message.
+    await new Promise<void>((resolve) => setTimeout(resolve, 1));
+    if (done()) return;
     clock.advance(stepMs);
   }
   throw new Error(`timed out waiting for ${label}`);

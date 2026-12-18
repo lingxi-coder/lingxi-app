@@ -286,9 +286,18 @@ class VisualizationCardUiTest {
                 }
             }
         }
-        rule.waitUntil(10_000) { first.mounts.get() == 1 }
+        // mount() increments its counter before the WebView receives the ticket.
+        // Switch only after the first widget has acknowledged that ticket.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val loading = context.getString(R.string.visualization_loading)
+        val unavailable = context.getString(R.string.visualization_unavailable)
+        fun ready(target: ShellHost): Boolean =
+            target.mounts.get() == 1 &&
+                rule.onAllNodesWithText(loading).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithText(unavailable).fetchSemanticsNodes().isEmpty()
+        rule.waitUntil(30_000) { ready(first) }
         rule.runOnIdle { host.value = second }
-        rule.waitUntil(10_000) { second.mounts.get() == 1 && first.releases.get() == 1 }
+        rule.waitUntil(30_000) { ready(second) && first.releases.get() == 1 }
     }
 
     @Test fun leavingWhileMountIsInFlightReleasesItsLateTicket() {

@@ -71,7 +71,7 @@ enum ProcessIo {
 
 fn read(fd: &ProcessFd, bytes: &mut [u8]) -> io::Result<usize> {
     loop {
-        match rustix::io::read(fd, bytes) {
+        match rustix::io::read(fd, &mut *bytes) {
             Err(rustix::io::Errno::INTR) => continue,
             result => return result.map_err(io::Error::from),
         }

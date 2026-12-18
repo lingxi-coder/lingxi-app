@@ -150,7 +150,7 @@ platform-windows = { workspace = true }
 # `signal` adds the safe `kill(pid, 0)` wrapper for the agents live-session
 # registry's liveness probe (`agents_registry::process_alive`, M7 cc2.1.198).
 nix = { version = "0.27", default-features = false, features = ["user", "signal", "poll"] }
-rustix = { version = "0.38", features = ["fs"] }
+rustix = { workspace = true, features = ["fs"] }
 
 
 [target.'cfg(unix)'.dev-dependencies]

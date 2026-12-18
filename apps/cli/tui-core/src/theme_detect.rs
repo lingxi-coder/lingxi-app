@@ -130,14 +130,15 @@ impl Read for TimedStdin {
         if now >= self.deadline {
             return Ok(0);
         }
-        let ms = (self.deadline - now).as_millis().min(i32::MAX as u128) as i32;
+        let timeout = rustix::event::Timespec::try_from(self.deadline - now)
+            .map_err(std::io::Error::other)?;
         let stdin = std::io::stdin();
         let fd = stdin.as_fd();
         let mut fds = [rustix::event::PollFd::new(
             &fd,
             rustix::event::PollFlags::IN,
         )];
-        match rustix::event::poll(&mut fds, ms) {
+        match rustix::event::poll(&mut fds, Some(&timeout)) {
             Ok(0) | Err(_) => return Ok(0), // timeout or poll error → behave like EOF
             Ok(_) => {}
         }

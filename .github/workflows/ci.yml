@@ -29,7 +29,7 @@ jobs:
       - name: Check packaged visualization HTML
         run: npm run check
       - name: Test the visualization guest
-        run: node --test *.test.mjs
+        run: node --test ./*.test.mjs
 
   script-gates:
     runs-on: ubuntu-latest
@@ -105,6 +105,21 @@ jobs:
       - name: Test all retained product packages
         working-directory: .
         run: cargo test --locked --workspace --all-features --no-fail-fast
+      - name: Verify CLI startup and streaming on the default thread stack
+        shell: bash
+        run: |
+          cases=(
+            bg_session_forker::tests::background_snapshot_cold_resume_preserves_context_and_permissions
+            init::tests::build_runtime_for_tui_wires_permission_channel
+            init::tests::build_runtime_with_defaults
+            mode::tests::direct_image_read_failure_restores_before_provider_and_provider_error_consumes
+          )
+          log="$RUNNER_TEMP/cli-default-stack.log"
+          env -u RUST_MIN_STACK cargo test --locked --workspace --all-features --lib -- \
+            --exact --color never --format pretty --test-threads=1 "${cases[@]}" | tee "$log"
+          for case_name in "${cases[@]}"; do
+            grep -Fxq "test $case_name ... ok" "$log"
+          done
 
   lint:
     # Match the GStreamer API baseline used by unit-tests and bridge-server.

@@ -19,13 +19,13 @@ if (process.platform === 'win32') {
     assert.equal(windowsPrivateStorage(file, 'file'), String(info.dev) + ':' + String(info.ino));
     assert.equal(windowsBotAvailable(), true);
     const input = [
-      "if ($env:LINGXI_TEST_PRIVATE) { exit 11 }",
+      "if ($env:BOT_ISOLATION_SENTINEL) { exit 11 }",
       "if (Test-Path -LiteralPath '" + file.replaceAll("'", "''") + "' -ErrorAction SilentlyContinue) { exit 12 }",
       "try { Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -Wait -ErrorAction Stop; exit 13 } catch {}",
       'exit 23',
     ].join('; ');
     const child = spawnSync(resolveServerBin(), ['--windows-bot-shell', input], {
-      env: { ...process.env, LINGXI_TEST_PRIVATE: 'test-only' }, timeout: 30_000, windowsHide: true,
+      env: { ...process.env, BOT_ISOLATION_SENTINEL: 'test-only' }, timeout: 30_000, windowsHide: true,
     });
     assert.equal(child.status, 23, 'only an isolated PowerShell process may return the test marker');
   });

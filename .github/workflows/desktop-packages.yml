@@ -185,6 +185,7 @@ jobs:
         run: |
           runtime_root="$(python3 scripts/lib/runtime_source.py --root)"
           cargo test --locked --manifest-path "${runtime_root}/Cargo.toml" -p platform-windows --lib
+          cargo test --locked --manifest-path "${runtime_root}/Cargo.toml" -p permission --lib windows_bot_paths
           cargo test --locked -p bridge-server --bin bridge-server bot_market_files::concurrency_tests
 
       - name: Test public Windows file handle operations

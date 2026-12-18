@@ -16,7 +16,6 @@ tool-api = { workspace = true }
 client = { workspace = true, features = ["presentation"] }
 memory = { workspace = true }
 permission = { workspace = true }
-tool-shell = { workspace = true }
 telemetry = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

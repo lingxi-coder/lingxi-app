@@ -25,18 +25,15 @@ permission = { workspace = true }
 # `formatResetTime` port instead of duplicating it (the old iocraft `tui`
 # reaches the SAME function through its `orchestrator` dependency).
 llm-runtime = { workspace = true }
-# Ratatui 0.29 uses crossterm 0.28 — the SAME major the workspace pins — so only
-# one crossterm version links (verified via `cargo tree -p tui -i crossterm`).
-# All three features are dependency-free cfg gates, also enabled by codex-rs/tui:
-# `scrolling-regions` unlocks `Backend::scroll_region_up/down` (bottom-anchored
-# custom terminal room-making); `unstable-widget-ref` unlocks `WidgetRef` and
-# `unstable-rendered-line-info` unlocks `Paragraph::line_count`, both needed by
-# the `renderable` height/render contract ported from codex.
-ratatui = { version = "0.30.2", features = [
-    "scrolling-regions",
+# Use the Crossterm backend directly so scrolling and underline support
+# do not pull other terminal backends into the lockfile.
+ratatui = { version = "0.30.2", default-features = false, features = [
+    "std",
+    "layout-cache",
     "unstable-rendered-line-info",
     "unstable-widget-ref",
 ] }
+ratatui-crossterm = { version = "0.1.2", features = ["scrolling-regions", "underline-color"] }
 crossterm = { workspace = true }
 # Inline terminal images use the maintained Ratatui 0.30 adapter.
 # Enable only the existing PNG/JPEG formats through the direct image dependency.

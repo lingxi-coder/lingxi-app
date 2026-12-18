@@ -113,7 +113,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "
 tokio-util = { workspace = true, features = ["rt"] }
 futures = { workspace = true }
 async-trait = { workspace = true }
-anyhow = "1"
 thiserror = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

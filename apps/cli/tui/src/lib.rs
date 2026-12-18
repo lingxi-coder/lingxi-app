@@ -66,7 +66,7 @@ pub mod vim;
 
 use std::io::Stdout;
 
-pub use ratatui::backend::CrosstermBackend;
+pub use ratatui_crossterm::CrosstermBackend;
 pub use terminal::TerminalSession;
 pub use tui_core::message::RenderedMessage;
 pub use tui_core::orchestrator_bridge::TurnEvent;

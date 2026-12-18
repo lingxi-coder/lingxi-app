@@ -169,11 +169,29 @@ criteria = "safe-to-deploy"
 version = "0.4.0"
 notes = "AI-assisted full source review and independent root cross-review; evidence: supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
 
+[[audits.secrecy]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.10.3"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
+
+[[audits.serde_spanned]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.6.9"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/borrow-and-span.md (SHA-256 56b9f6924967e9c90ed1365271b32b4d0b1e7288736c0c85fa1f008cfebd094a). Package scope only. Dependency code excluded."
+
 [[audits.stable_deref_trait]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "1.2.1"
 notes = "AI-assisted full exact package source review and independent cross-review. Primary: supply-chain/reviews/2026-11-03/round3/lane-b/review.md (SHA-256 81f9752102d7bc822e3783ae770bb3c1d045426062e108685cfb8fcb20783867); cross-review: supply-chain/reviews/2026-11-03/round3/lane-a/cross-lane-b.md (SHA-256 223935f928dc70f0bfafb659e8eafb783596db8c4e390f1f0ffcf20cdbea7d90). All 23 shipped unsafe marker implementations and feature gates reviewed under documented aliasing, lifetime and mutation contracts; downstream unsafe implementations and consumers require separate review."
+
+[[audits.strum]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.28.0"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/strum.md (SHA-256 9674526fbcdb425c4ea34911e94266df628f8afc9158a36daf0ed1117c4b946c). Package scope only. Dependency code excluded."
 
 [[audits.substring]]
 who = "Codex (AI)"
@@ -235,6 +253,12 @@ criteria = "safe-to-deploy"
 version = "0.2.122"
 notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 bbdb0c80d2326e53701e5d27762b8dc99663817ce95be2623437fc39931b192c). See package-specific limits in the report."
 
+[[audits.webpki-roots]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.26.11"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
+
 [[audits.windows-link]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -246,3 +270,9 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.53.5"
 notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows.md (SHA-256 3544959a284970910e9421b0d93f49186dd4f480ecb741999e8d0d707c2b5eca). Link declaration macro only. Consumers must supply correct native signatures and trusted libraries. No binary import libraries reviewed."
+
+[[audits.zerofrom]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.8"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/borrow-and-span.md (SHA-256 56b9f6924967e9c90ed1365271b32b4d0b1e7288736c0c85fa1f008cfebd094a). Package scope only. Dependency code excluded."

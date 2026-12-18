@@ -36,63 +36,62 @@ authors = ["LingXi Code Contributors"]
 repository = "https://github.com/lingxi/lingxi-code"
 
 [workspace.dependencies]
-decision-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-decision-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-media-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-media-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-lingxi-webrtc-media = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-ui = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-data = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-lingxi-webrtc-core = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
+decision-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+decision-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+media-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+media-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+lingxi-webrtc-media = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-ui = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-data = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+lingxi-webrtc-core = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
 lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "9e6bf2f9cb5293623746f5bc2dd022cbec5776b5" }
 lingxi-exact-text = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "9e6bf2f9cb5293623746f5bc2dd022cbec5776b5" }
-http-client = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
+http-client = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
 # Mobile Linux and desktop PTY use the same immutable SDK source.
 mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "e3aa9fae09eabcb49ceec11fb077280cfb3e88b1" }
 mobile-linux-core = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "e3aa9fae09eabcb49ceec11fb077280cfb3e88b1" }
 mobile-linux-ios = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "e3aa9fae09eabcb49ceec11fb077280cfb3e88b1" }
 
 # Runtime packages share one immutable upstream source.
-agent = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-branding = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-bridge = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-client = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-command-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-configuration-admin = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-core = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-cost = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-cron = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-harness-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70", default-features = false }
-hooks = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-llm-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-local-app = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-mcp = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-memory = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-migrations = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-msgqueue = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-orchestrator = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-permission = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-platform-android = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-platform-ios = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-platform-posix = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-platform-posix-minimal = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
+agent = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+branding = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+bridge = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+client = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+command-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+configuration-admin = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+core = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+cost = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+cron = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+harness-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389", default-features = false }
+hooks = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+llm-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+local-app = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+mcp = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+memory = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+migrations = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+msgqueue = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+orchestrator = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+permission = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+platform-android = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+platform-ios = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+platform-posix = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+platform-posix-minimal = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
 platform-pty = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "e3aa9fae09eabcb49ceec11fb077280cfb3e88b1" }
-platform-windows = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-plugin = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-provider-config = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-secret = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-session = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-skill = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tasks = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-telemetry = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-computer-use = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-cron = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-git-mobile = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-shell = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-web = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-tool-workflow = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
-workflow = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "ad8ed10dd8bd5ab93437a534dae4d22ba53fae70" }
+platform-windows = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+plugin = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+provider-config = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+secret = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+session = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+skill = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tasks = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+telemetry = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-computer-use = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-cron = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-git-mobile = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-web = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+tool-workflow = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
+workflow = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "94536f12c9f42c68d6a4ecc595017a3cff2a2389" }
 
 # Shared registry dependencies for the retained product packages.
 serde = { version = "1", features = ["derive"] }

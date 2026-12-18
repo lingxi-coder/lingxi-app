@@ -41,8 +41,8 @@ use crossterm::terminal::Clear as CtClear;
 use crossterm::terminal::ClearType as CtClearType;
 use crossterm::terminal::EnterAlternateScreen;
 use crossterm::terminal::LeaveAlternateScreen;
+use ratatui::backend::Backend;
 use ratatui::backend::ClearType;
-use ratatui::backend::{Backend, IntoCrossterm};
 use ratatui::buffer::Buffer;
 use ratatui::buffer::Cell;
 use ratatui::buffer::CellDiffOption;
@@ -54,6 +54,7 @@ use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::text::Span;
 use ratatui::widgets::Widget;
+use ratatui_crossterm::IntoCrossterm;
 use unicode_width::UnicodeWidthStr;
 
 /// RAII guard for the process-global terminal modes the TUI needs: raw mode +

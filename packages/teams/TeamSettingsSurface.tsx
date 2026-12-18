@@ -64,8 +64,12 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
   const dismiss = useCallback(() => { setRequest(undefined); setExpanded(false); }, []);
   const close = useCallback(() => {
     dismiss();
-    if (modal) return; // The native dialog restores its opener.
+    // A context menu item is removed before showModal can remember it.
+    // Recover the originating row only if native focus restoration left
+    // the document without a target and another dialog has not opened.
+    if (modal && !current?.opener) return;
     const restore = (retry: boolean) => {
+      if (modal && (document.activeElement !== document.body || document.querySelector('dialog[open]'))) return;
       const usable = (element?: HTMLElement | null) => element?.isConnected && element.getClientRects().length > 0 &&
         !element.closest('[inert], :disabled') && getComputedStyle(element).visibility === 'visible';
       const opener = current?.opener;
@@ -77,6 +81,7 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
       }
       // A covering panel can displace a portaled header until the host commits it again.
       if (retry) { window.requestAnimationFrame(() => restore(false)); return; }
+      if (modal) return;
       const row = surface?.closest('.teams-web-body, .teams-page, .chat-pane-team')?.querySelector<HTMLElement>('[aria-current="page"]');
       if (usable(row)) row?.focus({ preventScroll: true });
     };

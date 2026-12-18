@@ -258,7 +258,9 @@ function memoryBackend(): Backend {
       for (let turn = 0; turn < 40_000; turn++) {
         if (await condition()) return;
         await new Promise<void>((resolve) => setImmediate(resolve));
-        clock.advance(25);
+        // Pairing uses real cryptographic work. Let pending I/O complete
+        // before advancing the simulated handshake and expiry deadlines.
+        clock.advance(turn < 2000 ? 1 : 25);
       }
       throw new Error(`timed out waiting for ${label}`);
     },

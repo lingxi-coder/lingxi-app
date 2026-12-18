@@ -1,4 +1,7 @@
 .transcript-api-retry {
+  /* Avoid a font-dependent inline baseline gap below the 28px trigger. */
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   color: var(--retry-text);
   font-size: 14px;

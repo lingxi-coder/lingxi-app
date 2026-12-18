@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
+import { windowsPrivateStorage } from '../src/main/bots/windowsIsolation.js';
 
 import { BotContent, BotContentNotFoundError, MAX_MEMORY_BYTES, MAX_MEMORY_FILES, frontMatter, memoryName, skillName } from '../src/main/bots/content.js';
 import { BotNotFoundError } from '../src/main/bots/store.js';
@@ -95,7 +96,7 @@ test('memory lives where the engine keeps it', async (t) => {
   const f = fixture(t);
   await f.content.writeMemory(f.id, 'where.md', 'here');
   assert.equal(readFileSync(join(f.memory, 'where.md'), 'utf8'), 'here');
-  assert.ok(f.memory.startsWith(join(f.store.homeDir(f.id), 'projects') + '/'));
+  assert.ok(f.memory.startsWith(join(f.store.homeDir(f.id), 'projects') + sep));
 });
 
 test('only the markdown files of the memory folder can be named, and a name is never a path', async (t) => {
@@ -234,8 +235,16 @@ test('a skill of the owner is copied into the Bot once, whole', async (t) => {
   for (const path of ['SKILL.md', 'scripts/run.sh', 'references/notes/one.md']) {
     assert.equal(readFileSync(join(f.skills, 'deploy', path), 'utf8'), readFileSync(join(source, path), 'utf8'), path);
   }
-  assert.equal(statSync(join(f.skills, 'deploy', 'scripts', 'run.sh')).mode & 0o700, 0o700, 'a script stays runnable');
-  assert.equal(statSync(join(f.skills, 'deploy', 'SKILL.md')).mode & 0o077, 0, 'and nothing is shared with others');
+  if (process.platform === 'win32') {
+    for (const name of ['scripts/run.sh', 'SKILL.md']) {
+      const path = join(f.skills, 'deploy', name);
+      const stat = statSync(path, { bigint: true });
+      assert.equal(windowsPrivateStorage(path, 'file'), String(stat.dev) + ':' + String(stat.ino));
+    }
+  } else {
+    assert.equal(statSync(join(f.skills, 'deploy', 'scripts', 'run.sh')).mode & 0o700, 0o700, 'a script stays runnable');
+    assert.equal(statSync(join(f.skills, 'deploy', 'SKILL.md')).mode & 0o077, 0, 'and nothing is shared with others');
+  }
   assert.deepEqual(await f.content.listSkills(f.id), [{ name: 'deploy', description: 'Does deploy' }]);
   // One time: the copy does not follow the original, and a second import does not replace it.
   writeFileSync(join(source, 'SKILL.md'), '---\ndescription: changed\n---\n');

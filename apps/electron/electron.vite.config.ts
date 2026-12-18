@@ -12,7 +12,10 @@ export default defineConfig({
     plugins: [...signedDataBuild(__dirname), externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/main/index.ts') },
+        input: {
+          index: resolve(__dirname, 'src/main/index.ts'),
+          ...(process.platform === 'win32' ? { windowsStorageWorker: resolve(__dirname, 'src/main/bots/windowsStorageWorker.mjs') } : {}),
+        },
       },
     },
   },

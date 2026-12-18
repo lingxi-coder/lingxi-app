@@ -56,7 +56,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Cold native builds and the full Electron suite share this job.
     # The Intel runner can spend over 150 minutes in the cold Rust build alone.
-    timeout-minutes: ${{ matrix.runner == 'macos-15-intel' && 300 || 150 }}
+    timeout-minutes: ${{ (matrix.runner == 'macos-15-intel' || matrix.platform == 'win32') && 300 || 150 }}
     env:
       RUST_MIN_STACK: "16777216"
 

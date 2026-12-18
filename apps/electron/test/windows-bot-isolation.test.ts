@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -16,6 +16,11 @@ if (process.platform === 'win32') {
     const file = join(dir, 'private.txt');
     writeFileSync(file, 'host');
     const info = statSync(file, { bigint: true });
+    assert.equal(windowsPrivateStorage(file, 'file'), String(info.dev) + ':' + String(info.ino));
+    const alias = join(dir, 'alias');
+    linkSync(file, alias);
+    assert.throws(() => windowsPrivateStorage(file, 'file'), /UNSAFE_TEAM_STORAGE/);
+    unlinkSync(alias);
     assert.equal(windowsPrivateStorage(file, 'file'), String(info.dev) + ':' + String(info.ino));
     assert.equal(windowsBotAvailable(), true);
     const input = [

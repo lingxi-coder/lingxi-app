@@ -57,18 +57,26 @@ fn main() -> anyhow::Result<()> {
                 println!("OK");
                 return Ok(());
             }
-            Some("--windows-bot-storage") if args.len() == 3 => {
-                let kind = args[1].to_str().unwrap_or("");
-                anyhow::ensure!(
-                    matches!(kind, "create" | "directory" | "file"),
-                    "invalid storage operation"
-                );
-                let (volume, id) = bot_storage(
-                    std::path::Path::new(&args[2]),
-                    kind == "create",
-                    kind != "file",
-                )?;
-                println!("{volume}:{id}");
+            Some("--windows-bot-storage") if args.len() == 1 => {
+                use std::io::{BufRead, Write};
+                let mut output = std::io::stdout().lock();
+                for line in std::io::stdin().lock().lines() {
+                    let line = line?;
+                    let (kind, path): (String, String) = serde_json::from_str(&line)?;
+                    anyhow::ensure!(
+                        matches!(kind.as_str(), "create" | "directory" | "file"),
+                        "invalid storage operation"
+                    );
+                    match bot_storage(
+                        std::path::Path::new(&path),
+                        kind == "create",
+                        kind != "file",
+                    ) {
+                        Ok((volume, id)) => writeln!(output, "{volume}:{id}")?,
+                        Err(_) => writeln!(output, "DENIED")?,
+                    }
+                    output.flush()?;
+                }
                 return Ok(());
             }
             _ => {}

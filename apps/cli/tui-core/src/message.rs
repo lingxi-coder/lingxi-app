@@ -254,7 +254,7 @@ pub enum RenderedMessage {
     },
     /// (M7-05) Image attachment. Renders `[Image #N]`/`[Image]` + optional
     /// metadata as text; a ratatui backend with `source_path` set + a graphics-
-    /// capable terminal can display the real image (via `ratatui-image`).
+    /// capable terminal can display the real image.
     UserImage {
         /// Stored image id, if any (drives `#N` suffix).
         image_id: Option<u64>,

@@ -38,7 +38,6 @@ pub mod export;
 pub mod files;
 pub mod fusion;
 pub mod history_cell;
-pub mod image_view;
 pub mod message;
 mod mod_ui_render;
 pub mod permission_gate;

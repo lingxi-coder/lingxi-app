@@ -73,6 +73,12 @@ criteria = "safe-to-run"
 version = "0.3.4"
 notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/app.md (SHA-256 a94233dd5f64c5423496237ba2aea0ffe73199a30119c6bb609d95ac7e76335b). Dependency implementations are outside this review."
 
+[[audits.event-listener-strategy]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.5.4"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/event-listener-strategy.md (SHA-256 7daf3e6f4c72e05d3ff1721ec1ee396962afb5a22701e13c0877b9bfc105f059). Package scope only. Dependency code excluded."
+
 [[audits.futures-core]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -151,6 +157,12 @@ criteria = "safe-to-deploy"
 version = "0.4.3"
 notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
 
+[[audits.num_threads]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.7"
+notes = "Single AI source review, supply-chain/reviews/2026-12-18/num_threads.md (SHA-256 23fd8f4b1fc7aea8e40ef0089ce68d6bab51d64b318a8db71be606772a2459f7). Process snapshot only. No synchronization guarantee."
+
 [[audits.once_cell_polyfill]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -168,6 +180,30 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/openssl-probe.md (SHA-256 31ee06c48992946c77b16552a068770e9e5937bc43effe3fd3f16c31e2f8d394). Package scope only. Dependency code excluded."
+
+[[audits.phf]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
+[[audits.phf_codegen]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
+[[audits.phf_generator]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
+[[audits.phf_shared]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
 
 [[audits.ptr_meta_derive]]
 who = "Codex (AI)"
@@ -276,6 +312,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows.md (SHA-256 3544959a284970910e9421b0d93f49186dd4f480ecb741999e8d0d707c2b5eca). Link declaration macro only. Consumers must supply correct native signatures and trusted libraries. No binary import libraries reviewed."
+
+[[audits.windows-targets]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.52.6"
+notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows-targets-052.md (SHA-256 095252a614fc9c9475a683698a4ba20046bc6971d1d2fc36303447c428764f6f). Declaration macro only. Native import archives excluded. Non-x86 raw-dylib assumes C ABI."
 
 [[audits.windows-targets]]
 who = "Codex (AI)"

@@ -205,10 +205,7 @@ impl StyledCell for UserResourceUpdateCell {
     }
 }
 
-/// Assumed cell height in pixels when converting image pixel height to
-/// terminal rows (the same 8×16 fallback font metric
-/// [`crate::image_view::make_picker`] uses when the terminal can't be
-/// queried).
+/// Estimated terminal cell height used to reserve inline image rows.
 const CELL_PIXEL_HEIGHT: u32 = 16;
 
 /// Cap on the rows an inline image may claim in scrollback (keeps a tall
@@ -306,7 +303,7 @@ impl StyledCell for UserImageCell {
         if let Some(image) = INLINE_IMAGES.lock().ok()?.get(&key) {
             return Some(image.clone());
         }
-        let (_, height_px) = crate::image_view::image_pixel_size(path)?;
+        let (_, height_px) = image::image_dimensions(path).ok()?;
         let rows = u16::try_from(height_px.div_ceil(CELL_PIXEL_HEIGHT))
             .unwrap_or(MAX_IMAGE_ROWS)
             .clamp(1, MAX_IMAGE_ROWS);

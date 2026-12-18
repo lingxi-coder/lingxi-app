@@ -19,6 +19,7 @@ import { TunnelLink } from '../src/remote/tunnel.js';
 import { deriveTunnelKeys, openFrame, packFragments, sealFrame, unpackFragments, type TunnelDir } from '../src/remote/tunnelCrypto.js';
 import {
   FRAGMENT_MAX_BYTES,
+  TUNNEL_FLUSH_DELAY_MS,
   TUNNEL_FRAGMENT_MAX_BYTES,
   TUNNEL_FRAME_PLAINTEXT_MAX,
   TUNNEL_GAP_TIMEOUT_MS,
@@ -328,9 +329,14 @@ test('either side closing tells the other at once: pending requests fail with pe
       waiting.request('never-answered'),
       (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'closed' && e.message === 'peer_closed',
     );
-    await drive(c.clock, () => arrived, 'the request to arrive');
+    // Only the request uses the batch timer. The close notice is queued
+    // immediately. Advancing fake time while WebCrypto runs can fire the
+    // RPC deadline before the real crypto worker gets a turn.
+    await settle();
+    c.clock.advance(TUNNEL_FLUSH_DELAY_MS);
+    await until(() => arrived, 'the request to arrive');
     leaving.close('user_left');
-    await drive(c.clock, () => waiting.closed, 'the other side to notice');
+    await until(() => waiting.closed, 'the other side to notice');
     await failure;
   }
 });

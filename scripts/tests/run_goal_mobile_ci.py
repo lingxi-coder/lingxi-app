@@ -199,7 +199,8 @@ def ios(address, simulator, include_regressions, regressions_only=False):
         result = Path(tmp) / "goal.xcresult"
         subprocess.run([
             "xcodebuild", "build-for-testing", "-scheme", "LingxiCode",
-            "-derivedDataPath", str(derived), *destination,
+            "-derivedDataPath", str(derived), "-disablePackageRepositoryCache",
+            "-clonedSourcePackagesDirPath", str(derived / "SourcePackages"), *destination,
         ], cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")
         command = ["xcodebuild", "test-without-building", *destination]

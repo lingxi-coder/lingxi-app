@@ -381,7 +381,7 @@ class UnifiedLocalAppsAcceptanceTest {
                 assertEquals(MobileLinuxRootfsStateFfi.READY, linux.boot().state)
                 val directories = MobileUserStorage.directories(context)
                 val tools = linux.runCommand(MobileLinuxCommandRequestFfi(
-                    command = "/bin/sh", args = listOf("-lc", "set -e; id -u; printf '%s\\n' \"\$HOME\"; command -v python3; command -v node; command -v npm"),
+                    command = "/bin/sh", args = listOf("-lc", "set -e; id -u || exit 40; printf '%s\\n' \"\$HOME\"; command -v python3 || exit 41; command -v node || exit 42; command -v npm || exit 43"),
                     cwd = directories.configGuestPath, env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
                 ))
                 assertEquals(tools.stderr, 0, tools.exitCode)

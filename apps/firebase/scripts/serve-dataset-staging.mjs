@@ -64,7 +64,9 @@ const inbox = shared ? new InboxStore(db, Date.now, createInboxEnqueue(app), nul
 const inboxHandler = inbox && createInboxHandler({
   inbox, jobs: new InboxJobs(inbox), verifyToken: verifySession, origins,
 });
-const handle = createTeamsHandler({ store: new TeamsStore(db), friends: new FriendsStore(db, Date.now, { auth, notificationsStartAt }),
+const teams = new TeamsStore(db);
+const presence = createTeamsHandler({ presenceOnly: true, store: teams, verifyToken: verifySession, origins });
+const handle = createTeamsHandler({ store: teams, friends: new FriendsStore(db, Date.now, { auth, notificationsStartAt }),
   verifyToken: verifySession, datasets: (...args) => next().datasets(...args),
   datasetCommand: (...args) => next().command(...args), datasetRuns: (...args) => next().run(...args),
   datasetPages: pages?.execute, datasetRender: renderDataset, visualizations,
@@ -113,7 +115,8 @@ createServer(async (incoming, outgoing) => {
       outgoing.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'NOT_FOUND' } })); return;
     }
     if (!['GET', 'POST', 'OPTIONS'].includes(incoming.method)) { outgoing.writeHead(405).end(); return; }
-    const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname) ??
+    const presenceRequest = url.pathname === '/v1/teams/presence';
+    const limit = presenceRequest ? 256 : teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname) ??
       (inboxRequest ? 32768 + 3 : url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : 3 * 1024 * 1024);
     const chunks = [];
     let bytes = 0;
@@ -124,7 +127,7 @@ createServer(async (incoming, outgoing) => {
     }
     const request = new Request(url, { method: incoming.method, headers: incoming.headers, signal: abort.signal,
       ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) });
-    const result = inboxRequest ? await inboxHandler(request) : model ? await llm(request, abort.signal) : await browser?.(request) ?? await handle(request);
+    const result = presenceRequest ? await presence(request) : inboxRequest ? await inboxHandler(request) : model ? await llm(request, abort.signal) : await browser?.(request) ?? await handle(request);
     outgoing.writeHead(result.status, Object.fromEntries(result.headers));
     if (result.body) await pipeline(Readable.fromWeb(result.body), outgoing, { signal: abort.signal });
     else outgoing.end();

@@ -155,7 +155,7 @@ async function serveTeams(req, res) {
 const presenceHandler = createTeamsHandler({ presenceOnly: true, store: new TeamsStore(teamsDb), verifyToken, origins: browserOrigins });
 export const teamsPresenceApi = onRequest({
   region: 'us-central1', minInstances: 0, maxInstances: 4, cpu: 1, concurrency: 80,
-  memory: '512MiB', timeoutSeconds: 30, invoker: 'public', serviceAccount: pushServiceAccount,
+  memory: '512MiB', timeoutSeconds: 30, invoker: inboxStaging ? [pushServiceAccount] : 'public', serviceAccount: pushServiceAccount,
 }, async (req, res) => {
   const url = new URL(req.url, 'https://teams.internal');
   if (url.pathname !== '/v1/teams/presence' || !['POST', 'OPTIONS'].includes(req.method)) {

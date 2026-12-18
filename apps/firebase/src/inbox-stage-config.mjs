@@ -2,6 +2,8 @@ export const inboxStageProject = 'lxi-data-https-stg-261119-e3d7';
 export const inboxStageServiceAccount = 'lxi-https-stage-runtime@lxi-data-https-stg-261119-e3d7.iam.gserviceaccount.com';
 
 export const inboxStageFunctions = [
+  'teamsPresenceApi', 'onPresenceRepair', 'onPresenceMembershipChange', 'sweepTeamPresence',
+  'botHostDelivery', 'onBotHostFollowup', 'onBotHostGroupReady', 'onBotHostChange',
   'inboxWork', 'inboxMaintenance',
   'inboxApi', 'teamsApi', 'pushApi',
   'pruneNotifications', 'prunePushRegistrations', 'pruneTeamUploads', 'sweepInboxWork',

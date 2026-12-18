@@ -227,7 +227,15 @@ test('Bot timeouts recover every minute while normal Inbox scans keep the five-m
 
 test('Firebase discovery for Inbox Stage registers no secrets for unused services', () => {
   const script = [
-    "import './src/index.mjs';",
+    "import * as functions from './src/index.mjs';",
+    "import { inboxStageFunctions, inboxStageServiceAccount } from './src/inbox-stage-config.mjs';",
+    "import assert from 'node:assert/strict';",
+    "assert.deepEqual(functions.teamsPresenceApi.__endpoint.httpsTrigger.invoker, [inboxStageServiceAccount]);",
+    "for (const name of ['teamsPresenceApi', 'onPresenceRepair', 'onPresenceMembershipChange', 'sweepTeamPresence',",
+    "  'botHostDelivery', 'onBotHostFollowup', 'onBotHostGroupReady', 'onBotHostChange']) {",
+    "  assert.ok(inboxStageFunctions.includes(name), name);",
+    "  assert.equal(functions[name].__endpoint.serviceAccountEmail, inboxStageServiceAccount, name);",
+    "}",
     "import { declaredParams } from 'firebase-functions/params';",
     'console.log(JSON.stringify(declaredParams.map(param => param.name)));'
   ].join('\n');

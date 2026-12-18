@@ -33,7 +33,7 @@ test('WSL2 is Linux, and WSL1 cannot isolate a Bot whatever is installed', () =>
   assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], 'Linux version 4.4.0 (WSL2) Microsoft')), { available: true }, 'an explicit WSL2 marker wins over the name Microsoft');
 });
 
-test('Windows and every other system cannot, with nothing installed able to change that', () => {
+test('PATH tools do not prove native Windows isolation or support on other platforms', () => {
   for (const platform of ['win32', 'freebsd', 'android', 'aix'] as const) {
     assert.deepEqual(sandboxAvailability(platform, host(['sandbox-exec', 'bwrap'], PLAIN)), { available: false, reason: SANDBOX_REASON.platform }, platform);
   }
@@ -80,4 +80,10 @@ test('the refusal says what the window knows it by', () => {
   assert.ok(error instanceof Error);
   assert.equal(error.message, BOT_SANDBOX_UNAVAILABLE_MESSAGE);
   assert.equal(error.name, 'BotSandboxUnavailableError');
+});
+
+test('Windows requires a successful native isolation probe', () => {
+  assert.deepEqual(sandboxAvailability('win32', { ...host([]), windowsIsolation: () => true }), { available: true });
+  assert.deepEqual(sandboxAvailability('win32', { ...host([]), windowsIsolation: () => false }),
+    { available: false, reason: SANDBOX_REASON.platform });
 });

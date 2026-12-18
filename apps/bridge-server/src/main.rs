@@ -38,6 +38,42 @@ mod bot_market_files;
 mod bot_task_files;
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use platform_windows::process::{app_container, bot_storage};
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        match args.first().and_then(|s| s.to_str()) {
+            Some("--windows-bot-shell") if args.len() == 2 => {
+                let script = args[1]
+                    .to_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid shell input"))?;
+                std::process::exit(app_container::run(script)? as i32);
+            }
+            Some("--windows-bot-probe") if args.len() == 1 => {
+                anyhow::ensure!(
+                    app_container::run("exit 0")? == 0,
+                    "Windows Bot isolation unavailable"
+                );
+                println!("OK");
+                return Ok(());
+            }
+            Some("--windows-bot-storage") if args.len() == 3 => {
+                let kind = args[1].to_str().unwrap_or("");
+                anyhow::ensure!(
+                    matches!(kind, "create" | "directory" | "file"),
+                    "invalid storage operation"
+                );
+                let (volume, id) = bot_storage(
+                    std::path::Path::new(&args[2]),
+                    kind == "create",
+                    kind != "file",
+                )?;
+                println!("{volume}:{id}");
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     if std::env::args().skip(1).eq(["--bot-market-files"]) {
         return bot_market_files::run();
     }
@@ -200,6 +236,10 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
             std::process::exit(2);
         }
     };
+    #[cfg(windows)]
+    if args.session_user_settings_only {
+        platform_windows::sandbox::register_bridge()?;
+    }
     if args.help {
         print!("{}", boot::usage());
         return Ok(());

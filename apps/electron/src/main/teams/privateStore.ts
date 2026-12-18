@@ -1,3 +1,4 @@
+import { windowsPrivateStorage } from '../bots/windowsIsolation.js';
 import { mapLimited } from './mapLimited.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -105,6 +106,10 @@ export function validateTeamModelRoute(value: unknown): asserts value is TeamMod
 export const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 
 function privateDirectory(path: string): string {
+  if (process.platform === 'win32') {
+    windowsPrivateStorage(path, 'create');
+    return path;
+  }
   try { mkdirSync(path, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   const info = lstatSync(path);
   if (!info.isDirectory() || (info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid())) throw new Error('UNSAFE_TEAM_STORAGE');
@@ -114,7 +119,11 @@ function readPrivate(path: string, maxBytes: number): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || info.size > maxBytes
+    if (process.platform === 'win32') {
+      const id = fstatSync(fd, { bigint: true });
+      if (windowsPrivateStorage(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
+    }
+    if (!info.isFile() || info.nlink !== 1 || (process.platform !== 'win32' && (info.mode & 0o077) !== 0) || info.size > maxBytes
       || (process.getuid && info.uid !== process.getuid())) throw new Error('UNSAFE_TEAM_STORAGE');
     const value = Buffer.alloc(info.size + 1), length = readSync(fd, value, 0, value.length, 0);
     if (length > maxBytes) throw new Error('UNSAFE_TEAM_STORAGE');
@@ -124,10 +133,16 @@ function readPrivate(path: string, maxBytes: number): string {
 function createPrivate(path: string, value: string): void {
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { writeFileSync(fd, value); fsyncSync(fd); } finally { closeSync(fd); }
+  if (process.platform === 'win32') return;
   const parent = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { fsyncSync(parent); } finally { closeSync(parent); }
 }
 async function directory(path: string, create = true): Promise<string> {
+  if (process.platform === 'win32') {
+    if (!create) await lstat(path);
+    windowsPrivateStorage(path, create ? 'create' : 'directory');
+    return path;
+  }
   if (create) {
     try { await mkdir(path, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
@@ -139,7 +154,11 @@ async function read(path: string, maxBytes: number, mode?: number): Promise<stri
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || mode !== undefined && (info.mode & 0o777) !== mode || info.size > maxBytes
+    if (process.platform === 'win32') {
+      const id = await file.stat({ bigint: true });
+      if (windowsPrivateStorage(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
+    }
+    if (!info.isFile() || info.nlink !== 1 || (process.platform !== 'win32' && ((info.mode & 0o077) !== 0 || mode !== undefined && (info.mode & 0o777) !== mode)) || info.size > maxBytes
       || (process.getuid && info.uid !== process.getuid())) throw new Error('UNSAFE_TEAM_STORAGE');
     const bytes = Buffer.alloc(info.size + 1);
     let length = 0;
@@ -153,6 +172,10 @@ async function read(path: string, maxBytes: number, mode?: number): Promise<stri
   } finally { await file.close(); }
 }
 async function syncDirectory(path: string): Promise<void> {
+  if (process.platform === 'win32') {
+    windowsPrivateStorage(path, 'directory');
+    return;
+  }
   const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { await file.sync(); } finally { await file.close(); }
 }
@@ -271,6 +294,7 @@ export class TeamPrivateStore {
     const identities = await Promise.all(['work', 'outputs'].map(async name => {
       const path = join(workspace, name);
       if (await realpath(path) !== path) throw new Error('UNSAFE_TEAM_STORAGE');
+      if (process.platform === 'win32') return windowsPrivateStorage(path, 'directory');
       const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       try {
         const info = await file.stat({ bigint: true });
@@ -288,7 +312,7 @@ export class TeamPrivateStore {
     const proof = await read(join(runtime, 'scheduled-directory-identities'), 128, 0o600);
     try {
       await directory(workspace, false);
-      if (((await lstat(workspace)).mode & 0o777) !== 0o700 || await realpath(workspace) !== workspace
+      if ((process.platform !== 'win32' && ((await lstat(workspace)).mode & 0o777) !== 0o700) || await realpath(workspace) !== workspace
         || proof !== await this.scheduledIdentities(workspace)) throw new Error('UNSAFE_TEAM_STORAGE');
     } catch (error) {
       // A missing proof can be an interrupted preparation. Missing admitted
@@ -590,8 +614,7 @@ export class TeamPrivateStore {
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(taskId)) throw new Error('UNSAFE_TEAM_STORAGE');
     const root = (await this.owner(uid, occurrence && taskId)).runtime;
     try {
-      const results=join(root,'results'); const info=await lstat(results);
-      if (!info.isDirectory() || (info.mode&0o077)!==0 || process.getuid && info.uid!==process.getuid()) throw new Error('UNSAFE_TEAM_STORAGE');
+      const results = await directory(join(root, 'results'), false);
       const result = JSON.parse(await read(join(results,`${taskId}.json`),512*1024));
       // A Bot that chose silence leaves a result too: no text and no document.
       if (!result || result.version !== 3 || result.type !== 'result' || !['completed','failed','declined'].includes(result.status)
@@ -609,6 +632,10 @@ export class TeamPrivateStore {
         || home !== 'home' || file !== `visualization-${artifact.artifactId}.${html.sha256}.html` || rest.length
         || html.path !== join(root, scopes, session, home, file)) throw new Error('UNSAFE_TEAM_STORAGE');
     for (const directory of [join(root, scopes, session), dirname(html.path)]) {
+      if (process.platform === 'win32') {
+        windowsPrivateStorage(directory, 'directory');
+        continue;
+      }
       const info = await lstat(directory);
       if (!info.isDirectory() || (info.mode & 0o077) !== 0 || process.getuid && info.uid !== process.getuid()) {
         throw new Error('UNSAFE_TEAM_STORAGE');
@@ -627,7 +654,11 @@ export class TeamPrivateStore {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const info = await file.stat();
-      if (!info.isFile() || info.nlink !== 1 || info.size !== html.bytes || (info.mode & 0o077) !== 0
+    if (process.platform === 'win32') {
+      const id = await file.stat({ bigint: true });
+      if (windowsPrivateStorage(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
+    }
+      if (!info.isFile() || info.nlink !== 1 || info.size !== html.bytes || (process.platform !== 'win32' && (info.mode & 0o077) !== 0)
           || process.getuid && info.uid !== process.getuid()) throw new Error('UNSAFE_TEAM_STORAGE');
       return {
         close: () => file.close(),

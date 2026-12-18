@@ -608,3 +608,11 @@ test('a mode that is merged is only ever put into the copy it was given', () => 
   assert.equal(merged.permissions.defaultMode, 'plan');
   assert.equal(existing.permissions.defaultMode, 'default');
 });
+
+test('Windows rules use the drive root and reject aliases without a local volume', () => {
+  assert.equal(pathRule('Read', 'd:\\Users\\Alice\\My Bot'), 'Read(//D:/Users/Alice/My Bot/**)');
+  assert.equal(pathRule('Edit', 'C:/Users/me/settings.json', false), 'Edit(//C:/Users/me/settings.json)');
+  for (const path of ['C:relative', '\\\\host\\share', '//host/share', 'C:/x/../y', 'C:/x:stream', 'C:/x.']) {
+    assert.throws(() => pathRule('Read', path));
+  }
+});

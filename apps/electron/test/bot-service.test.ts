@@ -403,7 +403,7 @@ const NO_BWRAP: BotSandboxAvailability = { available: false, reason: 'bots_sandb
 const UNISOLATED = new RegExp(BOT_SANDBOX_UNAVAILABLE_MESSAGE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 const SANDBOX_OFF = { enabled: false, allowedDomains: [] as string[] };
 
-test('Bots are available wherever the app runs but Windows, and the answer says whether it can give them a sandbox', (t) => {
+test('Bots report native isolation availability, and the answer says whether it can give them a sandbox', (t) => {
   const s = setup(t);
   assert.deepEqual(s.service.availability(), { available: true, sandbox: { available: true } });
   s.setSandbox(NO_BWRAP);
@@ -413,13 +413,13 @@ test('Bots are available wherever the app runs but Windows, and the answer says 
   assert.deepEqual(bare.availability(), { available: true, sandbox: sandboxAvailability() }, 'this computer by default');
 });
 
-test('on Windows no Bot is made or listed, whatever its sandbox', (t) => {
+test('Windows refuses Bot access when native isolation is unavailable', (t) => {
   const s = setup(t);
   const windows = new BotService({ store: s.store, runtimes: NO_RUNTIMES, catalogFor: NO_CATALOGS, platform: 'win32', sandbox: () => ({ available: false, reason: 'bots_sandbox_why_platform' }) });
-  assert.deepEqual(windows.availability(), { available: false, reason: 'Bots are not available on Windows yet.' });
-  assert.throws(() => windows.assertAvailable(), /not available on Windows/);
-  assert.throws(() => windows.create({ name: 'Unconfined', sandbox: SANDBOX_OFF }), /not available on Windows/);
-  assert.throws(() => windows.list(), /not available on Windows/);
+  assert.deepEqual(windows.availability(), { available: false, reason: 'Windows Bot isolation is unavailable.' });
+  assert.throws(() => windows.assertAvailable(), /Windows Bot isolation is unavailable/);
+  assert.throws(() => windows.create({ name: 'Unconfined', sandbox: SANDBOX_OFF }), /Windows Bot isolation is unavailable/);
+  assert.throws(() => windows.list(), /Windows Bot isolation is unavailable/);
 });
 
 test('where the computer cannot give a sandbox no Bot is made with one, and a Bot can be made without', (t) => {
@@ -1362,7 +1362,8 @@ test('the gateway is told of every Bot to start from, those given none included,
   writeFileSync(join(s.store.botDir(second.bot_id), 'bot.json'), '{ damaged');
   assert.deepEqual(s.service.localAppAudiences().map((audience) => audience.botId), [first.bot_id], 'one that cannot be read is left out');
   const windows = new BotService({ store: s.store, sandbox: () => ({ available: true }), runtimes: NO_RUNTIMES, catalogFor: NO_CATALOGS, platform: 'win32' });
-  assert.deepEqual(windows.localAppAudiences(), []);
+  assert.deepEqual(windows.availability(), { available: true, sandbox: { available: true } });
+  assert.deepEqual(windows.localAppAudiences().map(item => item.botId), [first.bot_id]);
 });
 
 test('without a gateway a Bot launches and changes as before', async (t) => {

@@ -220,22 +220,20 @@ export class BotService {
     this.store = options.store;
   }
 
-  /** Bots can be used on every computer; whether it can give them a sandbox is the part of the answer that differs. */
-  /**
-   * Bots run wherever the app does except on Windows: the rules that keep a Bot to its folders are written for
-   * POSIX paths, which the engine does not take there.
-   */
+  /** The Windows Bridge must prove isolation before any Bot can be used. */
   availability(): BotsAvailability {
-    if ((this.options.platform ?? process.platform) === 'win32') return { available: false, reason: 'Bots are not available on Windows yet.' };
-    return { available: true, sandbox: this.sandbox() };
+    const sandbox = this.sandbox();
+    if ((this.options.platform ?? process.platform) === 'win32' && !sandbox.available) {
+      return { available: false, reason: 'Windows Bot isolation is unavailable.' };
+    }
+    return { available: true, sandbox };
   }
 
   /** Whether this computer can confine a Bot's commands to its folders. */
   sandbox(): BotSandboxAvailability {
-    return (this.options.sandbox ?? (() => sandboxAvailability()))();
+    return (this.options.sandbox ?? (() => sandboxAvailability(this.options.platform)))();
   }
 
-  /** Nothing about a computer as a whole refuses Bots now; where one does again, this is the place that says so. */
   assertAvailable(): void {
     const availability = this.availability();
     if (!availability.available) throw new Error(availability.reason ?? 'Bots are not available on this computer.');

@@ -1,3 +1,4 @@
+import { windowsPrivateStorage } from './windowsIsolation.js';
 /**
  * The Bots of this computer, on disk. Free of Electron.
  *
@@ -515,7 +516,8 @@ export class BotStore {
     mkdirSync(options.userData, { recursive: true });
     const userData = realDirectory(options.userData);
     const root = join(userData, 'bots');
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (process.platform === 'win32') windowsPrivateStorage(root, 'create');
+    else mkdirSync(root, { recursive: true, mode: 0o700 });
     if (!lstatSync(root).isDirectory()) throw new Error('Unsafe Bot store');
     const home = realDirectory(options.home);
     const spellings = (path: string): string[] => {

@@ -1,10 +1,10 @@
+import { windowsBotAvailable } from './windowsIsolation.js';
 /**
  * Whether this computer can confine the shell commands of a Bot to its folders. The engine makes the same check
  * when it starts with the sandbox required; making it here first tells the owner before a Bot is made or
  * started, instead of after an engine that would not start. Free of Electron.
  *
- * macOS needs `sandbox-exec`, Linux and WSL2 need `bwrap`; WSL1 and every other system, Windows included, cannot
- * (the engine's dependency check says the same). A missing `socat` is no reason: it only narrows which hosts
+ * macOS needs `sandbox-exec`, Linux and WSL2 need `bwrap`; Windows requires a native Bridge probe. A missing `socat` is no reason: it only narrows which hosts
  * the commands may reach.
  */
 
@@ -19,9 +19,11 @@ export interface SandboxHost {
   onPath(program: string): boolean;
   /** The text of `/proc/version`; absent where there is none to read. */
   procVersion(): string | undefined;
+  windowsIsolation?(): boolean;
 }
 
 export const systemSandboxHost: SandboxHost = {
+  windowsIsolation: windowsBotAvailable,
   onPath(program) {
     for (const directory of (process.env['PATH'] ?? '').split(delimiter)) {
       if (directory === '') continue;
@@ -54,6 +56,7 @@ export const SANDBOX_REASON = {
 } as const;
 
 export function sandboxAvailability(platform: NodeJS.Platform = process.platform, host: SandboxHost = systemSandboxHost): BotSandboxAvailability {
+  if (platform === 'win32' && host.windowsIsolation?.()) return { available: true };
   if (platform === 'darwin') {
     return host.onPath('sandbox-exec') ? { available: true } : { available: false, reason: SANDBOX_REASON.noSandboxExec };
   }

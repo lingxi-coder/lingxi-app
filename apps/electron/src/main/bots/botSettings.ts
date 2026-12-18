@@ -87,8 +87,15 @@ function globLiteral(path: string): string {
  * for the pattern and once for the `Tool(...)` syntax around it.
  */
 export function pathRule(tool: 'Read' | 'Edit', absolutePath: string, directory = true): string {
-  if (!absolutePath.startsWith('/')) throw new Error('Bot isolation needs an absolute POSIX path');
-  const pattern = `//${globLiteral(absolutePath.slice(1))}${directory ? '/**' : ''}`;
+  const drive = /^[A-Za-z]:[\\/]/u.test(absolutePath);
+  if (!drive && (!absolutePath.startsWith('/') || absolutePath.startsWith('//'))) {
+    throw new Error('Bot isolation needs an absolute POSIX path or a local Windows drive path');
+  }
+  const path = drive ? absolutePath[0]!.toUpperCase() + absolutePath.slice(1).replaceAll('\\', '/') : absolutePath.slice(1);
+  if (drive && path.slice(3).split('/').some(part => !part || /[. ]$|[:*?"<>|\p{Cc}]/u.test(part))) {
+    throw new Error('Invalid Windows Bot path');
+  }
+  const pattern = `//${globLiteral(path)}${directory ? '/**' : ''}`;
   return `${tool}(${pattern.replace(/[\\()]/g, '\\$&')})`;
 }
 

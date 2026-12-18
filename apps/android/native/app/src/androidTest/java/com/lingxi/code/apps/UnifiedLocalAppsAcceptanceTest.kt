@@ -31,6 +31,13 @@ import java.util.UUID
  */
 @RunWith(AndroidJUnit4::class)
 class UnifiedLocalAppsAcceptanceTest {
+    private fun find(node: android.view.accessibility.AccessibilityNodeInfo?, text: String): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.text?.toString() == text || node.contentDescription?.toString() == text) return node
+        for (index in 0 until node.childCount) find(node.getChild(index), text)?.let { return it }
+        return null
+    }
+
     @Test
     fun externalBrowserPhotoPickerReturnsBrowserFile() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -38,7 +45,7 @@ class UnifiedLocalAppsAcceptanceTest {
         val apps = UnifiedLocalApps.get(context)
         val source = apps.hostFile(MobileUserStorage.directories(context).codeGuestCwd.trimEnd('/') + "/picker-acceptance-${UUID.randomUUID()}")
         check(File(localAppFixtures(context), "static").copyRecursively(source))
-        File(source, "index.html").writeText("""
+        File(source, "dist/index.html").writeText("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
             <button id="pick">Choose acceptance photo</button><pre id="result">Waiting</pre>
             <script>document.getElementById('pick').addEventListener('click',async()=>{
@@ -61,12 +68,6 @@ class UnifiedLocalAppsAcceptanceTest {
         context.contentResolver.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         val browserPackages = LocalAppBrowser.installedHandlerPackages(context, "http://127.0.0.1/")
         assertTrue("Install or enable an HTTP browser before this acceptance", browserPackages.isNotEmpty())
-        fun find(node: android.view.accessibility.AccessibilityNodeInfo?, text: String): android.view.accessibility.AccessibilityNodeInfo? {
-            if (node == null) return null
-            if (node.text?.toString() == text) return node
-            for (index in 0 until node.childCount) find(node.getChild(index), text)?.let { return it }
-            return null
-        }
         val intent = android.content.Intent().setClassName(context.packageName, "com.lingxi.code.apps.LocalAppAcceptanceActivity")
             .putExtra("appId", record.id).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
@@ -77,8 +78,7 @@ class UnifiedLocalAppsAcceptanceTest {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         browserPackage = root?.packageName?.toString().orEmpty()
                         if (browserPackage == context.packageName) {
-                            var action = root?.findAccessibilityNodeInfosByText("允许并打开浏览器")
-                                ?.firstOrNull { it.text?.toString() == "允许并打开浏览器" }
+                            var action = find(root, "允许并打开浏览器")
                             while (action != null && !action.isClickable) action = action.parent
                             action?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
                         }
@@ -287,7 +287,7 @@ class UnifiedLocalAppsAcceptanceTest {
                 check(fixture.copyRecursively(source)); sources.add(source)
                 File(source, "dist/index.html").writeText("""
                     <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-                    <script>
+                    <body><script>
                       const key='acceptance-note'; const previous=localStorage.getItem(key);
                       localStorage.setItem(key,'keep-on-restart');
                       document.body.textContent=previous===null?'first-load':previous;
@@ -296,8 +296,7 @@ class UnifiedLocalAppsAcceptanceTest {
                 val result = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
                 return result.getJSONObject("record").appRecord().also { created.add(it.id) }
             }
-            fun visibleText(text: String): Boolean = instrumentation.uiAutomation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByText(text)?.isNotEmpty() == true
+            fun visibleText(text: String): Boolean = find(instrumentation.uiAutomation.rootInActiveWindow, text) != null
             suspend fun waitForBrowserText(text: String) = withTimeout(25_000) {
                 while (true) {
                     val packageName = instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString().orEmpty()

@@ -25,14 +25,15 @@ async function main() {
     };
     await wait(`window.accountGateFixture && ${draft}`);
     await run('window.accountGateFixture.expire()');
-    await wait(`${google} && !${google}.disabled`);
+    await wait(`${google} && !${google}.disabled && document.activeElement === ${login}`);
     const result = {};
     result.fullScreen = await run(`(() => { const r = ${login}.getBoundingClientRect(); return r.x === 0 && r.y === 0 && r.width === innerWidth && r.height === innerHeight; })()`);
     result.backgroundHidden = await run(`${draft}.getClientRects().length === 0 && document.querySelector('[aria-label="Workspace"]').getClientRects().length === 0`);
-    for (let n = 0; n < 2; n++) {
+    // Wait for each native Tab to reach the renderer before sending the next.
+    for (const target of [google, `${login}.querySelector('[aria-label="Email"]')`]) {
       window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
       window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
-      await delay(20);
+      await wait(`document.activeElement === ${target}`);
     }
     result.keyboardNavigation = await run(`document.activeElement?.getAttribute('aria-label') === 'Email' && window.accountGateFixture.backgroundTabs === 0`);
     await click(google);

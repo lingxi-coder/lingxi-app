@@ -275,6 +275,11 @@
 .tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: .125rem .375rem 1rem; }
 .tw-section-head { min-block-size: 46px; display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
 .tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
+/* Keep the add button in the tab order and reserve its space while hidden. */
+.teams-sidebar .tw-section:not(:hover, :focus-within) > .tw-section-head > .tw-icon-btn {
+  opacity: 0;
+  pointer-events: none;
+}
 
 .tw-placeholder {
   display: flex; align-items: center; min-block-size: var(--row-height);

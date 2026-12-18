@@ -998,6 +998,32 @@ try {
   assert.deepEqual(await marked(), ['Teams']);
   assert.equal(await run(`document.querySelector('${sidebar} .tw-switcher-name').textContent`), 'Acme');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} h3')).map(heading => heading.textContent)`), ['Channels', 'Group chats', 'Bot chats']);
+  const addButtons = `${sidebar} .tw-section-head button`;
+  const visibleAdds = () => run(`Array.from(document.querySelectorAll('${addButtons}'), button => getComputedStyle(button).opacity)`);
+  const movePointer = (x, y) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await movePointer(900, 400);
+  assert.deepEqual(await visibleAdds(), ['0', '0', '0']);
+  for (const index of [0, 1, 2]) {
+    const expected = ['0', '0', '0'];
+    expected[index] = '1';
+    const heading = `document.querySelectorAll('${sidebar} .tw-section-head')[${index}]`;
+    const { x, y } = await run(`${heading}.getBoundingClientRect().toJSON()`);
+    await movePointer(x + 12, y + 16);
+    await wait(`${heading}.matches(':hover')`);
+    assert.deepEqual(await visibleAdds(), expected);
+    await movePointer(900, 400);
+    await wait(`!${heading}.matches(':hover')`);
+    assert.deepEqual(await visibleAdds(), ['0', '0', '0']);
+    await run(`${heading}.querySelector('button').focus()`);
+    assert.deepEqual(await visibleAdds(), expected);
+    const title = await run('document.activeElement.title');
+    await run('document.activeElement.click()');
+    await wait(`document.querySelector('dialog.tw-dialog[open] .tw-dialog-title')?.textContent === ${JSON.stringify(title)}`);
+    await run("document.querySelector('dialog.tw-dialog[open]').requestClose()");
+    await wait(`!document.querySelector('dialog.tw-dialog[open]')`);
+    await run('document.activeElement.blur()');
+  }
+  assert.deepEqual(await visibleAdds(), ['0', '0', '0']);
   assert.deepEqual(await rows(), ['chan-general', 'chan-design', 'lunch-group', 'bot-chat']);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} .tw-row-excerpt'), excerpt =>
     [excerpt.querySelector('.tw-row-byline')?.textContent, excerpt.querySelector('.tw-row-preview').textContent])`),

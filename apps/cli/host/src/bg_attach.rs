@@ -1314,11 +1314,13 @@ mod unix {
         fn attach_socket_streams_raw_output_after_v2_handshake() {
             let path = short_socket_path();
             let hub = AttachHub::start(path.clone(), "token-1".to_string()).unwrap();
-            let _rx = hub.take_input_rx().unwrap();
+            let mut rx = hub.take_input_rx().unwrap();
             let mut client = connect_client(&path, "token-1");
+            // READY precedes activation. The initial repaint is queued only after activation.
+            drain_initial_repaint(&mut rx);
 
             hub.broadcast(b"\x1b[2Jraw\r\n");
-            let (kind, payload) = read_frame(&mut client).unwrap().unwrap();
+            let (kind, payload) = read_frame_waiting(&mut client);
             assert_eq!(kind, FRAME_OUTPUT);
             assert_eq!(payload, b"\x1b[2Jraw\r\n");
         }

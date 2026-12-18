@@ -1022,11 +1022,14 @@ async function runCustomizeScenario(window, webContents) {
   await click('[aria-label="关闭详情"]');
   await button('丢弃并切换');
   await click('[data-nav-page="mcp"]');
-  // Skills and MCP share tab selectors. Wait for the new page to own the tabs.
+  // The snapshot placeholder also exposes scope tabs. Wait for the MCP
+  // list itself before selecting a scope on the newly mounted page.
   await waitFor(webContents, `document.querySelector('.settings-page-title')?.textContent === 'MCP 服务器'
+    && Boolean(document.querySelector('.configuration-page .configuration-list'))
     && Boolean(document.querySelector('[data-catalog-tab="personal"]:enabled'))`);
   await click('[data-catalog-tab="personal"]');
-  await waitFor(webContents, 'Boolean(document.querySelector(".configuration-entry"))');
+  await waitFor(webContents, `Boolean(document.querySelector('[data-catalog-tab="personal"][aria-pressed="true"]'))
+    && Boolean(document.querySelector('.configuration-list .configuration-entry'))`);
   await capture('tools');
   shell.mcp = await measureShell('mcp');
   const tools = await run('document.querySelector(".settings-page-title").textContent === "MCP 服务器" && Boolean(document.querySelector(".configuration-entry"))');

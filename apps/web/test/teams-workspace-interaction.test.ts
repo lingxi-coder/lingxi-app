@@ -1741,6 +1741,7 @@ scenario('ordinary channel members see read-only details, members and participat
   const { fake, workspace, snapshot } = await open(context, setup => {
     setup.teams[0]!.role = 'member';
     setup.conversations.get('team-aaaa')![0]!.description = 'Planning notes';
+    setup.bots = [botCard({ hostOnline: true })];
   });
   workspace.selectConversation('chan-general');
   await until(() => snapshot().conversation?.id === 'chan-general', 'the channel');
@@ -1757,6 +1758,10 @@ scenario('ordinary channel members see read-only details, members and participat
   assert.equal(page.has('Remove'), false);
   await page.click(page.button('Bots'));
   assert.match(page.text(), /Fixture Bot/);
+  assert.deepEqual(page.byClass('tw-member-status').map(node => textOf(node)), ['Online']);
+  fake.bots = [botCard({ hostOnline: false })];
+  await reactTestRenderer().act(async () => workspace.refreshBots());
+  assert.deepEqual(page.byClass('tw-member-status').map(node => textOf(node)), ['Offline']);
   assert.equal(page.has('Remove Bot'), false);
   assert.ok(!fake.commands.some(command => command.action === 'channelSettings' && command.request.op === 'get'));
 });
@@ -2103,4 +2108,119 @@ scenario('reading through a Bot page after looking back continues at the next me
   assert.deepEqual(requests, [151, 101, 201]);
   assert.equal(snapshot().messages.at(-1)?.seq, 200);
   assert.equal(snapshot().messages.find(row => row.seq === 151)?.id, 'message-151');
+});
+
+scenario('the right-hand group, channel and team member lists use confirmed presence only', async context => {
+  const { workspace, snapshot, fake } = await open(context, api => {
+    api.bots = [botCard({ hostOnline: false, ready: false, availability: 'offline' })];
+  });
+  const requests: unknown[] = [];
+  let invalidate!: () => void;
+  workspace.api.watchPresence = (scope, next) => {
+    requests.push(scope);
+    invalidate = () => next({ error: 'denied' });
+    next({ rows: [{ uid: 'alice', online: true }, { uid: 'bob', online: false }] });
+    return () => {};
+  };
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.kind === 'group' && !snapshot().offline);
+  const page = await mount(workspace, snapshot => createElement(TeamDetailsDrawer, {
+    workspace, snapshot, conversationOnly: true, locale: 'en', onClose() {},
+  }));
+  context.after(() => page.unmount());
+  assert.deepEqual(requests, [{ teamId: 'team-aaaa', generation: 1, ids: ['alice', 'bob'] }]);
+  assert.deepEqual(page.byClass('tw-member-status').map(node => textOf(node)).sort(), ['Offline', 'Online']);
+  await reactTestRenderer().act(async () => { workspace.selectConversation('chan-general'); await settle(); });
+  const labels = () => page.byClass('tw-member-status').map(node => textOf(node)).sort();
+  assert.deepEqual(labels(), ['Offline', 'Offline', 'Online']);
+  fake.bots = [botCard({ hostOnline: true, ready: false, availability: 'maintenance' })];
+  await reactTestRenderer().act(async () => workspace.refreshBots());
+  assert.deepEqual(labels(), ['Offline', 'Online', 'Online']);
+  fake.bots = [botCard({ hostOnline: undefined, ready: false, availability: 'unverified' })];
+  await reactTestRenderer().act(async () => workspace.refreshBots());
+  assert.deepEqual(labels(), ['Offline', 'Online', 'Unknown']);
+  assert.equal(requests.length, 1, 'bot host changes do not re-read the human roster');
+  await reactTestRenderer().act(async () => invalidate());
+  workspace.api.watchPresence = (_, next) => { next({ error: 'denied' }); return () => {}; };
+  const settings = await mount(workspace, snapshot => createElement(TeamSettingsPage, {
+    workspace, snapshot, locale: 'en', initialSection: 'members', onClose() {}, onOpenChat() {},
+  }));
+  context.after(() => settings.unmount());
+  const statuses = settings.byClass('tw-member-status');
+  assert.ok(statuses.length > 0);
+  assert.ok(statuses.every(node => textOf(node) === 'Unknown'));
+});
+
+scenario('brief visibility changes reuse heartbeats and listeners while hiding unverified state', async context => {
+  const { workspace, snapshot } = await open(context);
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.kind === 'group' && !snapshot().offline);
+  const events = new EventTarget();
+  Object.assign(document, { hidden: false, addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events) });
+  const { useHeartbeat } = loadTeamsModule<typeof import('../../../packages/teams/MemberPresence')>('MemberPresence');
+  let beats = 0, reads = 0;
+  let complete!: () => void;
+  workspace.api.heartbeat = async () => { ++beats; return { now: Date.now() }; };
+  workspace.api.watchPresence = (_, next) => {
+    if (++reads === 1) complete = () => next({ rows: [{ uid: 'bob', online: true }] });
+    else next({ rows: [{ uid: 'bob', online: false }] });
+    return () => {};
+  };
+  function Panel({ snapshot }: { snapshot: TeamsSnapshot }) {
+    useHeartbeat(workspace.api);
+    return createElement(TeamDetailsDrawer, { workspace, snapshot, conversationOnly: true, locale: 'en', onClose() {} });
+  }
+  const page = await mount(workspace, snapshot => createElement(Panel, { snapshot }));
+  context.after(() => page.unmount());
+  const hide = (hidden: boolean) => reactTestRenderer().act(async () => {
+    Object.assign(document, { hidden });
+    events.dispatchEvent(new Event('visibilitychange'));
+  });
+  await hide(true);
+  assert.deepEqual([beats, reads], [1, 1]);
+  await hide(false);
+  assert.deepEqual([beats, reads], [1, 1]);
+  await reactTestRenderer().act(async () => { complete(); });
+  assert.deepEqual(page.byClass('tw-member-status').map(node => textOf(node)).sort(), ['Online', 'Unknown']);
+  await hide(true);
+  assert.ok(page.byClass('tw-member-status').every(node => textOf(node) === 'Unknown'));
+});
+
+scenario('removing the last configurable Bot restores visible group member subscriptions', async context => {
+  const { workspace, snapshot, fake } = await open(context, api => {
+    const bot = botCard({ autoReply: { daily: 10 } });
+    api.bots = [bot];
+    api.conversations.get('team-aaaa')!.find(c => c.id === 'dm-bob')!.participants.push('shared_bot:' + bot.sharedBotId);
+  });
+  let active = 0;
+  workspace.api.watchPresence = (_, next) => {
+    active++;
+    next({ rows: [{ uid: 'alice', online: true }] });
+    return () => { active--; };
+  };
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.kind === 'group' && !snapshot().offline);
+  function Dialog({ current }: { current: TeamsSnapshot }) {
+    const controller = useTeamsPanel(current, { presentation: 'dialog' });
+    return controller.open ? createElement(TeamSettingsDialog, {
+      controller, workspace, snapshot: current, locale: 'en', onNavigate: controller.finishNavigation,
+    }) : createElement('button', {onClick: () => controller.show({
+      scope: 'conversation', teamId: 'team-aaaa', conversationId: 'dm-bob',
+    })}, 'Open');
+  }
+  const page = await mount(workspace, current => createElement(Dialog, { current }));
+  context.after(() => page.unmount());
+  await page.click(page.button('Open'));
+  assert.equal(active, 1);
+  await page.click(page.button('Bots'));
+  await settle();
+  assert.equal(active, 0);
+  fake.bots = [];
+  await reactTestRenderer().act(async () => workspace.refreshBots());
+  assert.equal(active, 1);
+  assert.ok(page.byClass('tw-member-status').map(textOf).includes('Online'),page.text());
+  await page.click(page.oneByLabel('Close'));
+  await settle();
+  assert.equal(active, 0);
 });

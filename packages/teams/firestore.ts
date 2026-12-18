@@ -1,3 +1,4 @@
+import { PRESENCE_BATCH_SIZE } from './presence-contract.js';
 import { validMessageFormats } from './message-format.js';
 import { parseMentionEntities } from './mentions.js';
 import { isResourceRef } from './dataset-resource.js';
@@ -11,6 +12,28 @@ import { FRIEND_CHAT, type BlockEntry, type FriendCard, type FriendIdentity, typ
 import type { ListApproval, ListApprovalChange, MessageScope, MessageSnapshot, PostStats, TeamConversation, TeamMessage } from './messages.js';
 import type { TeamRosterSnapshot } from './index.js';
 import { listenWithRetry, retryableFirestoreError } from './firestore-listener.mjs';
+
+/** Each callback replaces a single bounded batch. Never trust local writes or disk cache. */
+export function watchFirestorePresence(sdk: Pick<FirestoreReads, 'collection' | 'query' | 'limit' | 'where' | 'documentId' | 'onSnapshot'>,
+  db: Firestore, scope: import('./index').PresenceScope, next: (update: import('./index').PresenceUpdate) => void) {
+  const { teamId, ids } = scope;
+  if (!/^[A-Za-z0-9_-]{8,64}$/u.test(teamId) || !Number.isSafeInteger(scope.generation) || scope.generation < 1 ||
+    !Array.isArray(ids) || !ids.length || ids.length > PRESENCE_BATCH_SIZE || ids.some(id => typeof id !== 'string' || !id || id.length > 128 || id.includes('/')))
+    throw new Error('INVALID_INPUT');
+  const query = sdk.query(sdk.collection(db, 'teams', teamId, 'memberPresence'),
+    sdk.where(sdk.documentId(), 'in', ids), sdk.limit(ids.length));
+  return sdk.onSnapshot(query, { includeMetadataChanges: true }, snapshot => {
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+      next({ unverified: true });
+      return;
+    }
+    const rows = snapshot.docs.flatMap(doc => {
+      const online = doc.get('online');
+      return typeof online === 'boolean' ? [{ uid: doc.id, online }] : [];
+    });
+    next({ rows });
+  }, error => next({ error: retryableFirestoreError(error.code) ? 'temporary' : 'denied' }));
+}
 
 /** Membership commands stamp this one document alongside their roster changes. */
 export function watchFirestoreTeamRoster(sdk: Pick<FirestoreReads, 'doc' | 'onSnapshot'>, db: Firestore, teamId: string,
@@ -236,6 +259,176 @@ export function prefetchFirestoreMessages(sdk: FirestoreReads, db: Firestore, sc
   return sdk.onSnapshot(recentMessagesQuery(sdk, db, scope, id), () => {}, () => {});
 }
 
+type BotSignal = import('./messages').MessageSignal;
+type SignalFeed = {
+  listeners: Set<(value: BotSignal) => boolean>;
+  stops: Array<() => void>;
+  failed: Set<number>;
+  release?: ReturnType<typeof setTimeout>;
+  missed?: Set<string> | 'all';
+  stateChanged?: boolean;
+  recovered?: boolean;
+};
+const signalFeeds = new WeakMap<Firestore, Map<string, SignalFeed>>();
+
+// Message watches are conversation-scoped. Keep the two signal channels
+// alive across synchronous handovers within this exact membership.
+export function releaseIdleBotSignals(db: Firestore) {
+  const group = signalFeeds.get(db);
+  if (!group) return;
+  for (const [key, feed] of group) if (!feed.listeners.size) {
+    clearTimeout(feed.release);
+    group.delete(key);
+    for (const stop of feed.stops) stop();
+  }
+}
+
+function subscribeBotSignals(sdk: FirestoreReads, db: Firestore, uid: string, scope: MessageScope,
+  listen: (value: BotSignal) => boolean) {
+  const key = JSON.stringify([uid, scope.teamId, scope.generation]);
+  const group = signalFeeds.get(db) ?? new Map<string, SignalFeed>();
+  signalFeeds.set(db, group);
+  const previous = group.get(key);
+  const feed: SignalFeed = previous ?? { listeners: new Set(), stops: [], failed: new Set() };
+  clearTimeout(feed.release);
+  feed.listeners.add(listen);
+  const base = { bots: true, botTeam: scope.teamId, botGeneration: scope.generation };
+  const publish = (extra: BotSignal) => {
+    const signal = { ...base, ...extra };
+    let delivered = false;
+    for (const receive of feed.listeners) if (receive(signal)) delivered = true;
+    // A listener awaiting membership is not yet a delivery receipt. Keep
+    // the bounded invalidation in the shared feed across rapid handovers.
+    if (delivered) return;
+    if (extra.botFeedDown !== undefined) {
+      feed.stateChanged = true;
+      feed.recovered ||= extra.botRecovered;
+    } else if (!extra.botIds) feed.missed = 'all';
+    else if (feed.missed !== 'all') {
+      const ids = feed.missed ?? new Set<string>();
+      feed.missed = ids;
+      for (const id of extra.botIds) ids.add(id);
+      if (ids.size > 100) feed.missed = 'all';
+    }
+  };
+  const channelState = () => ({ botFeedDown: feed.failed.size > 0,
+    botChannelsDown: Number(feed.failed.has(0)) + 2 * Number(feed.failed.has(1)) });
+  if (!previous) {
+    group.set(key, feed);
+    const root = ['teams', scope.teamId] as const;
+    const paths = [sdk.collection(db, ...root, 'signals'),
+      sdk.collection(db, ...root, 'members', uid, 'botViews', String(scope.generation), 'changes')];
+    let confirmed = 0;
+    paths.forEach((target, channel) => {
+      const sequences = new Map<string, number>();
+      let stopped = false, failures = 0, attempt = 0;
+      let detach: (() => void) | undefined, timer: ReturnType<typeof setTimeout>;
+      const connect = () => {
+        if (stopped) return;
+        const version = ++attempt;
+        let initial = true, cached = false;
+        const failed = () => {
+          if (stopped || attempt !== version) return;
+          ++attempt;
+          feed.failed.add(channel);
+          if (failures === 0) publish(channelState());
+          // Publishing can synchronously close the last invalid session.
+          if (stopped) return;
+          timer = setTimeout(connect, Math.min(60000, 1000 * 2 ** Math.min(6, failures++)) * (0.8 + Math.random() * 0.2));
+        };
+        try {
+          const unsubscribe = sdk.onSnapshot(target, { includeMetadataChanges: true }, snapshot => {
+            if (stopped || attempt !== version) return;
+            const changes = snapshot.docChanges();
+            if (snapshot.metadata.fromCache) { cached ||= changes.length > 0; return; }
+            const first = initial;
+            initial = false;
+            failures = 0;
+            const recovered = feed.failed.delete(channel);
+            if (first) {
+              sequences.clear();
+              for (const doc of snapshot.docs ?? []) {
+                const seq = doc.data?.().sequence;
+                if (Number.isSafeInteger(seq)) sequences.set(doc.id, seq);
+              }
+            }
+            // A new feed has no record of a previous outage. Confirm both
+            // server channels even when neither initial page contains data.
+            const wasComplete = confirmed === 3;
+            confirmed |= 1 << channel;
+            if (recovered) { cached = false; publish({ ...channelState(), botRecovered: true }); return; }
+            if (!wasComplete && confirmed === 3 && !feed.failed.size) {
+              publish({ ...channelState(), botRecovered: false });
+              if (stopped) return;
+            }
+            if (!changes.length && !cached) return;
+            let full = cached || changes.some(({ doc }) => doc.id === 'membership' || doc.data?.().hostChanged === true);
+            let stamp = 0;
+            if (first) {
+              for (const doc of cached ? snapshot.docs ?? [] : changes.map(c => c.doc)) {
+                const ms = doc.data?.().updatedAt?.toMillis?.();
+                if (!Number.isFinite(ms)) { stamp = 0; break; }
+                stamp = Math.max(stamp, ms);
+              }
+            }
+            cached = false;
+            const presenceOnly = !full && changes.every(c => c.doc.data?.().presenceOnly === true);
+            const ids = new Set<string>();
+            const hints = new Map<string, import('./messages').BotHostHint>();
+            const dirty = new Set<string>();
+            for (const { doc, type } of changes) {
+              const data = doc.data?.();
+              if (type === 'removed') sequences.delete(doc.id);
+              if (type === 'removed' && data?.presenceOnly) continue;
+              if (Number.isSafeInteger(data?.sequence)) {
+                const last = sequences.get(doc.id) ?? 0;
+                if (!first && data.sequence > last + 1) full = true;
+                sequences.set(doc.id, data.sequence);
+              }
+              if (full) continue;
+              const indexed = new Map<string, import('./messages').BotHostHint>();
+              if (!first && type !== 'removed' && data?.presenceOnly && Array.isArray(data.hints))
+                for (const hint of data.hints) if (hint?.id) indexed.set(hint.id, hint);
+              const list = Array.isArray(data?.botIds) ? data.botIds : [doc.id];
+              const at = data?.updatedAt?.toMillis?.();
+              for (const id of list) if (typeof id === 'string' && /^[A-Za-z0-9_-]{8,64}$/u.test(id)) {
+                ids.add(id);
+                const value = indexed.get(id);
+                if (!value || !Number.isFinite(at) || first || type === 'removed') dirty.add(id);
+                else if ((hints.get(id)?.stamp ?? 0) < at) hints.set(id, { ...value, stamp: at });
+              }
+            }
+            for (const id of dirty) hints.delete(id);
+            if (full || ids.size) publish({ ...(presenceOnly && !full ? { presenceOnly: true } : {}), ...(!full && hints.size ? { botHints: [...hints.values()] } : {}), ...(stamp ? { initialBotStamp: stamp } : {}), ...(full ? {} : { botIds: [...ids] }) });
+          }, failed);
+          if (stopped || version !== attempt) unsubscribe();
+          else detach = unsubscribe;
+        } catch { failed(); }
+      };
+      feed.stops.push(() => { stopped = true; clearTimeout(timer); detach?.(); });
+      connect();
+    });
+  } else {
+    if (feed.failed.size || feed.stateChanged) listen({ ...base, ...channelState(), ...(feed.recovered ? { botRecovered: true } : {}) });
+    if (feed.missed) listen({ ...base, ...(feed.missed === 'all' ? {} : { botIds: [...feed.missed] }) });
+  }
+  const acknowledge = () => {
+    feed.stateChanged = feed.recovered = false;
+    feed.missed = undefined;
+  };
+  const stop = (immediate: boolean) => {
+    feed.listeners.delete(listen);
+    const release = () => {
+      if (feed.listeners.size || group.get(key) !== feed) return;
+      group.delete(key);
+      for (const stop of feed.stops) stop();
+    };
+    if (immediate) release();
+    else if (!feed.listeners.size) feed.release = setTimeout(release, 250);
+  };
+  return { acknowledge, stop };
+}
+
 /** SDK snapshots are the only ordinary-message read path, including offline reads. */
 export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: string, scope: MessageScope, conversationId: string,
   next: (snapshot: MessageSnapshot) => void, isCurrent: () => boolean, postId?: string, primeDirectory = false): () => void {
@@ -245,11 +438,11 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
   const stops: (() => void)[] = [];
   const personal = new Map<string, Omit<import('./messages.js').ConversationReadState, 'lastReadSeq'>>();
   const readSeq = new Map<string, number>();
-  let authorized = false;
+  let authorized = false, serverConfirmed = false;
   let offlineExpiry:ReturnType<typeof setTimeout>|undefined;
   let verifiedAt=membershipLease(uid,scope);
   function expireCachedAuthority(){
-    authorized=false;stopMessages?.();stopMessages=undefined;
+    serverConfirmed=false;authorized=false;stopMessages?.();stopMessages=undefined;
     emit({kind:'directory',conversations:[],fromCache:true});
     if(conversationId)emit({kind:'messages',conversationId,fromCache:true,replace:true,messages:[]});
     emit({kind:'error',fromCache:true,error:'OFFLINE_AUTH_EXPIRED'});
@@ -267,11 +460,15 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
   type SnapshotValue = MessageSnapshot extends infer Value ? Value extends MessageSnapshot ? Omit<Value, keyof MessageScope | 'uid'> : never : never;
   function emit(value: SnapshotValue): void {
     if (closed) return;
-    if (!isCurrent()) { next({ uid, ...scope, kind: 'error', fromCache: true, error: 'INVALID_SESSION' }); close(); return; }
+    const current = isCurrent();
+    if (value.kind === 'error' || !current) forceRelease = true;
+    if (!current) { next({ uid, ...scope, kind: 'error', fromCache: true, error: 'INVALID_SESSION' }); close(); return; }
     next({ uid, ...scope, ...value } as MessageSnapshot);
   }
+  let forceRelease = false;
   function fail(error: FirestoreError): void {
     if (closed) return;
+    forceRelease = true;
     const code = error.code === 'permission-denied' ? 'MEMBERSHIP_REQUIRED'
       : error.code === 'unauthenticated' ? 'INVALID_SESSION' : 'MESSAGE_LISTENER_FAILED';
     emit({ kind: 'error', fromCache: true,
@@ -446,6 +643,11 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
   }
   const membership = doc(db, ...root, 'members', uid);
   const directoryQuery = query(memberConversations, sdk.limit(50));
+  // Keep the original signal objects for adapter-level deduplication.
+  let pendingState: BotSignal | undefined;
+  let signals: ReturnType<typeof subscribeBotSignals> | undefined;
+  const pendingSignals = new Set<BotSignal>();
+  let missedSignals = false;
   let memberSeen = false;
   function receiveMember(snapshot: import('firebase/firestore').DocumentSnapshot) {
     memberSeen = true;
@@ -460,7 +662,18 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
         offlineExpiry=setTimeout(expireCachedAuthority,remaining);
       }
       authorized=true;publish();
+      if (!snapshot.metadata.fromCache) {
+        serverConfirmed = true;
+        if (pendingState) emit({ kind: 'signal', fromCache: false, signal: pendingState });
+        pendingState = undefined;
+        if (missedSignals) emit({ kind:'signal', fromCache:false, signal: { bots:true, botTeam:scope.teamId, botGeneration:scope.generation } });
+        else for (const signal of pendingSignals) emit({ kind:'signal', fromCache:false, signal });
+        pendingSignals.clear();
+        missedSignals = false;
+        if (!closed) signals?.acknowledge();
+      }
     } else if(authorized || !snapshot.metadata.fromCache){
+      forceRelease = true;
       membershipLease(uid, scope, 0);
       emit({ kind: 'error', fromCache: snapshot.metadata.fromCache, error: 'STALE_MEMBERSHIP',
         ...(!authorized && !member ? { initialMemberMissing: true } : {}) });
@@ -548,9 +761,21 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
       for (const doc of snapshot.docs) revisions[doc.id] = count(doc.data().revision) ?? 0;
       emit({ kind:'readInvalidation', fromCache:false, shards:Object.keys(revisions), revisions });
     }, () => { /* Older installations still provide the selected conversation's source and personal reads. */ }));
-  // Subscribe only to sanitized invalidation stamps; task state uses authenticated commands.
-  stops.push(onSnapshot(collection(db, ...root, 'signals'), { includeMetadataChanges: true }, snapshot => {
-    if (authorized && !snapshot.metadata.fromCache) emit({ kind: 'signal', fromCache: false, signal: { bots: true } });
-  }, fail));
+  signals = subscribeBotSignals(sdk, db, uid, scope, signal => {
+    if (!serverConfirmed || !authorized) {
+      if (signal.botFeedDown !== undefined) pendingState = pendingState?.botRecovered && !signal.botRecovered
+        ? { ...signal, botRecovered: true } : signal;
+      else if (pendingSignals.size < 32) pendingSignals.add(signal);
+      else missedSignals = true;
+      return false;
+    }
+    emit({ kind: 'signal', fromCache: false, signal });
+    return !closed;
+  });
+  if (closed) signals.stop(true);
+  else {
+    if (serverConfirmed) signals.acknowledge();
+    stops.push(() => signals?.stop(forceRelease));
+  }
   return close;
 }

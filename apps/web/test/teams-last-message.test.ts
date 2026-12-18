@@ -114,7 +114,7 @@ test('roster reattaches its terminal listener and waits for server confirmation'
   assert.equal(stops, 2);
 });
 
-function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknown>; getDocs(): Promise<unknown>; getDocFromCache?(): Promise<unknown> }, authorize = true) {
+function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknown>; getDocs(): Promise<unknown>; getDocFromCache?(): Promise<unknown> }, authorize = true, db = {} as never, current = () => true) {
   const listeners: Listener[] = [];
   let stopped = 0;
   const target = (kind: string, path: unknown[]) => ({ kind, path: path.filter(part => typeof part === 'string').join('/') });
@@ -130,7 +130,7 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
     ...reads,
   } as unknown as typeof import('firebase/firestore');
   const received: MessageSnapshot[] = [];
-  const stop = watchFirestoreMessages(sdk, {} as never, uid, scope, conversationId, value => received.push(value), () => true, undefined, !!reads?.getDocFromCache);
+  const stop = watchFirestoreMessages(sdk, db, uid, scope, conversationId, value => received.push(value), current, undefined, !!reads?.getDocFromCache);
   const on = (path: string) => listeners.find(value => value.path === path)!;
   const confirm = () => on('doc:teams/test-team/members/alice').next({ data: () => ({ generation: 1 }), metadata: { fromCache: false } });
   if (authorize) confirm();
@@ -138,7 +138,11 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
   const indexBuilding = () => on('query:teams/test-team/conversations/recent').fail({ code:'failed-precondition' });
   const member = on('doc:teams/test-team/members/alice');
-  return { received, directory, document, confirm, stop, stopped: () => stopped, indexBuilding, member };
+  return { received, directory, document, confirm, stop, registered: () => listeners.length, stopped: () => stopped, indexBuilding, member,
+    signals: on('collection:teams/test-team/signals'),
+    latestPublic: () => listeners.filter(l => l.path.endsWith('/signals')).at(-1)!,
+    latestPrivate: () => listeners.filter(l => l.path.endsWith('/botViews/1/changes')).at(-1)!,
+    privateSignals: on('collection:teams/test-team/members/alice/botViews/1/changes') };
 }
 
 test('Desktop directory cache needs a matching member lease and cannot replace a faster live result', async context => {
@@ -187,7 +191,7 @@ test('only an initial server-confirmed missing member is eligible for a cache ch
     assert.ok(event?.kind === 'error');
     assert.equal(event.error, reason === 'denied' ? 'MEMBERSHIP_REQUIRED' : 'STALE_MEMBERSHIP');
     assert.equal(!!event.initialMemberMissing, reason === 'initial');
-    assert.equal(chat.stopped(), 4);
+    assert.equal(chat.stopped(), 5);
   }
 });
 
@@ -271,10 +275,247 @@ test('a conversation whose pointer breaks the contract stops the listeners with 
     assert.ok(!received.some(value => value.kind === 'directory'), 'no directory with a guessed row');
     const failure = received.find((value): value is Extract<MessageSnapshot, { kind: 'error' }> => value.kind === 'error');
     assert.equal(failure?.error, 'INVALID_DATA', JSON.stringify(lastMessage));
-    assert.equal(stopped(), 4, 'the member, directory, team signal and inbox signal listeners are released');
+    assert.equal(stopped(), 5, 'the member, directory, team signal, private Bot and inbox signal listeners are released');
     directory([document('fine', {})]);
     assert.equal(received.filter(value => value.kind === 'error').length, 1, 'and nothing arrives afterwards');
   }
 });
 
 test('SDK message reader rejects retired Bot author format', () => { assert.throws(() => firestoreMessage('old-message', { seq: 1, author: { kind: 'bot', uid: 'owner', botKey: 'retired' } }), /INVALID_DATA/); });
+
+test('Bot signals carry changed IDs only for a verified scope and invalidate siblings on a host transition', t => {
+  const { received, signals, stop } = watch();
+  t.after(stop);
+  const send = (ids: string[], fromCache = false, hostChanged = false) => signals.next({
+    metadata: { fromCache }, docChanges: () => ids.map(id => ({ doc: { id, data: () => ({ hostChanged }) } })),
+  });
+  const events = () => received.flatMap(s => s.kind === 'signal' ? [s.signal] : []);
+  const full = { bots: true, botTeam: scope.teamId, botGeneration: scope.generation };
+  send(['sharedbot1']);
+  assert.deepEqual(events(), [{ ...full, botIds: ['sharedbot1'] }]);
+  send([]);
+  send(['sharedbot2'], true);
+  assert.equal(events().length, 1);
+  send([]);
+  send(['membership']);
+  send(['sharedbot1'], false, true);
+  assert.deepEqual(events().slice(1), [full, full, full]);
+  const pending = watch('', undefined, false);
+  t.after(pending.stop);
+  pending.signals.next({ metadata: { fromCache: false }, docChanges: () => [{ doc: { id: 'sharedbot1' } }] });
+  assert.equal(pending.received.filter(s => s.kind === 'signal').length, 0);
+  pending.confirm();
+  assert.deepEqual(pending.received.flatMap(s => s.kind === 'signal' ? [s.signal] : []), [{ ...full, botIds: ['sharedbot1'] }]);
+});
+
+test('private and team signal caches confirm separately and preserve initial server timestamps', t => {
+  const { signals, privateSignals, received, stop } = watch();
+  t.after(stop);
+  const bot = { id: 'bot-00001', data: () => ({ updatedAt: Timestamp.fromMillis(1500) }) };
+  privateSignals.next({ metadata: { fromCache: true }, docChanges: () => [{ doc: bot }] });
+  signals.next({ metadata: { fromCache: false }, docChanges: () => [] });
+  assert.equal(received.filter(value => value.kind === 'signal').length, 0);
+  privateSignals.next({ metadata: { fromCache: false }, docChanges: () => [], docs: [bot] });
+  const events = () => received.flatMap(value => value.kind === 'signal' ? [value.signal] : []);
+  assert.equal(events()[0]?.botChannelsDown, 0);
+  assert.equal(events()[1]?.initialBotStamp, 1500);
+  privateSignals.next({ metadata: { fromCache: false }, docChanges: () => [{ doc: bot }] });
+  assert.deepEqual(events()[2]?.botIds, [bot.id]);
+});
+
+test('a denied private Bot listener does not revoke chat, reconnects independently and decodes grouped ids', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const state = watch('', undefined, false);
+  t.after(state.stop);
+  state.privateSignals.fail({ code: 'permission-denied' });
+  assert.equal(state.received.length, 0);
+  state.confirm();
+  assert.equal(state.stopped(), 0);
+  state.directory([state.document('still-here', {})]);
+  assert.ok(state.received.some(event => event.kind === 'directory'));
+  assert.ok(!state.received.some(event => event.kind === 'error'));
+  assert.ok(state.received.some(event => event.kind === 'signal' && event.signal?.botFeedDown));
+  state.signals.next({ metadata: { fromCache: false }, docChanges: () => [] });
+  t.mock.timers.tick(1100);
+  const reconnect = state.latestPrivate();
+  assert.notEqual(reconnect, state.privateSignals);
+  reconnect.next({ metadata: { fromCache: false }, docChanges: () => [] });
+  assert.ok(state.received.some(event => event.kind === 'signal' && event.signal?.botFeedDown === false));
+  reconnect.next({ metadata: { fromCache: false }, docChanges: () => [{ type: 'modified', doc: {
+    id: 'batch_001', data: () => ({ presenceOnly: true, botIds: ['shared_001','shared_002','shared_001'] }),
+  } }] });
+  const last = state.received.at(-1);
+  assert.ok(last?.kind === 'signal');
+  assert.deepEqual(last.signal?.botIds, ['shared_001','shared_002']);
+});
+
+test('replacement conversation keeps signal watches within one membership and closes them after last release', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const db = {} as never;
+  const first = watch('', undefined, true, db);
+  first.stop();
+  const next = watch('', undefined, true, db);
+  await Promise.resolve();
+  assert.equal(first.stopped(), 3);
+  assert.equal(next.privateSignals, undefined);
+  first.signals.next({ metadata: { fromCache: false }, docChanges: () => [{ doc: first.document('shared_001', {}) }] });
+  assert.ok(next.received.some(event => event.kind === 'signal'));
+  next.stop(); t.mock.timers.tick(251);
+  assert.equal(first.stopped(), 5);
+  assert.equal(next.stopped(), 3);
+});
+
+test('a thousand conversation handoffs share two Bot listeners and release both on exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const db = {} as never;
+  const first = watch('', undefined, true, db);
+  let current = first;
+  for (let i = 0; i < 1000; i++) {
+    current.stop();
+    await new Promise(resolve => setImmediate(resolve));
+    current = watch('', undefined, true, db);
+    assert.equal(current.signals, undefined);
+    assert.equal(current.privateSignals, undefined);
+    await Promise.resolve();
+  }
+  assert.equal(first.stopped(), 3);
+  current.stop();
+  t.mock.timers.tick(251);
+  assert.equal(first.stopped(), 5);
+});
+
+test('a healthy public signal survives private failure and missing grouped versions force revalidation', t => {
+  const c = watch(); t.after(c.stop);
+  c.privateSignals.fail({ code:'permission-denied' });
+  const change = (sequence: number) => c.signals.next({ metadata:{fromCache:false}, docChanges:()=>[{
+    type:'modified', doc:{id:'group_id',data:()=>({ sequence, presenceOnly:true, botIds:['public_bot'],
+      updatedAt:{toMillis:()=>100+sequence}, hints:[{id:'public_bot',revision:1,hostUntil:0,readyUntil:0}] })},
+  }] });
+  const events = () => c.received.flatMap(s => s.kind === 'signal' ? [s.signal] : []);
+  assert.equal(events().at(-1)?.botChannelsDown, 2);
+  change(1); change(2);
+  assert.deepEqual(events().at(-1)?.botIds, ['public_bot']);
+  assert.equal(events().at(-1)?.botHints?.[0]?.stamp, 102);
+  change(4);
+  assert.equal(events().at(-1)?.botIds, undefined);
+  assert.equal(events().at(-1)?.botHints, undefined);
+});
+
+test('pending membership separates channel failures from updates and preserves shared signal identity', t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const db = {} as never;
+  const clients = Array.from({length:10},()=>watch('',undefined,false,db));
+  t.after(()=>clients.forEach(c=>c.stop()));
+  const first=clients[0]!;
+  const frame = (sequence:number) => {
+    const doc = {id:'slot_group',data:()=>({botIds:['public_bot'],sequence,presenceOnly:true})};
+    return {metadata:{fromCache:false},docs:[doc],docChanges:()=>[{type:'modified',doc}]};
+  };
+  first.privateSignals.fail({code:'permission-denied'});
+  first.signals.next(frame(1));
+  assert.ok(clients.every(client=>client.received.length===0));
+  clients.forEach(c=>c.confirm());
+  const signals = () => clients.flatMap(c=>c.received.flatMap(e=>e.kind==='signal'?[e.signal]:[]));
+  assert.equal(new Set(signals()).size,2);
+  assert.equal(signals().filter(e=>e?.botIds?.includes('public_bot')).length,10);
+  assert.equal(signals().filter(e=>e?.botChannelsDown===2).length,10);
+  t.mock.timers.tick(1100);
+  const again=first.latestPrivate();
+  again.next(frame(5));again.next(frame(6));
+  assert.deepEqual(signals().at(-1)?.botIds,['public_bot']);
+  again.next(frame(8));
+  assert.equal(signals().at(-1)?.botIds,undefined);
+});
+
+test('cached member confirmation cannot replay a private failure after recovery',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const prior=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>String(Date.now())},configurable:true});
+  t.after(()=>{if(prior)Object.defineProperty(globalThis,'localStorage',prior);else Reflect.deleteProperty(globalThis,'localStorage');});
+  const c=watch('',undefined,false,{} as never);t.after(c.stop);
+  c.privateSignals.fail({code:'permission-denied'});
+  c.member.next({data:()=>({generation:1}),metadata:{fromCache:true}});
+  t.mock.timers.tick(1100);
+  c.latestPrivate().next({metadata:{fromCache:false},docChanges:()=>[],docs:[]});
+  c.confirm();
+  assert.deepEqual(c.received.flatMap(e=>e.kind==='signal'?[e.signal?.botChannelsDown]:[]),[0]);
+});
+
+test('a warm feed retains public changes independently of a private outage',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const db={} as never,a=watch('',undefined,true,db);
+  a.privateSignals.fail({code:'permission-denied'});a.stop();
+  a.signals.next({metadata:{fromCache:false},docChanges:()=>[{type:'modified',doc:{id:'public_bot',
+    data:()=>({botIds:['public_bot'],presenceOnly:true})}}]});
+  const b=watch('',undefined,true,db);t.after(b.stop);
+  const signals=b.received.flatMap(e=>e.kind==='signal'?[e.signal]:[]);
+  assert.equal(signals[0]?.botChannelsDown,2);
+  assert.deepEqual(signals[1]?.botIds,['public_bot']);
+  let inspected=0;
+  const botIds=Array.from({length:40},(_,i)=>'public_bot_'+i);
+  const hints=botIds.map(id=>({get id(){inspected++;return id;},revision:1,hostUntil:0,readyUntil:0}));
+  a.signals.next({metadata:{fromCache:false},docChanges:()=>[{type:'modified',doc:{id:'slot_group',
+    data:()=>({botIds,hints,presenceOnly:true,updatedAt:{toMillis:()=>100}})}}]});
+  assert.equal(b.received.flatMap(e=>e.kind==='signal'?[e.signal]:[]).at(-1)?.botHints?.length,40);
+  assert.ok(inspected<=120);
+});
+
+test('a transient unconfirmed subscriber cannot consume a warm invalidation', t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const db={} as never, a=watch('',undefined,true,db);
+  a.stop();
+  a.signals.next({metadata:{fromCache:false},docChanges:()=>[{type:'modified',doc:{id:'public_bot',
+    data:()=>({botIds:['public_bot'],presenceOnly:true})}}]});
+  for(let i=0;i<5;i++)watch('',undefined,false,db).stop();
+  const b=watch('',undefined,true,db);
+  assert.deepEqual(b.received.flatMap(e=>e.kind==='signal'?e.signal?.botIds??[]:[]),['public_bot']);
+  b.stop();
+  const c=watch('',undefined,true,db);t.after(c.stop);
+  assert.ok(!c.received.some(e=>e.kind==='signal'));
+});
+
+for(const mask of [1,2])test('a recovered channel is reported even with unchanged outage mask '+mask,t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const db={} as never,a=watch('',undefined,true,db);
+  const channels=[a.signals,a.privateSignals];
+  channels[mask-1]!.fail({code:'permission-denied'});
+  a.stop();
+  const b=watch('',undefined,false,db);t.after(b.stop);
+  channels[2-mask]!.fail({code:'permission-denied'});
+  t.mock.timers.tick(1100);
+  const recovered=mask===1?a.latestPrivate():a.latestPublic();
+  recovered.next({metadata:{fromCache:false},docChanges:()=>[],docs:[]});
+  b.confirm();
+  const changes=b.received.flatMap(e=>e.kind==='signal'?[e.signal]:[]);
+  assert.equal(changes.length,1);
+  assert.equal(changes[0]?.botChannelsDown,mask);
+  assert.equal(changes[0]?.botRecovered,true);
+});
+
+test('closing an invalid session during a channel failure does not reconnect',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let valid=true;
+  const c=watch('',undefined,true,{} as never,()=>valid);
+  valid=false;
+  c.privateSignals.fail({code:'unavailable'});
+  assert.equal(c.stopped(),5);
+  t.mock.timers.tick(65000);c.stop();
+  assert.equal(c.registered(),5);
+  assert.equal(c.stopped(),5);
+});
+
+test('a new feed confirms empty server channels after a fatal message listener failure',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const db={} as never, a=watch('',undefined,true,db);
+  a.signals.fail({code:'unavailable'});
+  a.privateSignals.fail({code:'unavailable'});
+  a.member.fail({code:'unavailable'});
+  const b=watch('',undefined,true,db);t.after(b.stop);
+  const empty={metadata:{fromCache:false},docs:[],docChanges:()=>[]};
+  b.signals.next(empty);
+  b.privateSignals.next({...empty,metadata:{fromCache:true}});
+  const masks=()=>b.received.flatMap(e=>e.kind==='signal'?[e.signal?.botChannelsDown]:[]);
+  assert.deepEqual(masks(),[]);
+  b.privateSignals.next(empty);b.privateSignals.next(empty);
+  assert.deepEqual(masks(),[0]);
+});

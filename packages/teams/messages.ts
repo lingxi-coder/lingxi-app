@@ -105,7 +105,8 @@ export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelC
   | MessageScope & { action: 'postInteraction'; conversationId: string; postId: string; liked?: boolean }
   | MessageScope & { action: 'readStates'; conversationIds: string[] }
   | MessageScope & { action: 'read'; conversationId: string; lastReadSeq: number };
-export interface MessageSignal { bots?: boolean; conversationId?: string }
+export interface BotHostHint { computer?: import("./execution").BotComputer; health?: 'maintenance' | 'ready' | 'offline' | 'unverified'; healthUntil?: number; id: string; revision: number; hostUntil: number; readyUntil: number; stamp: number }
+export interface MessageSignal { botRecovered?: boolean; presenceOnly?: boolean; botHints?: BotHostHint[]; botChannelsDown?: number; botFeedDown?: boolean; bots?: boolean; botIds?: string[]; initialBotStamp?: number; botTeam?: string; botGeneration?: number; conversationId?: string }
 export interface MessageApi {
   messages<T>(command: MessageCommand, signal?: AbortSignal): Promise<T>;
   historyPage?(scope: MessageScope, conversationId: string, beforeSeq:number):Promise<TeamMessage[]>;
@@ -628,7 +629,7 @@ export class TeamMessaging {
       this.retryDelay = 1000;
       // Command storage has its own change subscription. Normal transcript and directory updates
       // can arrive for every message or receipt and don't change the durable queue.
-      if (snapshot.kind === 'signal' || (wasOffline && !this.offline)) void this.refresh();
+      if ((snapshot.kind === 'signal' && !snapshot.signal?.botTeam) || (wasOffline && !this.offline)) void this.refresh();
     }
     this.emit();
   }
@@ -645,7 +646,7 @@ export class TeamMessaging {
   async start() {
     if (this.closed) return;
     this.watching = true;
-    this.stopSignals ??= this.api.onMessagesChanged(() => void this.refresh());
+    this.stopSignals ??= this.api.onMessagesChanged(signal => { if (!signal?.botTeam) void this.refresh(); });
     if (!this.stopWatch) this.watch();
     return this.startOutbox();
   }

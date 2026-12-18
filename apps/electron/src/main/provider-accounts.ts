@@ -502,9 +502,86 @@ export class DesktopProviderAccounts {
     }
   }
 
-  launch(): Promise<ProviderAccountLaunch> {
+  private readonly teamDirectories = new Map<string, Promise<ProviderAccountSnapshot>>();
+  private readonly teamProbes = new Map<string, { result: Promise<boolean>; users: number }>();
+
+  // Readiness returns no credentials. Only a real launch publishes runtime versions.
+  probeTeamAccount(binding: string, profiles: readonly Record<string, unknown>[], signal: AbortSignal, session: string) {
+    if (this.closing) return Promise.resolve(false);
+    return this.track(this.checkTeamAccount(binding, profiles, signal, session));
+  }
+
+  private async checkTeamAccount(binding: string, profiles: readonly Record<string, unknown>[], signal: AbortSignal, session: string) {
+    signal.throwIfAborted();
+    const version = await this.options.registry({action: 'list', expectedRevision: 0});
+    signal.throwIfAborted();
+    const scope = JSON.stringify([session, version.storeScope, version.configRevision]);
+    let pending = this.teamDirectories.get(scope);
+    if (!pending) {
+      pending = this.snapshot().finally(() => this.teamDirectories.delete(scope));
+      this.teamDirectories.set(scope, pending);
+    }
+    const directory = await pending;
+    signal.throwIfAborted();
+    if (this.closing || version.storeScope !== directory.storeScope || version.configRevision !== directory.configRevision) return false;
+    const provider = directory.accounts.find(a => a.executionBindingId === binding)?.providerId;
+    if (!provider) return false;
+    const allowed = new Set(profiles.map(p => p['profile_name']));
+    for (const account of directory.accounts) {
+      if (!account.enabled || account.providerId !== provider || !allowed.has(account.executionBindingId)) continue;
+      const health = directory.health.find(h => h.accountId === account.accountId && h.identityGeneration === account.identityGeneration);
+      if (health && health.status !== 'ready' && !(health.status === 'cooling_down' && (health.cooldownUntilMs ?? Infinity) <= Date.now())) continue;
+      const ref = account.credentialRef.secretRef;
+      const key = JSON.stringify([session, directory.storeScope, directory.configRevision, account.accountId,
+        account.configRevision, account.identityGeneration, ref, health?.healthRevision]);
+      let shared = this.teamProbes.get(key);
+      if (!shared) {
+        const entry = { users: 0, result: Promise.resolve(false) };
+        const read = async (locked: boolean) => {
+          if (!entry.users || this.closing) return false;
+          const current = await this.options.registry({ action: 'list', expectedRevision: 0 });
+          if (current.storeScope !== directory.storeScope || current.configRevision !== directory.configRevision ||
+              !current.accounts.some(a => a.accountId === account.accountId && a.enabled &&
+                a.identityGeneration === account.identityGeneration && a.credentialRef.secretRef === ref)) return false;
+          if (!entry.users || await this.options.broker.resolve(ref + '.mutation') || await this.options.tokens.hasPendingCommit(ref)) return false;
+          if (!entry.users) return false;
+          const raw = await this.options.broker.resolve(ref);
+          if (!raw || !entry.users) return false;
+          const stored = parseStoredCredential(raw);
+          if (stored.identity_generation !== account.identityGeneration || stored.kind.kind !== account.authKind) return false;
+          // Preserve the rotation authority for expiring OAuth sessions.
+          if (stored.kind.kind === 'oauth' && this.options.tokens.needsRefresh(parseCodexSession(stored.kind)))
+            return !!await this.options.tokens.current(ref, locked);
+          return true;
+        };
+        entry.result = this.track(Promise.resolve().then(() => this.options.withAccountMutationLock
+          ? this.options.withAccountMutationLock(ref, () => read(true)) : read(false))
+          .catch(() => false).finally(() => {
+            if (this.teamProbes.get(key) === entry) this.teamProbes.delete(key);
+          }));
+        this.teamProbes.set(key, entry);
+        shared = entry;
+      }
+      const probe = shared;
+      probe.users++;
+      try {
+        const healthy = await new Promise<boolean>((resolve, reject) => {
+          const cancel = () => reject(signal.reason);
+          signal.addEventListener('abort', cancel, { once: true });
+          void probe.result.then(ok => { signal.removeEventListener('abort', cancel); resolve(ok); });
+        });
+        signal.throwIfAborted();
+        if (healthy) return true;
+      } finally {
+        if (!--probe.users && this.teamProbes.get(key) === probe) this.teamProbes.delete(key);
+      }
+    }
+    return false;
+  }
+
+  launch(probeSignal?: AbortSignal): Promise<ProviderAccountLaunch> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
-    return this.track(this.loadForRuntime());
+    return this.track(this.loadForRuntime(undefined, probeSignal));
   }
   /** Load one saved API-key binding without probing or refreshing other accounts. */
   launchApiKeyAccount(accountId: string, providerId: string, executionBindingId: string): Promise<ProviderAccountLaunch> {
@@ -585,12 +662,16 @@ export class DesktopProviderAccounts {
     return { revision: record.revision, grant: { accessToken: access_token, organizationId: account_id, fedramp } };
   }
 
-  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>): Promise<ProviderAccountLaunch> {
+  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>, probeSignal?: AbortSignal): Promise<ProviderAccountLaunch> {
+    probeSignal?.throwIfAborted();
     const providerAccounts = selected ? await this.options.registry({ action: 'list', expectedRevision: 0 }) : await this.snapshot();
     const providerAccountCredentials: Record<string, RuntimeProviderAccountCredential> = Object.create(null);
     const eligible = (account: ProviderAccountMetadata) => account.enabled && (!selected || account.accountId === selected.accountId
       && account.providerId === selected.providerId && account.executionBindingId === selected.executionBindingId && account.authKind === selected.authKind);
     for (const account of providerAccounts.accounts.filter(eligible)) {
+      // Do not interrupt an atomic credential mutation. Stop between accounts
+      // and after lock admission before any new credential work starts.
+      probeSignal?.throwIfAborted();
       if (providerAccounts.health.find(h => h.accountId === account.accountId)?.reason === 'credential_update_pending') {
         this.options.onCredentialDiagnostic?.({ accountId: account.accountId, identityGeneration: account.identityGeneration, stage: 'snapshot', outcome: 'skipped', healthReason: 'credential_update_pending' });
         continue;
@@ -599,6 +680,7 @@ export class DesktopProviderAccounts {
       let versionCommitFailed = false;
       try {
         const load = async (lockHeld: boolean) => {
+          probeSignal?.throwIfAborted();
           const reference = account.credentialRef.secretRef;
           if (selected) {
             stage = 'identity';
@@ -644,6 +726,7 @@ export class DesktopProviderAccounts {
         if (this.options.withAccountMutationLock) await this.options.withAccountMutationLock(account.credentialRef.secretRef, () => load(true));
         else await load(false);
       } catch (error) {
+        probeSignal?.throwIfAborted();
         const health = providerAccounts.health.find(h => h.accountId === account.accountId);
         if (health) {
           const transient = error instanceof Error && error.message.includes('HTTP');
@@ -665,6 +748,7 @@ export class DesktopProviderAccounts {
         this.options.onCredentialDiagnostic?.({ accountId: account.accountId, identityGeneration: account.identityGeneration, stage, outcome: 'failed', ...(code ? { code } : {}), ...(health?.reason ? { healthReason: health.reason } : {}) });
       }
     }
+    probeSignal?.throwIfAborted();
     return { providerAccounts, providerAccountCredentials, providerAccountHome: selected ? undefined : await this.options.accountHome?.() };
   }
 }

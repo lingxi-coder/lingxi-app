@@ -85,7 +85,16 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActiveAt'])
           && request.resource.data.lastActiveAt == request.time;
       }
-      // Trusted writes contain only a timestamp and an opaque card identity.
+      // Server-projected status only, without heartbeat times. Only bounded lists for active ordinary teams.
+      match /memberPresence/{uid} {
+        allow list: if request.query.limit <= 30 && isMember(tid)
+          && get(teamPath(tid)).data.get('kind', 'ordinary') == 'ordinary';
+      }
+      match /members/{uid}/botViews/{generation}/changes/{key} {
+        allow get, list: if isSelf(uid) && isMember(tid)
+          && string(get(memberPath(tid, uid)).data.generation) == generation;
+      }
+      // Only sanitized invalidation stamps and scope hints are visible.
       match /signals/{key} { allow get, list: if isMember(tid); }
       // SharedBot configuration, deployments, grants, permits, tasks, receipts,
       // quotas and artifacts are private server-owned records. No SDK rule

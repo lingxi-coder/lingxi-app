@@ -4,7 +4,7 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { createHash, randomUUID } from 'node:crypto';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
-import { SharedBotsStore, deriveGrantPermit, hash } from '../src/shared-bots.mjs';
+import { SharedBotsStore, deriveGrantPermit, hash, hostFollowupDelay, flushHostFollowups, notifyBotHostChange, prunePrivateBotSignals } from '../src/shared-bots.mjs';
 import { chatCron, dueChatScheduleSlot } from '../src/chat-schedule-cron.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
@@ -47,7 +47,8 @@ before(async () => {
 });
 beforeEach(async () => {
   if (!db) return;
-  await db.recursiveDelete(db.collection('teams')); await db.recursiveDelete(db.collection('users'));
+  await Promise.all(['botHostProgress', 'botHostEvents'].map(name => db.recursiveDelete(db.collection(name))));
+  await db.recursiveDelete(db.collection('botHostPresence')); await db.recursiveDelete(db.collection('teams')); await db.recursiveDelete(db.collection('users'));
   now = Date.UTC(2026, 10, 5); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Execution test' });
   const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
@@ -828,7 +829,7 @@ test('execution 2: simultaneous duplicate submissions create one message, admiss
   await assert.rejects(execute('submit', { ...payload, text: 'Changed' }, member), { code: 'MESSAGE_ID_CONFLICT' });
 });
 test('stable heartbeats renew only the deployment lease without receipts or directory signals', options, async () => {
-  const team = db.doc(`teams/${teamId}`), signals = team.collection('signals').doc('sharedbot_01');
+  const team = db.doc(`teams/${teamId}`), signals = team.collection('signals').doc('presence.sharedbot_01');
   const initial = (await signals.get()).get('updatedAt'), receipts = await team.collection('executionReceipts').count().get();
   const deployment = team.collection('deployments').doc(host.deploymentId);
   for (let count = 0; count < 3; count++) {
@@ -841,6 +842,7 @@ test('stable heartbeats renew only the deployment lease without receipts or dire
   assert.equal((await team.collection('executionReceipts').count().get()).data().count, receipts.data().count);
   await execute('heartbeatDeployment', { ...host, ready: false, healthReason: 'model' });
   assert.notDeepEqual((await signals.get()).get('updatedAt'), initial);
+  assert.equal((await signals.get()).get('hints')[0].health, 'maintenance');
 });
 test('directory: examples are pinned to publication, capabilities come from the active deployment, and metadata stays out of model inputs', options, async () => {
   const current = publish(), example = 'EXAMPLE-NOT-A-MODEL-INSTRUCTION';
@@ -957,7 +959,7 @@ test('directory: only visible Bots load deployment, membership and quota depende
         getAll(...refs) {
           for (const ref of refs) {
             const collection = ref.parent?.id;
-            if (!['deployments', 'members', 'requestQuotas'].includes(collection)) continue;
+            if (!['deployments', 'members', 'requestQuotas', 'botHostPresence'].includes(collection)) continue;
             const paths = dependentReads.get(collection) ?? [];
             paths.push(ref.id);
             dependentReads.set(collection, paths);
@@ -972,6 +974,7 @@ test('directory: only visible Bots load deployment, membership and quota depende
   assert.deepEqual(botReads, cards.map(card => card.sharedBotId));
   assert.ok(cards.every(card => card.ready && card.instanceId === undefined));
   assert.equal(dependentReads.get('deployments').length, cards.length);
+  assert.equal(dependentReads.get('botHostPresence').length, 1, 'one shared private device for all visible Bots');
   assert.deepEqual(dependentReads.get('members'), [member.uid, owner.uid]);
   assert.equal(dependentReads.get('requestQuotas').length, cards.length + 2);
   const day = new Date(now).toISOString().slice(0, 10);
@@ -2776,4 +2779,690 @@ test('a channel task cannot use missing task or membership generations as admiss
   await assert.rejects(prepare(), { code: 'TASK_REVOKED' });
   await assert.rejects(execute('submit', { ...submit(), conversationId: channel, channelGeneration: 1 }, member),
     { code: 'STALE_CHANNEL_MEMBERSHIP' });
+});
+
+test('device presence follows the authenticated deployment even when another device of the same owner is online', options, async () => {
+  const secondHost = { deploymentId: 'deployment_02', hostId: 'host_0002', accountEpoch: 1 };
+  const p = publish(), second = 'sharedbot_02';
+  await execute('publishSharedBot', { ...p, sharedBotId: second,
+    deployment: { ...p.deployment, ...secondHost, sharedBotId: second } });
+  const cards = async () => Object.fromEntries((await execute('listSharedBots', {}, member)).bots.map(card => [card.sharedBotId, card]));
+  const states = async () => {
+    const data = await cards();
+    for (const card of Object.values(data)) assert.equal('hostId' in card, false);
+    return [data.sharedbot_01.hostOnline, data.sharedbot_02.hostOnline];
+  };
+  assert.deepEqual(await states(), [true, undefined]);
+  await assert.rejects(execute('heartbeatDeployment', { ...secondHost, hostId: host.hostId, ready: true }), { code: 'DEPLOYMENT_REQUIRED' });
+  await execute('heartbeatDeployment', { ...secondHost, ready: false, healthReason: 'model' });
+  assert.equal((await cards()).sharedbot_02.ready, false);
+  assert.deepEqual(await states(), [true, true]);
+  await execute('heartbeatDeployment', { ...host, ready: false });
+  await teams.heartbeat(owner.uid, {});
+  assert.deepEqual(await states(), [false, true]);
+  now += 91000;
+  await teams.heartbeat(owner.uid, {});
+  assert.deepEqual(await states(), [false, false]);
+  await execute('heartbeatDeployment', { ...secondHost, ready: true });
+  assert.deepEqual(await states(), [false, true]);
+});
+
+test('one device lease covers sibling Bots while health and admission stay per deployment', options, async () => {
+  const otherHost = { ...host, deploymentId: 'deployment_03' };
+  const second = 'sharedbot_03';
+  await execute('publishSharedBot', { ...publish(), sharedBotId: second,
+    deployment: { ...publish().deployment, ...otherHost, sharedBotId: second } });
+  const cards = async () => (await execute('listSharedBots', { sharedBotIds: ['sharedbot_01', second] }, member)).bots;
+  assert.deepEqual((await cards()).map(b => b.hostOnline), [true, true]);
+  now += 91000;
+  await execute('heartbeatDeployment', { ...otherHost, ready: false, healthReason: 'model' });
+  const result = await cards();
+  assert.deepEqual(result.map(b => [b.hostOnline, b.ready, b.availability]), [[true, false, 'offline'], [true, false, 'maintenance']]);
+  assert.ok(result.every(b => b.statusExpiresAt === now + 90000 && !('hostId' in b)));
+  await assert.rejects(execute('submit', submit(), member), { code: 'HOST_UNAVAILABLE' });
+  now += 91000;
+  assert.deepEqual((await cards()).map(b => b.hostOnline), [false, false]);
+});
+
+test('delayed rest and pre-sleep messages cannot overwrite wake across deployments', options, async () => {
+  const second = { ...host, deploymentId: 'deployment_04' };
+  await execute('publishSharedBot', { ...publish(), sharedBotId: 'sharedbot_04',
+    deployment: { ...publish().deployment, ...second, sharedBotId: 'sharedbot_04' } });
+  const beat = (binding, phase, sequence, ready) => execute('heartbeatDeployment', {
+    ...binding, ready, order: { session: 'session_01', phase, sequence },
+  });
+  await beat(host, 1, 1, true);
+  await beat(second, 1, 2, true);
+  await beat(host, 2, 3, false);
+  assert.ok((await execute('listSharedBots', {}, member)).bots.every(b => b.hostOnline === false));
+  await beat(host, 3, 6, true);
+  assert.equal((await beat(host, 2, 4, false)).stale, true);
+  assert.equal((await beat(second, 2, 5, false)).stale, true);
+  const awake = (await execute('listSharedBots', {}, member)).bots;
+  assert.ok(awake.every(b => b.hostOnline));
+  assert.equal(awake.find(b => b.sharedBotId === 'sharedbot_04').ready, false);
+  await beat(second, 3, 7, true);
+  assert.ok((await execute('listSharedBots', {}, member)).bots.every(b => b.hostOnline && b.ready));
+  assert.equal((await execute('heartbeatDeployment', { ...host, ready: false })).stale, true);
+});
+
+test('host session retirement fences an old live sibling after another deployment activates and sleeps', options, async () => {
+  const second = { ...host, deploymentId: 'deployment_02' };
+  await execute('publishSharedBot', { ...publish(), sharedBotId: 'sharedbot_02',
+    deployment: { ...publish().deployment, ...second, sharedBotId: 'sharedbot_02' } });
+  const beat = (binding, session, phase, sequence, ready) => execute('heartbeatDeployment',
+    { ...binding, ready, order: { session, phase, sequence } });
+  await beat(host, 'previous_process', 1, 1, true);
+  await beat(second, 'previous_process', 1, 2, true);
+  await execute('activateDeployment', { deploymentId: second.deploymentId, hostId: host.hostId, expectedAccountEpoch: 1, newAccountEpoch: 2 });
+  second.accountEpoch = 2;
+  await beat(second, 'current_process', 1, 1, true);
+  await beat(second, 'current_process', 2, 2, false);
+  assert.equal((await beat(host, 'previous_process', 1, 3, true)).stale, true);
+  assert.equal((await beat(second, 'current_process', 2, 3, false)).stale, undefined);
+  assert.ok((await execute('listSharedBots', {}, member)).bots.every(b => b.hostOnline === false));
+  await execute('activateDeployment', { deploymentId: host.deploymentId, hostId: host.hostId, expectedAccountEpoch: 1, newAccountEpoch: 2 });
+  assert.equal((await beat({ ...host, accountEpoch: 2 }, 'previous_process', 3, 4, true)).stale, true);
+  assert.equal((await beat({ ...host, accountEpoch: 2 }, 'current_process', 3, 5, true)).stale, undefined);
+});
+
+test('shared host recovery routes to current sibling teams, never a revoked deployment or an unauthorized reader', options, async () => {
+  const id = 'sharedbot_01', key = hash([owner.uid, host.hostId]);
+  const source = db.doc('teams/' + teamId), target = db.doc('teams/second_team');
+  const b = (await source.collection('sharedBots').doc(id).get()).data();
+  b.identity.teamId = target.id;
+  b.identity.usePolicy = { mode: 'listed', members: [{ uid: member.uid, generation: 2 }] };
+  const d = (await source.collection('deployments').doc(host.deploymentId).get()).data();
+  await target.set({ state: 'active' });
+  await target.collection('members').doc(owner.uid).set({ generation: 1 });
+  await target.collection('members').doc(member.uid).set({ generation: 2 });
+  await target.collection('sharedBots').doc(id).set(b);
+  const dep = target.collection('deployments').doc(host.deploymentId);
+  await dep.set(d);
+  now += 91000;
+  const card = async () => (await store.execute(member, { ...command('listSharedBots', {}), teamId: target.id, generation: 2 })).bots[0];
+  assert.equal((await card()).hostOnline, false);
+  await execute('heartbeatDeployment', { ...host, ready: true });
+  const event = (await db.doc('botHostEvents/' + key).get()).data();
+  now += 40000;
+  await execute('heartbeatDeployment', { ...host, ready: true });
+  await notifyBotHostChange(db, key, { ...event, at: Date.now()-40000 });
+  const change = target.collection('members').doc(member.uid).collection('botViews').doc('2').collection('changes').doc(id);
+  assert.equal((await change.get()).exists, true);
+  assert.equal((await change.get()).get('hints')[0].hostUntil,now+90000);
+  assert.equal((await target.collection('signals').doc(id).get()).exists, false);
+  assert.equal((await card()).hostOnline, true);
+  assert.equal((await card()).ready, false);
+  const delivered = (await change.get()).updateTime;
+  await notifyBotHostChange(db, key, event);
+  assert.ok(delivered.isEqual((await change.get()).updateTime));
+  await dep.update({ enabled: false });
+  await change.delete();
+  await execute('heartbeatDeployment', { ...host, ready: false });
+  const next = (await db.doc('botHostEvents/' + key).get()).data();
+  await notifyBotHostChange(db, key, next);
+  assert.equal((await change.get()).exists, false);
+});
+
+test('host discovery only returns owned metadata and batched heartbeats keep per-deployment fences', options, async () => {
+  const id = 'sharedbot_02';
+  const second = { ...host, deploymentId: 'deployment_02' };
+  await execute('publishSharedBot', { ...publish(), sharedBotId: id, deployment: { ...publish().deployment, ...second, sharedBotId: id } });
+  const query = { hostOnly: true, sharedBotIds: ['sharedbot_01', id] };
+  assert.deepEqual((await execute('listSharedBots', query, member)).bots, []);
+  const cards = (await execute('listSharedBots', query)).bots;
+  assert.equal(cards.length, 2);
+  assert.ok(cards.every(b => !('hostId' in b) && !('dailyRemaining' in b) && !('ready' in b)));
+  const report = (binding, sequence) => ({ ...binding, ready: true, order: { session: 'batch_session', phase: 1, sequence } });
+  const beat = (a, b) => execute('heartbeatDeployment', { ...report(host, a), siblings: [report(second, b)] });
+  assert.deepEqual((await beat(1, 2)).accepted, [host.deploymentId, second.deploymentId]);
+  assert.deepEqual((await beat(1, 3)).accepted, [second.deploymentId]);
+  const mixed = await execute('heartbeatDeployment', { ...report(host, 4), siblings: [report({ ...second, accountEpoch: 7 }, 5)] });
+  assert.deepEqual(mixed.denied, [second.deploymentId]);
+  assert.deepEqual(mixed.accepted, [host.deploymentId]);
+  assert.deepEqual((await beat(4, 5)).accepted, [second.deploymentId]);
+});
+
+test('restricted activation and health changes leave the public publication stamp untouched', options, async () => {
+  const initial = publish(), id = initial.sharedBotId;
+  await execute('publishSharedBot', { ...initial, expectedRevision: 1, deployment: { ...initial.deployment, revision: 2 },
+    usePolicy: { mode: 'listed', members: [{ uid: member.uid, generation: 1 }] } });
+  const team = db.doc('teams/' + teamId);
+  const stamp = team.collection('signals').doc(id);
+  const before = (await stamp.get()).updateTime;
+  await execute('activateDeployment', { deploymentId: host.deploymentId, hostId: host.hostId, expectedAccountEpoch: 1, newAccountEpoch: 2 });
+  await execute('heartbeatDeployment', { ...host, accountEpoch: 2, ready: true });
+  assert.ok(before.isEqual((await stamp.get()).updateTime));
+  const notice = uid => team.collection('members').doc(uid).collection('botViews').doc('1').collection('changes').doc(id).get();
+  assert.equal((await notice(member.uid)).exists, true);
+  assert.equal((await notice(other.uid)).exists, false);
+});
+
+test('host generation is reserved at activation before a delayed first heartbeat; unrelated sibling is isolated', options, async () => {
+  const second = { ...host, deploymentId: 'deployment_02' };
+  await execute('publishSharedBot', { ...publish(), sharedBotId: 'sharedbot_02',
+    deployment: { ...publish().deployment, ...second, sharedBotId: 'sharedbot_02' } });
+  const activate = (binding, hostSession) => execute('activateDeployment', {
+    hostId: host.hostId, deploymentId: binding.deploymentId, expectedAccountEpoch: 1, newAccountEpoch: 2, hostSession });
+  const old = await activate(host, 'old_session');
+  const fresh = await activate(second, 'new_session');
+  assert.ok(old.hostGeneration < fresh.hostGeneration);
+  const report = (binding, session, phase, ready) => ({ ...binding, accountEpoch: 2,
+    order: { session, phase, sequence: phase }, ready });
+  await execute('heartbeatDeployment', report(second, 'new_session', 1, true));
+  await execute('heartbeatDeployment', report(second, 'new_session', 2, false));
+  assert.equal((await execute('heartbeatDeployment', report(host, 'old_session', 1, true))).retired, true);
+  assert.ok((await execute('listSharedBots', {}, member)).bots.every(b => b.hostOnline === false));
+  for (const swap of [true, false]) {
+    const phase = swap ? 3 : 4;
+    const bad = report(host, 'new_session', phase, true), good = report(second, 'new_session', phase, true);
+    const batch = swap ? { ...bad, siblings: [good] } : { ...good, siblings: [bad] };
+    assert.deepEqual((await execute('heartbeatDeployment', batch)).accepted, [second.deploymentId]);
+  }
+});
+
+test('routing resumes from its committed page, coalesces readers and drops removed generations', options, async () => {
+  const team = db.doc('teams/' + teamId), key = hash([owner.uid, host.hostId]);
+  const base = (await team.collection('sharedBots').doc('sharedbot_01').get()).data();
+  const deployment = (await team.collection('deployments').doc(host.deploymentId).get()).data();
+  const batch = db.batch(), policy = { mode: 'listed', members: [{ uid: member.uid, generation: 1 }, { uid: other.uid, generation: 4 }] };
+  for (let i = 0; i < 50; i++) {
+    const id = 'routing_bot_' + i, did = 'routing_deployment_' + i;
+    batch.set(team.collection('sharedBots').doc(id), { ...base, identity: { ...base.identity, sharedBotId: id, activeDeploymentId: did, usePolicy: policy } });
+    batch.set(team.collection('deployments').doc(did), { ...deployment, sharedBotId: id, deploymentId: did });
+  }
+  const event = { revision: 'page_revision', source: [team.collection('deployments').doc(host.deploymentId).path] };
+  batch.set(db.doc('botHostEvents/' + key), event);
+  await batch.commit();
+  let calls = 0;
+  const proxy = { doc: p => db.doc(p), collectionGroup: p => db.collectionGroup(p),
+    runTransaction: job => ++calls === 2 ? Promise.reject(Error('second page unavailable')) : db.runTransaction(job) };
+  await assert.rejects(notifyBotHostChange(proxy,key,event), /second page/);
+  const channel = (uid, epoch) => team.collection('members').doc(uid).collection('botViews').doc(epoch).collection('changes');
+  const first = (await channel(member.uid, '1').get()).docs[0];
+  assert.equal(first.get('botIds').length, 39);
+  await Promise.all([notifyBotHostChange(db,key,event), notifyBotHostChange(db,key,event)]);
+  assert.ok((await first.ref.get()).updateTime.isEqual(first.updateTime));
+  const all = await channel(member.uid, '1').get();
+  assert.equal(all.size, 2);
+  assert.equal(new Set(all.docs.flatMap(d => d.get('botIds'))).size, 50);
+  assert.ok((await channel(other.uid, '4').get()).empty);
+  const ref = team.collection('sharedBots').doc(first.get('botIds')[0]);
+  const before = (await ref.get()).get('identity');
+  await ref.update({ 'identity.usePolicy.members': [] });
+  await prunePrivateBotSignals(team, before);
+  const left = (await first.ref.get()).get('botIds');
+  assert.equal(left.length, 38);
+  assert.ok(!left.includes(ref.id));
+});
+
+test('same transition already signalled by the sibling needs no second write', options, async () => {
+  const second = { ...host, deploymentId: 'deployment_02' };
+  await execute('publishSharedBot', { ...publish(), sharedBotId: 'sharedbot_02',
+    deployment: { ...publish().deployment, ...second, sharedBotId: 'sharedbot_02' } });
+  now += 91000;
+  await execute('heartbeatDeployment', { ...host, ready: true });
+  await execute('heartbeatDeployment', { ...second, ready: true });
+  const key = hash([owner.uid, host.hostId]), event = await db.doc('botHostEvents/' + key).get();
+  const ref = db.doc('teams/' + teamId + '/signals/presence.sharedbot_02'), before = await ref.get();
+  await notifyBotHostChange(db, key, event.data());
+  assert.ok(before.updateTime.isEqual((await ref.get()).updateTime));
+  assert.ok(event.updateTime.isEqual((await event.ref.get()).updateTime));
+  await execute('pauseSharedBot', { sharedBotId: 'sharedbot_02', expectedRevision: 1 });
+  assert.equal((await db.doc('teams/' + teamId + '/deployments/deployment_02').get()).get('presenceKey'), undefined);
+});
+
+test('a legacy deployment rejoins host routing on renewal and an obsolete route is pruned', options, async () => {
+  const team = db.doc('teams/' + teamId), key = hash([owner.uid, host.hostId]);
+  const ref = team.collection('deployments').doc(host.deploymentId);
+  const legacy = (await ref.get()).data();
+  delete legacy.presenceKey;
+  await ref.set(legacy);
+  await execute('heartbeatDeployment', { ...host, ready: true });
+  assert.equal((await ref.get()).get('presenceKey'), key);
+  const old = team.collection('deployments').doc('obsolete_deployment');
+  await old.set({ ...legacy, enabled: false, presenceKey: key });
+  const event = { revision: 'new_revision', source: [ref.path] };
+  await db.doc('botHostEvents/' + key).set(event);
+  await notifyBotHostChange(db, key, { revision: 'superseded', source: [] });
+  assert.equal((await old.get()).get('presenceKey'), key);
+  await notifyBotHostChange(db, key, event);
+  assert.equal((await old.get()).get('presenceKey'), undefined);
+  assert.equal((await ref.get()).get('presenceKey'), key);
+});
+
+test('ordered host sessions fence late activation, recover a lost epoch and revoke sibling admission', options, async () => {
+  const sibling = { ...host, deploymentId: 'deployment_02' };
+  await execute('publishSharedBot', publish({ sharedBotId: 'sharedbot_02',
+    deployment: { ...publish().deployment, ...sibling, sharedBotId: 'sharedbot_02' } }));
+  const activate = (b, serial, expectedAccountEpoch = 1) => execute('activateDeployment', {
+    deploymentId: b.deploymentId, hostId: b.hostId, expectedAccountEpoch, newAccountEpoch: expectedAccountEpoch + 1,
+    hostSession: 'v2_' + serial + '_session' });
+  const beat = (b, serial, accountEpoch, phase, ready) => execute('heartbeatDeployment', {
+    ...b, accountEpoch, ready, order: { session: 'v2_' + serial + '_session', phase, sequence: phase } });
+  await activate(host, 2);
+  await assert.rejects(activate(sibling, 1), { code: 'HOST_RETIRED' });
+  assert.ok(!(await beat(host, 2, 2, 1, true)).stale);
+  const receipt = await execute('submit', submit(), member);
+  await activate(sibling, 3);
+  const recovered = await activate(sibling, 4);
+  assert.equal(recovered.accountEpoch, 3);
+  await beat(sibling, 4, 3, 1, true);
+  await beat(sibling, 4, 3, 2, false);
+  const card = (await execute('listSharedBots', { sharedBotIds: ['sharedbot_01'] }, member)).bots[0];
+  assert.deepEqual([card.hostOnline, card.ready, card.availability], [false, false, 'offline']);
+  assert.equal((await beat(host, 2, 2, 2, true)).retired, true);
+  await assert.rejects(execute('startTask', { ...host, accountEpoch: 2, taskId: receipt.tasks[0].taskId,
+    expectedLastChangeSeq: receipt.changeSeq }), { code: 'TASK_REVOKED' });
+});
+
+test('a denied heartbeat survives an otherwise stale batch in both positions', options, async () => {
+  const valid = { ...host, ready: true, order: { session: 'batch_order', phase: 1, sequence: 1 } };
+  const invalid = { ...valid, deploymentId: 'missing_deployment' };
+  await execute('heartbeatDeployment', valid);
+  const allDenied = await execute('heartbeatDeployment', { ...invalid, siblings: [{ ...invalid, deploymentId: 'missing_second' }] });
+  assert.deepEqual(allDenied.accepted, []);
+  assert.deepEqual(allDenied.denied, [invalid.deploymentId, 'missing_second']);
+  for (const [first, second] of [[valid, invalid], [invalid, valid]]) {
+    const reply = await execute('heartbeatDeployment', { ...first, siblings: [second] });
+    assert.equal(reply.stale, true);
+    assert.deepEqual(reply.accepted, []);
+    assert.deepEqual(reply.denied, [invalid.deploymentId]);
+  }
+});
+
+test('policy cleanup only visits revoked generations and preserves subsequent grants', options, async () => {
+  const a = { uid: 'member_1', generation: 1 }, b = { uid: 'member_2', generation: 1 };
+  const old = { sharedBotId: 'sharedbot_01', maintainer: { uid: owner.uid, generation: 1 }, usePolicy: { mode: 'listed', members: [a,b] } };
+  const team = db.doc('teams/' + teamId);
+  let transactions = 0;
+  const proxy = { collection: key => team.collection(key), firestore: { runTransaction(job) { transactions++; return db.runTransaction(job); } } };
+  const after = { ...old, state: 'published', usePolicy: { mode:'listed', members: [a,b,{ uid:'added', generation:1 }] } };
+  await prunePrivateBotSignals(proxy, old, after);
+  assert.equal(transactions, 0);
+  after.usePolicy.members = [a];
+  const ref = team.collection('members').doc(b.uid).collection('botViews').doc('1').collection('changes').doc(old.sharedBotId);
+  await ref.set({ botIds: [old.sharedBotId] });
+  await team.collection('sharedBots').doc(old.sharedBotId).update({ identity: { ...old, state:'published' } });
+  await prunePrivateBotSignals(proxy, old, after);
+  assert.equal(transactions, 1);
+  assert.ok((await ref.get()).exists);
+});
+
+test('routed groups reuse a stable slot across changing batches and expose only authorized status hints', options, async () => {
+  const team = db.doc('teams/' + teamId), key = hash([owner.uid, host.hostId]);
+  const base = (await team.collection('sharedBots').doc('sharedbot_01').get()).data();
+  const deployment = (await team.collection('deployments').doc(host.deploymentId).get()).data();
+  const incoming = [];
+  for (let i=0; i<3; i++) {
+    const sharedBotId = 'routed_bot_' + i, id = 'routed_deployment_' + i;
+    const ref = team.collection('deployments').doc(id);
+    incoming.push(ref.path);
+    await team.collection('sharedBots').doc(sharedBotId).set({ ...base, identity: { ...base.identity, sharedBotId, activeDeploymentId:id } });
+    await ref.set({ ...deployment, sharedBotId, deploymentId:id });
+  }
+  for (let i=0; i<2; i++) {
+    const event = { revision: 'routing_epoch_' + i, until:0, generation:2, fenced:true,
+      source:[team.collection('deployments').doc(host.deploymentId).path,incoming[2-i]] };
+    await db.doc('botHostEvents/' + key).set(event);
+    await notifyBotHostChange(db,key,event);
+    const groups = (await team.collection('signals').get()).docs.filter(doc => doc.get('sequence'));
+    assert.equal(groups.length,1);
+    assert.equal(groups[0].get('sequence'),i+1);
+    assert.deepEqual(groups[0].get('hints'), [0,i+1].map(j => ({ id:'routed_bot_'+j, revision:1, hostUntil:0, readyUntil:0 })));
+  }
+});
+
+test('first heartbeat projects health, isolates task wakes and an empty batch checks each owner', options, async () => {
+  const second = { ...host, deploymentId:'deployment_02' };
+  await execute('publishSharedBot', publish({sharedBotId:'sharedbot_02',deployment:{...publish().deployment,...second,sharedBotId:'sharedbot_02'}}));
+  const members = [host, second];
+  for (const b of members) await execute('activateDeployment',{deploymentId:b.deploymentId,hostId:b.hostId,
+    expectedAccountEpoch:1,newAccountEpoch:2,hostSession:'v2_8_fixture'});
+  const [a,b] = members.map((value,i)=>({...value,accountEpoch:2,ready:true,order:{session:'v2_8_fixture',sequence:i+1,phase:1}}));
+  const team = db.doc('teams/'+teamId);
+  const wake = team.collection('signals').doc('sharedbot_01');
+  const before = await wake.get();
+  await execute('heartbeatDeployment',{...a,siblings:[{...b,ready:false,healthReason:'model'}]});
+  const key = hash([owner.uid, host.hostId]);
+  const event = (await db.doc('botHostEvents/' + key).get()).data();
+  assert.deepEqual(event.source, []);
+  await notifyBotHostChange(db, key, event);
+  const page = (await team.collection('signals').where('botIds','array-contains','sharedbot_02').get()).docs.find(d=>d.get('botIds').length===2);
+  assert.deepEqual(page.get('hints').map(h=>h.health),['ready','maintenance']);
+  assert.ok((await wake.get()).updateTime.isEqual(before.updateTime));
+  const [one,two] = members.map(value=>({...value,accountEpoch:2}));
+  const q = () => execute('listHostTasks',{...one,siblings:[two]});
+  assert.deepEqual((await q()).queues,{[host.deploymentId]:[],[second.deploymentId]:[]});
+  const receipt = await execute('submit',submit(),member);
+  const {queues} = await q();
+  assert.deepEqual(queues[host.deploymentId].map(task=>task.taskId),[receipt.tasks[0].taskId]);
+  assert.deepEqual(queues[second.deploymentId],[]);
+  assert.equal((await execute('listHostTasks',{...one,counterOnly:true})).sessionFloor,8);
+  await assert.rejects(execute('listHostTasks',{...one,counterOnly:true},member),{code:'DEPLOYMENT_REQUIRED'});
+  await assert.rejects(execute('listHostTasks',{...one,siblings:[{...two,accountEpoch:1}]}),{code:'DEPLOYMENT_REQUIRED'});
+});
+
+test('public status cleanup prunes a restricted id without deleting peers or task wakeups', options, async () => {
+  const team=db.doc('teams/'+teamId), id='sharedbot_01';
+  const bot=team.collection('sharedBots').doc(id);
+  const old=(await bot.get()).get('identity');
+  const after={...old,usePolicy:{mode:'listed',members:[]}};
+  const slot=team.collection('signals').doc('group_slot');
+  const wake=team.collection('signals').doc(id);
+  await slot.set({presenceOnly:true,botIds:[id,'sharedbot_02'],sequence:4,hints:[{id}]});
+  await prunePrivateBotSignals(team,old,after);
+  assert.equal((await slot.get()).get('sequence'),4);
+  await bot.update({identity:after});
+  await prunePrivateBotSignals(team,old,after);
+  const clean=await slot.get();
+  assert.deepEqual(clean.get('botIds'),['sharedbot_02']);
+  assert.equal(clean.get('hints'),undefined);
+  assert.equal(clean.get('sequence'),5);
+  assert.ok((await wake.get()).exists);
+  assert.equal((await team.collection('signals').where('botIds','array-contains',id).get()).size,0);
+});
+
+test('new effects are fenced by a sibling takeover but an existing operation receipt is readable',options,async()=>{
+  await enableWrites();
+  const started=await start(), p=recordPayload(started);
+  const receipt=await execute('recordOperation',p);
+  await db.doc('botHostPresence/'+hash([owner.uid,host.hostId])).set({
+    session:'v2_7_second',generation:7,phase:1,until:now+90000,
+  });
+  assert.deepEqual(await execute('recordOperation',p),{...receipt,dispatch:false});
+  await assert.rejects(execute('recordOperation',recordPayload(started,{step:'step/t2/c0'})),{code:'TASK_REVOKED'});
+});
+
+test('slow first beats ahead of a paused cursor reuse routing and late metadata is coalesced and fenced',options,async()=>{
+  const team=db.doc('teams/'+teamId), key=hash([owner.uid,host.hostId]);
+  const reports=[];
+  for(let i=1;i<=4;i++){
+    const deploymentId='deployment_0'+i,sharedBotId='sharedbot_0'+i;
+    if(i>1) await execute('publishSharedBot',publish({sharedBotId,deployment:{...publish().deployment,deploymentId,sharedBotId}}));
+    reports.push({...host,deploymentId,accountEpoch:2,ready:true,computer:{name:'Renamed',platform:'darwin'},
+      order:{session:'v2_8_fixture',sequence:i,phase:1}});
+  }
+  for(const {deploymentId} of reports)await execute('activateDeployment',{deploymentId,hostId:host.hostId,
+    expectedAccountEpoch:1,newAccountEpoch:2,hostSession:'v2_8_fixture'});
+  await execute('heartbeatDeployment',reports[0]);
+  const notice=db.doc('botHostEvents/'+key), event=(await notice.get()).data();
+  const original = await team.collection('signals').doc('presence.sharedbot_01').get();
+  // Pause just past the third deployment.
+  const progress=db.doc('botHostProgress/'+key);
+  await progress.set({revision:event.revision,path:team.collection('deployments').doc('deployment_03').path,done:false});
+  now+=1500;
+  await execute('heartbeatDeployment',reports[3]);
+  const jobs=db.collection('botHostFollowups');
+  assert.equal((await jobs.get()).size,0);
+  await notifyBotHostChange(db,key,event);
+  for(const p of reports.slice(1,3))await execute('heartbeatDeployment',p);
+  const page=await jobs.get();
+  assert.equal(page.size,1);
+  const job=page.docs[0];
+  assert.equal(job.get('paths').length,2);
+  await flushHostFollowups(db,job.ref);
+  await flushHostFollowups(db,job.ref);
+  const signals=await team.collection('signals').get();
+  assert.ok((await original.ref.get()).updateTime.isEqual(original.updateTime));
+  const hints=signals.docs.filter(d=>d.id!==original.id).flatMap(d=>d.get('hints')??[]);
+  assert.deepEqual(hints.map(h=>h.id).sort(),['sharedbot_02','sharedbot_03','sharedbot_04']);
+  assert.ok(hints.every(h=>h.computer.name==='Renamed'&&h.health==='ready'));
+  await job.ref.set(job.data());
+  await notice.update({revision:'next_revision'});
+  await flushHostFollowups(db,job.ref);
+  assert.equal((await job.ref.get()).exists,false);
+  assert.deepEqual((await team.collection('signals').get()).docs.map(d=>d.updateTime),signals.docs.map(d=>d.updateTime));
+});
+
+test('removing a restricted card retains all 39 authorized peer hints',options,async()=>{
+  const team=db.doc('teams/'+teamId), bot=team.collection('sharedBots').doc('sharedbot_01');
+  const old=(await bot.get()).get('identity'), after={...old,usePolicy:{mode:'listed',members:[]}};
+  const slot=team.collection('signals').doc('group_slot');
+  const botIds=Array.from({length:40},(_,i)=>i?'peer_bot_'+i:'sharedbot_01');
+  const hints=botIds.map(id=>({id,revision:1,hostUntil:0,readyUntil:0}));
+  await slot.set({presenceOnly:true,botIds,hints,sequence:4});
+  await bot.update({identity:after});
+  await prunePrivateBotSignals(team,old,after);
+  assert.deepEqual((await slot.get()).get('hints'),hints.slice(1));
+});
+
+test('shared cursor pages a hot deployment without dropping the first 250 tasks and rechecks every sibling',options,async()=>{
+  const second={...host,deploymentId:'deployment_02'};
+  await execute('publishSharedBot',publish({sharedBotId:'sharedbot_02',deployment:{...publish().deployment,...second,sharedBotId:'sharedbot_02'}}));
+  const submitted=await execute('submit',submit(),member);
+  const tasks=db.doc('teams/'+teamId).collection('tasks');
+  const original=(await tasks.doc(submitted.tasks[0].taskId).get()).data();
+  const batch=db.batch();
+  for(let i=0;i<250;i++){
+    const taskId='hot_task_'+i;
+    batch.set(tasks.doc(taskId),{...original,taskId});
+  }
+  await batch.commit();
+  const args={...host,siblings:[second]};
+  assert.equal((await execute('listHostTasks',args)).split,true);
+  const first=await execute('listHostTasks',{...args,sharedCursor:true});
+  const next={...args,sharedCursor:true,after:first.nextCursor};
+  const last=await execute('listHostTasks',next);
+  assert.equal(first.queues[host.deploymentId].length,250);
+  assert.equal(new Set([first,last].flatMap(p=>p.queues[host.deploymentId].map(t=>t.taskId))).size,251);
+  assert.equal(last.nextCursor,null);
+  await db.doc('teams/'+teamId+'/deployments/'+second.deploymentId).update({enabled:false});
+  await assert.rejects(execute('listHostTasks',next),{code:'DEPLOYMENT_REQUIRED'});
+});
+
+test('new effects from an old permit remain fenced when the same host wakes and is ready again',options,async()=>{
+  await enableWrites();
+  const report=(phase,ready)=>execute('heartbeatDeployment',{...host,ready,order:{session:'ordered_session',sequence:phase,phase}});
+  await report(1,true);
+  const started=await start();
+  await report(2,false);
+  await report(3,true);
+  await assert.rejects(execute('recordOperation',recordPayload(started)),{code:'TASK_REVOKED'});
+});
+
+test('a legacy computer field does not enter a pair host signal',options,async()=>{
+  const team=db.doc('teams/'+teamId),key=hash([owner.uid,host.hostId]);
+  await team.update({kind:'pair'});
+  await team.collection('deployments').doc(host.deploymentId).update({computer:{name:'Hidden',platform:'darwin'}});
+  const event={revision:'pair_revision',generation:2,until:0,source:[]};
+  await db.doc('botHostEvents/'+key).set(event);
+  await notifyBotHostChange(db,key,event);
+  const signal=await team.collection('signals').doc('presence.sharedbot_01').get();
+  assert.equal(signal.get('hints')[0].hostUntil,0);
+  assert.equal(signal.get('hints')[0].computer,undefined);
+});
+
+test('unordered grants cannot authorize effects or validation after a host becomes ordered', options, async () => {
+  await enableWrites();
+  const started=await start();
+  await execute('heartbeatDeployment',{...host,ready:true,order:{session:'ordered_session',sequence:1,phase:1}});
+  await assert.rejects(execute('recordOperation',recordPayload(started)),{code:'TASK_REVOKED'});
+  await assert.rejects(execute('checkTask',{...host,taskId:started.task.taskId,permitId:started.permitId}),{code:'TASK_REVOKED'});
+});
+
+test('presence trigger paths, retries and real event handlers repair and re-signal a reactivated binding once',options,async t=>{
+  const prior = { GCLOUD_PROJECT: process.env.GCLOUD_PROJECT, FIREBASE_CONFIG: process.env.FIREBASE_CONFIG };
+  t.after(() => {
+    for (const [name, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  process.env.GCLOUD_PROJECT=projectId;
+  process.env.FIREBASE_CONFIG=JSON.stringify({projectId});
+  const triggers=await import('../src/index.mjs');
+  const {getApp}=await import('firebase-admin/app');
+  t.after(async()=>{await getFirestore(getApp()).terminate();await deleteApp(getApp());});
+  for (const [name,type,path] of [
+    ['onPresenceRepair','created','presenceRepairs/{job}'],
+    ['onPresenceMembershipChange','written','users/{uid}/teams/{teamId}'],
+    ['onBotHostFollowup','created','botHostFollowups/{key}'],
+    ['onBotHostGroupReady','updated','botHostFollowups/{key}'],
+    ['onBotHostChange','written','botHostEvents/{key}'],
+  ]) {
+    const meta=triggers[name].__endpoint.eventTrigger;
+    assert.equal(meta.eventFilterPathPatterns.document,path);
+    assert.equal(meta.eventType,'google.cloud.firestore.document.v1.'+type);
+    assert.equal(meta.retry,true);
+  }
+  const link=db.doc('users/test_trigger/teams/trigger_team');
+  const before=await link.get();
+  await db.doc('teamPresence/test_trigger').set({online:true,teamIds:[],indexAt:Date.now(),indexVersion:1,dueAt:Date.now()+90000});
+  await link.set({generation:1});
+  const created=await link.get();
+  const params={uid:'test_trigger',teamId:'trigger_team'};
+  await triggers.onPresenceMembershipChange.run({data:{before,after:created},params});
+  const projection=db.doc('teams/trigger_team/memberPresence/test_trigger');
+  assert.equal((await projection.get()).get('online'),true);
+  await link.delete();
+  await triggers.onPresenceMembershipChange.run({data:{before:created,after:await link.get()},params});
+  assert.equal((await projection.get()).exists,false);
+  const gone=db.doc('teams/removed/memberPresence/owner'),repair=db.collection('presenceRepairs').doc();
+  await gone.set({online:true});
+  await repair.set({uid:'owner',cursor:0,count:1,page0:['removed']});
+  const data=await repair.get();
+  await triggers.onPresenceRepair.run({data});
+  await triggers.onPresenceRepair.run({data});
+  assert.equal((await gone.get()).exists,false);
+  const key=hash([owner.uid,host.hostId]), session='v2_1_fixture';
+  const activate=n=>execute('activateDeployment',{deploymentId:host.deploymentId,hostId:host.hostId,
+    expectedAccountEpoch:n,newAccountEpoch:n+1,hostSession:session});
+  const beat=(accountEpoch,sequence,ready)=>execute('heartbeatDeployment',{...host,accountEpoch,ready,
+    ...(!ready?{healthReason:'model'}:{}),order:{session,phase:1,sequence}});
+  await activate(1);
+  await beat(2,1,true);
+  const after=await db.doc('botHostEvents/'+key).get();
+  await triggers.onBotHostChange.run({data:{after},params:{key}});
+  await beat(2,2,false);
+  await beat(2,3,true);
+  await activate(2);
+  const signal=db.doc('teams/'+teamId+'/signals/presence.sharedbot_01');
+  const previous=await signal.get();
+  await beat(3,4,true);
+  const job=(await db.collection('botHostFollowups').get()).docs[0];
+  const { getFunctions } = await import('firebase-admin/functions');
+  const scheduled=[];
+  t.mock.method(getFunctions(getApp()),'taskQueue',name=>{
+    assert.equal(name,'locations/us-central1/functions/botHostDelivery');
+    return {enqueue:async(data,options)=>scheduled.push({data,options})};
+  });
+  const clock = t.mock.method(Date, 'now', () => Math.floor(job.createTime.toMillis()));
+  try {
+    await triggers.onBotHostFollowup.run({data:job});
+    assert.equal(scheduled.length,1);
+    await Promise.all(Array.from({length:32},(_,i)=>triggers.onBotHostFollowup.run({data:{
+      id:hash(['parallel',String(i)]),createTime:job.createTime,
+      data:()=>({paths:['a'],expected:10,wide:true}),
+    }})));
+    assert.equal(new Set(scheduled.map(task=>task.options.id)).size,33);
+    assert.ok(scheduled.slice(1).every(task=>task.options.scheduleTime.getTime()===Date.now()+9500));
+  } finally { clock.mock.restore(); }
+  assert.equal(scheduled[0].options.scheduleTime.getTime(),Math.floor(job.createTime.toMillis()+350));
+  assert.ok((await job.ref.get()).exists);
+  await triggers.botHostDelivery.run(scheduled[0]);
+  const restored=await signal.get();
+  assert.ok(!previous.updateTime.isEqual(restored.updateTime));
+  assert.equal(restored.get('hints')[0].health,'ready');
+  await triggers.botHostDelivery.run(scheduled[0]);
+  assert.ok((await signal.get()).updateTime.isEqual(restored.updateTime));
+  // A duplicate delivery of the first create must not consume a new job at the same path.
+  await job.ref.set(job.data());
+  const replacement=await job.ref.get();
+  await triggers.botHostDelivery.run(scheduled[0]);
+  assert.ok((await job.ref.get()).exists);
+  await job.ref.update({expected:1});
+  const complete=await job.ref.get();
+  await triggers.onBotHostGroupReady.run({data:{before:replacement,after:complete}});
+  assert.equal((await job.ref.get()).exists,false);
+});
+
+test('late first reports inherit the renewed deadline even after the original event expires',options,async()=>{
+  const key=hash([owner.uid,host.hostId]),session='v2_1_fixture',second={...host,deploymentId:'deployment_02'};
+  await execute('publishSharedBot',publish({sharedBotId:'sharedbot_02',deployment:{...publish().deployment,...second,sharedBotId:'sharedbot_02'}}));
+  for(const b of [host,second])await execute('activateDeployment',{deploymentId:b.deploymentId,hostId:b.hostId,expectedAccountEpoch:1,newAccountEpoch:2,hostSession:session});
+  const beat=(b,sequence)=>execute('heartbeatDeployment',{...b,accountEpoch:2,ready:true,order:{session,phase:1,sequence}});
+  await beat(host,1);
+  const event=(await db.doc('botHostEvents/'+key).get()).data();
+  await notifyBotHostChange(db,key,event);
+  for(let i=2;i<=4;i++){now+=40000;await beat(host,i);}
+  await beat(second,5);
+  for(const job of (await db.collection('botHostFollowups').get()).docs)await flushHostFollowups(db,job.ref);
+  const signal=await db.doc('teams/'+teamId+'/signals/presence.sharedbot_02').get();
+  assert.ok(event.until<now);
+  assert.equal(signal.get('hints')[0].hostUntil,now+90000);
+});
+
+test('host aggregation extends only full high fanout batches',()=>{
+  assert.equal(hostFollowupDelay(1,true),350);
+  assert.equal(hostFollowupDelay(4,false),1250);
+  assert.equal(hostFollowupDelay(4,true),4250);
+  assert.equal(hostFollowupDelay(2,true),1250);
+  assert.equal(hostFollowupDelay(4,true,4),0);
+  assert.equal(hostFollowupDelay(4,true,8),5000);
+  assert.equal(hostFollowupDelay(4,true,200),9500);
+});
+
+test('a delayed primary route uses the latest lease without replaying old readiness',options,async()=>{
+  const key=hash([owner.uid,host.hostId]),session='v2_1_fixture';
+  await execute('activateDeployment',{deploymentId:host.deploymentId,hostId:host.hostId,expectedAccountEpoch:1,newAccountEpoch:2,hostSession:session});
+  const beat=sequence=>execute('heartbeatDeployment',{...host,accountEpoch:2,ready:true,order:{session,phase:1,sequence}});
+  await beat(1);
+  const notice=db.doc('botHostEvents/'+key);
+  await notice.update({at:Date.now()-120000});
+  const event=(await notice.get()).data();
+  for(let i=2;i<=4;i++){now+=40000; await beat(i);}
+  await notifyBotHostChange(db,key,event);
+  const signal=await db.doc('teams/'+teamId+'/signals/presence.sharedbot_01').get();
+  assert.ok(event.until<now);
+  assert.equal(signal.get('hints')[0].hostUntil,now+90000);
+  assert.equal(signal.get('hints')[0].readyUntil,now+90000);
+});
+
+test('another team taking over fences triage and decline while receipts stay idempotent',options,async()=>{
+  await autoGroup();
+  await say(member,1);
+  const decline={...host,taskId:autoTask(1),reason:'triage'};
+  const triage={...host,taskId:autoTask(1),action:'decline',source:'rule'};
+  await execute('recordTriage',triage);
+  await execute('declineTask',decline);
+  await say(member,2);
+  const source=db.doc('teams/'+teamId), target=db.doc('teams/second_team');
+  const bot=(await source.collection('sharedBots').doc('sharedbot_01').get()).data();
+  bot.identity.teamId=target.id;
+  await target.set({state:'active'});
+  await target.collection('members').doc(owner.uid).set({generation:1,role:'owner'});
+  await target.collection('sharedBots').doc('sharedbot_01').set(bot);
+  await target.collection('deployments').doc(host.deploymentId).set((await source.collection('deployments').doc(host.deploymentId).get()).data());
+  await store.execute(owner,{...command('activateDeployment',{deploymentId:host.deploymentId,hostId:host.hostId,
+    expectedAccountEpoch:1,newAccountEpoch:2,hostSession:'v2_3_new'}),teamId:target.id});
+  assert.equal((await execute('recordTriage',triage)).taskId,autoTask(1));
+  assert.equal((await execute('declineTask',decline)).state,'declined');
+  await assert.rejects(bidAuto(2),{code:'TASK_REVOKED'});
+  await assert.rejects(execute('recordTriage',{...triage,taskId:autoTask(2)}),{code:'TASK_REVOKED'});
+  await assert.rejects(execute('declineTask',{...decline,taskId:autoTask(2)}),{code:'TASK_REVOKED'});
+  assert.equal((await taskData(autoTask(2))).state,'queued');
+  assert.equal((await taskData(autoTask(2))).triage,undefined);
+});
+
+test('legacy deployment must activate before v2, including mixed heartbeat batches',options,async()=>{
+  const session='v2_5_upgrade';
+  const report={...host,ready:true,order:{session,sequence:1,phase:1}};
+  const key=hash([owner.uid,host.hostId]), lease=db.doc('botHostPresence/'+key);
+  const before=await lease.get();
+  await assert.rejects(execute('heartbeatDeployment',report),{code:'DEPLOYMENT_REQUIRED'});
+  assert.ok((await lease.get()).updateTime.isEqual(before.updateTime));
+  const second={...host,deploymentId:'deployment_02'};
+  await execute('publishSharedBot',publish({sharedBotId:'sharedbot_02',deployment:{...publish().deployment,...second,sharedBotId:'sharedbot_02'}}));
+  await execute('activateDeployment',{deploymentId:host.deploymentId,hostId:host.hostId,expectedAccountEpoch:1,newAccountEpoch:2,hostSession:session});
+  const ack=await execute('heartbeatDeployment',{...report,accountEpoch:2,siblings:[{...report,...second,order:{session,sequence:2,phase:1}}]});
+  assert.deepEqual(ack.accepted,[host.deploymentId]);
+  assert.deepEqual(ack.denied,[second.deploymentId]);
+  const event=(await db.doc('botHostEvents/'+key).get()).data();
+  await notifyBotHostChange(db,key,event);
+  const {bots}=await execute('listSharedBots',{},member);
+  const signals=await db.collection('teams/'+teamId+'/signals').get();
+  const hints=signals.docs.find(d=>d.get('hints')?.length===2).get('hints');
+  for(const bot of bots)assert.equal(bot.ready,hints.find(h=>h.id===bot.sharedBotId).health==='ready');
+  assert.equal(bots.filter(b=>b.ready).length,1);
 });

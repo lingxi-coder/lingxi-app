@@ -15,6 +15,8 @@ export interface SharedBotCard {
   revision: number; state: 'draft' | 'published' | 'paused' | 'retired';
   permitted: boolean; ready: boolean; onlineUntil: number; usePolicy: UsePolicy;
   quotas: RequestQuotas; instanceId?: string;
+  /** Verified host reachability, independent of readiness, quotas and owner presence. */
+  hostOnline?: boolean;
   /** Last reported display name and OS of the current deployment. */
   computer?: BotComputer;
   /** Up to three prompts pinned to this publication; selecting one only fills the member's draft. */
@@ -226,7 +228,7 @@ export interface ChatScheduleListResult { schedules: ChatSchedule[]; nextCursor?
 export interface ChatScheduleChangeResult { schedule: ChatSchedule }
 export type HostChatScheduleResult = ChatScheduleListResult | ChatScheduleChangeResult;
 export interface MemberExecutionPayloads {
-  listSharedBots: { after?: string; sharedBotId?: string };
+  listSharedBots: { after?: string; sharedBotId?: string; sharedBotIds?: string[] };
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
   submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };

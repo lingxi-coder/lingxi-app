@@ -69,3 +69,10 @@ test('the Team index backs off after terminal errors and resumes on a server sna
   context.mock.timers.tick(60_000);
   assert.equal(watches.length, 4);
 });
+
+test('the heartbeat transport preserves the verified server rate limit window', async () => {
+  const { teamsTransport } = await import('../../../packages/teams/index');
+  const api = teamsTransport('', async () => 'fixture', async () =>
+    Response.json({ error: { code: 'RATE_LIMITED', retryAfterMs: 22750 } }, { status: 429 }));
+  await assert.rejects(api('/presence', {}), { code: 'RATE_LIMITED', status: 429, retryAfterMs: 22750 });
+});

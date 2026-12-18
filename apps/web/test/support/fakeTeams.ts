@@ -58,7 +58,10 @@ export class FakeTeams {
   execute: (command: TeamCommand) => Promise<TeamResult> = async command => { this.teamCommands.push(command); return {}; };
   messages: <T>(command: MessageCommand) => Promise<T> = async <T>(command: MessageCommand) => {
     this.commands.push(structuredClone(command));
-    if (command.action === 'listSharedBots') return { bots: structuredClone(this.bots) } as T;
+    if (command.action === 'listSharedBots') {
+      const ids = command.payload.sharedBotIds;
+      return { bots: structuredClone(ids ? this.bots.filter(bot => ids.includes(bot.sharedBotId)) : this.bots) } as T;
+    }
     if (command.action === 'listTasks') return { tasks: [] } as T;
     if (command.action === 'read') return { lastReadSeq: command.lastReadSeq } as T;
     return {} as T;

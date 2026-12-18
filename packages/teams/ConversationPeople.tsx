@@ -1,10 +1,16 @@
+import { memo, useMemo } from 'react';
+import { MemberStatus, type Presence } from './MemberPresence';
 import type { TeamMember, TeamRole } from './index';
 import { useTeamsText } from './i18n';
 import { Avatar, Icon, type RenderAvatar } from './ui';
 import type { panelParticipants } from './workspace';
 
+export const MemberAvatar = memo(Avatar, (a, b) => a.render === b.render && a.size === b.size && a.photo === b.photo
+  && a.identity.kind === b.identity.kind && a.identity.id === b.identity.id && a.identity.name === b.identity.name);
+
 /** Use real channel membership and roles. Connection state is not a presence signal. */
-export function ChannelRoster({ people, members, admins, selfRole, locale, renderAvatar, onAddFriend }: {
+export function ChannelRoster({ presence, people, members, admins, selfRole, locale, renderAvatar, onAddFriend }: {
+  presence?: Presence;
   people: ReturnType<typeof panelParticipants>;
   members: ReadonlyMap<string, TeamMember>;
   admins: ReadonlySet<string>;
@@ -32,11 +38,11 @@ export function ChannelRoster({ people, members, admins, selfRole, locale, rende
         {rows.map(person => {
           const member = person.kind === 'user' && !person.self ? members.get(person.id) : undefined;
           const identity = <>
-            <Avatar identity={person} size={32} render={renderAvatar} />
-            <b title={person.name}>{person.name}</b>
+            <MemberAvatar identity={person} size={32} render={renderAvatar} />
+            <div className="tw-person-text"><b title={person.name}>{person.name}</b>{person.kind !== 'task' ? <MemberStatus bot={person.kind === 'bot'} presence={presence} uid={person.id} locale={locale} /> : null}</div>
             {person.self && person.name !== t('teams_you') ? <small>{t('teams_you')}</small> : null}
           </>;
-          return <li key={person.id}>{member && onAddFriend ?
+          return <li key={person.kind + ':' + person.id}>{member && onAddFriend ?
             <button type="button" className="tw-person-row" aria-haspopup="dialog"
               aria-label={`${person.name} · ${t('friends_menu_view_profile')}`} onClick={() => onAddFriend(member)}>
               {identity}<Icon name="chevronRight" size={14} />
@@ -47,7 +53,8 @@ export function ChannelRoster({ people, members, admins, selfRole, locale, rende
   </div>;
 }
 
-export function ConversationPeople({ people, directory, locale, renderAvatar, onAddFriend }: {
+export function ConversationPeople({ presence, people, directory, locale, renderAvatar, onAddFriend }: {
+  presence?: Presence;
   people: ReturnType<typeof panelParticipants>;
   directory: readonly TeamMember[];
   locale: string;
@@ -55,13 +62,14 @@ export function ConversationPeople({ people, directory, locale, renderAvatar, on
   onAddFriend?(member: TeamMember): void;
 }) {
   const t = useTeamsText(locale);
+  const byId = useMemo(() => new Map(directory.map(member => [member.uid, member])), [directory]);
   return <ul className="tw-people" aria-label={t('teams_members')}>
     {people.map(person => {
-      const member = person.kind === 'user' && !person.self ? directory.find(candidate => candidate.uid === person.id) : undefined;
+      const member = person.kind === 'user' && !person.self ? byId.get(person.id) : undefined;
       const identity = <>
-        <Avatar identity={person} size={40} render={renderAvatar} />
+        <MemberAvatar identity={person} size={40} render={renderAvatar} />
         <div className="tw-person-text"><b>{person.name}</b>{person.self && person.name !== t('teams_you') ? <small>{t('teams_you')}</small>
-          : person.kind === 'bot' ? <small>{t('teams_bot_tag')}</small> : null}</div>
+          : person.kind === 'bot' ? <small>{t('teams_bot_tag')}</small> : null}{person.kind !== 'task' ? <MemberStatus bot={person.kind === 'bot'} presence={presence} uid={person.id} locale={locale} /> : null}</div>
       </>;
       return <li key={`${person.kind}:${person.id}`}>
         {member && onAddFriend ? <details className="tw-member-actions">

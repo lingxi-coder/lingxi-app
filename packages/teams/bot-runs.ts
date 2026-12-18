@@ -69,6 +69,7 @@ export function useTeamTasks(api: TeamsApi, scope: ExecutionScope, conversationI
     again.current = () => void refresh();
     void refresh();
     const stop = api.onMessagesChanged(signal => {
+      if (signal?.presenceOnly) return;
       if (!signal?.conversationId || signal.bots || !conversationId || signal.conversationId === conversationId) void refresh();
     });
     const visibilityChanged = () => {

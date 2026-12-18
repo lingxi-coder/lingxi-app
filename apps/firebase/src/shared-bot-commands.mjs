@@ -25,6 +25,10 @@ const fileName = z.string().min(1).max(120).refine(value => value === value.trim
 const thread = { conversationId: executionId };
 const task = { taskId: executionId };
 const host = { deploymentId: executionId, hostId: executionId, accountEpoch: positive };
+const heartbeat = z.object({ ...host,
+    order: z.object({ session: executionId, phase: positive, sequence: positive }).strict().optional(),
+    ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional(), chatSchedules: z.union([z.boolean(), z.literal('unknown')]).optional() }).strict()
+    .refine(value => !value.ready || value.healthReason === undefined, 'Only an unhealthy deployment has a health reason');
 const unique = values => new Set(values).size === values.length;
 export const publishedInput = z.object({
   resourceId: executionId, revision: positive, digest,
@@ -130,7 +134,7 @@ const payloads = {
   createConversation: z.object({ ...thread, kind: z.enum(['bot_dm', 'group', 'channel']),
     title: z.string().trim().min(1).max(120), participantUids: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)).min(1).max(200).refine(unique),
     sharedBotIds: z.array(executionId).min(1).max(8).refine(unique) }).strict(),
-  publishSharedBot: z.object({
+  publishSharedBot: z.object({ hostSession: executionId.optional(),
     sharedBotId: executionId, expectedRevision: cursor, name: z.string().trim().min(1).max(80),
     description: z.string().max(500), usePolicy, examples: examples.optional(),
     deployment: deploymentRecord,
@@ -160,20 +164,22 @@ const payloads = {
   acceptTransfer: z.object({ transferId: executionId }).strict(),
   readTransferPart: z.object({ transferId: executionId, index: z.number().int().min(0).max(7) }).strict(),
   // The new maintainer publishes exactly what was handed over, from their own deployment.
-  completeTransfer: z.object({ transferId: executionId, deployment: deploymentRecord,
+  completeTransfer: z.object({ hostSession: executionId.optional(), transferId: executionId, deployment: deploymentRecord,
     inputs: z.array(z.object({ resourceId: executionId, revision: positive, digest, kind: z.enum(['persona', 'file', 'skill']) }).strict())
       .min(1).max(50).refine(values => unique(values.map(value => value.resourceId))) }).strict(),
   // The maintainer takes the offer back, or the member it was made to declines it.
   endTransfer: z.object({ transferId: executionId }).strict(),
   getTransfer: z.object({ transferId: executionId }).strict(),
-  listSharedBots: z.object({ after: executionId.optional(), sharedBotId: executionId.optional(),
+  listSharedBots: z.object({ hostOnly: z.literal(true).optional(), after: executionId.optional(), sharedBotId: executionId.optional(),
     sharedBotIds: z.array(executionId).min(1).max(50).refine(unique).optional() }).strict()
-    .refine(value => [value.after, value.sharedBotId, value.sharedBotIds].filter(Boolean).length <= 1),
+    .refine(value => (!value.hostOnly || value.sharedBotIds || value.sharedBotId) && [value.after, value.sharedBotId, value.sharedBotIds].filter(Boolean).length <= 1),
   pauseSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
   deleteSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
-  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional(), chatSchedules: z.union([z.boolean(), z.literal('unknown')]).optional() }).strict()
-    .refine(value => !value.ready || value.healthReason === undefined, 'Only an unhealthy deployment has a health reason'),
-  activateDeployment: z.object({ deploymentId: executionId, hostId: executionId,
+  heartbeatDeployment: heartbeat.safeExtend({ siblings: z.array(heartbeat).min(1).max(3).optional() }).strict()
+    .refine(p => !p.siblings || (p.order && unique([p, ...p.siblings].map(x => x.deploymentId))
+      && p.siblings.every(x => x.hostId === p.hostId && x.order?.session === p.order.session
+        && x.order.phase === p.order.phase && (x.ready || !!x.healthReason) === (p.ready || !!p.healthReason)))),
+  activateDeployment: z.object({ hostSession: executionId.optional(), deploymentId: executionId, hostId: executionId,
     expectedAccountEpoch: positive, newAccountEpoch: positive }).strict()
     .refine(value => value.newAccountEpoch > value.expectedAccountEpoch, 'Account epoch must advance'),
   // A message that asks Bots, carries files, or both. A message with neither is an ordinary message and is not sent here.
@@ -196,8 +202,9 @@ const payloads = {
   claimChatSchedule: z.object({ ...host, ...thread, scheduleId: executionId, expectedRevision: positive,
     expectedClockVersion: positive, scheduledFor: positive.nullable(), releasedTaskId: executionId.optional() }).strict(),
   failScheduledPreparation: z.object({ ...host, ...task, failure: z.enum(['retry', 'unsafe']) }).strict(),
-  listHostTasks: z.object({ ...host, after: z.string().regex(/^\d{1,16}:[A-Za-z0-9_-]{8,64}$/u)
-    .refine(value => Number.isSafeInteger(Number(value.split(':', 1)[0]))).optional() }).strict(),
+  listHostTasks: z.object({ ...host, sharedCursor: z.literal(true).optional(), counterOnly: z.literal(true).optional(), siblings: z.array(z.object(host).strict()).min(1).max(9).optional(), after: z.string().regex(/^\d{1,16}:[A-Za-z0-9_-]{8,64}$/u)
+    .refine(value => Number.isSafeInteger(Number(value.split(':', 1)[0]))).optional() }).strict().refine(p => !p.siblings || (!p.counterOnly
+      && unique([p, ...p.siblings].map(x => x.deploymentId)) && p.siblings.every(x => x.hostId === p.hostId))),
   startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, expectedMessageSeq: positive.optional(),
     expectedSessionPartition: z.string().regex(/^[a-f0-9]{64}$/u).optional(), permitNonce: permitNonce.optional() }).strict(),
   prepareTask: z.object({ ...host, ...task }).strict(),

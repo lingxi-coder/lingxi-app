@@ -3,7 +3,7 @@ import * as firestore from './teams-firestore-reads.js';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, initializeAuth, browserLocalPersistence, signInWithCustomToken, signOut } from 'firebase/auth';
 import { connectFirestoreEmulator, initializeFirestore, memoryLocalCache, persistentLocalCache, persistentSingleTabManager, terminate } from 'firebase/firestore';
-import { prefetchFirestoreMessages, watchFirestoreMessages } from '../../../../packages/teams/firestore.js';
+import { releaseIdleBotSignals, prefetchFirestoreMessages, watchFirestoreMessages } from '../../../../packages/teams/firestore.js';
 import type { TeamsFirestoreOptions } from '../main/teams/firestore.js';
 import type { MessageScope } from '../../../../packages/teams/messages.js';
 import { createChatSourceReader, type ChatReadRequest } from '../../../../packages/teams/chat-source.js';
@@ -65,7 +65,7 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
     if (message.type === 'close') {
       reader?.close(); reader = undefined; history=undefined;
       for (const stop of stops.values()) stop(); stops.clear();
-      const current=session;session=undefined;
+      const current=session;session=undefined; releaseIdleBotSignals(current.db);
       if (message.clearAuthentication) await signOut(current.auth);
       await terminate(current.db); await deleteApp(current.app);
       port.postMessage({ type: 'closed' }); return;
@@ -111,7 +111,13 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
       snapshot => {
         if(snapshot.kind==='error' || snapshot.kind==='directory' && !snapshot.conversations.some(row=>row.id===message.conversationId))
           history?.revoke(message.scope,message.conversationId);
+        if (snapshot.kind === 'signal' && snapshot.signal?.botTeam) {
+          if (forwarded.has(snapshot.signal)) return;
+          forwarded.add(snapshot.signal);
+        }
         port.postMessage({type:'snapshot',id:message.id,snapshot});
       }, () => !!session && session.auth.currentUser?.uid === session.uid, message.postId, prime));
   }
 });
+
+const forwarded = new WeakSet<object>();

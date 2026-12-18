@@ -1,6 +1,22 @@
 {
   "indexes": [
     {
+      "collectionGroup": "teamPresence",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "shard", "order": "ASCENDING" },
+        { "fieldPath": "dueAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "teamPresence",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "shard", "order": "ASCENDING" },
+        { "fieldPath": "purgeAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "messages",
       "queryScope": "COLLECTION",
       "fields": [
@@ -993,6 +1009,33 @@
     }
   ],
   "fieldOverrides": [
+    { "collectionGroup": "botHostProgress", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "retired", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "signals", "fieldPath": "presenceExpiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "changes", "fieldPath": "presenceExpiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "deployments", "fieldPath": "presenceKey", "indexes": [
+      { "queryScope": "COLLECTION_GROUP", "order": "ASCENDING" }
+    ] },
+    { "collectionGroup": "presenceRepairs", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "botHostFollowups", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "botHostEvents", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "deployments", "fieldPath": "order", "indexes": [] },
+    { "collectionGroup": "deployments", "fieldPath": "healthUntil", "indexes": [] },
+    { "collectionGroup": "deployments", "fieldPath": "onlineUntil", "indexes": [] },
+    { "collectionGroup": "deployments", "fieldPath": "checkedAt", "indexes": [] },
+    { "collectionGroup": "botHostPresence", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "membershipAt", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "indexAt", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "indexVersion", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "teamIds", "indexes": [] },
+    { "collectionGroup": "changes", "fieldPath": "hints", "indexes": [] },
+    { "collectionGroup": "signals", "fieldPath": "hints", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "shard", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "renewedAt", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "dueAt", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "purgeAt", "indexes": [] },
+    { "collectionGroup": "teamPresence", "fieldPath": "online", "indexes": [] },
+    { "collectionGroup": "memberPresence", "fieldPath": "online", "indexes": [] },
     { "collectionGroup": "chatSchedules", "fieldPath": "prompt", "indexes": [] },
     { "collectionGroup": "chatSchedules", "fieldPath": "instructionAccess", "indexes": [] },
     { "collectionGroup": "tasks", "fieldPath": "scheduledOccurrence.prompt", "indexes": [] },

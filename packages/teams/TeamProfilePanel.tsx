@@ -1,10 +1,12 @@
+import { MemberStatus, useMemberPresence } from './MemberPresence';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChannelDirectory } from './ChannelManagement';
 import { TEAM_DUTIES, hasTeamDuty, type TeamMember } from './index';
 import { TeamSettingsPage } from './TeamSettingsPage';
 import type { TeamsPanel } from './TeamSettingsSurface';
 import { useTeamsText } from './i18n';
-import { Avatar, type RenderAvatar } from './ui';
+import type { RenderAvatar } from './ui';
+import { MemberAvatar } from './ConversationPeople';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace';
 
 interface TeamProfilePanelProps {
@@ -34,6 +36,7 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, vert
   const panel = useRef<HTMLDivElement>(null);
   const moveFocus = useRef(false);
   const showManagement = managing && (canManage || section === 'bots');
+  const presence = useMemberPresence(workspace, snapshot, visible && !showManagement);
   useLayoutEffect(() => {
     if (!moveFocus.current) return;
     moveFocus.current = false;
@@ -73,8 +76,8 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, vert
         }} />
       <h3>{t('teams_members')}</h3>
       <ul className="tw-channel-roster">{directory.map(member => <li key={member.uid}>
-        <Avatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={32} render={renderAvatar} />
-        <div className="tw-person-text"><b>{member.displayName}</b><small>{t(member.role === 'owner' ? 'teams_owner' : member.role === 'admin' ? 'teams_admin' : 'teams_member')}</small></div>
+        <MemberAvatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={32} render={renderAvatar} />
+        <div className="tw-person-text"><b>{member.displayName}</b><MemberStatus presence={presence} uid={member.uid} locale={locale} /><small>{t(member.role === 'owner' ? 'teams_owner' : member.role === 'admin' ? 'teams_admin' : 'teams_member')}</small></div>
         {member.uid !== uid && onAddFriend ? <button type="button" aria-haspopup="dialog"
           onClick={() => onAddFriend(member)}>{t('friends_menu_view_profile')}</button> : null}
       </li>)}</ul>

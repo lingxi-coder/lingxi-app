@@ -1,3 +1,4 @@
+import { MemberStatus, useMemberPresence } from './MemberPresence';
 import { TeamDataSettings } from './TeamDataSettings';
 import { dataText } from './data-text';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -83,6 +84,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     { id: 'bots', text: t('remote_bots'), icon: 'bot' },
   ];
   const active = sections.find(item => item.id === section) ?? sections[0]!;
+  const presence = useMemberPresence(workspace, snapshot, visible && active.id === 'members');
   useEffect(() => { if (active.id !== section) setSection(active.id); }, [active.id, section]);
   if (!team) return null;
   const selectSection = (next: TeamSettingsSection) => {
@@ -168,7 +170,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
               <div className="tw-person-text">
                 <div className="tw-team-member-name"><b>{member.displayName}</b>
                   {member.uid === uid ? <small>{t('teams_you')}</small> : null}</div>
-                <div className="tw-role-line"><SettingsRole elevated={member.role !== 'member'}>{role(member.role)}</SettingsRole></div>
+                <div className="tw-role-line"><SettingsRole elevated={member.role !== 'member'}>{role(member.role)}</SettingsRole><MemberStatus presence={presence} uid={member.uid} locale={locale} /></div>
               </div>
             </>;
             const friend = onAddFriend && member.uid !== uid;

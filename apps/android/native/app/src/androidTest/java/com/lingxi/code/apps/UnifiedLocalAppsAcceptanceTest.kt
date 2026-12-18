@@ -48,8 +48,10 @@ class UnifiedLocalAppsAcceptanceTest {
         File(source, "dist/index.html").writeText("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
             <button id="pick">Choose acceptance photo</button><pre id="result">Waiting</pre>
-            <script>document.getElementById('pick').addEventListener('click',async()=>{
-              try { const [file]=await localApp.files.pick({accept:'image/*'});
+            <script type="module">
+            import "/__local_app_sdk.js";
+            document.getElementById('pick').addEventListener('click',async()=>{
+              try { const [file]=await localApp.files.pick({multiple:false});
                 document.getElementById('result').textContent=file ? `${'$'}{file.name}|${'$'}{file.size}|${'$'}{file.type}` : 'cancelled';
               } catch(error) { document.getElementById('result').textContent=String(error); }
             });</script>
@@ -58,19 +60,22 @@ class UnifiedLocalAppsAcceptanceTest {
         val record = published.getJSONObject("record").appRecord()
         val filename = "LingXi-External-Browser-${UUID.randomUUID()}.jpg"
         val bytes = File(localAppFixtures(context), "test-photo.jpg").readBytes()
-        val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-            }) ?: error("Cannot create the isolated picker fixture")
-        context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
-        context.contentResolver.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        val tree = android.provider.DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.filesfixtures", "root")
+        context.startActivity(android.content.Intent(instrumentation.context, com.lingxi.code.project.WorkspaceTestDocumentsActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        withTimeout(5_000) {
+            while (context.checkUriPermission(tree, android.os.Process.myPid(), android.os.Process.myUid(),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) delay(25)
+        }
+        val folder = requireNotNull(androidx.documentfile.provider.DocumentFile.fromTreeUri(context, tree))
         val browserPackages = LocalAppBrowser.installedHandlerPackages(context, "http://127.0.0.1/")
         assertTrue("Install or enable an HTTP browser before this acceptance", browserPackages.isNotEmpty())
         val intent = android.content.Intent().setClassName(context.packageName, "com.lingxi.code.apps.LocalAppAcceptanceActivity")
             .putExtra("appId", record.id).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val photo = requireNotNull(folder.createFile("image/jpeg", filename))
         try {
+            requireNotNull(context.contentResolver.openOutputStream(photo.uri)).use { it.write(bytes) }
             NativeAppActivityHost(intent).use { host ->
                 var browserPackage = ""
                 withTimeout(60_000) {
@@ -95,10 +100,50 @@ class UnifiedLocalAppsAcceptanceTest {
                 assertTrue("Browser page should expose its photo picker", button?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
                 withTimeout(25_000) {
                     while (true) {
-                        var item = find(instrumentation.uiAutomation.rootInActiveWindow, filename)
-                        if (item != null) {
-                            while (item != null && !item.isClickable) item = item.parent
-                            if (item?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) break
+                        val root = instrumentation.uiAutomation.rootInActiveWindow
+                        // A browser can ask for camera access before showing DocumentsUI.
+                        // The fixture only needs a single file selected by its exact name.
+                        if (root?.packageName == "com.google.android.permissioncontroller" &&
+                            find(root, "Allow Chrome to take pictures and record video?") != null) {
+                            find(root, "Deny")?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            delay(250)
+                            continue
+                        }
+                        val item = find(root, filename)
+                        if (item == null && root?.packageName == "com.google.android.documentsui") {
+                            var folderButton = find(root, "LingXi Test Fixtures")
+                            while (folderButton != null && !folderButton.isClickable) folderButton = folderButton.parent
+                            folderButton?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        }
+                        if (item != null && item.isVisibleToUser && item.packageName == "com.google.android.documentsui") {
+                            // DocumentsUI handles touches on its list, not ACTION_CLICK on titles.
+                            instrumentation.uiAutomation.waitForIdle(350, 4_000)
+                            if (!item.refresh() || item.text?.toString() != filename || !item.isVisibleToUser) continue
+                            val tile = generateSequence(item) { it.parent }.firstOrNull {
+                                it.collectionItemInfo != null || it.viewIdResourceName == "com.google.android.documentsui:id/item_root"
+                            } ?: error("The selected photo is not in the DocumentsUI file grid")
+                            val bounds = android.graphics.Rect().also(tile::getBoundsInScreen)
+                            check(!bounds.isEmpty)
+                            val finger = android.view.MotionEvent.PointerProperties().apply {
+                                id = 0
+                                toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+                            }
+                            val point = android.view.MotionEvent.PointerCoords().apply {
+                                x = bounds.exactCenterX()
+                                y = bounds.exactCenterY()
+                                size = 1f
+                            }
+                            val down = android.os.SystemClock.uptimeMillis()
+                            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                                if (action == android.view.MotionEvent.ACTION_UP) delay(65)
+                                point.pressure = if (action == android.view.MotionEvent.ACTION_DOWN) 1f else 0f
+                                val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                                    action, 1, arrayOf(finger), arrayOf(point), 0, 0, 1f, 1f, 0, 0,
+                                    android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+                                try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+                            }
+                            delay(500)
+                            if (instrumentation.uiAutomation.rootInActiveWindow?.packageName != item.packageName) break
                         }
                         delay(250)
                     }
@@ -110,9 +155,9 @@ class UnifiedLocalAppsAcceptanceTest {
                 android.util.Log.i("LocalAppAcceptance", "EXTERNAL_BROWSER_PHOTO_PICKER PASS browser=$browserPackage system-photo-picker-returned-browser-File")
             }
         } finally {
-            context.contentResolver.delete(uri, null, null)
             runCatching { apps.remove(record.id) }
             source.deleteRecursively()
+            check(photo.delete())
         }
     }
 

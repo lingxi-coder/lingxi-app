@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 version = "1.1.5"
 notes = "AI-assisted full package source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-03/batch002-lane-a-continuation.md (SHA-256 957c4eade00b63db081f53cac4ffa7c3639f5fd84b17dae862b2afd00cb1264f); cross-review: supply-chain/reviews/2026-11-03/batch002-lane-a-continuation-cross.md (SHA-256 597e868245e601e4f79a743f1e63c215570dd4fcc46412fd86defc8df2109189). Exact crates.io package source and documented API use; dependencies and cross-package conformance reviewed separately. Explicit limits and corrected IDNA consumer summary are recorded."
 
+[[audits.askama_macros]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.16.1"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/app.md (SHA-256 a94233dd5f64c5423496237ba2aea0ffe73199a30119c6bb609d95ac7e76335b). Dependency implementations are outside this review."
+
 [[audits.borrow-or-share]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -55,6 +61,12 @@ criteria = "safe-to-run"
 version = "0.1.13"
 notes = "AI-assisted full exact-version source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-03/diff-0.1.13.md (SHA-256 4266434dd83b15fe427c892214b3bd9a2ee7cf1a1145967552354eeb7a1ef4c9); cross-review: supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Caller-controlled input can require O(m*n) memory/time; packaged tests may write their fixtures on read failure. No safe-to-deploy claim."
 
+[[audits.doc-comment]]
+who = "Codex (AI)"
+criteria = "safe-to-run"
+version = "0.3.4"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/app.md (SHA-256 a94233dd5f64c5423496237ba2aea0ffe73199a30119c6bb609d95ac7e76335b). Dependency implementations are outside this review."
+
 [[audits.futures-core]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -97,6 +109,12 @@ criteria = "safe-to-deploy"
 version = "1.70.2"
 notes = "AI-assisted full exact-version source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-04/round5/is-terminal/review.md (SHA-256 09697afd79089e272cd7ee80b1eeec0539996dfa246a12117ccd2311e39d3ecf); cross-review: supply-chain/reviews/2026-11-04/round5/is-terminal/root-cross-review.md (SHA-256 0ca09f989a1bde1869c99daef1cd80be9f48bc8faf29cec56114f0070960e71d). Seven standard-library delegations reviewed; compiler, standard library, operating systems and consumers are separate subjects."
 
+[[audits.jiff-tzdb-platform]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.0"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
 [[audits.mac]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -108,6 +126,18 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.1.1"
 notes = "AI-assisted full source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-03/memmem-0.1.1.md (SHA-256 98ac1ebca85ab781f8a35274b179c1d5e31d8e3140fb83909af1e94a8b2f1862); independent review: supply-chain/reviews/2026-11-03/batch002-lane-b-cross-3.md (SHA-256 3ae895feedbf790e9f6b0be20649e310d39fd10951c1702ec0e0a5e8e5df09fe). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
+
+[[audits.new_debug_unreachable]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.6"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
+[[audits.num]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.3"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
 
 [[audits.once_cell_polyfill]]
 who = "Codex AI-assisted"
@@ -168,6 +198,12 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.9.5"
 notes = "AI-assisted full exact package source review and independent cross-review. Primary: supply-chain/reviews/2026-11-03/round3/lane-a/review.md (SHA-256 d77a65649ed69b6e72a9d852398fb5c65eaeb3f2b04ca44a4ac3ea922aa9c309); cross-review: supply-chain/reviews/2026-11-03/round3/lane-b/cross-lane-a/review.md (SHA-256 a82135ef07f1e8a0c288923b315864b252076ef54076c0044f0a72e01c24667b). Trust RUSTC/PATH and compiler output; fixed direct version subprocess has no shell. Nonzero-exit and permissive date/channel parsing limits recorded. Dependencies and downstream build decisions reviewed separately."
+
+[[audits.visibility]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
 
 [[audits.wasm-bindgen-futures]]
 who = "Codex AI-assisted"

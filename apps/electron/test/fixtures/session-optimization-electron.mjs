@@ -73,6 +73,11 @@ async function main() {
     assert.equal(narrow.activeMounted, true); assert.equal(narrow.focused, true);
     web.setZoomFactor(1); win.setSize(1200, 800); await settle();
 
+    // A mapped window can receive a real hover when the viewport moves.
+    // Establish the same starting selection before exercising manual scroll.
+    await js(`document.querySelector('.session-picker-row[aria-posinset="1"]').dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))`);
+    await settle();
+    assert.equal((await geometry()).position, '1');
     await js(`${list}.scrollTop = 66 * 2500; ${list}.dispatchEvent(new Event('scroll', { bubbles: true }))`); await settle();
     const manual = await geometry();
     assert.ok(manual.scrollTop > 160000); assert.equal(manual.activeMounted, true); assert.equal(manual.position, '1');

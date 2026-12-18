@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseDylibDependencies } from '../scripts/gstreamer-macos.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseDylibDependencies, relocateCerberoBuildPaths } from '../scripts/gstreamer-macos.mjs';
 
 test('universal Mach-O headers are excluded without losing slice-specific dependencies', () => {
   const path = '/SDK Files/libgstapp.dylib';
@@ -13,4 +16,22 @@ test('universal Mach-O headers are excluded without losing slice-specific depend
     '@rpath/libglib.dylib', '/usr/lib/libSystem.B.dylib', '/external SDK/libextra.dylib',
   ]);
   assert.deepEqual(parseDylibDependencies(path + ':\n' + common, path), ['@rpath/libglib.dylib']);
+});
+
+test('only pinned universal SDK paths move and binary offsets stay fixed', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cerbero-check-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'probe');
+  const prefix = '/Users/nirbheek/projects/repos/cerbero.git/1.28/build/';
+  const unrelated = '/Users/test/other-build/lib';
+  const data = [prefix + 'dist/darwin_universal/arm64/lib', unrelated,
+    prefix + 'sources/darwin_universal/x86_64/src', prefix + 'dist/other/lib'].join('\0');
+  writeFileSync(file, data);
+  relocateCerberoBuildPaths(file);
+  const result = readFileSync(file, 'utf8');
+  assert.equal(result.length, data.length);
+  assert.equal(result.indexOf(unrelated), data.indexOf(unrelated));
+  assert.equal(result.indexOf('x86_64/src'), data.indexOf('x86_64/src'));
+  assert.equal(result.split('/var/empty/').length, 3);
+  assert.ok(result.endsWith(prefix + 'dist/other/lib'));
 });

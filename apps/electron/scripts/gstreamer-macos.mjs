@@ -3,6 +3,8 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  writeFileSync,
   realpathSync,
   rmSync,
 } from 'node:fs';
@@ -138,6 +140,25 @@ function addRpath(binary, rpath) {
   if (!rpaths(binary).includes(rpath)) execFileSync('/usr/bin/install_name_tool', ['-add_rpath', rpath, binary]);
 }
 
+// The pinned Cerbero SDK also records its build prefix in compiled strings
+// (locale, plugin and helper defaults). These paths must never point into
+// another user's home. Keep offsets fixed and use only the bundled runtime.
+const cerberoBuild = Buffer.from('/Users/nirbheek/projects/repos/cerbero.git/1.28/build/');
+const inertBuild = Buffer.from('/var/empty/gstreamer-1.28-build'.padEnd(cerberoBuild.length, '/'));
+
+export function relocateCerberoBuildPaths(staged) {
+  const bytes = readFileSync(staged);
+  let changed = false;
+  for (const tree of ['dist', 'sources']) {
+    const prefix = Buffer.concat([cerberoBuild, Buffer.from(tree + '/darwin_universal/')]);
+    for (let pos = bytes.indexOf(prefix); pos !== -1; pos = bytes.indexOf(prefix, pos + prefix.length)) {
+      inertBuild.copy(bytes, pos);
+      changed = true;
+    }
+  }
+  if (changed) writeFileSync(staged, bytes);
+}
+
 function rebaseBinary(binary, libraryDirectory, pluginDirectory, executablePath, replacements, isExecutable = false) {
   for (const oldPath of rpaths(binary)) {
     execFileSync('/usr/bin/install_name_tool', ['-delete_rpath', oldPath, binary]);
@@ -243,14 +264,12 @@ export function prepareMacGStreamerRuntime(sidecar, frameworksDirectory, expecte
   }
   for (const item of replacementsByDestination.values()) {
     const destination = item.destination;
-    if (item.plugin) {
-      // Plugins live beside the library bundle so Rust can load them by one
-      // directory path while their dependencies resolve through this rpath.
-      copyFileSync(item.source, destination);
-      rebaseBinary(destination, libraryDirectory, pluginDirectory, sidecar, item.replacements);
-    } else {
-      rebaseBinary(destination, libraryDirectory, null, sidecar, item.replacements);
-    }
+    if (item.plugin) copyFileSync(item.source, destination);
+    // The universal SDK ships local symbols with build-machine paths.
+    // Strip only staged dylibs, keeping exports and the SDK intact.
+    run('/usr/bin/strip', ['-S', '-x', destination]);
+    relocateCerberoBuildPaths(destination);
+    rebaseBinary(destination, libraryDirectory, item.plugin ? pluginDirectory : null, sidecar, item.replacements);
   }
   rebaseBinary(sidecar, libraryDirectory, null, sidecar, sidecarReplacements, true);
   return {

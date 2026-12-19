@@ -1,0 +1,92 @@
+{
+  "packages": {
+    "futf-0.1.5": {
+      "archive_checksum": "df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843",
+      "archive_url": "https://static.crates.io/crates/futf/futf-0.1.5.crate",
+      "cache_archive_equal": true,
+      "cache_extracted_files_equal": true,
+      "files_sha256": {
+        ".cargo_vcs_info.json": "2e9486e2b9959b441dda4410654926c963644bfde9bfaf23e7b75881c005a536",
+        ".gitignore": "f9b1ca6ae27d1c18215265024629a8960c31379f206d9ed20f64e0b2dcf79805",
+        ".travis.yml": "39ae258d4dbe2ca1b13ce787a9d4f6b29e7b0a007797cd6de0cabf39a78c0c51",
+        "Cargo.toml": "969dea475ecafd7cdc49b65403f6dcc241ab63e50df8fff054480c9816857b03",
+        "Cargo.toml.orig": "bdf9153dbc951f19c75d02723d9917e3c110846fd894d448bea7a1035cfed406",
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "60a7062291b01ba068f300612cdbdc20382ac1d4934f07bcdd7167c15299f309",
+        "README.md": "933cfbcce46af48e2dbaa75f042df2143d726b983a546f57ca0eb5fb93e220b5",
+        "src/lib.rs": "90628646d656c57504b4e7b5c3f3986fffcac31e710e7cc212fb63d836d89833",
+        "src/test.rs": "0ca773b918809aeb73f75c75c0640d78cdc824efd995f136603a567239578c47"
+      },
+      "index_checksum": "df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843",
+      "index_url": "https://index.crates.io/fu/tf/futf",
+      "lock_checksum": "df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843",
+      "yanked": false
+    },
+    "new_debug_unreachable-1.0.6": {
+      "archive_checksum": "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086",
+      "archive_url": "https://static.crates.io/crates/new_debug_unreachable/new_debug_unreachable-1.0.6.crate",
+      "cache_archive_equal": true,
+      "cache_extracted_files_equal": true,
+      "files_sha256": {
+        ".cargo_vcs_info.json": "6786bdb6b634c67c60a14a18d6ea40add943b29ed483bb9e2693b22e28af18d1",
+        ".gitignore": "f58cbb29ee4ff8a030c1e32d3f4ac2b19753d7fdf8f72d050d4bda1353364fda",
+        ".travis.yml": "d91d0d75087934c2d0503a8c04439fea459a19182021bb0b699644d442f5b6fc",
+        "Cargo.lock": "b2b94213dc095ad155858adb9342ccee8f5839b30761c77a8c2a1a90c6f28ce2",
+        "Cargo.toml": "c89bebeeaf164811c20eca172f592e26a1d21d8d91b3c9a367ad745015eb78e2",
+        "Cargo.toml.orig": "3ec7bb009318c1d1a148c1c1a9c12be9279ab73b72615f1edadaa90f9b6856ca",
+        "LICENSE-MIT": "f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4",
+        "README.md": "614d60e78bd8c3d8172b2650f86d44c703471dab8a35805736861f09158e5501",
+        "examples/simple.rs": "f1fac7f8308469568b601218ea03d213584f0a51b779a3bcb78ecb40ede72483",
+        "src/lib.rs": "84efbf03c7f7d97e3133ad03da3b9a6941a2c1ea28134a60d82270423f9a807d",
+        "tests/check.rs": "85c0af86aa50de966d85c19fb88b47aec8c85532185b63cae0bef9c787baead5"
+      },
+      "index_checksum": "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086",
+      "index_url": "https://index.crates.io/ne/w_/new_debug_unreachable",
+      "lock_checksum": "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086",
+      "yanked": false
+    },
+    "string_cache-0.8.9": {
+      "archive_checksum": "bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f",
+      "archive_url": "https://static.crates.io/crates/string_cache/string_cache-0.8.9.crate",
+      "cache_archive_equal": true,
+      "cache_extracted_files_equal": true,
+      "files_sha256": {
+        ".cargo_vcs_info.json": "b489e2065958d8df4d9e5cedf7291cc90ffb3345036520c4a8ee530437a61420",
+        ".github/workflows/ci.yml": "1455424ec6b0a00c78432aa8e7fd1538f04115953bc880995f38cbdd2fabd563",
+        ".gitignore": "07c752064f0e51454459537beafd2eda9eec52745d5d78e9e4d533c737c136ef",
+        "Cargo.lock": "a9ae67d7007fc899516ac9900a80b10508d5a09f638aa1d3923526bc42dc3654",
+        "Cargo.toml": "8aff6ac44ff9c301e774ef07c5e851d25ef9a3aa9d59095e7d16e997a173305e",
+        "Cargo.toml.orig": "7c39ecbb1e24cca996d5add1988b587a120848ef2fe2c247de99ba157be3549d",
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
+        "README.md": "d13530e5e0d72b9106c735c276f88fd11aeaaccb404dda75a74d2cfafbf59268",
+        "examples/simple.rs": "227cbe14cdb0cb710a259707144b259684e9576615247628b8d57c895dd8c538",
+        "src/atom.rs": "730c2cbb12f62df28451a0f67b5edde5cc4721c59d032f8aef4b64afd4774858",
+        "src/dynamic_set.rs": "b18029c3f32b64bedd22eaa97c703ad9d36fd017e0449e1e173a729e8c94d337",
+        "src/lib.rs": "844ad2b53bde6f0d65650b9b034b91bdcece1ac285c0f2a97fea04382b6917e2",
+        "src/static_sets.rs": "0d91d476b5277cf3cbbcd0c9f18cc5286086fecf59654115efab5090862ec8e8",
+        "src/trivial_impls.rs": "ba12375f21c5f033a52bdf10dd6ab366702e1d68954aa012fc90cc7efc2a5ed3",
+        "tests/small-stack.rs": "f3c8dd5f38eba6e41aa44fe7a4af3a2a2e5bfc0a1fb938e76319d9780956177c"
+      },
+      "index_checksum": "bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f",
+      "index_url": "https://index.crates.io/st/ri/string_cache",
+      "lock_checksum": "bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f",
+      "yanked": false
+    }
+  },
+  "upstream": {
+    "commit": "4b3fa6e0b6d728ed2018690e087a440dd29e7d06",
+    "commit_api": "https://api.github.com/repos/mbrubeck/rust-debug-unreachable/commits/4b3fa6e0b6d728ed2018690e087a440dd29e7d06",
+    "matched_files_sha256": {
+      ".gitignore": "f58cbb29ee4ff8a030c1e32d3f4ac2b19753d7fdf8f72d050d4bda1353364fda",
+      ".travis.yml": "d91d0d75087934c2d0503a8c04439fea459a19182021bb0b699644d442f5b6fc",
+      "Cargo.toml": "3ec7bb009318c1d1a148c1c1a9c12be9279ab73b72615f1edadaa90f9b6856ca",
+      "LICENSE-MIT": "f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4",
+      "README.md": "614d60e78bd8c3d8172b2650f86d44c703471dab8a35805736861f09158e5501",
+      "examples/simple.rs": "f1fac7f8308469568b601218ea03d213584f0a51b779a3bcb78ecb40ede72483",
+      "src/lib.rs": "84efbf03c7f7d97e3133ad03da3b9a6941a2c1ea28134a60d82270423f9a807d",
+      "tests/check.rs": "85c0af86aa50de966d85c19fb88b47aec8c85532185b63cae0bef9c787baead5"
+    },
+    "tree": "d6d575776d608faaef6226d1143b1b110b2e5548"
+  }
+}

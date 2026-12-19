@@ -27,7 +27,8 @@ import { Icon } from './Icon';
 import { ImagePreview } from './ImagePreview';
 import type { SessionAgentSummaryDto, UiJsonValue } from '@lingxi/bridge-client';
 import { TranscriptAgents } from './TranscriptAgents';
-import { anchorTranscriptAgents, placeTranscriptAgents, type AgentAnchors } from './transcriptAgentPlacement';
+import { placeTranscriptAgents } from './transcriptAgentPlacement';
+import { liveStageRow, stageStructure } from './stageTranscript';
 import type { ApiRetryStatus } from './ApiRetryNotice';
 import { transcriptRows, type TranscriptToolGroup } from './transcriptRows';
 import { ToolGroup } from './ToolGroup';
@@ -449,12 +450,20 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     setCollapse((previous) => collapseSet(previous, sessionRef.current, id, next));
   }, []);
 
+  const [previousStructure, setStructure] = useState(() => stageStructure(undefined, sessionKey, liveItems, agents, submittedPlans));
+  const structure = useMemo(() => stageStructure(previousStructure, sessionKey, liveItems, agents, submittedPlans),
+    [previousStructure, sessionKey, liveItems, agents, submittedPlans]);
+  if (structure !== previousStructure) setStructure(structure);
+  const { items: layoutItems, anchors, planIds } = structure;
+  const layoutTail = layoutItems.at(-1);
+  const liveTail = liveItems.at(-1);
+
   // Rows a `/loop` no-op fold is hiding drop out here, and come back when their
   // fold row is opened. A fold row defaults to CLOSED — folding a streak the
   // reader then has to close by hand would defeat the point.
   const items: readonly RunItem[] = useMemo(
     () => {
-      const unfolded = visibleRows(liveItems, foldedItemIds, (foldRowId) =>
+      const unfolded = visibleRows(layoutItems, foldedItemIds, (foldRowId) =>
         collapseOpen(visible, sessionKey, foldRowId) ?? false);
       // Completed reasoning is normally hidden. A link to a reasoning-only
       // persisted row still needs a real, inspectable destination.
@@ -463,22 +472,15 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
         ? { ...item, type: 'narration' as const, text: `Reasoning\n\n${item.text}`, tone: 'muted' as const }
         : item);
     },
-    [liveItems, foldedItemIds, visible, sessionKey, messageTarget],
+    [layoutItems, foldedItemIds, visible, sessionKey, messageTarget],
   );
 
-  const [placement, setPlacement] = useState<{ sessionKey: string; source: typeof agents; items: typeof liveItems; anchors: AgentAnchors }>(() => ({
-    sessionKey, source: agents, items: liveItems, anchors: anchorTranscriptAgents(new Map(), liveItems, agents ?? []),
-  }));
-  let anchors = placement.anchors;
-  if (placement.sessionKey !== sessionKey || placement.source !== agents || placement.items !== liveItems) {
-    anchors = anchorTranscriptAgents(placement.sessionKey === sessionKey ? anchors : new Map(), liveItems, agents ?? []);
-    setPlacement({ sessionKey, source: agents, items: liveItems, anchors });
-  }
+  const hasPendingActivity = Boolean(pendingActivity?.trim());
   const rows = useMemo(() => transcriptActivities(placeTranscriptAgents(
-    transcriptRows(items, running, Boolean(pendingActivity?.trim()), true), liveItems, agents ?? [], anchors,
-  ), running, new Set(submittedPlans.map(plan => plan.id))), [items, liveItems, running, pendingActivity, agents, anchors, submittedPlans]);
-  const liveItemById = useMemo(() => new Map(liveItems.map(item => [item.id, item])), [liveItems]);
-  const firstAssistantById = useMemo(() => assistantFirstOfReplyByItem(liveItems), [liveItems]);
+    transcriptRows(items, running, hasPendingActivity, true), layoutItems, agents ?? [], anchors,
+  ), running, new Set(planIds)), [items, layoutItems, running, hasPendingActivity, agents, anchors, planIds]);
+  const layoutItemById = useMemo(() => new Map(layoutItems.map(item => [item.id, item])), [layoutItems]);
+  const firstAssistantById = useMemo(() => assistantFirstOfReplyByItem(layoutItems), [layoutItems]);
   // Paging may merge an older span into the first activity and change its row
   // id. Carry its disclosure choice through surviving source IDs; individual
   // tool choices already use their own stable IDs in the same store.
@@ -510,16 +512,16 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
   const planContentToken = useMemo(() => ({ submittedPlans, onOpenPlan }), [submittedPlans, onOpenPlan]);
 
   const newestPromptId = useMemo(() => {
-    // `liveItems`, NOT the fold-filtered `items`: a closed `/loop` fold hides
+    // Use the unfiltered layout: a closed `/loop` fold hides
     // the reader's own prompt, and "the newest prompt on screen" would then walk
     // back to an older one. That reads as a brand-new prompt and drags a
     // detached reader to the bottom with no intent behind it.
-    for (let index = liveItems.length - 1; index >= 0; index -= 1) {
-      const item = liveItems[index]!;
+    for (let index = layoutItems.length - 1; index >= 0; index -= 1) {
+      const item = layoutItems[index]!;
       if (item.type === 'narration' && item.role === 'user') return item.id;
     }
     return null;
-  }, [liveItems]);
+  }, [layoutItems]);
 
   /** The single writer for "the reader is parked at the tail". */
   const setFollow = useCallback((next: boolean) => {
@@ -708,7 +710,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       anchor.current = null;
       const owner = foldOwners(liveItems, foldedItemIds).get(source.id);
       if (owner && collapseOpen(visible, sessionKey, owner) !== true) { setOpen(owner, true); return; }
-      const rendered = items.find(item => item.id === source.id);
+      const rendered = source.type === 'narration' ? source : items.find(item => item.id === source.id);
       if (rendered?.type === 'narration' && narrationShouldCollapse(rendered) && !(collapseOpen(visible, sessionKey, rendered.id) ?? narrationDefaultOpen(rendered))) { setOpen(rendered.id, true); return; }
       const row = presentationRows.find(row => row.id === source.id || (row.type === 'tool-group' && toolGroupSourceIds(row).includes(source.id)) || (row.type === 'agents' && row.sourceIds.includes(source.id)));
       if (row) {
@@ -921,7 +923,8 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
           inserted, which is exactly what a streaming transcript does.
         */}
         {windowing.enabled && <div ref={windowing.beforeRef} className="transcript-window-spacer" aria-hidden="true" style={{ height: windowing.before }} />}
-        {presentationRows.slice(windowing.start, windowing.end).map((item, mountedIndex) => {
+        {presentationRows.slice(windowing.start, windowing.end).map((row, mountedIndex) => {
+          const item = liveStageRow(row, layoutTail, liveTail);
           const planDocument = item.type === 'narration' ? submittedPlans.find(plan => plan.id === item.id) : undefined;
           const content = (() => {
           if (item.type === 'meta' && item.files?.length) return <TurnFileSummary key={item.id} files={item.files} onReview={onReviewFiles ? path => onReviewFiles(item.id, item.files!, path) : undefined} />;
@@ -1071,7 +1074,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
           if (!content) return null;
           const sourceIds = item.type === 'tool-group' ? toolGroupSourceIds(item) : item.type === 'agents' ? item.sourceIds : [item.id];
           const uuids = [...new Set(sourceIds.flatMap(id => {
-            const source = liveItemById.get(id);
+            const source = layoutItemById.get(id);
             return source ? transcriptRowUuids(source) : [];
           }))];
           const uuid = messageTarget && uuids.includes(messageTarget) ? messageTarget : uuids[0];

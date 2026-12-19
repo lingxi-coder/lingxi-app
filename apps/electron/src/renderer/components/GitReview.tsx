@@ -35,6 +35,7 @@ function GitWorkspaceSession({ scope, onOpen, onTerminal, children }: { scope: G
   const view = storedView.key === key ? storedView.value : views.get(key) ?? initialView();
   const [status, setStatus] = useState<GitStatus>(); const [statusKey, setStatusKey] = useState(key); const [branches, setBranches] = useState<GitBranch[]>([]);
   const [loading, setLoading] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
+  const watchedRoot = useRef<string>();
   const live = useRef(true); const refreshing = useRef<Promise<void> | null>(null); const pendingRefresh = useRef(false); const mutation = useRef<number | null>(null);
   useEffect(() => () => { live.current = false; }, []);
   const update = useCallback((change: Partial<ViewState>) => setView((old) => {
@@ -62,8 +63,10 @@ function GitWorkspaceSession({ scope, onOpen, onTerminal, children }: { scope: G
         try {
           const result = await api.request(scope, { kind: 'status' });
           if (!live.current || (currentKey.current !== key || generation.current !== epoch)) return;
+          watchedRoot.current = result.status?.repository ? result.status.root : undefined;
           setStatus(result.status); setStatusKey(key);
-          if (result.status?.repository) { const list = await api.request(scope, { kind: 'branches' }); if (live.current && (currentKey.current === key && generation.current === epoch)) setBranches(list.branches ?? []); }
+          setBranches(result.branches ?? []);
+          if (result.branchError) setError(result.branchError);
         } catch (e) { if (live.current && (currentKey.current === key && generation.current === epoch)) setError(String(e instanceof Error ? e.message : e)); }
         finally { if (live.current && (currentKey.current === key && generation.current === epoch)) setLoading(false); }
       } while (pendingRefresh.current && live.current && (currentKey.current === key && generation.current === epoch));
@@ -71,8 +74,11 @@ function GitWorkspaceSession({ scope, onOpen, onTerminal, children }: { scope: G
     const own = work(); refreshing.current = own; await own; if (refreshing.current === own) refreshing.current = null;
   }, [key, api, epoch]);
   useEffect(() => {
+    watchedRoot.current = undefined;
     live.current = true; setStatus(undefined); setBranches([]); setError(''); setNotice(''); setBusy(false); mutation.current = null; refreshing.current = null; pendingRefresh.current = false; void refresh();
-    const off = api?.onChanged(() => { void refresh(); });
+    const off = api?.onChanged(event => {
+      if (!watchedRoot.current || event.root === watchedRoot.current) void refresh();
+    });
     const focus = () => { void refresh(); }; window.addEventListener('focus', focus);
     return () => { live.current = false; off?.(); window.removeEventListener('focus', focus); };
   }, [refresh, api]);
@@ -325,7 +331,7 @@ function Diff({ diff, mode, path, refreshing }: { diff: GitDiff; mode: Mode; pat
       // of small syntax-highlighting passes while the review pane renders.
       const language = diff.patch.length <= EXPLICIT_HIGHLIGHT_MAX_CHARS ? reviewLanguage(path || hunk.filePath) : undefined;
       return <section className="git-hunk" key={`${hunk.heading}-${index}`}>
-        <header><code>{hunk.heading}</code>{(mode === 'working' || mode === 'staged') && <button disabled={git.busy || refreshing || diff.token !== git.status?.token || diff.truncated} onClick={() => void git.run({ kind: mode === 'staged' ? 'unstage' : 'stage', patch: hunk.patch, token: diff.token })}>{mode === 'staged' ? tr('desktop_git_80ea070d44') : tr('desktop_git_9e82989b98')}</button>}</header>
+        <header><code>{hunk.heading}</code>{(mode === 'working' || mode === 'staged') && <button disabled={git.busy || refreshing || diff.token !== git.status?.token || diff.truncated} onClick={() => void git.run({ kind: mode === 'staged' ? 'unstage' : 'stage', patch: hunk.patch, paths: path ? [path] : undefined, token: diff.token })}>{mode === 'staged' ? tr('desktop_git_80ea070d44') : tr('desktop_git_9e82989b98')}</button>}</header>
         {git.view.split
           ? <div className="git-split-diff">{splitReviewLines(lines).map(([left, right], i) => <div className="git-split-row" key={i}><DiffCell line={left} side="old" language={language}/><DiffCell line={right} side="next" language={language}/></div>)}</div>
           : <div>{lines.map((line, i) => <div className={`git-diff-line ${line.kind}`} key={i}><span className="git-line-number">{line.old}</span><span className="git-line-number">{line.next}</span><code>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}<DiffCode text={line.text} language={line.kind === 'note' ? undefined : language}/></code></div>)}</div>}

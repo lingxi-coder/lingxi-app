@@ -79,6 +79,9 @@ async function run(opts) {
     'apps/electron/src/main/browserIntegration.ts',
     'apps/electron/src/shared/browserCatalog.ts',
     'apps/electron/browser-extension/worker.js',
+    'apps/electron/browser-extension/computer.js',
+    'apps/electron/browser-extension/pageActions.js',
+    'apps/electron/browser-extension/diagnostics.js',
     'apps/electron/browser-extension/browserIdentity.js',
     'apps/electron/browser-extension/policy.js',
     'apps/electron/browser-extension/manifest.json',
@@ -98,7 +101,7 @@ async function run(opts) {
     sourceSha256:Object.fromEntries(sources.map(path => [path,hash(readFileSync(join(sourceRoot,path)))])),
     checks:[],
     signedPackageAcceptance:false,
-    alignmentScope:'LingXi adapter behavior against the Claude Code 2.1.310 reference; not full Anthropic extension protocol equality',
+    alignmentScope:'Desktop host and extension behavior for the Claude Code 2.1.347 browser adapter',
     limitations:[
       'Downloads requested through LingXi are bounded same-origin downloads; autonomous website blob/data downloads are not controlled browser-wide.',
       'This acceptance uses a real browser extension and native relay, not a signed Desktop package.',
@@ -133,7 +136,7 @@ async function run(opts) {
   try {
     const agent = await service.start(); await service.install(); ownManifest = readFileSync(manifest);
     stage = 'native_handshake';
-    browser = spawn(opts.chrome,[`--user-data-dir=${profile}`,`--disable-extensions-except=${extension}`,`--load-extension=${extension}`,`--force-device-scale-factor=${opts.scale}`,'--site-per-process','--headless','--no-sandbox','--no-first-run','--no-default-browser-check','--disable-background-networking','--password-store=basic','--use-mock-keychain','about:blank'],{ detached:true,stdio:['ignore','ignore','pipe'],env:privateEnvironment() });
+    browser = spawn(opts.chrome,[`--user-data-dir=${profile}`,`--disable-extensions-except=${extension}`,`--load-extension=${extension}`,`--force-device-scale-factor=${opts.scale}`,'--site-per-process','--headless','--no-first-run','--no-default-browser-check','--disable-background-networking','--password-store=basic','--use-mock-keychain','about:blank'],{ detached:true,stdio:['ignore','ignore','pipe'],env:privateEnvironment() });
     browser.stderr.on('data',chunk => { stderrBytes += chunk.length; stderrHash.update(chunk); });
     const launchFailure = new Promise((_,reject) => browser.once('error',() => reject(new Error('Chrome failed to launch'))));
     await Promise.race([launchFailure,(async()=>{ for (let index=0;index<100&&!service.status().connected;index++) await wait(200); assert.equal(service.status().connected,true,'The real extension did not complete its native handshake'); })()]);
@@ -161,10 +164,40 @@ async function run(opts) {
     const imagePoint = { x:80*receipt.screenshot.imageWidth/viewport.width,y:40*receipt.screenshot.imageHeight/viewport.height };
     const click = await call({ action:'click',x:imagePoint.x*viewport.width/receipt.screenshot.imageWidth+viewport.offsetX,y:imagePoint.y*viewport.height/receipt.screenshot.imageHeight+viewport.offsetY });
     assert.equal(click.status,200,click.data.error);
-    const typed = await call({ action:'type',text:'Aligned 2.1.310' }); assert.equal(typed.status,200,typed.data.error);
+    const typed = await call({ action:'type',text:'Aligned 2.1.347' }); assert.equal(typed.status,200,typed.data.error);
     const actual = await call({ action:'cdp',method:'Runtime.evaluate',params:{ expression:"document.getElementById('entry').value",returnByValue:true } });
-    assert.equal(actual.status,200,actual.data.error); assert.equal(actual.data.result.result.value,'Aligned 2.1.310');
+    assert.equal(actual.status,200,actual.data.error); assert.equal(actual.data.result.result.value,'Aligned 2.1.347');
     receipt.checks.push('actual_click_and_type_with_image_to_css_mapping');
+    stage = 'browser_mcp';
+    async function approved(input) {
+      const {status,data} = await call(input);
+      assert.equal(status, 200, data.error);
+      assert.ok(data.result, 'Expected approved browser result');
+      return data.result;
+    }
+    const {tabId} = await approved({action:'tabs_create_mcp'});
+    assert.ok(Number.isSafeInteger(tabId));
+    assert.ok((await approved({action:'tabs'})).tabs.some(t => t.id === tabId && t.url === 'about:blank'));
+    await approved({action:'navigate',url:originA+'/page',tabId});
+    const tree = await approved({action:'read_page',tabId,filter:'interactive'});
+    const ref = tree.text.match(/textbox[^\n]*\[(ref_\d+)\]/)?.[1];
+    assert.ok(ref, 'Expected textbox reference');
+    assert.ok((await approved({action:'find',tabId,query:'textbox'})).text.includes(ref));
+    await approved({action:'form_input',tabId,ref,value:'Browser MCP'});
+    const value = await approved({action:'cdp',tabId,method:'Runtime.evaluate',params:{expression:'document.querySelector("input").value',returnByValue:true}});
+    assert.equal(value.result.value,'Browser MCP');
+    assert.match((await approved({action:'get_page_text',tabId})).text,/LingXi native extension acceptance/);
+    await approved({action:'resize_window',tabId,width:640,height:480});
+    const frame = await approved({action:'computer',operation:'screenshot',tabId,scale:0.5});
+    assert.equal(frame.viewport.width,640);
+    assert.equal(frame.viewport.height,480);
+    const zoom = await approved({action:'computer',operation:'zoom',tabId,region:[10,15,200,80],scale:0.5});
+    assert.equal(zoom.viewport.offsetX,10);
+    assert.equal(zoom.viewport.offsetY,15);
+    assert.equal(Buffer.from(zoom.image.data,'base64').subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    await approved({action:'tabs_close_mcp',tabId});
+    assert.ok(!(await approved({action:'tabs'})).tabs.some(t => t.id === tabId));
+    receipt.checks.push('session_tab_create_navigate_close','page_tree_find_form_input_and_text','tab_zoom_scaled_png');
     stage = 'site_deny';
     const denied = await call({ action:'navigate',url:originB+'/private' }); assert.equal(denied.status,400); assert.equal(requestsB,0);
     receipt.checks.push('explicit_site_deny');

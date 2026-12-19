@@ -11,7 +11,9 @@ export const BROWSER_PROTOCOL = 'lingxi-browser/1';
 export const BROWSER_EXTENSION_ID = 'nciganheacfkdbpdfdnjnjdkcabfbkmg';
 const NATIVE_HOST = 'com.lingxi.browser';
 const MAX_BODY = 16 * 1024 * 1024;
-const ACTIONS = new Set(['status', 'navigate', 'tabs', 'screenshot', 'click', 'type', 'key', 'history', 'download', 'site_tools', 'cdp']);
+const DIAGNOSTICS = new Set(['read_console_messages', 'read_network_requests', 'resize_window']);
+const TAB_ACTIONS = new Set(['tabs_close_mcp', 'read_page', 'get_page_text', 'find', 'form_input', 'computer', ...DIAGNOSTICS]);
+const ACTIONS = new Set(['status', 'navigate', 'tabs', 'tabs_create_mcp', ...TAB_ACTIONS, 'screenshot', 'click', 'type', 'key', 'history', 'download', 'site_tools', 'cdp']);
 type RecordValue = Record<string, unknown>;
 type BrowserStatus = ComputerSettingsSnapshot['browserStatus'];
 interface BrowserOptions {
@@ -311,16 +313,47 @@ export class BrowserIntegration {
           : `${browser.name} is connected. Site permissions still apply; Desktop Local App windows require separate validation.` } };
     }
     if (!policy.enabled) throw new Error('Computer use is turned off');
+    const historyNavigation = action === 'navigate' && (input.url === 'back' || input.url === 'forward');
+    if ((historyNavigation || TAB_ACTIONS.has(action)) && (!Number.isSafeInteger(input.tabId) || Number(input.tabId) < 0)) {
+      throw new Error('This browser action requires a session tab ID');
+    }
+    if (action === 'navigate' && input.force === true) throw new Error('Forced navigation cannot discard unsaved changes in this browser');
     if (action === 'site_tools' && !policy.browser.siteTools) throw new Error('Site tools are disabled in Browser settings');
-    if (action === 'cdp' && !policy.browser.fullCdp) throw new Error('Full CDP access is disabled in Browser settings');
+    if ((action === 'cdp' || DIAGNOSTICS.has(action)) && !policy.browser.fullCdp) throw new Error('Full CDP access is disabled in Browser settings');
+    // An empty tab has no site to approve. Only the worker can create and
+    // recognize these session-owned tabs, and it never accepts a URL here.
+    if (action === 'tabs_create_mcp') {
+      const result = await this.dispatch({ action,sessionId },policy.revision,signal);
+      check();
+      return { result };
+    }
     if (action === 'tabs') {
       const result = object(await this.dispatch({ action:'tabs',sessionId },policy.revision,signal));
       check();
-      const tabs = Array.isArray(result.tabs) ? result.tabs.filter(tab => { try { const origin = browserOrigin(object(tab).url); return this.permitted(policy,sessionId,origin,'browsing'); } catch { return false; } }) : [];
+      const tabs = Array.isArray(result.tabs) ? result.tabs.flatMap(tab => {
+        try {
+          const entry = object(tab);
+          if (entry.url === 'about:blank') return [{ id:entry.id,url:'about:blank',title:'' }];
+          return this.permitted(policy,sessionId,browserOrigin(entry.url),'browsing') ? [entry] : [];
+        } catch { return []; }
+      }) : [];
       return { result:{ tabs } };
     }
     const scope = action === 'history' ? 'history' : action === 'download' ? 'downloads' : 'browsing';
-    const origin = action === 'history' ? '*' : ['navigate','download'].includes(action) ? browserOrigin(input.url) : browserOrigin(object(await this.dispatch({ action:'inspect',sessionId,tabId:input.tabId },policy.revision,signal)).url);
+    let origin: string;
+    if (action === 'history') origin = '*';
+    else if ((action === 'navigate' && !historyNavigation) || action === 'download') origin = browserOrigin(input.url);
+    else {
+      const inspected = object(await this.dispatch({ action:'inspect',sessionId,tabId:input.tabId },policy.revision,signal));
+      check();
+      if (action === 'tabs_close_mcp' && inspected.url === 'about:blank') {
+        if (approvalNonce !== undefined) throw new Error('Browser approval no longer matches this tab');
+        const result = await this.dispatch({ action,sessionId,tabId:input.tabId,expectedOrigin:'about:blank' },policy.revision,signal);
+        check();
+        return { result };
+      }
+      origin = browserOrigin(inspected.url);
+    }
     check();
     const fingerprint = createHash('sha256').update(canonical(input)).digest('hex');
     if (approvalNonce !== undefined) {

@@ -5,6 +5,9 @@ import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import { browserIdentity } from '../browser-extension/browserIdentity.js';
+import { pageAction } from '../browser-extension/pageActions.js';
+import { computerAction } from '../browser-extension/computer.js';
+import { diagnosticAction, diagnosticEvent } from '../browser-extension/diagnostics.js';
 
 test('extension identity distinguishes supported browsers and never assumes Chrome for an unknown host', () => {
   const brands = (...names: string[]) => ({ userAgentData: { brands: names.map(brand => ({ brand })) } });
@@ -25,6 +28,23 @@ function event() { const listeners: Function[] = []; return { listeners,addListe
 function worker() {
   const incoming = event(); const disconnected = event(); const debuggerEvents = event();
   const tabs = new Map<number,any>(); const contexts = new Map<number,vm.Context>(); const replies = new Map<string,(message:any)=>void>();
+  const nodes = [
+    { nodeId:'1',role:{ value:'RootWebArea' },name:{ value:'Example' },childIds:['2','3','4'] },
+    { nodeId:'2',role:{ value:'textbox' },name:{ value:'Account name' },backendDOMNodeId:12 },
+    { nodeId:'3',role:{ value:'button' },name:{ value:'Submit' },backendDOMNodeId:13 },
+    { nodeId:'4',role:{ value:'Iframe' },childIds:['5'] },
+    { nodeId:'5',role:{ value:'button' },name:{ value:'Other frame' },backendDOMNodeId:14 },
+  ];
+  const fields = new Map<string,any>();
+  class Input {
+    type = 'text'; isConnected = true; value = ''; events:string[] = [];
+    constructor(public ownerDocument:object) {}
+    matches() { return false; }
+    dispatchEvent(event:Event) { this.events.push(event.type); }
+    scrollIntoView() {}
+    getBoundingClientRect() { return { left:10, top:20, width:40, height:20 }; }
+    contains(element:unknown) { return element === this; }
+  }
   const effects: any[] = []; const commands:any[] = [];
   let tabIndex = 0; let contextIndex = 0;
   let evaluationTimeout = false; let abortedDownloads = 0;
@@ -45,21 +65,42 @@ function worker() {
   const chrome:any = {
     runtime:{ id:'nciganheacfkdbpdfdnjnjdkcabfbkmg',onStartup:event(),onInstalled:event(),connectNative:() => ({ onMessage:incoming,onDisconnect:disconnected,disconnect:()=>disconnected.emit(),postMessage:(message:any) => { if (message.id) { replies.get(message.id)?.(message); replies.delete(message.id); } } }) },
     alarms:{ create:()=>undefined,onAlarm:event() },action:{ onClicked:event() },
-    tabs:{ onRemoved:event(),create:async({url}:any) => { const tab = { id:++tabIndex,url,status:'complete' }; tabs.set(tab.id,tab); return tab; },get:async(id:number) => { if (!tabs.has(id)) throw new Error('Missing tab'); return tabs.get(id); },group:async()=>1 },
+    tabs:{ onRemoved:event(),onUpdated:event(),create:async({url}:any) => { const tab = { id:++tabIndex,url,status:'complete',loaderId:'initial',entries:[],currentIndex:-1 }; tabs.set(tab.id,tab); await pauseSetup('create'); return tab; },
+      get:async(id:number) => { if (!tabs.has(id)) throw new Error('Missing tab'); return { ...tabs.get(id) }; },
+      group:async({ tabIds,groupId }:any) => { const id = groupId ?? tabIds[0]; for (const tabId of tabIds) tabs.get(tabId).groupId = id; return id; },
+      remove:async(id:number) => { tabs.delete(id);chrome.tabs.onRemoved.emit(id); } },
     tabGroups:{ update:async()=>undefined },
     downloads:{ download:async(input:any) => { effects.push(input); return 71; } },
     debugger:{ onEvent:debuggerEvents,onDetach:event(),attach:async(target:any)=>{ attachCalls.push(target.tabId); await pauseSetup('attach'); debuggerAttached.add(target.tabId); },detach:async(target:any)=>{ await pauseSetup('detach'); debuggerAttached.delete(target.tabId); },
       sendCommand:async(target:any,method:string,params:any = {}) => {
         commands.push({ target,method,params });
         await pauseSetup(method);
-        if (method === 'Page.getFrameTree') return { frameTree:{ frame:{ id:'frame',url:tabs.get(target.tabId).url } } };
+        const tab = tabs.get(target.tabId);
+        if (method === 'Page.getFrameTree') return { frameTree:{ frame:{ id:'frame',url:tab.url,loaderId:tab.loaderId } } };
+        if (method === 'Accessibility.getFullAXTree') return { nodes };
         if (method === 'Page.getLayoutMetrics') return { cssVisualViewport:{ ...cssViewport } };
         if (method === 'Page.captureScreenshot') return { data:'controlled-image' };
-        if (method === 'Page.navigate') { tabs.get(target.tabId).url = params.url; return {}; }
+        if (method === 'Page.navigate') {
+          tab.url = params.url; tab.loaderId = randomUUID();
+          tab.entries.splice(++tab.currentIndex,Infinity,{ id:tab.currentIndex,url:params.url }); return {};
+        }
+        if (method === 'Page.getNavigationHistory') return tab;
+        if (method === 'Page.navigateToHistoryEntry') { tab.currentIndex = params.entryId; tab.url = tab.entries[tab.currentIndex].url; tab.loaderId = randomUUID(); return {}; }
         if (method === 'Page.createIsolatedWorld') {
           const id = ++contextIndex;
-          contexts.set(id,vm.createContext({ location:{ origin:new URL(tabs.get(target.tabId).url).origin },fetch:downloadFetch,AbortController,Blob,FileReader:Reader,URL }));
+          const document = { querySelector:(selector:string) => selector === 'article' ? { innerText:'Article content' } : undefined,body:{ innerText:'All content' },elementFromPoint:() => fields.get(String(id)) };
+          contexts.set(id,vm.createContext({ document,HTMLSelectElement:class {},HTMLInputElement:Input,HTMLTextAreaElement:class {},Event,location:{ origin:new URL(tab.url).origin },fetch:downloadFetch,AbortController,Blob,FileReader:Reader,URL }));
           return { executionContextId:id };
+        }
+        if (method === 'DOM.resolveNode') {
+          const objectId = String(params.executionContextId);
+          fields.set(objectId,new Input(contexts.get(params.executionContextId)!.document));
+          return { object:{ objectId } };
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          const context = contexts.get(params.executionContextId ?? Number(params.objectId))!;
+          const fn = vm.runInContext('(' + params.functionDeclaration + ')',context);
+          return { result:{ value:fn.apply(fields.get(params.objectId),params.arguments.map((arg:any) => arg.value)) } };
         }
         if (method === 'Runtime.evaluate') {
           try {
@@ -75,7 +116,7 @@ function worker() {
     },
   };
   const source = readFileSync(new URL('../browser-extension/worker.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm,'');
-  vm.runInNewContext(source,{ browserIdentity,navigator:{ userAgentData:{ brands:[{ brand:'Google Chrome' }] } },chrome,crypto:{ randomUUID },URL,setTimeout,clearTimeout,originOf,permitsNavigation,permittedCdpMethod,keyDescription,console });
+  vm.runInNewContext(source,{ browserIdentity,pageAction,computerAction,diagnosticAction,diagnosticEvent,navigator:{ userAgentData:{ brands:[{ brand:'Google Chrome' }] } },chrome,crypto:{ randomUUID },URL,setTimeout,clearTimeout,originOf,permitsNavigation,permittedCdpMethod,keyDescription,console });
   const command = (payload:any,revision = 'one') => {
     const id = randomUUID(); const result = new Promise<any>(resolve => replies.set(id,resolve));
     incoming.emit({ type:'command',id,revision,payload }); return result;
@@ -87,7 +128,9 @@ function worker() {
     const wait = new Promise<void>(resolve => { release = resolve; });
     setupGate = { method,arrived,wait }; return { held,release };
   };
-  return { command,policy,holdSetup,debuggerAttached,attachCalls,timeoutDownloads:()=>{ evaluationTimeout = true; },abortedDownloads:()=>abortedDownloads,viewport:(value:typeof cssViewport)=>{ cssViewport = value; },nativeEvent:(source:any,method:string,params:any)=>debuggerEvents.emit(source,method,params),controls:(value:any)=>incoming.emit(value),reconnect:()=>chrome.action.onClicked.emit(),effects,commands,hold:(tabId:number)=>{ holdTab = tabId; return heldPromise; },release:()=>release?.() };
+  return { command,policy,tabs,fields,holdSetup,debuggerAttached,attachCalls,
+    updated:(tabId:number) => chrome.tabs.onUpdated.emit(tabId,{},tabs.get(tabId)),
+    timeoutDownloads:()=>{ evaluationTimeout = true; },abortedDownloads:()=>abortedDownloads,viewport:(value:typeof cssViewport)=>{ cssViewport = value; },nativeEvent:(source:any,method:string,params:any)=>debuggerEvents.emit(source,method,params),controls:(value:any)=>incoming.emit(value),reconnect:()=>chrome.action.onClicked.emit(),effects,commands,hold:(tabId:number)=>{ holdTab = tabId; return heldPromise; },release:()=>release?.() };
 }
 
 test('actual worker download path never follows a denied redirect and only saves materialized data URLs',async () => {
@@ -263,4 +306,176 @@ test('a new operation waits for revocation teardown before reattaching the same 
   assert.ok((await resumed).result);
   assert.equal(w.attachCalls.length,2);
   assert.equal(w.debuggerAttached.has(1),true);
+});
+
+test('Chrome tab calls keep empty and approved tabs inside the owning session group', async () => {
+  const w = worker();
+  const sessionId = 'one';
+  const create = () => w.command({ action:'tabs_create_mcp', sessionId, url:'https://not-requested.example' });
+  const a = await create(); const b = await create();
+  assert.equal(a.result.url,'about:blank');
+  assert.equal(b.result.tabId,2);
+  assert.equal(w.tabs.get(1).groupId,w.tabs.get(2).groupId);
+  assert.equal((await w.command({ action:'tabs', sessionId:'two' })).result.tabs.length,0);
+  const close = { action:'tabs_close_mcp', expectedOrigin:'about:blank', sessionId, tabId:1 };
+  assert.match((await w.command({ ...close, sessionId:'two' })).error,/session-owned/);
+  w.tabs.get(1).pendingUrl = 'https://changed.test/';
+  assert.match((await w.command(close)).error,/no longer empty/);
+  delete w.tabs.get(1).pendingUrl;
+  assert.equal((await w.command(close)).result.tabId,1);
+  assert.equal(w.tabs.has(1),false);
+  const origin = 'https://example.test';
+  const policy = w.policy(origin);
+  await w.command({ action:'navigate', url:origin, tabId:2, sessionId, expectedOrigin:origin, policy });
+  assert.match((await w.command({ ...close, tabId:2 })).error,/no longer empty/);
+  assert.equal((await w.command({ ...close, tabId:2, expectedOrigin:origin, policy })).result.tabId,2);
+  const c = await create();
+  assert.equal(w.tabs.get(c.result.tabId).groupId,3,'group is recreated after the last tab closes');
+  w.tabs.get(c.result.tabId).groupId = 999;
+  assert.equal((await w.command({ action:'tabs', sessionId })).result.tabs.length,0);
+  assert.match((await w.command({ ...close, tabId:c.result.tabId })).error,/no longer in the session group/);
+  w.updated(c.result.tabId);
+  await new Promise(resolve => setImmediate(resolve));
+  w.tabs.get(c.result.tabId).groupId = 3;
+  assert.equal((await w.command({ action:'tabs', sessionId })).result.tabs.length,0,'returning a transferred tab does not restore access');
+});
+
+test('cancelled tab creation cleans only the untouched blank tab', async () => {
+  for (const userOpenedPage of [false,true]) {
+    const w = worker();
+    const gate = w.holdSetup('create');
+    const pending = w.command({ action:'tabs_create_mcp',sessionId:'tab-start' });
+    await gate.held;
+    w.controls({ type:'cancel',sessionId:'tab-start' });
+    if (userOpenedPage) w.tabs.get(1).pendingUrl = 'https://example.test/';
+    gate.release();
+    assert.match((await pending).error,/cancelled/);
+    assert.equal(w.tabs.has(1),userOpenedPage);
+    assert.equal((await w.command({ action:'tabs',sessionId:'tab-start' })).result.tabs.length,0);
+  }
+});
+
+test('history navigation uses an explicit owned tab and a currently approved destination', async () => {
+  const w = worker();
+  const origin = 'https://example.test';
+  const first = 'https://first.test';
+  const sessionId = 'history';
+  const visit = (url:string) => w.command({ action:'navigate', url, sessionId, expectedOrigin:url, policy:w.policy(url) });
+  await visit(first);
+  await visit(origin);
+  const back = { action:'navigate', sessionId, url:'back', expectedOrigin:origin, policy:w.policy(origin) };
+  assert.match((await w.command(back)).error,/Tab ID/);
+  assert.match((await w.command({ ...back, tabId:1 })).error,/approved history/);
+  const both = { ...back.policy, allowedOrigins:[first,origin] };
+  assert.equal((await w.command({ ...back, tabId:1, policy:both })).result.url,first);
+  assert.equal((await w.command({ ...back, tabId:1, policy:both, url:'forward', expectedOrigin:first })).result.url,origin);
+  assert.match((await w.command({ ...back,tabId:1,force:true })).error,/discard/);
+  assert.deepEqual(w.commands.filter(c => c.method === 'Page.navigateToHistoryEntry').map(c => c.params.entryId),[0,1]);
+});
+
+test('page reads expose bounded top-frame references and edited controls receive only data', async () => {
+  const w = worker();
+  const origin = 'https://example.test';
+  const policy = w.policy(origin);
+  const base = { sessionId:'page', expectedOrigin:origin, policy };
+  await w.command({ ...base, action:'navigate', url:origin });
+  const page = (action:string,input:Record<string,unknown> = {}) => w.command({ ...base, tabId:1, action, ...input });
+  const tree = (await page('read_page',{ filter:'interactive' })).result.text;
+  assert.match(tree,/Account name/);
+  assert.doesNotMatch(tree,/Other frame|RootWebArea/);
+  const ref = tree.match(/textbox "Account name" \[(ref_\d+)\]/)[1];
+  const found = (await page('find',{ query:'account input' })).result.text;
+  assert.equal(found,tree.trim().split('\n')[0]);
+  assert.match((await page('read_page',{ ref_id:ref })).result.text,/Account name/);
+  assert.match((await page('read_page',{ max_chars:10 })).result.text,/Truncated/);
+  assert.equal((await page('get_page_text')).result.text,'Article content');
+  assert.match((await page('get_page_text',{ max_chars:5 })).result.text,/^Artic\n\[Truncated/);
+  const value = '"); throw Error("must not execute"); //';
+  assert.equal((await page('form_input',{ ref,value })).result.ok,true);
+  const field = [...w.fields.values()].at(-1);
+  assert.equal(field.value,value);
+  assert.deepEqual(field.events,['input','change']);
+  const calls = w.commands.filter(c => c.method === 'Runtime.callFunctionOn');
+  assert.ok(calls.every(c => !c.params.functionDeclaration.includes(value)));
+  assert.equal((await page('computer',{ operation:'scroll_to',ref })).result.ok,true);
+  assert.equal((await page('computer',{ operation:'left_click',ref })).result.ok,true);
+  const clicked = w.commands.find(c => c.method === 'Input.dispatchMouseEvent' && c.params.type === 'mousePressed');
+  assert.deepEqual([clicked.params.x, clicked.params.y],[30,30]);
+  w.tabs.get(1).loaderId = randomUUID();
+  assert.match((await page('form_input',{ ref,value })).error,/stale element/);
+  assert.match((await page('read_page',{ ref_id:ref })).error,/stale element/);
+});
+
+test('computer actions use CSS coordinates independent of screenshot scale and handle balanced input', async () => {
+  const w = worker();
+  const origin = 'https://example.test';
+  const base = { sessionId:'pointer', expectedOrigin:origin, policy:w.policy(origin) };
+  await w.command({ ...base, action:'navigate', url:origin });
+  const act = (operation:string,input:Record<string,unknown> = {}) => w.command({ ...base, tabId:1, action:'computer', operation, ...input });
+  w.viewport({ clientWidth:800,clientHeight:600,offsetX:10,offsetY:20,pageX:100,pageY:200,scale:1 });
+  const shot = (await act('screenshot',{ scale:0.5 })).result;
+  assert.equal(shot.viewport.width,800);
+  const zoom = (await act('zoom',{ region:[20,30,100,150],scale:0.8 })).result;
+  assert.equal(zoom.viewport.width,80);
+  const clips = w.commands.filter(c => c.method === 'Page.captureScreenshot').map(c => c.params.clip);
+  assert.deepEqual(clips[1],{ x:110,y:210,width:80,height:120,scale:0.8 });
+  assert.match((await act('zoom',{ region:[0,0,1,1] })).error,/inside/);
+  assert.match((await act('screenshot',{ save_to_disk:true })).error,/not available/);
+  assert.match((await act('wait',{ duration:11 })).error,/10 seconds/);
+  assert.equal((await act('wait',{ duration:0 })).result.ok,true);
+  const coordinate = [40,50];
+  assert.match((await act('left_click',{ coordinate,modifiers:'cmd' })).error,/Modifier/);
+  assert.match((await act('left_click',{ coordinate:[900,40] })).error,/outside/);
+  for (const operation of ['left_click','right_click','double_click','triple_click','hover']) {
+    assert.equal((await act(operation,{ coordinate })).result.ok,true);
+  }
+  assert.equal((await act('left_click_drag',{ coordinate,start_coordinate:[10,20] })).result.ok,true);
+  assert.equal((await act('scroll',{ coordinate,scroll_direction:'up' })).result.ok,true);
+  const mouse = w.commands.filter(c => c.method === 'Input.dispatchMouseEvent').map(c => c.params);
+  assert.equal(mouse.filter(c => c.type === 'mousePressed').length,8);
+  assert.equal(mouse.filter(c => c.type === 'mouseReleased').length,8);
+  assert.equal(mouse.at(-1).deltaY,-300);
+  assert.equal(mouse.find(c => c.buttons === 1).x,40);
+  assert.match((await act('key',{ text:'Return cmd+v' })).error,/Clipboard/);
+  assert.equal(w.commands.filter(c => c.method === 'Input.dispatchKeyEvent').length,0);
+  assert.equal((await act('key',{ text:'Tab Return',repeat:2 })).result.ok,true);
+  assert.equal(w.commands.filter(c => c.method === 'Input.dispatchKeyEvent').length,8);
+  assert.equal((await act('type',{ text:'hello' })).result.ok,true);
+  assert.equal(w.commands.filter(c => c.method === 'Input.insertText').length,1);
+});
+
+test('computer never repeats a key after cancellation and still sends the matching key release', async () => {
+  const w = worker();
+  const origin = 'https://example.test';
+  const base = { sessionId:'keys', expectedOrigin:origin, policy:w.policy(origin) };
+  await w.command({ ...base, action:'navigate', url:origin });
+  const gate = w.holdSetup('Input.dispatchKeyEvent');
+  const pending = w.command({ ...base,tabId:1,action:'computer',operation:'key',text:'Enter',repeat:5 });
+  await gate.held;
+  w.controls({ type:'cancel',sessionId:'keys' });
+  gate.release();
+  assert.match((await pending).error,/cancelled/);
+  assert.deepEqual(w.commands.filter(c => c.method === 'Input.dispatchKeyEvent').map(c => c.params.type),['keyDown','keyUp']);
+});
+
+test('diagnostics are scoped to the approved tab and discarded on navigation and cancellation', async () => {
+  const w = worker(); const origin = 'https://example.test';
+  const base = { sessionId:'diagnostics',expectedOrigin:origin,policy:{ ...w.policy(origin),fullCdp:true } };
+  const navigate = () => w.command({ ...base,action:'navigate',url:origin });
+  await navigate();
+  const read = () => w.command({ ...base,tabId:1,action:'read_network_requests' });
+  const event = (source:any) => w.nativeEvent(source,'Network.requestWillBeSent',{
+    frameId:'frame',loaderId:w.tabs.get(1).loaderId,documentURL:origin,request:{ method:'GET',url:origin + '/page' },
+  });
+  assert.match((await read()).result.text,/Started observing/);
+  event({ tabId:1,sessionId:'child' });
+  assert.doesNotMatch((await read()).result.text,/\/page/);
+  event({ tabId:1 });
+  assert.match((await read()).result.text,/\/page/);
+  await navigate();
+  assert.match((await read()).result.text,/Started observing/);
+  w.controls({ type:'cancel',sessionId:base.sessionId });
+  assert.match((await read()).result.text,/Started observing/);
+  const denied = await w.command({ ...base,tabId:1,action:'resize_window',width:800,height:600,policy:w.policy(origin) });
+  assert.match(denied.error,/Full CDP/);
 });

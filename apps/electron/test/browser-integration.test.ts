@@ -97,9 +97,10 @@ async function fixture() {
       const input = message.payload;
       if (input.action === holdAction) { heldMessage = message; held?.(); continue; }
       let result:unknown;
-      if (input.action === 'inspect') result = { url:'https://example.test/path',id:7 };
+      if (input.action === 'inspect') result = { url:input.tabId === 9 ? 'about:blank' : 'https://example.test/path',id:input.tabId ?? 7 };
       else if (input.action === 'ping') result = { connected:true };
-      else if (input.action === 'tabs') result = { tabs:[{ id:7,url:'https://example.test/path',title:'Allowed' },{ id:8,url:'https://private.test/',title:'Private' }] };
+      else if (input.action === 'tabs') result = { tabs:[{ id:7,url:'https://example.test/path',title:'Allowed' },{ id:8,url:'https://private.test/',title:'Private' },
+        ...(effects.some(item => item.action === 'tabs_create_mcp') ? [{ id:9,url:'about:blank',title:'Old title' }] : [])] };
       else { effects.push(input); result = input.action === 'screenshot' ? { image:{ data:'base64-test',mimeType:'image/png' } } : { ok:true,tabId:7 }; }
       await nativePost({ id:message.id,result });
     }
@@ -296,5 +297,58 @@ test('browser status reports readiness without extension commands or site approv
     assert.equal(disconnected.data.result.connected,false);
     assert.match(disconnected.data.result.guidance,/untested/);
     assert.deepEqual(f.effects,[]);
+  } finally { await f.close(); }
+});
+
+test('session-owned blank tabs require no site grant and never relay an unapproved destination', async () => {
+  const f = await fixture();
+  try {
+    const created = await f.call({ action:'tabs_create_mcp',url:'https://private.test/',tabId:99 });
+    assert.equal(created.status,200);
+    assert.deepEqual(f.effects[0],{ action:'tabs_create_mcp',sessionId:'controlled-session' });
+    assert.deepEqual((await f.call({ action:'tabs' })).data.result.tabs,[{ id:9,url:'about:blank',title:'' }]);
+    assert.equal((await f.call({ action:'get_page_text',tabId:9 })).status,400);
+    const closed = await f.call({ action:'tabs_close_mcp',tabId:9 });
+    assert.equal(closed.status,200);
+    assert.deepEqual(f.effects[1],{ action:'tabs_close_mcp',sessionId:'controlled-session',tabId:9,expectedOrigin:'about:blank' });
+    f.change(policy => { policy.revision = 'off'; policy.enabled = false; });
+    assert.equal((await f.call({ action:'tabs_create_mcp' })).status,400);
+    assert.equal(f.effects.length,2);
+  } finally { await f.close(); }
+});
+
+test('browser MCP actions retain site approval, exact arguments, trusted policy and CDP restrictions', async () => {
+  const f = await fixture();
+  try {
+    const request = { action:'computer',operation:'left_click',tabId:7,coordinate:[8,10] };
+    const approval = (await f.call(request)).data.approval;
+    assert.match(approval.label,/https:\/\/example.test/);
+    const changed = await f.call({ ...request,coordinate:[9,10],approvalNonce:approval.nonce,approved:true });
+    assert.equal(changed.status,400);
+    assert.deepEqual(f.effects,[]);
+    const granted = await f.call({ ...request,approvalNonce:(await f.call(request)).data.approval.nonce,approved:true });
+    assert.equal(granted.status,200);
+    assert.deepEqual(f.effects[0].coordinate,request.coordinate);
+    for (const action of ['get_page_text','read_page','find','form_input','tabs_close_mcp']) {
+      assert.equal((await f.call({ action })).status,400);
+      const reply = await f.call({ action,tabId:7,policy:{ fullCdp:true },expectedOrigin:'https://wrong.test' });
+      assert.equal(reply.status,200);
+      assert.equal(f.effects.at(-1)?.expectedOrigin,'https://example.test');
+      assert.equal((f.effects.at(-1)?.policy as any).fullCdp,false);
+    }
+    assert.equal((await f.call({ action:'navigate',url:'back',tabId:7 })).status,200);
+    assert.equal((await f.call({ action:'navigate',url:'forward' })).status,400);
+    assert.equal((await f.call({ action:'navigate',url:'https://example.test',force:true })).status,400);
+    const diagnostics = ['read_console_messages','read_network_requests','resize_window'];
+    for (const action of diagnostics) {
+      const reply = await f.call({ action,tabId:7,policy:{ fullCdp:true } });
+      assert.equal(reply.status,400);
+      assert.match(reply.data.error,/Full CDP/);
+    }
+    f.change(policy => { policy.revision = 'diagnostics'; policy.browser.fullCdp = true; policy.browser.defaultBrowsing = 'allow'; });
+    for (const action of diagnostics) assert.equal((await f.call({ action,tabId:7 })).status,200);
+    f.change(policy => { policy.revision = 'denied'; policy.browser.defaultBrowsing = 'deny'; });
+    assert.match((await f.call(request)).data.error,/denied/);
+    assert.match((await f.call({ action:'tabs_close_mcp',tabId:7 })).data.error,/denied/);
   } finally { await f.close(); }
 });

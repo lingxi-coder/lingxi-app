@@ -192,8 +192,8 @@ def run_postgres_action(product, config, scope, stored, content, cleanup):
                         "--project=" + PROJECT, "--region=us-central1", *update],
                        check=True, stdout=subprocess.DEVNULL, timeout=180)
 
-    deploy("--update-env-vars=^~^LINGXI_TEAM_VISUALIZATION_APP_ACTIONS=" + json.dumps([policy], separators=(",", ":")))
-    cleanup.callback(deploy, "--remove-env-vars=LINGXI_TEAM_VISUALIZATION_APP_ACTIONS")
+    deploy("--update-env-vars=^~^TEAM_VISUALIZATION_APP_ACTIONS=" + json.dumps([policy], separators=(",", ":")))
+    cleanup.callback(deploy, "--remove-env-vars=TEAM_VISUALIZATION_APP_ACTIONS")
     card = publish(product, scope, content, [
         {"kind": "reuse", "alias": "orderDatabase", "grant": shared["grant"], "reference": shared["reference"], "mode": "edit"},
         {"kind": "share", "alias": "reviewDataset", "dataset": stored, "mode": "edit"},

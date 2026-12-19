@@ -18,8 +18,8 @@ ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TOOLS = [
     {"name": "order_report", "description": "Read the current authorized orders and the reference source for a report.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
-    {"name": "apply_review", "description": "Apply a confirmed order review from a LingXi channel.",
-     "_meta": {"com.lingxi/visualizationAction": True},
+    {"name": "apply_review", "description": "Apply a confirmed order review from a team channel.",
+     "_meta": {"io.localapps/visualizationAction": True},
      "inputSchema": {
          "type": "object", "additionalProperties": False,
          "required": ["operation", "record", "partition", "revision", "actor", "changes"],

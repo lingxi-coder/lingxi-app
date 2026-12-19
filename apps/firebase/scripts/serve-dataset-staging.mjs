@@ -50,8 +50,8 @@ const pages = bucket ? createDatasetPages({
 }) : undefined;
 const visualizations = createTeamVisualizations({ db, bucket,
   core: (...args) => next().command(...args), channels: process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS,
-  botEditChannels: process.env.LINGXI_TEAM_BOT_VISUALIZATION_EDIT_CHANNELS,
-  appActionPolicies: process.env.LINGXI_TEAM_VISUALIZATION_APP_ACTIONS,
+  botEditChannels: process.env.TEAM_BOT_VISUALIZATION_EDIT_CHANNELS,
+  appActionPolicies: process.env.TEAM_VISUALIZATION_APP_ACTIONS,
 });
 const renderKeyFile = process.env.LINGXI_DATASET_RENDER_KEY_FILE;
 const renderDataset = createDatasetRender({

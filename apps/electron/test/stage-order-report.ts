@@ -74,7 +74,7 @@ export async function startStageReport(options: Config, origin: string, owner: s
     await runtime.dispose();
     await manager.dispose();
     await core.dispose();
-    if (policyInstalled) await deployPolicy('--remove-env-vars=LINGXI_TEAM_VISUALIZATION_APP_ACTIONS');
+    if (policyInstalled) await deployPolicy('--remove-env-vars=TEAM_VISUALIZATION_APP_ACTIONS');
     if (databaseDataset) await data('delete', databaseDataset, {}, true);
     if (reviewDataset) await data('delete', reviewDataset, {}, true);
     if (created) await data('delete', dataset, {}, true);
@@ -155,7 +155,7 @@ export async function startStageReport(options: Config, origin: string, owner: s
         const scope = { teamId, conversationId, owner, appId: app.id, releaseDigest: app.releaseDigest, tool: tool.name };
         const policy = { ...scope, dataset: databaseDataset, grant: approval.grant,
           alias: approval.alias, fields: Object.keys(storedFields), revisionField: 'review_revision' };
-        await deployPolicy('--update-env-vars=^~^LINGXI_TEAM_VISUALIZATION_APP_ACTIONS=' + JSON.stringify([policy]));
+        await deployPolicy('--update-env-vars=^~^TEAM_VISUALIZATION_APP_ACTIONS=' + JSON.stringify([policy]));
         policyInstalled = true;
         stopActions = startVisualizationActions([scope], {
           apps: { mcpCall: manager.call.bind(manager), mcpTools: manager.tools.bind(manager) },

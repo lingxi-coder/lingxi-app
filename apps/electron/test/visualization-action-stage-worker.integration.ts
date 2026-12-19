@@ -20,7 +20,7 @@ assert.match(origin, /^https:\/\/lx-release-qa-[a-f0-9]{7,12}\.web\.app$/u);
 for (const value of [teamId, conversationId, owner]) assert.match(value, /^[A-Za-z0-9_-]{8,64}$/u);
 assert.equal(fixture.oracleAddress, '127.0.0.1');
 const binary = process.env.LINGXI_LOCAL_APP_CORE_BIN;
-assert.ok(binary, 'Set LINGXI_LOCAL_APP_CORE_BIN to the candidate Release bridge-server');
+assert.ok(binary, 'The candidate Release bridge-server binary is required');
 const root = await fs.mkdtemp(join(tmpdir(), 'lingxi-qa-action-'));
 const core = new LocalAppCoreClient(binary, root);
 const store = new CoreLocalAppStore(join(root, 'local-apps/v2'), core);

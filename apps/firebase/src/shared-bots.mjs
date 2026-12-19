@@ -1995,7 +1995,7 @@ export class SharedBotsStore {
     const fullScheduleAudience = task.scheduledOccurrence && audience && !restrictedGrants
       && members.every(doc => doc.exists) && readers.length === members.length;
     const visualization = supportsVisualization(c.kind) && allowed && (!restricted || Boolean(fullScheduleAudience
-      && botVisualizationEditEnabled(process.env.LINGXI_TEAM_BOT_VISUALIZATION_EDIT_CHANNELS, team.id, task.conversationId)));
+      && botVisualizationEditEnabled(process.env.TEAM_BOT_VISUALIZATION_EDIT_CHANNELS, team.id, task.conversationId)));
     const refusal = sourceCurrent ? '结果需要授权，请联系助手维护者。' : '消息已更新，本次结果未发布。请重新提问。';
     return { conversation, c, readers, sourceCurrent, allowed, restricted, visualization, refusal, postingDenied, postId, startPost };
   }

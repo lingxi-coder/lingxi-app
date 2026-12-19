@@ -17,7 +17,7 @@ else {
     let extra = false;
     const server = new Server({ name: 'app-fixture', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: ['read', 'increment', 'crash', 'slow', 'change', 'invalid', 'confirmed_action', ...(extra ? ['extra'] : [])].map(name => ({ name, description: name,
-      ...(name === 'confirmed_action' ? { _meta: { 'com.lingxi/visualizationAction': true } } : {}),
+      ...(name === 'confirmed_action' ? { _meta: { 'io.localapps/visualizationAction': true } } : {}),
       inputSchema: { type: 'object', properties: {}, additionalProperties: false } })) }));
     server.setRequestHandler(CallToolRequestSchema, async (request, context) => {
       const name = request.params.name;

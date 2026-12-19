@@ -145,7 +145,7 @@ test('a lost tool response retries with the same operation and a fresh claim', {
 });
 
 test('a scheduled card needs the approved scope and every current member generation', async t => {
-  const env = 'LINGXI_TEAM_BOT_VISUALIZATION_EDIT_CHANNELS';
+  const env = 'TEAM_BOT_VISUALIZATION_EDIT_CHANNELS';
   const prior = process.env[env];
   t.after(() => { if (prior === undefined) delete process.env[env]; else process.env[env] = prior; });
   const owner = { uid: 'owner', generation: 1 }, member = { uid: 'member', generation: 1 };

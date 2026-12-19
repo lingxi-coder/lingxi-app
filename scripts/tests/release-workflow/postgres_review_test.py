@@ -50,7 +50,7 @@ def run(database):
             call("initialize", {"protocolVersion": "2024-11-05"})
             catalog = call("tools/list", {})["tools"]
             writer = next(tool for tool in catalog if tool["name"] == "apply_review")
-            assert writer["_meta"]["com.lingxi/visualizationAction"] is True
+            assert writer["_meta"]["io.localapps/visualizationAction"] is True
             assert apply(changes={"total": "0"}) == "rejected"
             assert apply(partition="wrong") == "rejected"
             assert apply() == apply() == "applied"

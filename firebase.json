@@ -58,6 +58,18 @@
     ],
     "headers": [
       {
+        "source": "/{,index.html}",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache" }
+        ]
+      },
+      {
+        "source": "/{assets,download,pricing,privacy,data-deletion,login,console,docs,remote,open}{,/**}",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache" }
+        ]
+      },
+      {
         "source": "/desktop-updates.json",
         "headers": [
           {
@@ -76,15 +88,6 @@
           {
             "key": "Referrer-Policy",
             "value": "strict-origin-when-cross-origin"
-          }
-        ]
-      },
-      {
-        "source": "/assets/**",
-        "headers": [
-          {
-            "key": "Cache-Control",
-            "value": "public,max-age=31536000,immutable"
           }
         ]
       },
@@ -280,7 +283,7 @@
         }
       },
       {
-        "source": "**",
+        "source": "/!(assets){,/**}",
         "destination": "/index.html"
       }
     ]

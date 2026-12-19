@@ -1,0 +1,35 @@
+import unittest
+from xml.etree.ElementTree import Element
+
+from run_goal_mobile_ci import android_failure_location
+
+
+class AndroidFailureTests(unittest.TestCase):
+    def test_compose_callback_with_generic_xml_type(self):
+        detail = Element("failure", type="failure", message="private UI text")
+        detail.text = (
+            "java.lang.AssertionError: private value\n"
+            "  at androidx.compose.Foo.run(Other.kt:13)\n"
+            "  at com.example.Generated$1.invoke(CardTest.kt:90)"
+        )
+        self.assertEqual(
+            android_failure_location(detail, "com.example.CardTest"),
+            "java.lang.AssertionError at CardTest.kt:90",
+        )
+
+    def test_guest_without_test_frame(self):
+        detail = Element("failure", message="can't cd /private/name expected:<0> but was:<2>")
+        self.assertEqual(
+            android_failure_location(detail, "com.example.UnifiedLocalAppsAcceptanceTest"),
+            "failure, exit=2, category=cwd",
+        )
+
+    def test_unrelated_frame_and_message_are_not_echoed(self):
+        detail = Element("failure", message="private value\n at another.Class.run(SecretTest.kt:90)")
+        self.assertEqual(android_failure_location(detail, "com.example.CardTest"), "failure")
+
+    def test_direct_frame_takes_priority(self):
+        detail = Element("failure", type="java.lang.AssertionError")
+        detail.text = "at example.Other.run(CardTest.kt:7)\nat example.CardTest$1.invoke(CardTest.kt:8)"
+        self.assertEqual(android_failure_location(detail, "example.CardTest"),
+                         "java.lang.AssertionError at CardTest.kt:8")

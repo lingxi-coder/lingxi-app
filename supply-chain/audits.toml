@@ -109,6 +109,12 @@ criteria = "safe-to-deploy"
 version = "1.1.0"
 notes = "AI-assisted full exact-version source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-03/gethostname-1.1.0.md (SHA-256 74956558b70b797324841f51472a10c2e2e0a94890ce96d5b559fde91b4f70f1); cross-review: supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Windows API errors or a hostname-change race can panic. Caller owns hostname privacy and semantics; rustix/windows-link are separate dependency audits."
 
+[[audits.http-body]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/http-body.md (SHA-256 336424f08db00a86d2f20ea80bf42d3c6c341172fca13826828de4394159862c). Pin projections checked against http 1.4.0. Size hints are advisory."
+
 [[audits.idna_adapter]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -246,6 +252,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.6.9"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/borrow-and-span.md (SHA-256 56b9f6924967e9c90ed1365271b32b4d0b1e7288736c0c85fa1f008cfebd094a). Package scope only. Dependency code excluded."
+
+[[audits.shell-words]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.1.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/shell-words.md (SHA-256 c12571d3e84830bf681010f8d675cbf4c6ee12faea7ad9f9beaf949894171fc4). Unix-style text processing only. No command policy or execution assurance."
 
 [[audits.stable_deref_trait]]
 who = "Codex AI-assisted"

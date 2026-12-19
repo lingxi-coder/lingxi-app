@@ -1467,10 +1467,15 @@ class LocalAppAgentAcceptanceTest {
         val catalog = apps.agentHost(JSONObject().put("op", "catalog")) as JSONObject
         val args = InstrumentationRegistry.getArguments()
         val configured = ProviderSettingsRepository(context).engineLaunchConfig()
+        // The engine stores profile/model, while the app catalog separates
+        // the two fields. Model IDs themselves may contain slashes.
         val requestedModel = selectedModel?.optString("modelId")?.takeIf { it.isNotBlank() }
-            ?: args.getString("agentModel") ?: configured.defaultModel
+            ?: args.getString("agentModel") ?: configured.defaultModel.substringAfter('/')
         val requestedProvider = selectedModel?.optString("providerId")?.takeIf { it.isNotBlank() }
             ?: args.getString("agentProvider")
+            ?: configured.defaultModel.substringBefore('/').takeIf {
+                it.isNotBlank() && selectedModel == null && !args.containsKey("agentModel")
+            }
         val models = catalog.getJSONArray("models")
         val candidates = JSONArray()
         (0 until models.length()).map { models.getJSONObject(it) }
@@ -1609,22 +1614,38 @@ class LocalAppAgentAcceptanceTest {
         )
     }
 
+    private suspend fun withSkillHostDefault(journal: File, block: suspend () -> Unit) {
+        if (InstrumentationRegistry.getArguments().getString("seedInterruptedSkillFixture") != "true") {
+            block()
+            return
+        }
+        val before = createSkillFixtureResources("https://127.0.0.1", "fixture", journal)
+        val seedDefault = before.originalDefaultModel.isBlank()
+        try {
+            if (seedDefault) {
+                val baseline = before.fixtureProvider.copy(
+                    id = "agui-default-" + UUID.randomUUID().toString().take(8),
+                    isDefault = true, credentialConfigured = false,
+                )
+                persistProviderRowsForAcceptance(before.originalProviders + baseline)
+            }
+            block()
+        } finally {
+            if (seedDefault && !journal.exists()) {
+                restoreProviderSettingsRawValues(before.originalProvidersLlmPresent, before.originalProvidersLlmRaw,
+                    before.originalAudioProviderRegionPresent, before.originalAudioProviderRegionRaw)
+                assertEquals(before.originalProvidersLlmRaw, providerRowsFromFreshPreferencesFile())
+            }
+        }
+    }
+
     @Test fun cleanupInterruptedSkillFixtureProvider() = runBlocking<Unit> {
         val args = InstrumentationRegistry.getArguments()
         val journal = File(context.filesDir, "ag-ui-android-skill-fixture-provider.json")
         if (args.getString("seedInterruptedSkillFixture") == "true") {
             check(!journal.exists()) { "An existing recovery journal must be handled separately." }
             check(!args.containsKey("fixtureCleanupProviderId") && !args.containsKey("fixtureCleanupAccountId"))
-            val before = createSkillFixtureResources("https://127.0.0.1", "fixture", journal)
-            val seedDefault = before.originalDefaultModel.isBlank()
-            try {
-                if (seedDefault) {
-                    val baseline = before.fixtureProvider.copy(
-                        id = "agui-default-" + UUID.randomUUID().toString().take(8),
-                        isDefault = true, credentialConfigured = false,
-                    )
-                    persistProviderRowsForAcceptance(before.originalProviders + baseline)
-                }
+            withSkillHostDefault(journal) {
                 val resources = createSkillFixtureResources("https://127.0.0.1", "fixture", journal)
                 try {
                     configureSkillFixtureProvider(resources, UUID.randomUUID().toString())
@@ -1633,12 +1654,6 @@ class LocalAppAgentAcceptanceTest {
                     assertEquals(JSONArray(resources.originalProvidersLlmRaw ?: "[]").toString(), providerRowsFromFreshPreferencesFile())
                 } finally {
                     cleanupSkillFixture(resources)
-                }
-            } finally {
-                if (seedDefault && !journal.exists()) {
-                    restoreProviderSettingsRawValues(before.originalProvidersLlmPresent, before.originalProvidersLlmRaw,
-                        before.originalAudioProviderRegionPresent, before.originalAudioProviderRegionRaw)
-                    assertEquals(before.originalProvidersLlmRaw, providerRowsFromFreshPreferencesFile())
                 }
             }
             return@runBlocking
@@ -2422,33 +2437,65 @@ class LocalAppAgentAcceptanceTest {
             ?: error("Pass the synthetic fixture key from the loopback test provider.")
         val providerModel = arguments.getString("fixtureProviderModel") ?: "lingxi-local-app-fixture"
         val scenario = createSkillAcceptanceScenario()
-        val fixtureJournal = File(context.filesDir, "ag-ui-android-skill-fixture-provider.json")
-        recoverInterruptedSkillFixture(fixtureJournal)
-        val resources = createSkillFixtureResources(providerBaseUrl, providerModel, fixtureJournal)
-        var primaryFailure: Throwable? = null
-        try {
-            configureSkillFixtureProvider(resources, providerKey)
+        withAcceptanceProvider(providerBaseUrl, providerModel, providerKey) { resources ->
             val prepared = publishAndConfigureSkillApp(resources, scenario)
             runSkillInExternalBrowserAndRecover(resources, scenario, prepared)
-        } catch (failure: Throwable) {
-            primaryFailure = failure
-            throw failure
-        } finally {
+        }
+    }
+
+    private suspend fun withAcceptanceProvider(
+        providerBaseUrl: String,
+        providerModel: String,
+        providerKey: String,
+        block: suspend (SkillFixtureResources) -> Unit,
+    ) {
+        val fixtureJournal = File(context.filesDir, "ag-ui-android-skill-fixture-provider.json")
+        recoverInterruptedSkillFixture(fixtureJournal)
+        withSkillHostDefault(fixtureJournal) {
+            val resources = createSkillFixtureResources(providerBaseUrl, providerModel, fixtureJournal)
+            var primaryFailure: Throwable? = null
             try {
-                cleanupSkillFixture(resources)
-            } catch (cleanupFailure: Throwable) {
-                val primary = primaryFailure
-                if (primary == null) throw cleanupFailure
-                if (primary !== cleanupFailure) runCatching { primary.addSuppressed(cleanupFailure) }
+                configureSkillFixtureProvider(resources, providerKey)
+                block(resources)
+            } catch (failure: Throwable) {
+                primaryFailure = failure
+                throw failure
+            } finally {
+                try {
+                    cleanupSkillFixture(resources)
+                } catch (cleanupFailure: Throwable) {
+                    val primary = primaryFailure
+                    if (primary == null) throw cleanupFailure
+                    if (primary !== cleanupFailure) runCatching { primary.addSuppressed(cleanupFailure) }
+                }
             }
         }
     }
 
     @Test fun externalGatewayRejectsInvalidRunAgentInput() = runBlocking<Unit> {
+        val args = InstrumentationRegistry.getArguments()
+        if (args.getString("seedInterruptedSkillFixture") == "true") {
+            // Validation must finish before inference. Use the isolated provider
+            // so the test exercises real catalog selection even on a fresh AVD.
+            withAcceptanceProvider(
+                requireNotNull(args.getString("fixtureProviderUrl")),
+                requireNotNull(args.getString("fixtureProviderModel")),
+                requireNotNull(args.getString("fixtureProviderKey")),
+            ) { resources ->
+                resources.appAgentHostTouched = true
+                val provider = resources.fixtureProvider
+                verifyGatewayInputs(JSONObject().put("providerId", provider.id).put("modelId", provider.model))
+            }
+        } else {
+            verifyGatewayInputs(null)
+        }
+    }
+
+    private suspend fun verifyGatewayInputs(model: JSONObject?) {
         val apps = UnifiedLocalApps.get(context); val sources = mutableListOf<File>()
         val app = publish(apps, sources)
         try {
-            configure(apps, app.id, photo = false)
+            configure(apps, app.id, photo = false, selectedModel = model)
             val launch = apps.start(app.id)
             assertEquals(403, browserCall(launch, "agent.run", JSONObject(), "https://other.example").getInt("httpStatus"))
             assertEquals(403, browserCall(launch, "agent.run", JSONObject()).getInt("httpStatus"))

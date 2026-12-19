@@ -188,14 +188,23 @@ def guest_exit_detail(trace, classname):
 def android_failure_location(detail, classname):
     """Report the failing source line without printing account or UI contents."""
     trace = "\n".join((detail.get("message", ""), detail.text or ""))
-    kind = detail.get("type") or trace.split(":", 1)[0].strip()
-    if not re.fullmatch(r"[\w.$]+(?:Error|Exception|Failure)", kind):
-        kind = detail.tag
-    if classname:
-        frame = re.search(r"\bat " + re.escape(classname) + r"[.$][^\n(]+\(([\w$.-]+\.(?:kt|java):\d+)\)", trace)
-        if frame:
-            return f"{kind} at {frame[1]}{guest_exit_detail(trace, classname)}"
-    return kind
+    kind = detail.tag
+    # UTP can put the exception in the body and a generic label in type.
+    for source in (detail.get("type", ""), trace):
+        error = re.search(r"(?m)^[ \t]*(?:Caused by: )?((?:[\w$]+\.)+[\w$]*(?:Error|Exception|Failure))(?=[:\s]|$)", source)
+        if error:
+            kind = error[1]
+            break
+    if not classname:
+        return kind
+    # Inline Compose callbacks can be reported under a generated class.
+    # Restrict the fallback to the expected test file and numeric line.
+    test = classname.rsplit(".", 1)[-1].split("$", 1)[0]
+    frame = re.search(r"\bat " + re.escape(classname) + r"[.$][^\n(]+\(([\w$.-]+\.(?:kt|java):\d+)\)", trace)
+    if not frame and re.fullmatch(r"\w+Test", test):
+        frame = re.search(r"\bat [\w.$-]+\((" + re.escape(test) + r"\.(?:kt|java):\d+)\)", trace)
+    location = f" at {frame[1]}" if frame else ""
+    return kind + location + guest_exit_detail(trace, classname)
 
 
 def android_regressions(command, results, paired_direct_apps):
@@ -205,7 +214,13 @@ def android_regressions(command, results, paired_direct_apps):
         # UTP drops everything after the first comma in a notClass argument.
         filters.append(f"-Pandroid.testInstrumentationRunnerArguments.notAnnotation={APP_TEST_PACKAGE}FullDistributionOnly")
     started = time.time()
-    regression = subprocess.run([*command, *filters], cwd=ANDROID, check=False)
+    if paired_direct_apps:
+        from android_skill_fixture import android_skill
+        with android_skill() as args:
+            flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
+            regression = subprocess.run([*command, *filters, *flags], cwd=ANDROID, check=False)
+    else:
+        regression = subprocess.run([*command, *filters], cwd=ANDROID, check=False)
     cases = [case for report in results.rglob("TEST-*.xml") if report.stat().st_mtime >= started
              for case in ET.parse(report).iter("testcase")]
     if not cases:

@@ -100,7 +100,7 @@ memory = { workspace = true }
 hooks = { workspace = true }
 # (M8 cc2.1.198) Display-column clamp for the `Pon` job-label port
 # (`agents_notify::job_label`); same pin as tui-core.
-unicode-width = "=0.1.14"
+unicode-width.workspace = true
 # Live background attach uses crossterm's raw-mode key events so the attach
 # client can forward input/control without leaving a blocking stdin thread
 # behind when the worker exits.

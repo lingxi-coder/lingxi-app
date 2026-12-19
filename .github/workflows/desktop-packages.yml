@@ -157,6 +157,10 @@ jobs:
         working-directory: apps/electron
         run: npm ci
 
+      - name: Install channel worker dependencies for Desktop listener tests
+        working-directory: apps/cli/channels
+        run: bun install --frozen-lockfile --ignore-scripts
+
       # Desktop's Teams Firestore tests load the Admin SDK from the backend package.
       - name: Install Firebase backend dependencies for Desktop tests
         working-directory: apps/firebase

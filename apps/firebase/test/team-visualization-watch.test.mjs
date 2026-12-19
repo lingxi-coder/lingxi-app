@@ -398,3 +398,17 @@ test('channel cards require an explicit matching admission even for the original
   publication.channelReaders = { [viewer.uid]: 1 };
   assert.deepEqual(await read(), { ok: true });
 });
+
+test('channel publication preserves each reader admission through delivery', async () => {
+  const { visualizationChannelReaders, checkVisualizationChannel } = await import('../src/team-visualization-contract.mjs');
+  const thread = { kind: 'channel', participants: ['user:a', 'user:b'], channelMemberGenerations: { 'user:a': 3, 'user:b': 4 } };
+  const audience = { a: 1, b: 1 };
+  const channelReaders = visualizationChannelReaders(thread, audience);
+  assert.deepEqual(channelReaders, { a: 3, b: 4 });
+  const row = { audience, channelReaders, channelAuthorUid: 'a', channelGeneration: 3, channelMode: 'chat' };
+  checkVisualizationChannel(thread, row);
+  thread.channelMemberGenerations['user:b']++;
+  assert.throws(() => checkVisualizationChannel(thread, row), { code: 'DATA_SHARE_CHANGED' });
+  const task = { channelInputAudience: { channelReaders: [{ uid: 'a', generation: 3 }, { uid: 'b', generation: 4 }] } };
+  assert.throws(() => visualizationChannelReaders(thread, audience, task), { code: 'DATA_SHARE_CHANGED' });
+});

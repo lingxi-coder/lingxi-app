@@ -309,7 +309,7 @@ test('open and state batch the viewer document with card authority and still enf
   const message = 'viz_demo', version = 'a'.repeat(64);
   const publication = 'teamVisualizations/' + message + '/versions/' + version;
   const card = chatPath + '/messages/' + message;
-  rows.set(publication, { status: 'active', audience: { owner: 1, alice: 1 },
+  rows.set(publication, { status: 'active', audience: { owner: 1, alice: 1 }, channelReaders: { owner: 1, alice: 1 },
     destination: { team: 'team_demo', conversation: 'channel_demo' }, package: { parts: ['one'] }, uploaded: [0] });
   rows.set(card, { visualization: { reference: { page: message, version }, bindings: [] } });
   const call = (action, user = owner) => {

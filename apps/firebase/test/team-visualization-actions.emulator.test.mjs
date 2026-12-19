@@ -56,7 +56,7 @@ async function fixture(t) {
   await Promise.all([
     team.set({ state: 'active', kind: 'team' }),
     ...[owner, member, reader].map(person => team.collection('members').doc(person.uid).set({ generation: 1, role: person === owner ? 'owner' : 'member' })),
-    conversation.set({ kind: 'channel', memberUids: Object.keys(audience), channelMemberGenerations: { 'user:owner': 1, 'user:editor': 1 }, participants: ['user:owner', 'user:editor'] }),
+    conversation.set({ kind: 'channel', memberUids: Object.keys(audience), channelMemberGenerations: { 'user:owner': 1, 'user:editor': 1, 'user:viewer': 1 }, participants: ['user:owner', 'user:editor', 'user:viewer'] }),
     conversation.collection('messages').doc(source).set({ author, resourceRef: reference, resourceGrant: grant }),
     conversation.collection('messages').doc(message).set({ author, kind: 'visualization',
       visualization: { reference: { kind: 'pageVersion', page: message, version }, title: 'Review orders',
@@ -65,7 +65,7 @@ async function fixture(t) {
     dbRef.set({ status: 'active', issuer: owner.uid, mode: 'edit', destination, audience, message: source, reference,
       projection: { fields: ['review_revision', 'review_status', 'review_note'], partitions: ['east'] } }),
     publication.set({ uid: owner.uid, destination, message, version, status: 'active', audience,
-      channelReaders: { [owner.uid]: 1, [member.uid]: 1 },
+      channelReaders: { [owner.uid]: 1, [member.uid]: 1, [reader.uid]: 1 },
       channelAuthorUid: owner.uid, channelGeneration: 1, channelMode: 'chat', title: 'Review orders',
       appActions: { [alias]: key(policy) } }),
   ]);

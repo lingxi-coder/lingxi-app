@@ -14,7 +14,7 @@ import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualization
 import {
   botVisualizationEditEnabled, canonical, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
   maxPackageMiB, maxPackageParts, messageId, mode, packageBytes, packagePartBytes, partSize, projection, sameAudience, scope, threadAccess,
-  versionId, visualizationAudience, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
+  versionId, visualizationAudience, visualizationChannelReaders, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
 } from './team-visualization-contract.mjs';
 
 const cardLocator = { message: messageId, version: versionId };
@@ -221,11 +221,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const expiresAt = clock() + reservationMs;
       if (!Number.isSafeInteger(consumed) || consumed < 0 || consumed + size > budget) fail(429, 'DATA_QUOTA');
       const actions = appActions.pinned(input, prepared);
-      const channelReaders = task?.channelInputAudience?.channelReaders;
-      const generations = thread.kind === 'channel' ? Object.fromEntries(channelReaders
-        ? channelReaders.map(reader => [reader.uid, reader.generation])
-        : Object.keys(audience).map(uid => [uid, activeChannelGeneration(thread, uid)])) : undefined;
-      if (generations && Object.keys(audience).some(uid => !Number.isSafeInteger(generations[uid]) || generations[uid] < 1 || generations[uid] !== activeChannelGeneration(thread, uid))) fail(409, 'DATA_SHARE_CHANGED');
+      const generations = thread.kind === 'channel' ? visualizationChannelReaders(thread, audience, task) : undefined;
       const value = { ...(Object.keys(actions).length ? { appActions: actions } : {}), uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
         title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
         ...(generations ? { channelReaders: generations } : {}),

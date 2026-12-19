@@ -8,7 +8,7 @@ const project = 'lingxi-dataset-v2-stg-fixture';
 test('Dataset staging uses only its project’s identities and browser origins', () => {
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import { EventEmitter } from 'node:events';
+    import { Writable } from 'node:stream';
     const project = process.env.GCLOUD_PROJECT;
     const { teamsApi, llmApi, onDatasetTaskDelivery } = await import(${JSON.stringify(entry.href)});
     assert.equal(teamsApi.__endpoint.serviceAccountEmail, 'push-api@' + project + '.iam.gserviceaccount.com');
@@ -17,11 +17,11 @@ test('Dataset staging uses only its project’s identities and browser origins',
     assert.deepEqual(teamsApi.__endpoint.secretEnvironmentVariables, [{ key: 'LINGXI_DATASET_RENDER_KEY' }]);
     for (const [route, path] of [[teamsApi, '/v1/teams'], [llmApi, '/v1/llm']]) {
       async function preflight(origin) {
-        const res = Object.assign(new EventEmitter(), {
+        const res = Object.assign(new Writable({ write(_chunk, _encoding, done) { done(); } }), {
           headers: new Map(),
           set(name, value) { this.headers.set(name, value); return this; },
           status(value) { this.code = value; return this; },
-          send() {}, end() {}, write() {},
+          send(body) { this.end(body); },
         });
         await route({ method: 'OPTIONS', url: path, headers: { origin } }, res);
         return res;

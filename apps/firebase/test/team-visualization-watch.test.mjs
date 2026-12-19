@@ -234,7 +234,7 @@ function gatewayFixture() {
     [thread + '/messages/' + message, { visualization: { reference: { page: message, version }, bindings: [
       { alias: 'report', reference: { kind: 'dataset', dataset: 'test_dataset' }, grant: 'test_grant', mode: 'live' },
     ] } }],
-    ['teamVisualizations/' + message + '/versions/' + version, { status: 'active',
+    ['teamVisualizations/' + message + '/versions/' + version, { status: 'active', channelReaders: { [viewer.uid]: 1 },
       audience: { [viewer.uid]: 1 }, destination: { team: locator.teamId, conversation: locator.conversationId } }],
   ]);
   const ref = path => ({ path, get parent() { return ref(path.slice(0, path.lastIndexOf('/'))); },
@@ -248,7 +248,7 @@ function gatewayFixture() {
       return paths.map(({ path }) => ({ exists: documents.has(path), data: () => documents.get(path) }));
     } });
   } };
-  return { viewer, locator, conversation, feed, db, counts: () => ({ transactions, reads }) };
+  return { viewer, locator, conversation, feed, db, publication: documents.get('teamVisualizations/' + message + '/versions/' + version), counts: () => ({ transactions, reads }) };
 }
 
 test('the gateway reuses only the initial card authorization and rechecks authority after the marker', async () => {
@@ -377,4 +377,23 @@ test('a transient snapshot failure gets one fresh authorization and one retry', 
     assert.equal(counts().transactions, ['recovered', 'unavailable', 'revoked'].includes(scenario) ? 2 : 1, scenario);
     assert.equal(calls, ['recovered', 'unavailable'].includes(scenario) ? 2 : 1, scenario);
   }
+});
+
+test('legacy channel cards prove only the original author generation and never bypass an explicit map', async () => {
+  const { viewer, locator, db, publication } = gatewayFixture();
+  const api = createTeamVisualizations({ db, bucket: {}, core: async () => ({ ok: true }) });
+  const read = () => api.execute(viewer, 'fixture-token', {
+    ...locator, action: 'data', alias: 'report', request: { action: 'read' },
+  });
+  delete publication.channelReaders;
+  publication.channelAuthorUid = 'another';
+  publication.channelGeneration = 1;
+  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  publication.channelAuthorUid = viewer.uid;
+  assert.deepEqual(await read(), { ok: true });
+  publication.channelGeneration = 2;
+  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  publication.channelGeneration = 1;
+  publication.channelReaders = {};
+  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
 });

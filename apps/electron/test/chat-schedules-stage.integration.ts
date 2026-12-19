@@ -6,10 +6,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import * as sdk from 'firebase/firestore';
@@ -17,22 +18,44 @@ import { TeamsApiError } from '../../../packages/teams';
 import { createChatSourceReader } from '../../../packages/teams/chat-source';
 import { TeamPrivateStore } from '../src/main/teams/privateStore';
 import { TeamConnector, type TeamHostApi } from '../src/main/teams/connector';
-import { watchSharedBotScheduleFeed } from '../src/main/teams/service';
-import { supportsChatSchedules } from '../src/main/teams/process';
+import { completeBotVisualization, watchSharedBotScheduleFeed } from '../src/main/teams/service';
+import { openVisualization } from '../../../packages/teams/visualization-transfer';
+import { startStageReport } from './stage-order-report';
+import { cleanScheduledWork, supportsChatSchedules } from '../src/main/teams/process';
 import { botFixture } from './bot-helpers';
 
 const projectId = 'lxi-data-https-stg-261119-e3d7', base = 'https://' + projectId + '.web.app';
 if (process.env.LINGXI_SCHEDULE_STAGE !== projectId || process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST)
   throw Error('Explicit staging project and non-emulated services required');
 const apiOrigin=process.env.LINGXI_SCHEDULE_STAGE_API ?? base;
-assert.ok([base,'https://shared-schedule-qa---teamsapi-rfqfi5653a-uc.a.run.app'].includes(apiOrigin));
+assert.ok([base,'https://shared-schedule-qa---teamsapi-rfqfi5653a-uc.a.run.app'].includes(apiOrigin)
+  || /^https:\/\/lx-release-qa-[a-f0-9]{7,12}\.web\.app$/u.test(apiOrigin));
 const hostingSmoke=process.env.LINGXI_SCHEDULE_STAGE_SMOKE==='hosting';
-if(hostingSmoke)assert.equal(apiOrigin,base);
+const fixedAccountsPath = process.env.LINGXI_SCHEDULE_STAGE_ACCOUNTS;
+const fixedAccounts = fixedAccountsPath ? (() => {
+  assert.ok(hostingSmoke, 'Fixed accounts are for the hosting smoke test, which leaves friendships intact');
+  assert.equal(statSync(fixedAccountsPath).mode & 0o077, 0, 'Use an owner-only Stage account receipt');
+  const data = JSON.parse(readFileSync(fixedAccountsPath, 'utf8'));
+  assert.equal(data.project, projectId);
+  return data.accounts as Record<'owner' | 'editor', { email: string; password: string; uid: string }>;
+})() : undefined;
+if (hostingSmoke) {
+  const deployed = await fetch(apiOrigin + '/__/firebase/init.json', { redirect: 'error' }).then(response => response.json());
+  assert.equal(deployed.projectId, projectId);
+}
 const bins = { host:process.env.TEAM_V3_HOST_BIN!, worker:process.env.TEAM_V3_WORKER_BIN! };
-assert.ok(await supportsChatSchedules(bins),'runtime schedule capability required');
+assert.equal(await supportsChatSchedules(bins), true, 'runtime schedule capability required');
 const config = await fetch(base + '/__/firebase/init.json',{redirect:'error'}).then(r=>r.json());
 assert.equal(config.projectId,projectId);
-const run = randomBytes(5).toString('hex'), id = (prefix:string) => prefix + '_' + randomUUID().replaceAll('-','');
+const reportPath = process.env.LINGXI_RELEASE_QA_REPORT_FIXTURE;
+const webReview = process.env.LINGXI_RELEASE_QA_WEB_REVIEW === '1';
+let webLogin: { email: string; password: string } | undefined;
+if (reportPath) assert.equal(statSync(reportPath).mode & 0o077, 0, 'Use an owner-only database fixture');
+const reportOptions = reportPath ? JSON.parse(readFileSync(reportPath, 'utf8')) : undefined;
+if (webReview) assert.ok(reportOptions?.writeback, 'The Web workflow requires both review destinations');
+const run = reportOptions?.run ?? randomBytes(5).toString('hex');
+assert.match(run, /^[a-f0-9]{7,12}$/u);
+const id = (prefix:string) => prefix + '_' + randomUUID().replaceAll('-','');
 const teamId='team_sched_'+run, botId='shared_sched_'+run, dm='botdm_sched_'+run, channel='chan_sched_'+run, rootId=id('qa_post');
 let pairTeam:string|undefined, pairSchedule:string|undefined;
 const pairChat='friendbot_'+run, allowedTeams=new Set([teamId]);
@@ -54,12 +77,21 @@ const createdUids:string[] = [];
 const users: Awaited<ReturnType<typeof getUser>>[] = [];
 async function getUser(i:number) {
   const role = i === 0 ? 'owner' : 'member', auth=getAuth(clients[i]!);
+  if (fixedAccounts) {
+    const account = fixedAccounts[i === 0 ? 'owner' : 'editor'];
+    assert.ok(account?.email.endsWith('@example.test') && account.uid.startsWith('release_qa_'));
+    const credential = await signInWithEmailAndPassword(auth, account.email, account.password);
+    assert.equal(credential.user.uid, account.uid);
+    assert.equal((await credential.user.getIdTokenResult()).claims.aud, projectId);
+    return credential.user;
+  }
   const uid='sched_qa_'+role+'_'+run;
   const email='lingxi-schedule-'+run+'-'+role+'@example.test', password=randomBytes(32).toString('hex');
   await adminUser('',{localId:uid,email,password,emailVerified:true,displayName:'Schedule QA '+role}); createdUids.push(uid);
   const credential=await signInWithEmailAndPassword(auth,email,password);
   assert.equal(credential.user.uid,uid);
   assert.equal((await credential.user.getIdTokenResult()).claims.aud,projectId);
+  if (webReview && i === 1) webLogin = { email, password };
   return credential.user;
 }
 async function rpc(actor:number, path:string, body:Record<string,unknown>) {
@@ -72,30 +104,165 @@ const memberCall=(action:string,p:Record<string,unknown>)=>command(1,action,p);
 const scope=(chat:string)=>({conversationId:chat,...(chat===channel?{channelGeneration:1}:{})});
 const state=async(chat:string)=>(await memberCall('listChatSchedules',scope(chat))).schedules;
 const wait = async<T>(name:string, probe:()=>Promise<T|undefined>, ms=300000):Promise<T> => {
-  const until=Date.now()+ms; while(Date.now()<until){const v=await probe();if(v!==undefined)return v;await new Promise(r=>setTimeout(r,2500));}throw Error(name+' timed out');
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    try {
+      const result = await probe();
+      if (result !== undefined) return result;
+    } catch (error) {
+      const temporary = error instanceof TeamsApiError ? error.status >= 500
+        : error instanceof Error && (error.name === 'TimeoutError' || (error instanceof TypeError && error.message === 'fetch failed'));
+      if (!temporary) throw error;
+      log('read_probe_retry', { check: name, code: error instanceof TeamsApiError ? error.code : 'TRANSPORT' });
+    }
+    await new Promise(resolve => setTimeout(resolve, 2500));
+  }
+  throw Error(name + ' timed out');
 };
 const marker='qa-fresh-'+run;
+const providerId = reportOptions ? 'openai' : 'anthropic';
+const protocol = reportOptions ? 'open_ai_chat' : 'anthropic_messages';
+const modelId = reportOptions ? 'qa-report-model' : 'claude-sonnet-4-20250514';
+const liveModelId = process.env.LINGXI_RELEASE_QA_REPORT_MODEL;
+const liveModelEndpoint = process.env.LINGXI_RELEASE_QA_REPORT_MODEL_ORIGIN;
+const structuredReport = process.env.LINGXI_RELEASE_QA_REPORT_STRUCTURED === '1';
+if (structuredReport) assert.ok(liveModelId && liveModelEndpoint);
+if (liveModelId || liveModelEndpoint) {
+  assert.ok(reportOptions && liveModelId && liveModelEndpoint, 'Supply a report fixture, model, and model origin together');
+  assert.match(liveModelEndpoint, /^http:\/\/127\.0\.0\.1:\d{1,5}$/u);
+}
+const reportPrompt = 'QA_ORDER_REPORT_' + run;
+type StageReport = Awaited<ReturnType<typeof startStageReport>>;
+let report: StageReport | undefined;
+let reportSource: Awaited<ReturnType<StageReport['approveReportBinding']>> | undefined;
+let reportReads = 0;
+
+function sendReportCompletion(res: ServerResponse, name: string | undefined, input: Record<string, unknown>, text: string) {
+  const chunk = { id: id('chatcmpl'), object: 'chat.completion.chunk', created: 1, model: modelId };
+  const delta = name ? { role:'assistant', tool_calls: [{ index:0, id:id('call'), type:'function',
+    function: { name, arguments:JSON.stringify(input) } }] } : { role:'assistant', content:text };
+  const packets = [
+    { ...chunk, choices:[{ index:0, delta, finish_reason:null }] },
+    { ...chunk, choices:[{ index:0, delta:{}, finish_reason:name ? 'tool_calls' : 'stop' }] },
+    { ...chunk, choices:[], usage:{ prompt_tokens:20, completion_tokens:12, total_tokens:32 } },
+  ];
+  res.writeHead(200, {'content-type':'text/event-stream'});
+  res.end(packets.map(packet => `data: ${JSON.stringify(packet)}\n\n`).join('') + 'data: [DONE]\n\n');
+}
+
 const modelRequests:{due:boolean;fresh:boolean}[]=[];
 const server=createServer(async(req,res)=>{
   try{
-    assert.equal(req.headers['x-api-key'],'isolated-fixture');
+    if (reportOptions) assert.equal(req.headers.authorization, 'Bearer isolated-fixture');
+    else assert.equal(req.headers['x-api-key'], 'isolated-fixture');
     const parts:Buffer[]=[];for await(const part of req)parts.push(Buffer.from(part));
     const body=JSON.parse(Buffer.concat(parts).toString('utf8'));
     const last=body.messages.at(-1), content=JSON.stringify(last), full=JSON.stringify(body.messages);
     const due=content.includes('SCHEDULE_RUN_'+run);
-    const canManage=body.tools?.some((v:{name:string})=>v.name==='TeamChatSchedule');
-    const create=canManage && !content.includes('"tool_result"') && !content.includes(marker) && content.includes('Every minute');
-    const fresh=full.includes(marker); modelRequests.push({due,fresh});
+    const names: string[] = (body.tools ?? []).map((tool: { name?: string; function?: { name: string } }) =>
+      tool.name ?? tool.function?.name);
+    const canManage = names.includes('TeamChatSchedule');
+    const toolAnswer = reportOptions ? last.role === 'tool'
+      : Array.isArray(last.content) && last.content.some((entry:{type?:string})=>entry.type==='tool_result');
+    const previousReportTool = report && toolAnswer ? body.messages.slice(0, -1).reverse()
+      .flatMap((message: { tool_calls?: Array<{ id: string; function: { name: string } }> }) => message.tool_calls ?? [])
+      .find((call: { id: string }) => call.id === last.tool_call_id)?.function?.name : undefined;
+    const fresh=full.includes(marker);
+    const create=canManage && !due && !toolAnswer && !fresh && full.includes('Every minute');
+    modelRequests.push({due,fresh});
+    if (liveModelEndpoint && report && reportSource && !canManage && full.includes(reportPrompt)) {
+      if (previousReportTool === 'TeamLocalAppCall') {
+        const summary = JSON.parse(last.content);
+        reportReads++;
+        if (structuredReport) {
+          assert.ok(liveModelId && names.includes('TeamVisualization'));
+          const input = await report.structuredModelReport(liveModelEndpoint, liveModelId, summary, reportSource);
+          log('live_structured_report_authored', { model: liveModelId, groups: summary.groups.length });
+          sendReportCompletion(res, 'TeamVisualization', input, '');
+          return;
+        }
+        report.modelHtml(summary);
+      }
+      const published = previousReportTool === 'TeamVisualization';
+      if (published) {
+        assert.deepEqual(JSON.parse(last.content), { prepared: true });
+        if (structuredReport) {
+          sendReportCompletion(res, undefined, {}, 'The scheduled order report is ready.');
+          return;
+        }
+      }
+      const nextTool = published ? undefined : previousReportTool === 'TeamLocalAppCall' ? 'TeamVisualization' : 'TeamLocalAppCall';
+      const reportTools = (body.tools ?? []).filter((tool: { function?: { name: string } }) =>
+        nextTool !== undefined && tool.function?.name === nextTool);
+      assert.equal(reportTools.length, nextTool ? 1 : 0, 'The Release worker must offer the expected report tool');
+      const messages = [{
+        role: 'system',
+        content: nextTool ? 'Use the supplied function to perform this scheduled report step. Start with the function call.'
+          : 'The scheduled report is published. Give a one-sentence summary.',
+      }, {
+        role: 'user',
+        content: published ? 'The report was prepared successfully.'
+          : nextTool === 'TeamVisualization' ? last.content + '\n\n' + report.authoringInstructions(reportSource)
+          : report.readInstructions(),
+      }];
+      const upstream = await fetch(liveModelEndpoint + '/v1/chat/completions', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, messages, tools: reportTools, model: liveModelId,
+          temperature: 0.7, top_p: 0.8, seed: 42, max_tokens: published ? 256 : 3072, reasoning_effort: 'none' }),
+      });
+      log('live_report_model_response', { model: liveModelId, status: upstream.status, previousTool: previousReportTool, nextTool });
+      assert.ok(upstream.ok && upstream.body, 'Live report model request failed');
+      res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'text/event-stream' });
+      await pipeline(upstream.body, res);
+      return;
+    }
+    log('fixture_model_request',{due,canManage,toolAnswer,create,fresh});
     const txt=due ? 'Occurrence result '+(fresh?marker:'awaiting fresh context') : content.includes('READY') ? 'READY' : 'Acknowledged.';
     const emit=(event:string,value:Record<string,unknown>)=>'event: '+event+'\ndata: '+JSON.stringify({type:event,...value})+'\n\n';
-    const op={action:'create',title:'QA '+run,prompt:'SCHEDULE_RUN_'+run+' Summarize the latest Chat context.',cron:'* * * * *'};
+    let name = create ? 'TeamChatSchedule' : undefined;
+    let input: Record<string, unknown> = { action:'create', title:'QA '+run, cron:'* * * * *',
+      prompt: 'SCHEDULE_RUN_'+run + (report ? ' ' + reportPrompt + ' Generate the approved order report.' : ' Summarize the latest Chat context.') };
+    if (create && liveModelId && report) input.prompt = String(input.prompt) + '\n' + report.readInstructions();
+    if (report && reportSource && !canManage && full.includes(reportPrompt)) {
+      const resultText = toolAnswer && typeof last.content === 'string' ? last.content : '';
+      if (!previousReportTool) {
+        name = 'TeamLocalAppTools'; input = { app: report.app.id };
+      } else if (previousReportTool === 'TeamLocalAppTools') {
+        assert.ok(resultText.includes(report.reportTool));
+        assert.ok(!resultText.includes('apply_review'));
+        name = 'TeamLocalAppCall'; input = { app: report.app.id, tool: report.reportTool, arguments: {} };
+      } else if (previousReportTool === 'TeamLocalAppCall') {
+        const html = report.modelHtml(JSON.parse(resultText));
+        reportReads++;
+        const messageId = reportSource.message;
+        name = 'TeamVisualization'; input = { title: report.title, html,
+          bindings: reportSource.aliases.map(alias => ({ alias, messageId, sourceAlias: alias })) };
+      } else if (previousReportTool === 'TeamVisualization') {
+        assert.deepEqual(JSON.parse(resultText), { prepared: true });
+        log('report_tool_prepared');
+      }
+      if (name && !names.includes(name)) {
+        log('report_tool_unavailable', { tool: name, names });
+        throw new Error('Required report tool is unavailable');
+      }
+      if (name) log('report_tool_requested', { tool: name });
+    }
+    if (reportOptions) {
+      sendReportCompletion(res, name, input, txt);
+      return;
+    }
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.end([
       emit('message_start',{message:{id:id('msg'),role:'assistant',type:'message',model:'claude-sonnet-4-20250514',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:20,output_tokens:0}}}),
-      emit('content_block_start',{index:0,content_block:create?{type:'tool_use',id:id('tool'),name:'TeamChatSchedule',input:{}}:{type:'text',text:''}}),
-      emit('content_block_delta',{index:0,delta:create?{type:'input_json_delta',partial_json:JSON.stringify(op)}:{type:'text_delta',text:txt}}),
-      emit('content_block_stop',{index:0}),emit('message_delta',{delta:{stop_reason:create?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:12}}),emit('message_stop',{})].join(''));
-  }catch{res.writeHead(500);res.end();}
+      emit('content_block_start',{index:0,content_block:name?{type:'tool_use',id:id('tool'),name,input:{}}:{type:'text',text:''}}),
+      emit('content_block_delta',{index:0,delta:name?{type:'input_json_delta',partial_json:JSON.stringify(input)}:{type:'text_delta',text:txt}}),
+      emit('content_block_stop',{index:0}),emit('message_delta',{delta:{stop_reason:name?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:12}}),emit('message_stop',{})].join(''));
+  } catch (error) {
+    log('fixture_model_error', { kind: error instanceof Error ? error.name : 'Unknown' });
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }
 });
 let connector:TeamConnector|undefined, db:sdk.Firestore|undefined, createdTeam = false;
 const schedules = new Map<string,string>();
@@ -108,19 +275,31 @@ try {
   await rpc(1,'',{action:'join',code:invite.code,requestId:id('join')}); log('qa_team_ready');
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const address=server.address();assert.ok(address && typeof address!=='string');
-  const endpoint='http://127.0.0.1:'+address.port,accountId=randomUUID(),storeScope='fixture_schedule',modelId='claude-sonnet-4-20250514';
-  const account={accountId,providerId:'anthropic',displayName:'Stage fixture',executionBindingId:'anthropic',authKind:'api_key' as const,credentialRef:{storeScope,secretRef:'acct.'+accountId},enabled:true,userPriority:0,configRevision:1,identityGeneration:1};
+  const endpoint='http://127.0.0.1:'+address.port,accountId=randomUUID(),storeScope='fixture_schedule';
+  const account={accountId,providerId,displayName:'Stage fixture',executionBindingId:providerId,authKind:'api_key' as const,credentialRef:{storeScope,secretRef:'acct.'+accountId},enabled:true,userPriority:0,configRevision:1,identityGeneration:1};
   const providerAccounts={storeScope,configRevision:1,accounts:[account],health:[]};
   const configHome=join(f.root,'fixture-model');mkdirSync(join(configHome,'provider-accounts','versions',storeScope),{recursive:true,mode:0o700});
   writeFileSync(join(configHome,'provider-accounts',storeScope+'.json'),JSON.stringify(providerAccounts),{mode:0o600});
   writeFileSync(join(configHome,'provider-accounts','versions',storeScope,accountId+'.json'),JSON.stringify({accountId,identityGeneration:1,credentialRevision:1}),{mode:0o600});
-  const profile={provider_id:'anthropic',profile_name:'anthropic',base_url:endpoint,protocol:'anthropic_messages',auth:'api_key',credential:{source:'host_managed',key:'team-selected-model'},models:[{display_model:modelId,request_model:modelId,billing_model:modelId,capability_support:{streaming:'supported',tools:'supported'}}],extra:{}};
-  const store=new TeamPrivateStore(f.userData), bot=f.store.create({name:'Schedule QA',model:'anthropic/'+modelId});
+  const profile={provider_id:providerId,profile_name:providerId,base_url:endpoint,protocol,auth:'api_key',credential:{source:'host_managed',key:'team-selected-model'},models:[{display_model:modelId,request_model:modelId,billing_model:modelId,capability_support:{streaming:'supported',tools:'supported'}}],extra:{}};
+  if (reportOptions)
+    report = await startStageReport(reportOptions, apiOrigin, owner!.uid, await owner!.getIdToken(), join(f.root, 'review-app'),
+      <T>(path: string, body: Record<string, unknown>) => rpc(0, path, body) as Promise<T>);
+  const localApps = report ? [{ id: report.app.id, name: report.app.manifest.name }] : [];
+  const store = new TeamPrivateStore(f.userData, occurrence => cleanScheduledWork(bins.host, occurrence));
+  const bot=f.store.create({name:'Schedule QA',model:providerId+'/'+modelId,
+    ...(report ? { scope: { localApps: localApps.map(app => app.id), datasets: [] } } : {}) });
   const context={uid:owner!.uid,epoch:1}; db=sdk.getFirestore(clients[0]!);
   const reader=createChatSourceReader(sdk,db,owner!.uid,()=>true);
   const service: TeamHostApi={
     hostContext:()=>context,assertHostContext:(c:typeof context)=>assert.deepEqual(c,context),
-    hostMessages:async<T>(c:typeof context,cmd:Record<string,unknown>)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(String(cmd.teamId)));return await rpc(0,'/messages',cmd) as T;},
+    hostMessages:async<T>(c:typeof context,cmd:Record<string,unknown>, open?: Parameters<TeamHostApi['hostMessages']>[2])=>{
+      assert.deepEqual(c,context);assert.ok(allowedTeams.has(String(cmd.teamId)));
+      if (cmd.action === 'completeTask' && open) {
+        return completeBotVisualization<T>(cmd, open, <V>(path: string, body: Record<string, unknown>) => rpc(0, path, body) as Promise<V>);
+      }
+      return await rpc(0,'/messages',cmd) as T;
+    },
     hostReadChat:async(c:typeof context,q:Parameters<typeof reader.read>[0])=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(q.teamId));return reader.read(q);},
     reconcileHostSignals() {},
  watchHostChatSchedules:async(c,bot,next,failed)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(bot.teamId));
@@ -129,10 +308,11 @@ try {
     onChanged:()=>()=>{},onMessagesChanged:()=>()=>{},
   };
   connector=new TeamConnector({service,store:f.store,privateStore:store,binaries:()=>bins,chooseFiles:async()=>[],defaultModel:()=>undefined,
-    modelRoute:async()=>({route:{model_provider:'anthropic',model_protocol:'anthropic_messages',model_id:modelId,model_endpoint:endpoint,model_profile:profile,credential_id:'anthropic'},profiles:[profile],assertCurrent:async()=>{}}),
+    modelRoute:async()=>({route:{model_provider:providerId,model_protocol:protocol,model_id:modelId,model_endpoint:endpoint,model_profile:profile,credential_id:providerId},profiles:[profile],assertCurrent:async()=>{}}),
     modelAccounts:async()=>({providerAccountHome:configHome,providerAccounts,providerAccountCredentials:{[accountId]:{identity_generation:1,credential_revision:1,kind:{kind:'api_key',key:'isolated-fixture'}}}}),
+    ...(report ? { localApps: report.localApps } : {}),
     diagnostics:(event,details)=>log(event,details),retryMs:2500});
-  const publication={teamId,generation:1,sharedBotId:botId,instanceId:bot.bot_id,publicationId:id('pub'),expectedRevision:0,usePolicy:{mode:'all' as const},role:'Use the Chat schedule tool for explicit requests. Summarize the latest Chat for occurrences.',fileTokens:[],quotas:{team:120,bot:100,member:60}};
+  const publication={teamId,generation:1,sharedBotId:botId,instanceId:bot.bot_id,publicationId:id('pub'),expectedRevision:0,usePolicy:{mode:'all' as const},role:'Use the Chat schedule tool for explicit requests. Summarize the latest Chat for occurrences.',fileTokens:[],quotas:{team:120,bot:100,member:60}, ...(report ? { scope: { localApps, datasets: [] } } : {})};
   await connector.publishLocalBot(owner!.uid,publication);
   log('qa_bot_published');
   const hostState=()=>connector!.status(owner!.uid); let lastStatus='';
@@ -140,6 +320,106 @@ try {
   log('qa_host_ready');
   await memberCall('createConversation',{conversationId:dm,kind:'bot_dm',title:'QA direct',participantUids:[member!.uid],sharedBotIds:[botId]});
   await memberCall('createConversation',{conversationId:channel,kind:'channel',title:'QA channel',participantUids:[member!.uid,owner!.uid],sharedBotIds:[botId]});
+  if (report) {
+    reportSource = await report.approveReportBinding(teamId, channel);
+    const submitted = Date.now();
+    await memberCall('submit', { ...scope(channel), messageId: id('req'), changeId: id('chg'), targets: [botId], timeZone: 'UTC',
+      channelMode: 'chat', text: '/schedule Every minute, generate the latest order report.' });
+    const schedule = await wait('report schedule creation', async () => (await state(channel)).find((row: { title: string }) => row.title === 'QA ' + run));
+    schedules.set(channel, schedule.id);
+    const messages = sdk.collection(db!, 'teams', teamId, 'conversations', channel, 'messages');
+    const reportCard = async (after: number) => wait('natural report card', async () => {
+      const row = (await state(channel)).find((entry: { id: string }) => entry.id === schedule.id);
+      const tick = row?.lastRun;
+      if (tick?.state !== 'completed' || tick.scheduledFor <= after) return undefined;
+      const docs = await sdk.getDocsFromServer(sdk.query(messages, sdk.where('taskId', '==', tick.taskId)));
+      const card = docs.docs.map(doc => doc.data()).find(message => message.visualization && message.author?.sharedBotId === botId);
+      if (!card) return undefined;
+      assert.equal(card.visualization.title, 'Scheduled report');
+      const { page: message, version } = card.visualization.reference;
+      const bindings = card.visualization.bindings as { alias: string; mode: string }[];
+      assert.deepEqual(bindings.map(item => item.alias).sort(), [...reportSource!.aliases].sort());
+      assert.ok(bindings.every(item => item.mode === 'edit'));
+      const call = <T>(body: Record<string, unknown>) => rpc(1, '/visualizations', {
+        teamId, conversationId: channel, generation: 1, message, version, ...body,
+      }) as Promise<T>;
+      const { bundle } = await openVisualization(call);
+      assert.equal(bundle.title, report!.title);
+      assert.match(bundle.html, /data-region="east" data-count="40" data-total="3075.00"/u);
+      assert.match(bundle.html, /data-region="north" data-count="40" data-total="3025.00"/u);
+      const west = /data-region="west" data-count="40" data-total="2975.00" data-reviewed="(\d+)"/u.exec(bundle.html);
+      assert.ok(west);
+      assert.match(bundle.html, /www\.ecb\.europa\.eu/u);
+      if (liveModelId || webReview) {
+        assert.match(bundle.html, /id="review-note"/u);
+        assert.match(bundle.html, /id="review-dataset"/u);
+        if (report!.writeDatabase) assert.match(bundle.html, /id="review-postgres"/u);
+      }
+      log('natural_report_card', { taskId: tick.taskId, scheduledFor: tick.scheduledFor, version, westReviewed: Number(west[1]) });
+      return { tick, call, message, version, westReviewed: Number(west[1]) };
+    });
+    const first = await reportCard(submitted);
+    const snapshot = await first.call<{ data: { records: { partition: string; reference: { revision: number } }[] }; schemaVersion: number }>({
+      action: 'data', alias: 'reviewDataset', request: { action: 'read', record: 'order_7' },
+    });
+    const record = snapshot.data.records[0]!;
+    const note = 'scheduled-review-' + run;
+    const request = { action: 'data', operation: id('review'), alias: 'reviewDataset', request: {
+      action: 'patch', record: 'order_7', partition: record.partition, expectedRevision: record.reference.revision,
+      schemaVersion: snapshot.schemaVersion, changes: { review_note: note, review_status: 'accepted' },
+    } };
+    let webDatabasePatch: Record<string, unknown> | undefined;
+    if (webReview) {
+      assert.ok(webLogin);
+      const { runStageReview } = await import('../../../scripts/tests/release-workflow/web_stage_review.mjs');
+      const patches = await runStageReview({ origin: apiOrigin, teamId, conversationId: channel, cardTitle: 'Scheduled report',
+        channelLabel: /^QA channel(?:\s|$)/u, login: webLogin, note, message: first.message, postgres: true,
+        screenshotPath: process.env.LINGXI_RELEASE_QA_WEB_SCREENSHOT });
+      assert.ok(patches.reviewDataset && patches.orderDatabase);
+      assert.equal(patches.reviewDataset.request.expectedRevision, request.request.expectedRevision);
+      assert.equal(patches.reviewDataset.request.record, request.request.record);
+      assert.equal(patches.reviewDataset.request.partition, request.request.partition);
+      Object.assign(request, patches.reviewDataset);
+      webDatabasePatch = patches.orderDatabase;
+      log('stage_web_review_verified', { cancellations: 2, confirmedPatches: 2 });
+    }
+    const write = await first.call(request);
+    assert.deepEqual(await first.call(request), write);
+    const saved = await report.read();
+    assert.equal(saved.value.review_note, note);
+    assert.equal(saved.reference.revision, record.reference.revision + 1);
+    const actualDatabase = await report.writeDatabase?.(first.call, note, webDatabasePatch);
+    const second = await reportCard(actualDatabase ? Date.now() : first.tick.scheduledFor);
+    assert.notEqual(second.tick.taskId, first.tick.taskId);
+    assert.ok(reportReads >= 2);
+    if (actualDatabase) {
+      assert.equal(second.westReviewed, first.westReviewed + actualDatabase.reviewedDelta);
+      await report.revokeDatabase();
+      await assert.rejects(second.call({ action: 'data', alias: 'orderDatabase', request: { action: 'read', record: 'order_7' } }),
+        { code: 'DATA_ACCESS_REQUIRED' });
+    }
+    log('report_verified', { naturalOccurrences: 2, liveDatasetReads: reportReads, storedRevision: saved.reference.revision, replay: true,
+      model: liveModelId ?? 'loopback fixture', ...(structuredReport ? { authoring: 'structured report' } : {}),
+      ...(actualDatabase ? { postgresRevision: actualDatabase.revision, postgresReceipts: 1, freshSqlReviewCount: true, revoked: 'denied' } : {}) });
+    const active = (await state(channel)).find((entry: { id: string }) => entry.id === schedule.id);
+    await memberCall('changeChatSchedule', { ...scope(channel), action: 'cancel', scheduleId: schedule.id, expectedRevision: active.revision });
+    schedules.delete(channel);
+    const channelSettings = (actor: number, op: string, fields: Record<string, unknown> = {}) => rpc(actor, '/messages', {
+      action: 'channelSettings', teamId, generation: 1, request: { conversationId: channel, op, ...fields },
+    });
+    const { code } = await channelSettings(0, 'createInvite', { actorChannelGeneration: 1, requestId: id('channel_invite'),
+      name: 'Scheduled report rejoin QA', maxUses: 1, ttlSeconds: 3600 });
+    await channelSettings(1, 'leave', { channelGeneration: 1 });
+    await assert.rejects(second.call({ action: 'open' }), { code: 'DATA_ACCESS_REQUIRED' });
+    const { channel: preview } = await channelSettings(1, 'preview', { code });
+    const joined = await channelSettings(1, 'join', { code, channelGeneration: preview.channelGeneration, requestId: id('rejoin') });
+    assert.equal(joined.status, 'joined');
+    assert.ok(joined.channelGeneration > 1);
+    await assert.rejects(second.call({ action: 'open' }), { code: 'DATA_ACCESS_REQUIRED' });
+    assert.deepEqual(await rpc(1, '/visualizations', { action: 'checkBatch', teamId, conversationId: channel, generation: 1,
+      cards: [{ message: second.message, version: second.version }] }), { active: [false] });
+    log('report_membership_verified', { left: 'denied', rejoined: 'denied', channelGeneration: joined.channelGeneration });
+  } else {
   await rpc(1,'/messages',{action:'channelSettings',teamId,generation:1,request:{conversationId:channel,op:'posting',actorChannelGeneration:1,posting:{mode:'posts',senders:'all',replies:'all'}}});
   const submit=(chat:string,messageId:string,text:string,targets:string[],replyTo?:string)=>{
     const message={...scope(chat),...(chat===channel?{channelMode:'posts'}:{}),messageId,changeId:id('chg'),text,...(replyTo?{replyTo}:{})};
@@ -148,7 +428,7 @@ try {
   };
   await submit(channel,rootId,'QA report thread',[]);
   for (const chat of [dm,channel]){
-    await submit(chat,id('request'),'Every minute, summarize the newest messages here in UTC.',[botId],chat===channel&&!hostingSmoke?rootId:undefined);
+    await submit(chat,id('request'),'/schedule Every minute, summarize the newest messages here in UTC.',[botId],chat===channel&&!hostingSmoke?rootId:undefined);
     const row=await wait('schedule creation',async()=>{const rows=await state(chat);return rows.find((r:any)=>r.title==='QA '+run);});
     assert.equal(row.timeZone,'UTC');assert.equal(row.cron,'* * * * *');assert.equal(row.creatorUid,member!.uid);schedules.set(chat,row.id);
     log('created',{chat,schedule:row.id,revision:row.revision});
@@ -234,7 +514,7 @@ try {
   await wait('friend host ready',async()=>(await hostState()).bots.some(b=>b.teamId===pairTeam && b.state==='ready')?true:undefined);
   const pair=(action:string,payload:Record<string,unknown>)=>command(1,action,payload,pairTeam!);
   await pair('createConversation',{conversationId:pairChat,kind:'bot_dm',title:'QA friend Bot',participantUids:[member!.uid],sharedBotIds:[botId]});
-  await pair('submit',{conversationId:pairChat,messageId:id('req'),changeId:id('chg'),text:'Every minute summarize this friend Chat in UTC.',timeZone:'UTC',targets:[botId]});
+  await pair('submit',{conversationId:pairChat,messageId:id('req'),changeId:id('chg'),text:'/schedule Every minute summarize this friend Chat in UTC.',timeZone:'UTC',targets:[botId]});
   const friendPlan=await wait('friend schedule creation',async()=>(await pair('listChatSchedules',{conversationId:pairChat})).schedules[0]);
   pairSchedule=friendPlan.id;
   assert.equal(friendPlan.creatorUid,member!.uid);
@@ -244,9 +524,10 @@ try {
   log('friend_bot_occurrence',{pairTeam,pairChat,taskId:due.taskId,scheduleId:pairSchedule});
   assert.ok(modelRequests.some(r=>r.due&&r.fresh));log('verified',{model:'loopback fixture, synthetic data',requests:modelRequests.length});
   }
+  }
 } finally {
   connector?.close();
-  for(const chat of [dm,channel]) if(users[1]) {
+  for(const chat of schedules.keys()) if(users[1]) {
     try {for(const row of await state(chat)) if(row.creatorUid===users[1].uid && row.status!=='cancelled'){
       await memberCall('changeChatSchedule',{...scope(chat),action:'cancel',scheduleId:row.id,expectedRevision:row.revision});log('cancelled',{chat,schedule:row.id});
     }}catch(error){log('cleanup_chat',{chat,code:(error as Error).message});}
@@ -260,6 +541,7 @@ try {
     try {await rpc(1,'/friends',{action:'remove',otherUid:users[0]!.uid});log('qa_friendship_removed');}
     catch(error){log('cleanup_friendship',{code:(error as Error).message});}
   }
+  if (report) await report.close().catch(() => log('cleanup_report', { code: 'REPORT_CLEANUP_FAILED' }));
   if(createdTeam) {
     try { await rpc(0,'',{action:'delete',teamId}); log('qa_team_deleted',{teamId}); }
     catch(error) { log('cleanup_team',{teamId,code:(error as Error).message}); }

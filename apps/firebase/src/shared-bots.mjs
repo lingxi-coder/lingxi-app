@@ -8,7 +8,7 @@ import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
 import { serviceMemberQuotaId, serviceScope } from './hosted-bot-service.mjs';
 import { applyChatSchedule, chatScheduleDeadline, claimChatSchedule, deferScheduleQuota, failScheduledPreparation } from './chat-schedules.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
-import { confirmVisualizationDelivery, fail as visualizationError, supportsVisualization, visualizationChannelEnabled } from './team-visualization-contract.mjs';
+import { botVisualizationEditEnabled, confirmVisualizationDelivery, fail as visualizationError, supportsVisualization, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { isMediaType } from './team-media-format.mjs';
 import { contentPreview, messagePreview } from './team-message-preview.mjs';
 import { channelMessageFields, countPostReply, liveChannelPostRoot, mayPost } from './channel-settings.mjs';
@@ -1670,7 +1670,7 @@ export class SharedBotsStore {
         throw error;
       });
       if (!gate) return { task, publish: false };
-      return { task, conversationKind: gate.c.kind, publish: gate.allowed && supportsVisualization(gate.c.kind) && !gate.restricted };
+      return { task, conversationKind: gate.c.kind, publish: gate.visualization };
     });
   }
   async sourceWatermarkCurrent(tx, conversation, task, watermark) {
@@ -1989,10 +1989,15 @@ export class SharedBotsStore {
     const allowed = !postingDenied && sourceCurrent && p.outputAudience.mode === 'published_inputs' && grantsMatch && identityPermitted(bot, task.requester)
       && liveReaders.every(reader => bot.grants.every(grant => this.grantPermits(grant, reader)))
       && (!audience || readers.some(reader => sameMember(reader, task.requester)));
-    const restricted = c.kind === 'channel' && (Boolean(audience) || bot.grants.some(grant =>
-      grant.usePolicy.mode === 'listed' || (grant.kind !== 'persona' && grant.sourceAudience.mode !== 'team')));
+    const restrictedGrants = bot.grants.some(grant =>
+      grant.usePolicy.mode === 'listed' || (grant.kind !== 'persona' && grant.sourceAudience.mode !== 'team'));
+    const restricted = c.kind === 'channel' && (Boolean(audience) || restrictedGrants);
+    const fullScheduleAudience = task.scheduledOccurrence && audience && !restrictedGrants
+      && members.every(doc => doc.exists) && readers.length === members.length;
+    const visualization = supportsVisualization(c.kind) && allowed && (!restricted || Boolean(fullScheduleAudience
+      && botVisualizationEditEnabled(process.env.LINGXI_TEAM_BOT_VISUALIZATION_EDIT_CHANNELS, team.id, task.conversationId)));
     const refusal = sourceCurrent ? '结果需要授权，请联系助手维护者。' : '消息已更新，本次结果未发布。请重新提问。';
-    return { conversation, c, readers, sourceCurrent, allowed, restricted, refusal, postingDenied, postId, startPost };
+    return { conversation, c, readers, sourceCurrent, allowed, restricted, visualization, refusal, postingDenied, postId, startPost };
   }
   /** One Bot-authored, task-linked message with its change record and conversation pointers. */
   botMessage(tx, { conversation, c, postId, startPost }, task, bot, identity, now, { messageId, changeId, text, fields }) {
@@ -2112,7 +2117,7 @@ export class SharedBotsStore {
     // A completed reply may be a chart (`visualization`, from `completeTask` only: a held reply has none). Its page is the reply's id.
     const changeId = botId([p.taskId, 'reply-change']);
     const restricted = !silent && allowed && gate.restricted;
-    const rich = !silent && allowed && !restricted && p.outcome === 'completed' ? more.visualization : undefined;
+    const rich = !silent && allowed && gate.visualization && p.outcome === 'completed' ? more.visualization : undefined;
     const replyId = rich?.reference.page ?? botId([p.taskId, 'reply']);
     const activateVisualization = rich && await confirmVisualizationDelivery(tx, team, gate.c, {
       teamId: team.id, conversationId: task.conversationId, messageId: replyId,
@@ -2130,7 +2135,7 @@ export class SharedBotsStore {
       fields: { deliveryId: hash([task.taskId, 'delivery']), ...(artifactId ? { artifactId } : {}),
         ...(restricted ? { restrictedReply: true } : {}),
         ...(allowed && (task.managedScheduleId || task.scheduledOccurrence) ? { chatScheduleId: task.managedScheduleId ?? task.scheduledOccurrence.scheduleId } : {}),
-        ...(rich ? { kind: 'visualization', visualization: rich } : {}),
+        ...(rich ? { kind: 'visualization', visualization: restricted ? { ...rich, title: 'Scheduled report' } : rich } : {}),
         ...(read.length ? { readFiles: read.map(({ attachmentId, name }) => ({ attachmentId, name })) } : {}) } });
     if (activateVisualization) activateVisualization();
     if (artifactId) {

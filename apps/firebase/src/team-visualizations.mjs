@@ -6,14 +6,15 @@ import { DATA_PROTOCOL_VERSION } from './dataset-resource.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { sharedBotCommand } from './shared-bot-commands.mjs';
+import { appActionRequests, createVisualizationActions } from './team-visualization-actions.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { createDatasetChangeWaiter, initialWatchCheckMs, runDatasetWatchCheck } from './team-visualization-watch.mjs';
 import { activeChannelGeneration } from './team-duties.mjs';
 import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualizations, trackVisualization, visualizationPart, visualizationQuota } from './team-visualization-storage.mjs';
 import {
-  canonical, visualizationAudience, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
+  botVisualizationEditEnabled, canonical, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
   maxPackageMiB, maxPackageParts, messageId, mode, packageBytes, packagePartBytes, partSize, projection, sameAudience, scope, threadAccess,
-  versionId, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
+  versionId, visualizationAudience, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
 } from './team-visualization-contract.mjs';
 
 const cardLocator = { message: messageId, version: versionId };
@@ -33,6 +34,7 @@ const a2aArtifact = z.object({ artifactId: id, name: z.string(),
   }).strict() }).strict()]),
 }).strict().refine(value => value.name === value.parts[0].data.package.title);
 const request = z.discriminatedUnion('action', [
+  ...appActionRequests,
   z.object({ action: z.literal('audience'), ...scope }).strict(),
   z.object({ action: z.literal('settings'), ...scope }).strict(),
   z.object({ action: z.literal('setLimit'), ...scope, limitMiB: z.number().int().min(1).max(maxPackageMiB),
@@ -69,8 +71,9 @@ const uploadPlan = (location, message, version, row) => ({
   message, version, missing: row.package.parts.flatMap((_, index) => row.uploaded.includes(index) ? [] : [index]),
 });
 
-export function createTeamVisualizations({ db, bucket, core, channels = '', clock = Date.now }) {
+export function createTeamVisualizations({ db, bucket, core, channels = '', botEditChannels = '', appActionPolicies, clock = Date.now }) {
   const waitForDatasetChanges = createDatasetChangeWaiter();
+  const appActions = createVisualizationActions({ db, policies: appActionPolicies, clock });
   const canPublish = input => visualizationChannelEnabled(channels, input.teamId, input.conversationId);
   const stateRef = (input, uid) => rowRef(db, input.message, input.version).collection('viewerState')
     .doc(key([uid, input.generation]));
@@ -81,6 +84,12 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     const row = source.data(), message = document.data();
     if (thread.kind !== 'channel' && (!row?.taskId || row.bindings.length)
         && !thread.participants.includes('user:' + user.uid)) return;
+    if (thread.kind === 'channel') {
+      // Before reader generations were captured, only the channel author's admission was recorded.
+      const legacyAuthor = row && !Object.hasOwn(row, 'channelReaders') && row.channelAuthorUid === user.uid;
+      const generation = legacyAuthor ? row.channelGeneration : row?.channelReaders?.[user.uid];
+      if (!Number.isSafeInteger(generation) || generation < 1 || generation !== activeChannelGeneration(thread, user.uid)) return;
+    }
     if (row?.status === 'active' && Object.hasOwn(row.audience, user.uid) && row.audience[user.uid] === input.generation
         && row.destination.team === input.teamId && row.destination.conversation === input.conversationId
         && message && !message.recalled && message.visualization?.reference?.page === input.message
@@ -95,6 +104,29 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     const value = authorized(input, user, thread, docs);
     if (!value) fail(403, 'DATA_ACCESS_REQUIRED');
     return { ...value, stateDoc: docs[2] };
+  }
+
+  async function actionAuthority(tx, input, user, action) {
+    const { ref, thread } = await threadAccess(tx, db, input, user.uid, { write: true });
+    const value = authorized(input, user, thread, await tx.getAll(...authorityRefs(ref, input)));
+    if (!value) fail(403, 'DATA_ACCESS_REQUIRED');
+    const binding = value.descriptor.bindings.find(item => item.alias === input.alias && item.mode === 'edit');
+    if (!binding) fail(403, 'DATA_ACCESS_REQUIRED');
+    const grant = (await tx.get(db.doc(`datasetV2/${binding.reference.dataset}/grants/${binding.grant}`))).data();
+    const allowed = grant?.readers?.[user.uid] ?? grant?.projection;
+    if (!grant || allowed?.partitions && !allowed.partitions.includes(action.partition)
+        || allowed?.fields && Object.keys(action.changes).some(field => !allowed.fields.includes(field))) {
+      fail(403, 'DATA_ACCESS_REQUIRED');
+    }
+    try {
+      await confirmVisualizationBindings(tx, ref, { [user.uid]: input.generation }, value.row.uid,
+        input.message, input.version, value.row.title, [binding]);
+    } catch (error) {
+      if (!(error instanceof LingxiDataError) || error.code !== 'DATA_SHARE_CHANGED') throw error;
+      fail(403, 'DATA_ACCESS_REQUIRED');
+    }
+    checkVisualizationChannel(thread, value.row);
+    return value;
   }
 
   async function checkBatch(tx, input, user) {
@@ -188,8 +220,15 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const consumed = usage.data()?.bytes ?? 0;
       const expiresAt = clock() + reservationMs;
       if (!Number.isSafeInteger(consumed) || consumed < 0 || consumed + size > budget) fail(429, 'DATA_QUOTA');
-      const value = { uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
+      const actions = appActions.pinned(input, prepared);
+      const channelReaders = task?.channelInputAudience?.channelReaders;
+      const generations = thread.kind === 'channel' ? Object.fromEntries(channelReaders
+        ? channelReaders.map(reader => [reader.uid, reader.generation])
+        : Object.keys(audience).map(uid => [uid, activeChannelGeneration(thread, uid)])) : undefined;
+      if (generations && Object.keys(audience).some(uid => !Number.isSafeInteger(generations[uid]) || generations[uid] < 1 || generations[uid] !== activeChannelGeneration(thread, uid))) fail(409, 'DATA_SHARE_CHANGED');
+      const value = { ...(Object.keys(actions).length ? { appActions: actions } : {}), uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
         title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
+        ...(generations ? { channelReaders: generations } : {}),
         ...(publisher ? { directRequester: publisher }
           : { channelAuthorUid, channelGeneration, channelMode: thread.posting?.mode ?? 'chat' }) };
       tx.create(ref, value);
@@ -300,12 +339,19 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
         const prepared = entries.map((item, index) => {
           const source = snapshots[index]?.data();
           if (!source || source.recalled || source.seq > task.messageSeq) fail(403, 'DATA_ACCESS_REQUIRED');
+          // The channel message exposes binding names. A protected report can reuse metadata already published by a person here.
+          if (task.channelInputAudience && (!item.sourceAlias || item.alias !== item.sourceAlias
+              || source.author?.kind !== 'user')) fail(403, 'DATA_ACCESS_REQUIRED');
           const selected = item.sourceAlias
             ? source.visualization?.bindings?.find(binding => binding.alias === item.sourceAlias)
             : { reference: source.resourceRef, grant: source.resourceGrant };
           if (!dataRef.safeParse(selected?.reference).success || !id.safeParse(selected?.grant).success) fail(403, 'DATA_ACCESS_REQUIRED');
+          // Only a human-published edit card can supply an existing edit grant to a Bot card.
+          // Binding confirmation and Core still check the original grant, audience and source.
+          const edit = item.sourceAlias && source.author?.kind === 'user' && selected.mode === 'edit'
+            && botVisualizationEditEnabled(botEditChannels, location.teamId, location.conversationId);
           return { alias: item.alias, reference: selected.reference, grant: selected.grant,
-            mode: selected.reference.kind === 'dataset' ? 'live' : 'pinned' };
+            mode: selected.reference.kind === 'dataset' ? (edit ? 'edit' : 'live') : 'pinned' };
         });
         return { audience: await visualizationAudience(tx, team, thread, task, prepared), prepared };
       });
@@ -325,6 +371,8 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     const input = request.parse(raw);
     if (input.action === 'settings' || input.action === 'setLimit') return settings(input, user);
     if (!bucket) fail(404, 'VISUALIZATION_UNAVAILABLE');
+    if (input.action === 'claimAppAction') return appActions.claim(input, user, actionAuthority);
+    if (input.action === 'finishAppAction') return appActions.finish(input, user);
     if (input.action === 'completeBot') return completeBot(user, input);
     if (input.action === 'putPart') return putPart(input, user);
     if (input.action === 'checkBatch') return db.runTransaction(tx => checkBatch(tx, input, user));
@@ -431,6 +479,10 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
           if (!check.initial) await checkAuthority(check.signal);
           return command({ ...changes, cursors, schemaVersion }, input.operation, check.signal);
         }, signal, changes.schemaVersion);
+      }
+      const fingerprint = row.appActions?.[input.alias];
+      if (fingerprint && input.request.action === 'patch') {
+        return appActions.patch(input, user, fingerprint, command, actionAuthority);
       }
       if (input.request.action !== 'read') return command(input.request, input.operation);
       const started = performance.now();

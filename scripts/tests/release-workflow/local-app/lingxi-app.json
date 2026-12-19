@@ -1,0 +1,8 @@
+{
+  "schema": 2,
+  "name": "QA Order Review",
+  "targets": [{ "platform": "macos", "environment": "native" }],
+  "capabilities": ["mcp"],
+  "entry": { "type": "static", "path": "index.html" },
+  "mcpServers": { "orders": { "type": "stdio", "command": "python3 tools.py" } }
+}

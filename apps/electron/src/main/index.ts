@@ -10,6 +10,7 @@ import { loginCodex } from './codex-auth.js';
 import { promises as fs } from 'node:fs';
 import { LocalAppCoreClient } from './local-apps/coreClient.js';
 import { RemoteFileStore } from './remoteControl/fileStore.js';
+import { parseVisualizationActionScopes, startVisualizationActions } from './teams/visualizationActions.js';
 import { LocalAppHost } from './local-apps/host.js';
 import { resolveDesktopAuthoringBinding } from './local-apps/authoring.js';
 import { LocalAppAgentBroker } from './local-apps/agentBroker.js';
@@ -1382,6 +1383,22 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       diagnostics.add('error', 'host', 'Application Agent task storage is unavailable. Existing task records were preserved.');
     }
     await localApps.initialize();
+    const actionScopes = process.env.LINGXI_TEAM_VISUALIZATION_ACTION_SCOPES;
+    if (staged && actionScopes) {
+      try {
+        const dispose = startVisualizationActions(parseVisualizationActionScopes(actionScopes), {
+          apps: localApps,
+          account: () => {
+            const uid = account.snapshot().user?.uid;
+            return uid ? { uid, epoch: account.sessionEpoch?.() ?? 0 } : undefined;
+          },
+          command: (uid, request, signal) => teamsService.datasets(uid, request, signal),
+        }, () => diagnostics.add('warn', 'host', 'Visualization action needs retry'));
+        app.once('will-quit', dispose);
+      } catch {
+        diagnostics.add('error', 'host', 'Visualization action configuration is invalid');
+      }
+    }
     if (localApps.remoteConfiguration().configured) {
       try {
         const ice = parseRtcIceServers(process.env.LINGXI_LOCAL_APP_ICE_SERVERS

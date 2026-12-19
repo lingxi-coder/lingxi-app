@@ -58,6 +58,26 @@ async function setup(t: { after(callback: () => Promise<void>): void }, binary?:
   return { root, store, manager, gateway, runtime, client, publish, named, descriptor, url };
 }
 
+test('visualization-only tools are visible exclusively to the matching application release', async t => {
+  const f = await setup(t);
+  const row = await f.publish();
+  await f.runtime.start(row.id);
+  const releaseDigest = f.runtime.owner(row.id)?.releaseDigest ?? String(row.revision);
+  const allowed = (app: string, release: string) => app === row.id && release === releaseDigest;
+  const expected = f.manager.tools(allowed, 'visualization');
+  assert.equal(expected.length, 1);
+  const tool = expected[0]!;
+  assert.ok(tool.description?.includes('confirmed_action'));
+  const result = await f.manager.call({ name: tool.name }, AbortSignal.timeout(3000),
+    JSON.stringify(tool), allowed, 'visualization');
+  assert.ok(!result.isError);
+  assert.equal(f.manager.tools(() => true, 'visualization').some(tool => tool.name === expected[0]?.name), true);
+  assert.equal(f.manager.tools(() => true).some(tool => tool.name === expected[0]?.name), false);
+  assert.equal((await f.client.listTools()).tools.some(tool => tool.name === expected[0]?.name), false);
+  await assert.rejects(f.manager.call({ name: expected[0]!.name }, AbortSignal.timeout(3000), JSON.stringify(expected[0]), () => true));
+  assert.equal(f.manager.tools((_app, release) => release === '0'.repeat(64), 'visualization').length, 0);
+});
+
 test('MCP manifest accepts Desktop transports and rejects arbitrary endpoints, undeclared processes and unsupported targets', () => {
   const base = { schema: 2, name: 'Tools', entry: { type: 'static', path: 'index.html' }, targets: [{ platform: 'macos', environment: 'native' }], capabilities: ['mcp'], mcpServers: { tools: { type: 'stdio', command: 'node mcp.mjs' } } };
   assert.deepEqual(parseManifest(base).capabilities, ['mcp', 'process']);

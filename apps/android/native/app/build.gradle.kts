@@ -48,15 +48,31 @@ plugins {
 // Real-device acceptance gets its own app/data directory and Firebase identity.
 val inboxQa = providers.gradleProperty("lingxiInboxQa").map(String::toBooleanStrict).getOrElse(false)
 val datasetQa = providers.gradleProperty("lingxiDatasetQa").map(String::toBooleanStrict).getOrElse(false)
+val datasetQaRelease = providers.gradleProperty("lingxiDatasetQaRelease").map(String::toBooleanStrict).getOrElse(false)
+val datasetQaProject = "lxi-data-https-stg-261119-e3d7"
 require(!datasetQa || (!inboxQa && teamsApiOrigin != "https://lingxios.net")) {
     "Dataset QA requires a dedicated Teams origin and app identity"
 }
-require(!(inboxQa || datasetQa) || gradle.startParameter.taskNames.none { it.contains("release", ignoreCase = true) }) {
-    "QA app identities are available only for debug builds"
+if (datasetQaRelease) {
+    require(datasetQa && (teamsApiOrigin == "https://$datasetQaProject.web.app"
+        || Regex("^https://lx-release-qa-[a-f0-9]{7,12}\\.web\\.app$").matches(teamsApiOrigin))) {
+        "Dataset QA Release requires the product Stage HTTPS origin"
+    }
+    val config = JsonSlurper().parse(file("src/playRelease/google-services.json")) as Map<*, *>
+    val project = config["project_info"] as? Map<*, *>
+    require(project?.get("project_id") == datasetQaProject) {
+        "Dataset QA Release requires its own Stage Firebase configuration"
+    }
+}
+require(!(inboxQa || datasetQa && !datasetQaRelease) || gradle.startParameter.taskNames.none { it.contains("release", ignoreCase = true) }) {
+    "Debug QA identities cannot build a release"
 }
 androidComponents {
     beforeVariants(selector().withBuildType("release")) {
-        if (inboxQa || datasetQa) it.enable = false
+        if (inboxQa || datasetQa && !datasetQaRelease) it.enable = false
+    }
+    beforeVariants(selector().withBuildType("debug")) {
+        if (datasetQaRelease) it.enable = false
     }
     beforeVariants(selector().withFlavor("distribution" to "direct")) {
         if (datasetQa) it.enable = false
@@ -130,7 +146,7 @@ android {
         create("play") {
             dimension = "distribution"
             if (inboxQa) applicationId = "com.lingxi.code.inboxqa"
-            if (datasetQa) applicationId = "com.lingxi.code.datasetqa"
+            if (datasetQa) applicationId = if (datasetQaRelease) "com.lingxi.code.datasetqa.release" else "com.lingxi.code.datasetqa"
             // "play" is the Store distribution described by the MobileLinux
             // plan. High-risk offloads are absent at compile time.
             buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"store\"")
@@ -179,10 +195,11 @@ android {
             manifestPlaceholders["crashlyticsCollectionEnabled"] = false
         }
         release {
-            if (localReleaseSigning != null) signingConfig = signingConfigs.getByName("localRelease")
-            manifestPlaceholders["crashlyticsCollectionEnabled"] = true
+            if (datasetQaRelease) signingConfig = signingConfigs.getByName("debug")
+            else if (localReleaseSigning != null) signingConfig = signingConfigs.getByName("localRelease")
+            manifestPlaceholders["crashlyticsCollectionEnabled"] = !datasetQaRelease
             configure<CrashlyticsExtension> {
-                nativeSymbolUploadEnabled = true
+                nativeSymbolUploadEnabled = !datasetQaRelease
             }
             // Enable only after the minified release variant passes the
             // UniFFI/JNI device smoke documented in the optimizer checklist.
@@ -331,7 +348,14 @@ listOf("play", "direct").forEach { distribution ->
     }
     listOf("debug", "release").forEach { buildType ->
         val variantName = capitalized + buildType.replaceFirstChar(Char::uppercaseChar)
-        tasks.matching { it.name == "merge${variantName}Assets" }.configureEach {
+        val assetConsumers = setOf(
+            "merge${variantName}Assets",
+            "generate${variantName}LintModel",
+            "generate${variantName}LintVitalReportModel",
+            "lintAnalyze${variantName}",
+            "lintVitalAnalyze${variantName}",
+        )
+        tasks.matching { it.name in assetConsumers }.configureEach {
             dependsOn(stageAssets)
         }
         val verifyApk = tasks.register<Exec>("verify${variantName}MobileLinuxApk") {

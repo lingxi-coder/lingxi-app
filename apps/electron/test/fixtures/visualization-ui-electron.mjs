@@ -113,6 +113,44 @@ async function main() {
     trace('window configured');
     window.showInactive();
     await wait('Boolean(window.visualizationFixture)');
+
+    if (process.argv.includes('--team-report')) {
+      const reportFrame = () => contents.mainFrame.framesInSubtree.find(frame => frame.url.includes('/team-visualization.html'));
+      const confirmSelector = '.tw-visualization dialog:modal';
+      const resultText = text => `document.querySelector('#review-result')?.textContent === ${JSON.stringify(text)}`;
+      const chooseReportRole = async role => {
+        await run(`window.visualizationFixture.report(${JSON.stringify(role)})`);
+        await wait('document.querySelector(".tw-visualization iframe")?.getAttribute("aria-busy") === "false"');
+        assert.ok(reportFrame(), 'the product Team visualization frame must be ready');
+      };
+      const requestWrite = async (destination) => {
+        await reportFrame().executeJavaScript(`document.querySelector('#review-' + ${JSON.stringify(destination)}).click()`);
+      };
+      await chooseReportRole('editor');
+      await requestWrite('postgres');
+      await wait(`!!document.querySelector(${JSON.stringify(confirmSelector)})`);
+      assert.deepEqual(await run('window.reviewFixture.writes'), []);
+      await click(`${confirmSelector} .tw-btn`);
+      await waitForFixture(reportFrame(), resultText('Review cancelled'));
+      assert.deepEqual(await run('window.reviewFixture.writes'), []);
+
+      for (const [destination, alias] of [['postgres', 'orderDatabase'], ['dataset', 'reviewDataset']]) {
+        await requestWrite(destination);
+        await wait(`!!document.querySelector(${JSON.stringify(confirmSelector)})`);
+        await click(`${confirmSelector} .tw-primary`);
+        await waitForFixture(reportFrame(), resultText('Review saved'));
+        assert.ok(await run(`window.reviewFixture.writes.some(write => write.alias === ${JSON.stringify(alias)} && write.operation.length > 20)`));
+      }
+      assert.equal(await run('window.reviewFixture.writes.length'), 2);
+      await chooseReportRole('reader');
+      await requestWrite('postgres');
+      // A denied edit revokes the guest surface. Assert on its host after the frame is gone.
+      await wait('!!document.querySelector(".tw-visualization > [role=status]") && !document.querySelector(".tw-visualization iframe")');
+      assert.equal(await run(`!!document.querySelector(${JSON.stringify(confirmSelector)})`), false);
+      assert.deepEqual(await run('window.reviewFixture.writes'), []);
+      process.stdout.write(JSON.stringify({ passed: true, teamConfirmation: true }) + '\n');
+      return;
+    }
     await wait('document.querySelector(".visualization-title")?.textContent === "A calmer week"');
     await wait('document.querySelector(".visualization-content")?.getAttribute("aria-busy") === "false"');
     trace('guest ready');
@@ -133,6 +171,7 @@ async function main() {
     await capture('desktop-light-skill-expanded');
     await click('.tool-disclosure-trigger');
 
+    trace('verified skill disclosure');
     const guestId = await run('window.originalGuest = document.querySelector("webview"); window.originalGuest.getWebContentsId()');
     const guest = webContents.fromId(guestId);
     assert.ok(guest);
@@ -210,6 +249,7 @@ async function main() {
     await run('window.visualizationFixture.reset("ready")');
     await wait('document.querySelector("[data-visualization-id=weekly] .visualization-title")?.textContent === "A calmer week"');
     await wait('document.querySelector(".visualization-content")?.getAttribute("aria-busy") === "false"');
+    trace('checking pool admission');
     const weekly = '[data-visualization-id=weekly]';
     const previousId = await run('document.querySelector("[data-visualization-id=weekly] webview").getWebContentsId()');
     const draining = webContents.fromId(previousId);
@@ -226,10 +266,13 @@ async function main() {
     await run(`document.querySelector('${weekly}').style.transform = "translateY(-3000px)"`);
     await delay(100);
     await run('window.visualizationFixture.pool(4)');
+    trace('waiting for suspend');
     await waitForFixture(draining, 'Boolean(window.finishSuspend)');
     await run(`document.querySelector('${weekly}').style.transform = ""`);
     await delay(120);
-    await draining.executeJavaScript('window.finishSuspend()');
+    // Return the script result before the suspend acknowledgment disposes this guest.
+    await draining.executeJavaScript('setTimeout(() => window.finishSuspend(), 0); true');
+    trace('waiting for guest replacement');
     await wait(`document.querySelector('${weekly} webview') && document.querySelector('${weekly} .visualization-content').getAttribute("aria-busy") === "false" && document.querySelector('${weekly} webview').getWebContentsId() !== ${previousId}`);
     await run('window.visualizationFixture.pool(0)');
     await run('window.visualizationFixture.reset("ready")');
@@ -262,8 +305,8 @@ async function main() {
     await wait('document.querySelector(".visualization-state") === null');
     process.stdout.write(JSON.stringify({ passed: true, preservedGuest: true, guestId, screenshots: process.env.LINGXI_VISUALIZATION_SCREENSHOTS ?? null }) + '\n');
   } finally {
+    trace('closing window');
     window.destroy();
-    app.quit();
   }
 }
-main().catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });

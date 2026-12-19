@@ -3458,10 +3458,11 @@ export class SessionRuntime {
     });
     client.on('error', (error) => {
       if (generation !== this.generation || client !== this.client || this.disposed) return;
-      // Child transcript rows are auxiliary. A rejected row cannot invalidate
-      // the live transport or release the foreground turn's command state.
-      if (error instanceof BridgeEventValidationError && error.eventType === 'session_agent_message') {
-        this.diagnostics.add('warn', 'bridge', diagnosticEvent('session_agent_message_rejected', {
+      // A rejected transcript row or tool result leaves the socket open.
+      // Keep the turn owned until its terminal event arrives.
+      if (error instanceof BridgeEventValidationError
+        && (error.eventType === 'session_agent_message' || error.eventType === 'tool_use_result')) {
+        this.diagnostics.add('warn', 'bridge', diagnosticEvent(`${error.eventType}_rejected`, {
           sessionId: this.sessionId, generation, message: sanitizeDiagnostic(error),
         }));
         return;

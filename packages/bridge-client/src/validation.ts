@@ -134,7 +134,8 @@ function toolResultDisplay(value: unknown, name: string): ToolResultDisplayDto {
     });
   }
   if (input['diff'] !== undefined) structuredDiff(input['diff'], `${name} diff`);
-  optionalString(input['body'], `${name} body`);
+  // The runtime can preserve empty output (e.g. Grep with no matches).
+  if (input['body'] !== undefined && typeof input['body'] !== 'string') throw new Error(`invalid ${name} body`);
   integer(input['body_lines'], `${name} body lines`);
   if (input['body_truncated'] !== undefined) boolean(input['body_truncated'], `${name} body truncated`);
   if (input['collapsed'] !== undefined) boolean(input['collapsed'], `${name} collapsed`);

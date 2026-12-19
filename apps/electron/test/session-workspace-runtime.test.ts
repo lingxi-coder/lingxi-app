@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { BridgeClient, SessionMetadataUnconfirmedError } from '@lingxi/bridge-client';
+import { BridgeClient, BridgeEventValidationError, SessionMetadataUnconfirmedError } from '@lingxi/bridge-client';
 import type { ClientEvent, SetWorkingDirectoryRequest } from '@lingxi/bridge-client';
 
 import { SessionRuntime } from '../src/main/bridge';
@@ -102,6 +102,24 @@ function connectedRuntime(t: TestContext) {
   t.after(() => runtime.dispose());
   return { runtime, client };
 }
+
+test('a rejected tool result preserves the live turn and allows the next prompt after turn end', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  internal.wireClient(client, internal.generation);
+  await runtime.sendPrompt('first', [], 71);
+  client.emit('event', { type: 'turn_started', turn_id: 71 });
+  client.emit('error', new BridgeEventValidationError('tool_use_result', new Error('invalid tool result display body')));
+  assert.equal(runtime.connectionState.status, 'connected');
+  assert.equal(runtime.hasActiveWork, true);
+  client.emit('event', { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: { total_usd: 0 } });
+  await nextTurn();
+  assert.equal(runtime.hasActiveWork, false);
+  await runtime.sendPrompt('next', [], 72);
+  assert.deepEqual(client.calls.filter((row: any) => row[0] === 'prompt').map((row: any) => row[1]), ['first', 'next']);
+  client.emit('error', new Error('transport failure'));
+  assert.equal(runtime.connectionState.status, 'error');
+});
 
 test('audio admission and workspace/archive lifecycle exclude one another on the same runtime', t => {
   const { runtime } = connectedRuntime(t);

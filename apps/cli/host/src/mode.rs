@@ -2768,23 +2768,63 @@ pub(crate) async fn run_ratatui_with_initial_state(
         .iter()
         .find(|m| m.is_current)
         .map_or_else(|| "(default)".to_string(), |m| m.display.clone());
-    // A fresh launch opens on the welcome banner; a `--resume` mount opens on
-    // the replayed prior conversation instead (matching the iocraft resume UX,
-    // which shows the history with no fresh welcome). Both paths render through
-    // the SAME ratatui backend so the composer/footer chrome is identical.
+    // Keep the selected product and provider visible on both a fresh mount
+    // and a replay. The banner isn't a conversation row.
     let fresh_launch = resumed_messages.is_empty();
-    let mut initial = if fresh_launch {
-        vec![tui::RenderedMessage::SystemText {
+    let cwd = std::path::Path::new(&session.doctor.cwd);
+    let directory = std::env::home_dir()
+        .and_then(|home| cwd.strip_prefix(home).ok())
+        .map(|relative| {
+            std::path::Path::new("~")
+                .join(relative)
+                .display()
+                .to_string()
+        })
+        .unwrap_or_else(|| session.doctor.cwd.clone());
+    let provider = session
+        .models
+        .iter()
+        .find(|m| m.is_current)
+        .map(|m| m.provider_label.as_str())
+        .filter(|name| !name.is_empty())
+        .map(|name| format!(" · {name}"))
+        .unwrap_or_default();
+    let fusion_notice =
+        if lingxi_core::host::fusion_setup::startup_notice(&fusion_settings.lock().unwrap().roles)
+            .is_some()
+        {
+            "\n  Fusion has no models configured · /fusion setup"
+        } else {
+            ""
+        };
+    let auto_notice = if fresh_launch
+        && initial_permission_mode == permission::PermissionMode::Auto
+        && migrations::global_config::global_config_path()
+            .is_some_and(|path| claim_auto_notice(&path))
+    {
+        format!(
+            "\n▎ Auto mode is on for this {} session.\n\
+             ▎ Auto mode handles permission prompts automatically. Your permission rules still apply.\n\
+             ▎ A tool call may be blocked or sent back to you for a decision.\n\
+             ▎ Use /permissions to review your rules or Shift+Tab to switch modes.",
+            branding::PRODUCT_NAME,
+        )
+    } else {
+        String::new()
+    };
+    let mut initial = resumed_messages;
+    initial.insert(
+        0,
+        tui::RenderedMessage::SystemText {
             body: format!(
-                "✻ Welcome to LingXi Code ({})\n  /help for commands · Esc interrupts a running turn · Esc (idle) or Ctrl-C twice to quit\n  cwd: {}\n  model: {}",
-                session.doctor.cli_version, session.doctor.cwd, current_model
+                "✻ {} Code ({})\n  {current_model}{provider}\n  {directory}{fusion_notice}{auto_notice}",
+                branding::PRODUCT_NAME,
+                session.doctor.cli_version,
             ),
             timestamp: 0,
             is_error: false,
-        }]
-    } else {
-        resumed_messages
-    };
+        },
+    );
     // (companyAnnouncements) CC's `LVs`/`oip()` startup notice: select one of
     // the configured announcements (memoized on the process `Wxo` cache) and
     // render it as a dim startup-banner block. Just below the welcome header on
@@ -2796,30 +2836,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             initial.insert(0, msg);
         }
     }
-    // (/fusion setup) A one-line startup notice when Fusion has no models
-    // configured, rendered beside the announcement block above.
-    //
-    // Deliberately a NOTICE and not a prompt: a user who never runs Fusion
-    // should not have to dismiss anything to start working, and the wizard
-    // opens on its own the first time they actually try to use it
-    // (`ChatWidget::cmd_fusion`). It is also silent once configured, so a
-    // configured session never sees it. On a `--resume` it goes to the top of
-    // the feed, like the announcement, rather than below the replayed history
-    // where it would read as part of the old conversation.
-    if let Some(body) =
-        lingxi_core::host::fusion_setup::startup_notice(&fusion_settings.lock().unwrap().roles)
-    {
-        let notice = tui::RenderedMessage::SystemText {
-            body,
-            timestamp: 0,
-            is_error: false,
-        };
-        if fresh_launch {
-            initial.push(notice);
-        } else {
-            initial.insert(0, notice);
-        }
-    }
+
     // Resume parity: if the cost tracker was seeded from a restored session
     // (`mount_resumed_tui`), surface its accumulated cost in the footer on the
     // very first frame — before any new turn — by emitting an initial
@@ -4272,9 +4289,27 @@ pub(crate) async fn run_ratatui_with_initial_state(
     let tui_recovery_state = recovery_state.clone();
     let tui_recovery_abort = recovery_task.as_ref().map(|(abort, _)| abort.clone());
     let tui_recovery_shutdown = recovery_state.as_ref().map(|_| pump_shutdown.clone());
+    let effort_source = Arc::downgrade(&concrete_orchestrator);
+    let bar = tui::bottom_pane::SessionBar {
+        request_effort: Some(Arc::new(move || {
+            effort_source.upgrade()?.cli_request_effort()
+        })),
+        title: concrete_orchestrator.interactive_session_name().await,
+        window_title: concrete_orchestrator.interactive_window_title().await,
+        effort: summary_orch
+            .effort_command_snapshot()
+            .await
+            .ok()
+            .flatten()
+            .filter(|snapshot| snapshot.capabilities.supported)
+            .map(|snapshot| {
+                snapshot.displayed(std::env::var(branding::EFFORT_LEVEL_ENV).ok().as_deref())
+            }),
+    };
     let run_result = tokio::task::spawn_blocking(move || {
         tui::app::run_app(
             initial,
+            bar,
             initial_prompt,
             tui_recovery_state,
             tui_recovery_abort,
@@ -4523,7 +4558,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             // it matches the on-disk `<uuid>.jsonl` and what `--resume` resolves
             // to (claude-code uses bare uuids for session ids end-to-end).
             let session_uuid = summary_orch.current_session_id().await.as_uuid();
-            println!("\nSession {session_uuid} saved. Resume with: lingxi --resume {session_uuid}");
+            println!("\nResume this session with:\nlingxi --resume {session_uuid}");
             RunOutcome::Exit(exit_codes::SUCCESS)
         }
         // (/resume) The picker resolved a session uuid: hand it up so the mount
@@ -4666,6 +4701,31 @@ fn announcement_message(
         timestamp: 0,
         is_error: false,
     }
+}
+
+/// Only one fresh Auto terminal should show this notice. Store the flag
+/// under the existing config lock, independently of permission decisions.
+fn claim_auto_notice(path: &std::path::Path) -> bool {
+    migrations::global_config::save_map(path, |mut map| {
+        map.insert(
+            "hasSeenAutoDefaultNotice".into(),
+            serde_json::Value::Bool(true),
+        );
+        map
+    })
+    .unwrap_or(false)
+}
+
+#[test]
+fn auto_notice_is_once_per_config_and_preserves_preferences() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.json");
+    std::fs::write(&path, r#"{"language":"zh"}"#).unwrap();
+    assert!(claim_auto_notice(&path));
+    assert!(!claim_auto_notice(&path));
+    let values = migrations::global_config::read_map(&path).unwrap();
+    assert_eq!(values["language"], "zh");
+    assert_eq!(values["hasSeenAutoDefaultNotice"], true);
 }
 
 /// Read `(numStartups, oauthAccount.organizationName)` from the global config

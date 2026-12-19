@@ -20,6 +20,57 @@ use crate::bottom_pane::{
 use crate::chat_widget::{ChatOutcome, ChatWidget};
 use crate::session::SessionInfo;
 use crate::terminal::TerminalSession;
+
+/// The alternate screen restores the caller's terminal on ordinary exit.
+/// Keep inline scrollback available to the embedded PTY and incompatible hosts.
+fn session_screen_enabled(
+    detached: bool,
+    fullscreen: Option<&str>,
+    inline: Option<&str>,
+    term: Option<&str>,
+    program: Option<&str>,
+) -> bool {
+    let enabled = |s: &str| matches!(s, "1" | "true" | "on");
+    fullscreen.map_or_else(
+        || {
+            !detached
+                && !inline.is_some_and(enabled)
+                && !matches!(term, None | Some("" | "dumb"))
+                && program != Some("WarpTerminal")
+        },
+        enabled,
+    )
+}
+
+#[test]
+fn session_screen_honors_explicit_mode_and_inline_only_terminals() {
+    let xterm = Some("xterm-256color");
+    assert!(session_screen_enabled(false, None, None, xterm, None));
+    assert!(!session_screen_enabled(false, Some("0"), None, xterm, None));
+    assert!(!session_screen_enabled(false, None, Some("1"), xterm, None));
+    assert!(!session_screen_enabled(
+        false,
+        None,
+        None,
+        xterm,
+        Some("WarpTerminal")
+    ));
+    assert!(!session_screen_enabled(true, None, None, xterm, None));
+    assert!(!session_screen_enabled(
+        false,
+        None,
+        None,
+        Some("dumb"),
+        None
+    ));
+    assert!(session_screen_enabled(
+        false,
+        Some("true"),
+        None,
+        xterm,
+        None
+    ));
+}
 use crate::RataTerminal;
 #[cfg(test)]
 use crossterm::event::KeyEvent;
@@ -1000,6 +1051,7 @@ impl Drop for AbortStartupRecoveryOnDrop {
 #[allow(clippy::too_many_arguments)]
 pub fn run_app(
     messages: Vec<RenderedMessage>,
+    session_bar: crate::bottom_pane::SessionBar,
     initial_prompt: Option<Utf16JsonProjection>,
     startup_recovery: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     startup_recovery_abort: Option<tokio::task::AbortHandle>,
@@ -1106,14 +1158,23 @@ pub fn run_app(
     let startup_theme = tui_core::theme_persist::load_theme_setting()
         .unwrap_or(tui_core::theme::ThemeSetting::Auto);
     let fullscreen = message_anchor.is_some()
-        || std::env::var("LINGXI_TUI_FULLSCREEN")
-            .ok()
-            .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on"));
+        || session_screen_enabled(
+            detached_pty,
+            std::env::var("LINGXI_TUI_FULLSCREEN").ok().as_deref(),
+            std::env::var("LINGXI_TUI_INLINE").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+            std::env::var("TERM_PROGRAM").ok().as_deref(),
+        );
     // Guard first, terminal second: locals drop in reverse order, so the
     // terminal resets the cursor while raw mode is still active, then the
     // guard restores cooked mode + bracketed paste.
     let mut session_guard = if fullscreen {
-        TerminalSession::new_fullscreen()?
+        TerminalSession::new_titled_fullscreen(
+            session_bar
+                .title
+                .as_deref()
+                .or(session_bar.window_title.as_deref()),
+        )?
     } else {
         TerminalSession::new()?
     };
@@ -1166,6 +1227,7 @@ pub fn run_app(
     if let Some(provider) = hyperlink_cwd_provider {
         app.chat_widget.set_hyperlink_cwd_provider(provider);
     }
+    app.chat_widget.configure_session_bar(session_bar);
     app.configure_fullscreen(
         fullscreen,
         tui_core::theme_persist::load_copy_on_select().unwrap_or(true),

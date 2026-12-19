@@ -26,6 +26,8 @@ pub mod dialog_view;
 pub mod exit_background_view;
 pub mod focus_view;
 pub mod footer;
+mod session_bar;
+pub use session_bar::SessionBar;
 pub mod fusion_setup_view;
 pub mod held_peer_view;
 pub mod input_status;
@@ -260,6 +262,8 @@ pub enum BottomPaneOutcome {
 /// The interactive footer of the chat UI: composer + completion + vim +
 /// status hints + queued-input preview + the transient view stack.
 pub struct BottomPane {
+    session_bar: Option<SessionBar>,
+    session_screen: bool,
     /// The multi-line input buffer. Retained even while a view is displayed
     /// so input state survives the view closing.
     composer: Composer,
@@ -409,6 +413,8 @@ impl BottomPane {
     #[must_use]
     pub fn new(theme: Theme) -> Self {
         Self {
+            session_bar: None,
+            session_screen: false,
             history_store: None,
             composer: Composer::default(),
             completion: None,
@@ -2476,8 +2482,7 @@ impl BottomPane {
         } else {
             footer::footer_height(&self.footer_props())
         };
-        let mode_row =
-            permission_mode_indicator::indicator_height(self.permission_mode, &self.theme);
+        let (bar_row, mode_row) = self.session_rows(self.status.running);
         let task_rows = u16::try_from(self.planned_task_lines().len()).unwrap_or(u16::MAX);
         let agent_rows =
             u16::try_from(input_status::agent_lines(&self.running_agents, &self.theme).len())
@@ -2485,7 +2490,7 @@ impl BottomPane {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(self.status_rows(area.width)),
+                Constraint::Length(self.status_rows(area.width) + bar_row),
                 Constraint::Length(u16::from(self.context_pressure.is_some())),
                 Constraint::Length(self.pending_input_preview.desired_height(area.width)),
                 Constraint::Length(task_rows),
@@ -2542,10 +2547,10 @@ impl BottomPane {
         } else {
             footer::footer_height(&self.footer_props())
         };
-        let mode_row =
-            permission_mode_indicator::indicator_height(self.permission_mode, &self.theme);
+        let (bar_row, mode_row) = self.session_rows(running);
         let notifications = u16::try_from(self.mod_notification_lines().len()).unwrap_or(u16::MAX);
         let base = status
+            + bar_row
             + banner
             + preview
             + task_rows
@@ -2623,6 +2628,9 @@ impl Renderable for BottomPane {
         Paragraph::new(self.mod_notification_lines()).render(zones[5], buf);
         Paragraph::new(input_status::agent_lines(&self.running_agents, &self.theme))
             .render(zones[6], buf);
+        if self.paint_session_bar(&zones, buf) {
+            return;
+        }
         // Permission-mode indicator (below the composer, above the footer);
         // empty for `Default` mode (zero-height zone → nothing drawn).
         if let Some(line) =

@@ -27,6 +27,7 @@ use crate::history_cell::{cell_for_message, HistoryCell, RenderMode};
 /// cursor + render mode (rich/raw and verbose/expanded state).
 #[derive(Default)]
 pub struct Transcript {
+    session_spacing: bool,
     turn_start: usize,
     response_start: usize,
     assistant_message_ids: std::collections::HashMap<usize, lingxi_core::types::MessageId>,
@@ -262,6 +263,106 @@ impl Transcript {
         }
         self.flush_active();
         self.push_message(message);
+    }
+
+    pub(crate) fn session_spacing(&self) -> bool {
+        self.session_spacing
+    }
+
+    pub(crate) fn set_session_spacing(&mut self, enabled: bool) {
+        if self.session_spacing != enabled {
+            self.session_spacing = enabled;
+            self.invalidate_wrap_cache();
+        }
+    }
+
+    /// Rendering, mouse selection and message anchors must all use the same
+    /// height for folded tools and for the gap preceding each visible entry.
+    fn fullscreen_cell(
+        &self,
+        cell: &dyn HistoryCell,
+        width: u16,
+        theme: &Theme,
+        hyperlinks: bool,
+        cwd: Option<&Path>,
+    ) -> Vec<Line<'static>> {
+        use crate::history_cell::{message::UserTextCell, tool::ActivityFoldCell};
+        use ratatui::text::Span;
+        let mode = self.render_mode;
+        let mut lines = if hyperlinks {
+            cell.scrollback_lines(width, theme, mode, true, cwd)
+        } else {
+            cell.display_lines(width, theme, mode)
+        };
+        if !self.session_spacing || mode.raw || lines.is_empty() {
+            return wrap_to_width(lines, width);
+        }
+        if cell.as_any().is::<UserTextCell>() {
+            if let Some(span) = lines.first_mut().and_then(|line| line.spans.first_mut()) {
+                if let Some(prompt) = span.content.strip_prefix("> ") {
+                    span.content = format!("❯ {prompt}").into();
+                }
+            }
+        }
+        if !mode.verbose {
+            if let Some(activity) = cell.as_any().downcast_ref::<ActivityFoldCell>() {
+                if activity.reasoning.is_empty()
+                    && !activity.entries.is_empty()
+                    && activity
+                        .entries
+                        .iter()
+                        .all(|e| e.tool == "Read" && e.result.is_some())
+                {
+                    let count = activity.entries.len();
+                    let failed = activity
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            e.result
+                                .as_ref()
+                                .is_some_and(tui_core::tool_display::result_is_error)
+                        })
+                        .count();
+                    let noun = if count == 1 { "file" } else { "files" };
+                    let mut spans = vec![Span::raw(format!("  Read {count} {noun}"))];
+                    if failed > 0 {
+                        spans.push(Span::styled(
+                            format!(" · {failed} failed"),
+                            ratatui::style::Style::default()
+                                .fg(crate::style_adapter::to_ratatui(theme.error)),
+                        ));
+                    }
+                    if spans.iter().map(Span::width).sum::<usize>() < usize::from(width) {
+                        spans.push(Span::styled(
+                            " ",
+                            ratatui::style::Style::default()
+                                .add_modifier(ratatui::style::Modifier::DIM),
+                        ));
+                    }
+                    lines = vec![Line::from(spans)];
+                }
+            }
+        }
+        let mut wrapped = wrap_to_width(lines, width);
+        if cell.as_any().is::<UserTextCell>() {
+            // Paint through the right margin without inserting spaces in
+            // the transcript, clipboard, wrapping or selection coordinates.
+            use ratatui::style::Color;
+            let background = if *theme == Theme::dark() || *theme == Theme::dark_daltonized() {
+                Some(Color::Indexed(236))
+            } else if *theme == Theme::light() || *theme == Theme::light_daltonized() {
+                Some(Color::Indexed(254))
+            } else {
+                Some(Color::Reset)
+            };
+            for line in &mut wrapped {
+                line.style.bg = background;
+            }
+        }
+        if !wrapped.is_empty() {
+            wrapped.insert(0, Line::default());
+        }
+        wrapped
     }
 
     /// Append a finalized cell to the committed history.
@@ -643,17 +744,8 @@ impl Transcript {
                 .iter()
                 .take(index)
                 .map(|cell| {
-                    wrap_to_width(
-                        cell.scrollback_lines(
-                            width.max(1),
-                            theme,
-                            self.render_mode,
-                            hyperlinks,
-                            cwd,
-                        ),
-                        width.max(1),
-                    )
-                    .len()
+                    self.fullscreen_cell(cell.as_ref(), width.max(1), theme, hyperlinks, cwd)
+                        .len()
                 })
                 .sum(),
         )
@@ -681,15 +773,21 @@ impl Transcript {
         if hyperlinks_enabled {
             let mut lines = Vec::new();
             for cell in &self.committed {
-                lines.extend(wrap_to_width(
-                    cell.scrollback_lines(width, theme, self.render_mode, true, hyperlink_cwd),
+                lines.extend(self.fullscreen_cell(
+                    cell.as_ref(),
                     width,
+                    theme,
+                    true,
+                    hyperlink_cwd,
                 ));
             }
             if let Some(active) = &self.active {
-                lines.extend(wrap_to_width(
-                    active.scrollback_lines(width, theme, self.render_mode, true, hyperlink_cwd),
+                lines.extend(self.fullscreen_cell(
+                    active.as_ref(),
                     width,
+                    theme,
+                    true,
+                    hyperlink_cwd,
                 ));
             }
             return lines;
@@ -708,10 +806,7 @@ impl Transcript {
         } else {
             let mut wrapped = Vec::new();
             for cell in &self.committed {
-                wrapped.extend(wrap_to_width(
-                    cell.display_lines(width, theme, self.render_mode),
-                    width,
-                ));
+                wrapped.extend(self.fullscreen_cell(cell.as_ref(), width, theme, false, None));
             }
             *cache = Some(CommittedWrapCache {
                 width,
@@ -724,10 +819,7 @@ impl Transcript {
         };
         drop(cache);
         if let Some(active) = &self.active {
-            lines.extend(wrap_to_width(
-                active.display_lines(width, theme, self.render_mode),
-                width,
-            ));
+            lines.extend(self.fullscreen_cell(active.as_ref(), width, theme, false, None));
         }
         lines
     }
@@ -777,21 +869,25 @@ impl Transcript {
             .committed
             .iter()
             .map(|cell| {
-                let lines = if hyperlinks_enabled {
-                    cell.scrollback_lines(width, theme, self.render_mode, true, hyperlink_cwd)
-                } else {
-                    cell.display_lines(width, theme, self.render_mode)
-                };
-                wrap_to_width(lines, width).len()
+                self.fullscreen_cell(
+                    cell.as_ref(),
+                    width,
+                    theme,
+                    hyperlinks_enabled,
+                    hyperlink_cwd,
+                )
+                .len()
             })
             .collect::<Vec<_>>();
         let active_height = self.active.as_ref().map_or(0, |cell| {
-            let lines = if hyperlinks_enabled {
-                cell.scrollback_lines(width, theme, self.render_mode, true, hyperlink_cwd)
-            } else {
-                cell.display_lines(width, theme, self.render_mode)
-            };
-            wrap_to_width(lines, width).len()
+            self.fullscreen_cell(
+                cell.as_ref(),
+                width,
+                theme,
+                hyperlinks_enabled,
+                hyperlink_cwd,
+            )
+            .len()
         });
         let total = heights.iter().sum::<usize>() + active_height;
         let skip = viewport_start.unwrap_or_else(|| total.saturating_sub(viewport_height));

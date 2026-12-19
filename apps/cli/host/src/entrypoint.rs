@@ -565,9 +565,7 @@ pub async fn run_cli(args: Vec<OsString>) -> i32 {
         // (a) cross-flag rule: pairing --session-id with --continue/--resume
         //     requires --fork-session (else the resumed session's own id wins).
         if (parsed.continue_session || parsed.resume.is_some()) && !parsed.fork_session {
-            eprintln!(
-                "Error: --session-id can only be used with --continue or --resume if --fork-session is also specified."
-            );
+            eprintln!("Error: --session-id with --continue or --resume also needs --fork-session.");
             return exit_codes::ARGV_ERROR;
         }
         // The public fresh-session flag accepts a hyphenated UUID, rather

@@ -85,6 +85,12 @@ criteria = "safe-to-deploy"
 version = "0.5.4"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/event-listener-strategy.md (SHA-256 7daf3e6f4c72e05d3ff1721ec1ee396962afb5a22701e13c0877b9bfc105f059). Package scope only. Dependency code excluded."
 
+[[audits.form_urlencoded]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.2.3"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/form_urlencoded.md (SHA-256 fff515561a304c23951901b1f859cc3ad5f568077199a96462b2831c32df0dbf). Codec only. Duplicate keys and lossy decoding require caller validation. Dependencies excluded."
+
 [[audits.futures-core]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"

@@ -1383,7 +1383,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       diagnostics.add('error', 'host', 'Application Agent task storage is unavailable. Existing task records were preserved.');
     }
     await localApps.initialize();
-    const actionScopes = process.env.LINGXI_TEAM_VISUALIZATION_ACTION_SCOPES;
+    const actionScopes = process.env.TEAM_VISUALIZATION_ACTION_SCOPES;
     if (staged && actionScopes) {
       try {
         const dispose = startVisualizationActions(parseVisualizationActionScopes(actionScopes), {

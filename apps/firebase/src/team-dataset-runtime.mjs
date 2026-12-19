@@ -16,8 +16,8 @@ export function createTeamDatasetRuntime({ app, db, renderOrigin, renderSecret }
   const pages = bucket ? createDatasetPages({ db, bucket, datasets: gateway?.datasets }) : undefined;
   const visualizations = createTeamVisualizations({
     db, bucket, core: gateway?.command, channels: process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS,
-    botEditChannels: process.env.LINGXI_TEAM_BOT_VISUALIZATION_EDIT_CHANNELS,
-    appActionPolicies: process.env.LINGXI_TEAM_VISUALIZATION_APP_ACTIONS
+    botEditChannels: process.env.TEAM_BOT_VISUALIZATION_EDIT_CHANNELS,
+    appActionPolicies: process.env.TEAM_VISUALIZATION_APP_ACTIONS
   });
   const browser = createDatasetBrowserHttp({ origin: process.env.LINGXI_DATASET_BROWSER_ORIGIN, call: gateway?.browser });
   let render;

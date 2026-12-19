@@ -19,7 +19,7 @@ public_ip="$(curl -fsS -H 'Metadata-Flavor: Google' http://metadata.google.inter
 private_ip="$(curl -fsS -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/ip)"
 export public_ip private_ip
 install -d -m 0755 tls init objects
-openssl req -x509 -newkey rsa:3072 -nodes -days 2 -subj '/CN=LingXi QA CA' -keyout ca.key -out tls/ca.pem \
+openssl req -x509 -newkey rsa:3072 -nodes -days 2 -subj '/CN=Release QA CA' -keyout ca.key -out tls/ca.pem \
   -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign'
 openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$public_ip" -keyout tls/server.key -out server.csr
 printf 'subjectAltName=IP:%s,IP:%s,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' "$public_ip" "$private_ip" > server.ext

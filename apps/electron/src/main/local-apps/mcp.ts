@@ -32,7 +32,7 @@ interface RunState { run: LocalAppMcpRun; controller: AbortController; published
 export interface LocalAppMcpOptions { changed?(): void; retryMs?: number; heartbeatMs?: number; timeoutMs?: number }
 /** Which applications' tools a host client may see; a client given none sees every application's. */
 export type LocalAppToolPurpose = 'agent' | 'visualization';
-const visualizationAction = 'com.lingxi/visualizationAction';
+const visualizationAction = 'io.localapps/visualizationAction';
 export type LocalAppFilter = (appId: string, releaseDigest: string) => boolean;
 const key = (appId: string, runId: string) => `${appId}/${runId}`;
 

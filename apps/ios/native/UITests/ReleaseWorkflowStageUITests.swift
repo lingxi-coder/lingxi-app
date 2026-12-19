@@ -5,9 +5,9 @@ import XCTest
 final class ReleaseWorkflowStageUITests: XCTestCase {
     func testReleaseChannelReportRequiresConfirmationAndPersistsAcrossLaunches() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let email = environment["LINGXI_RELEASE_IOS_EMAIL"],
-              let password = environment["LINGXI_RELEASE_IOS_PASSWORD"],
-              let channel = environment["LINGXI_RELEASE_IOS_CHANNEL"] else {
+        guard let email = environment["RELEASE_QA_IOS_EMAIL"],
+              let password = environment["RELEASE_QA_IOS_PASSWORD"],
+              let channel = environment["RELEASE_QA_IOS_CHANNEL"] else {
             throw XCTSkip("Requires an isolated Stage account and channel")
         }
         continueAfterFailure = false
@@ -54,10 +54,10 @@ final class ReleaseWorkflowStageUITests: XCTestCase {
 
     func testReleaseShowsDatasetCanvasAndPeerUpdates() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let email = environment["LINGXI_RELEASE_IOS_EMAIL"],
-              let password = environment["LINGXI_RELEASE_IOS_PASSWORD"],
-              let channel = environment["LINGXI_RELEASE_IOS_CHANNEL"],
-              let page = environment["LINGXI_RELEASE_IOS_VISUALIZATION"] else {
+        guard let email = environment["RELEASE_QA_IOS_EMAIL"],
+              let password = environment["RELEASE_QA_IOS_PASSWORD"],
+              let channel = environment["RELEASE_QA_IOS_CHANNEL"],
+              let page = environment["RELEASE_QA_IOS_VISUALIZATION"] else {
             throw XCTSkip("Requires the isolated Stage account, Channel, and Bot publication")
         }
         continueAfterFailure = false
@@ -86,7 +86,7 @@ final class ReleaseWorkflowStageUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 30))
         let surface = card.webViews.firstMatch
         XCTAssertTrue(surface.buttons["Save drawing"].waitForExistence(timeout: 30))
-        if let expected = environment["LINGXI_RELEASE_IOS_STROKES"] {
+        if let expected = environment["RELEASE_QA_IOS_STROKES"] {
             let count = surface.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", expected)).firstMatch
             XCTAssertTrue(count.waitForExistence(timeout: 40), "The confirmed remote strokes should render")
         }

@@ -301,6 +301,12 @@ criteria = "safe-to-deploy"
 version = "1.4.5"
 notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 bbdb0c80d2326e53701e5d27762b8dc99663817ce95be2623437fc39931b192c). See package-specific limits in the report."
 
+[[audits.tonic-prost]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.14.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/tonic-prost.md (SHA-256 a11336b7728307731993e4d6130baa0c327a63403b6bd00864e0650ad1f0537d). Adapter only. Require bounded frames and conforming Message implementations."
+
 [[audits.tower-service]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"

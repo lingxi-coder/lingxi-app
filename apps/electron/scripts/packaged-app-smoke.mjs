@@ -592,6 +592,9 @@ export function createPackagedAppLauncher(appPath, env, {
     assert.ok(accountScope === undefined, 'production launches cannot select a diagnostic account scope');
   }
   const diagnosticArgs = Object.freeze(scope === undefined ? [] : [
+    // The disposable HOME has no login keychain. Isolate Chromium safeStorage
+    // here only. The native credential broker still uses the system Keychain.
+    '--use-mock-keychain',
     '--lingxi-host-diagnostics',
     `--lingxi-account-session-scope=${scope}`,
   ]);

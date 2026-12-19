@@ -372,8 +372,9 @@ async function hydrateSourceEntries(tx, thread, entries) {
         .filter(v => typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/u.test(v) && !byId.has(v))
     )
   ];
+  // Out-of-window parents only identify the recipient of a reply.
   if (replies.length)
-    for (const d of await tx.getAll(...replies.map(id => thread.collection('messages').doc(id))))
+    for (const d of await tx.getAll(...replies.map(id => thread.collection('messages').doc(id)), { fieldMask: ['author'] }))
       byId.set(d.id, d.data());
   const mentions = new Map();
   for (const [id, message] of byId)
@@ -704,8 +705,9 @@ export class InboxStore {
       if (p.dmReceipts === undefined) return preferences(await doc.get());
       return this.db.runTransaction(async tx => {
         const receipt = p.operationId && account.collection('inboxOperations').doc(digest('dmReceipts', p.operationId));
-        const current = preferences(await tx.get(doc));
-        const saved = receipt ? (await tx.get(receipt)).data() : null;
+        const [settings, replay] = receipt ? await tx.getAll(doc, receipt) : [await tx.get(doc)];
+        const current = preferences(settings);
+        const saved = replay?.data();
         if (saved && millis(saved.expiresAt) > now) {
           if (saved.dmReceipts !== p.dmReceipts || saved.expected !== (p.expectedDMReceiptsRevision ?? null))
             deny(409, 'OPERATION_CONFLICT');
@@ -1734,14 +1736,20 @@ export class InboxStore {
     if (!uids.length) return false;
     // Recipients can overlap on the same source changes even at different watermarks.
     // Each recipient transaction still rechecks both ACL and source head.
-    const snapshots = await this.db.getAll(
-      ...uids.map(uid => owner(this.db, uid).collection('inbox').doc(makeKey(ref))),
-      { fieldMask: ['sourceRevision'] }
-    );
-    const after = snapshots.map(d => d.data()?.sourceRevision ?? 0),
+    // Wait for the index transaction to finish even if the cursor prefetch fails.
+    const [cursors, index] = await Promise.allSettled([
+      this.db.getAll(
+        ...uids.map(uid => owner(this.db, uid).collection('inbox').doc(makeKey(ref))),
+        { fieldMask: ['sourceRevision'] }
+      ),
+      conv ? advanceSharedIndex(this.db, thread, stats) : null
+    ]);
+    if (cursors.status === 'rejected') throw cursors.reason;
+    if (index.status === 'rejected') throw index.reason;
+    const after = cursors.value.map(d => d.data()?.sourceRevision ?? 0),
       pages = new Map();
-    if (conv) {
-      const { head, visualizationsAfter } = await advanceSharedIndex(this.db, thread, stats);
+    if (index.value) {
+      const { head, visualizationsAfter } = index.value;
       const pending = [];
       for (const revision of [...new Set(after)].sort((a, b) => a - b)) {
         if (revision < head) pending.push(revision);

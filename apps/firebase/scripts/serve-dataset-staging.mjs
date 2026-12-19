@@ -7,8 +7,7 @@ import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { createDatasetBrowserHttp } from '../src/dataset-browser-bridge.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { writeStreamingBody } from '../src/llm-http.mjs';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -131,8 +130,7 @@ createServer(async (incoming, outgoing) => {
       ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) });
     const result = presenceRequest ? await presence(request) : inboxRequest ? await inboxHandler(request) : model ? await llm(request, abort.signal) : await browser?.(request) ?? await handle(request);
     outgoing.writeHead(result.status, Object.fromEntries(result.headers));
-    if (result.body) await pipeline(Readable.fromWeb(result.body), outgoing, { signal: abort.signal });
-    else outgoing.end();
+    await writeStreamingBody(result.body, outgoing, abort.signal);
   } catch {
     if (outgoing.destroyed) return;
     if (outgoing.headersSent) outgoing.destroy();

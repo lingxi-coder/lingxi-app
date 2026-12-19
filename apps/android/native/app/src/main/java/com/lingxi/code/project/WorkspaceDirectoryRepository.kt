@@ -41,9 +41,13 @@ internal class WorkspaceDirectoryRepository(
     fun guest(file: File): String = guestHome + file.absolutePath.removePrefix(home.canonicalPath)
     fun canonical(path: String) = guest(resolve(path))
     fun display(path: String) = if (path == guestHome) "~" else if (path.startsWith("$guestHome/")) "~" + path.removePrefix(guestHome) else path
-    fun entries(path: String, hidden: Boolean): List<File> = (resolve(path).listFiles()
+    internal fun unsortedEntries(path: String, hidden: Boolean): List<File> = (resolve(path).listFiles()
         ?: fail(R.string.workspace_browser_not_directory)).filter { hidden || !it.name.startsWith('.') }
-        .sortedWith(compareBy<File> { !it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    fun entries(path: String, hidden: Boolean): List<File> = unsortedEntries(path, hidden)
+        .map { it to it.isDirectory }
+        .sortedWith(compareBy<Pair<File, Boolean>> { !it.second }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.first.name }.thenBy { it.first.name })
+        .map { it.first }
     @Synchronized fun locations(): List<WorkspaceLocation> {
         checkStore()
         if (!store.exists()) return emptyList()

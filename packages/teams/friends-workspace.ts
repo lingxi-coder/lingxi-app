@@ -65,6 +65,8 @@ export interface FriendsWorkspaceOptions {
   chat?: Omit<TeamsWorkspaceOptions, 'pair'>;
   /** The clock for offer expiry (D27, D28), in epoch milliseconds. Defaults to `Date.now`. */
   now?: () => number;
+  /** Limits the automatic reads for a dialog. Omit to load all feeds and the account profile. */
+  feeds?: 'cards' | 'none';
 }
 
 export type ProfileChanges = Omit<Extract<FriendsCommand, { action: 'profile' }>, 'action'>;
@@ -75,6 +77,11 @@ export type Confirmed = { error: string } | { done: 'sent' | 'friends'; name: st
 const codeOf = (error: unknown): string => error instanceof Error && /^[A-Z][A-Z_]{2,59}$/u.test(error.message) ? error.message : 'SERVICE_UNAVAILABLE';
 
 interface Chat extends FriendChat { generation?: number; names?: string }
+interface FriendProfileRead {
+  teamId?: string;
+  generation?: number;
+  identity?: FriendIdentity;
+}
 
 /**
  * Everything the Friends views need from one signed-in account: the three owner-only listeners of D2 (and nothing per friend),
@@ -113,17 +120,19 @@ export class FriendsWorkspace {
   private requestsFocus = 0;
   private focusedOffer?: string;
   private chat: Chat | undefined;
-  // D10: the profile's values for a friend, for the rest of the session. Cards are never written.
-  private readonly names = new Map<string, FriendIdentity>();
+  // D10: a profile read and its overlay belong to the card's current friendship.
+  private readonly names = new Map<string, FriendProfileRead>();
   // D18: the id of the confirmation in flight, kept only to retry the same one after an unknown outcome.
   private attempt: { key: string; id: string } | undefined;
   // D18, D30: the same for an offer action. Several can be in flight side by side, so these are kept by the request they belong to.
   private readonly requests = new Map<string, string>();
 
   constructor(readonly api: FriendsApi, readonly teams: TeamsApi, readonly uid: string, private readonly options: FriendsWorkspaceOptions = {}) {
+    this.loaded = options.feeds === 'none';
+    this.blocksLoaded = options.feeds !== undefined;
     this.current = this.build();
     this.watch();
-    void this.refreshProfile();
+    if (options.feeds === undefined) void this.refreshProfile();
   }
 
   // ── Data ──
@@ -148,7 +157,7 @@ export class FriendsWorkspace {
   readonly retry = (): void => {
     if (this.closed) return;
     this.watch(); this.publish();
-    if (!this.profile) void this.refreshProfile();
+    if (this.options.feeds === undefined && !this.profile) void this.refreshProfile();
   };
 
   // ── Pages ──
@@ -314,19 +323,31 @@ export class FriendsWorkspace {
     return '';
   };
 
-  /** D10: read the friend's profile once and, if its name or username differ from the card, use them for the rest of the session. */
+  /** D10: read the current friend's profile and use its identity for this friendship. */
   readonly refreshFriend = async (uid: string): Promise<void> => {
+    if (this.closed) return;
+    const original = this.raw.find(value => value.uid === uid);
+    if (original?.state !== 'friends') return;
+    const previous = this.names.get(uid)?.identity;
+    const request: FriendProfileRead = { teamId: original.teamId, generation: original.generation, identity: previous };
+    this.names.set(uid, request);
     const read = await this.api.readProfile(uid).catch(() => null);
+    if (this.closed || this.names.get(uid) !== request) return;
     const card = this.raw.find(value => value.uid === uid);
-    if (this.closed || !read || card?.state !== 'friends') return;
-    const next = {
+    if (!read || !card) {
+      if (!previous) this.names.delete(uid);
+      return;
+    }
+    const identity: FriendIdentity = {
       ...(read.displayName && read.displayName !== card.displayName ? { displayName: read.displayName } : {}),
-      ...(read.handle && read.handle !== card.handle ? { handle: read.handle } : {}),
-      ...(read.avatar !== this.names.get(uid)?.avatar ? { avatar: read.avatar } : {}),
+      ...(read.handle !== card.handle ? { handle: read.handle } : {}),
+      ...(read.avatar !== card.avatar ? { avatar: read.avatar } : {}),
     };
-    if (!Object.keys(next).length) return;
-    this.names.set(uid, { ...this.names.get(uid), ...next });
-    this.settle();
+    if (Object.keys(identity).length) request.identity = identity;
+    else this.names.delete(uid);
+    const before = { ...card, ...previous };
+    const after = { ...card, ...identity };
+    if (before.displayName !== after.displayName || before.handle !== after.handle || before.avatar !== after.avatar) this.settle();
   };
 
   /** Stops the listeners and the open chat. The workspace is unusable afterwards. */
@@ -336,6 +357,7 @@ export class FriendsWorkspace {
     clearTimeout(this.expiry);
     clearTimeout(this.handleSearchRetryTimer);
     for (const stop of this.stops.splice(0)) stop();
+    this.names.clear();
     this.dropChat();
     this.listeners.clear();
   }
@@ -369,11 +391,14 @@ export class FriendsWorkspace {
   private watch(): void {
     for (const stop of this.stops.splice(0)) stop();
     const run = ++this.watching;
-    this.loaded = false; this.loadError = ''; this.blocksLoaded = false; this.blocksError = ''; this.offers = [];
+    const feeds = this.options.feeds;
+    this.loaded = feeds === 'none'; this.loadError = ''; this.blocksLoaded = feeds !== undefined; this.blocksError = ''; this.offers = [];
+    if (feeds === 'none') return;
     const current = () => !this.closed && run === this.watching;
+    this.stops.push(this.api.watchCards(cards => { if (!current()) return; this.raw = cards; this.loaded = true; this.loadError = ''; this.settle(); },
+      code => { if (current()) { this.loaded = true; this.loadError = code; this.publish(); } }));
+    if (feeds === 'cards') return;
     this.stops.push(
-      this.api.watchCards(cards => { if (!current()) return; this.raw = cards; this.loaded = true; this.loadError = ''; this.settle(); },
-        code => { if (current()) { this.loaded = true; this.loadError = code; this.publish(); } }),
       this.api.watchBlocks(blocks => { if (!current()) return; this.blocks = [...blocks].sort(compareBlocks); this.blocksLoaded = true; this.blocksError = ''; this.publish(); },
         code => { if (current()) { this.blocksLoaded = true; this.blocksError = code; this.publish(); } }),
       // D27: a failed offers listener shows and counts nothing; the next `retry` restarts it with the others.
@@ -384,10 +409,16 @@ export class FriendsWorkspace {
 
   /** The cards, the names and the open chat changed: rebuild what the views show and keep the chat in step. */
   private settle(): void {
+    const retained = this.names.size ? new Set<string>() : undefined;
     this.cards = this.raw.map(card => {
       const named = this.names.get(card.uid);
-      return named && card.state === 'friends' ? { ...card, ...named } : card;
+      if (!named || card.state !== 'friends' || named.teamId !== card.teamId || named.generation !== card.generation) return card;
+      retained?.add(card.uid);
+      return named.identity ? { ...card, ...named.identity } : card;
     });
+    if (retained && retained.size !== this.names.size) {
+      for (const uid of this.names.keys()) if (!retained.has(uid)) this.names.delete(uid);
+    }
     this.syncChat();
     this.publish();
   }

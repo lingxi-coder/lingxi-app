@@ -118,12 +118,14 @@ enum FriendsLogic {
             received: ordered.filter { $0.state == .incoming }, sent: ordered.filter { $0.state == .outgoing }, friends: ordered.filter { $0.state == .friends })
     }
 
-    /// The filter field: the trimmed, folded query (a leading `@` dropped) must be inside the folded name or handle; empty matches everyone.
-    static func matches(_ card: FriendCard, query: String) -> Bool {
+    /// Filter the cards by folded name or handle. A blank query matches everyone, and a leading `@` is dropped.
+    static func filterCards(_ cards: [FriendCard], query: String) -> [FriendCard] {
         var needle = fold(JSText.trim(query))
         if needle.hasPrefix("@") { needle = JSText.trim(String(needle.dropFirst())) }
-        if needle.isEmpty { return true }
-        return fold(card.displayName).contains(needle) || (card.handle.map { fold($0).contains(needle) } ?? false)
+        guard !needle.isEmpty else { return cards }
+        return cards.filter { card in
+            fold(card.displayName).contains(needle) || (card.handle.map { fold($0).contains(needle) } ?? false)
+        }
     }
 
     /// Blocked people, newest first.
@@ -374,7 +376,8 @@ enum FriendsLogic {
     /// order of D5, narrowed by the filter rule. Requests are never listed; a person who joined meanwhile is refused with
     /// `ALREADY_MEMBER`, and the caller drops that row itself.
     static func invitePicker(_ cards: [FriendCard], memberUIDs: Set<String>, query: String, locale: Locale) -> [FriendCard] {
-        sections(cards, locale: locale).friends.filter { !memberUIDs.contains($0.uid) && matches($0, query: query) }
+        let eligible = cards.filter { $0.state == .friends && !memberUIDs.contains($0.uid) }
+        return filterCards(eligible, query: query).sorted { compareFriends($0, $1, locale: locale) < 0 }
     }
 
     /// Whether Team details offers Invite friends (D26, vectors `offers.entry`): to an owner or an admin whatever the member

@@ -123,19 +123,20 @@ actor WorkspaceDirectoryRepository {
     init(paths: WorkspaceDirectoryPaths = .current(mode: .code)) { self.paths = paths }
 
     func entries(at path: String, includingHidden: Bool) throws -> [WorkspaceDirectoryEntry] {
+        WorkspaceDirectoryEntry.sorted(try unsortedEntries(at: path, includingHidden: includingHidden), by: .name)
+    }
+
+    private func unsortedEntries(at path: String, includingHidden: Bool) throws -> [WorkspaceDirectoryEntry] {
         let directory = try resolve(path)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
                                           options: includingHidden ? [] : [.skipsHiddenFiles])
             .map { url in
+                try Task.checkCancellation()
                 let value = try url.resourceValues(forKeys: keys)
                 return WorkspaceDirectoryEntry(path: child(url.lastPathComponent, of: path),
                     name: url.lastPathComponent, isDirectory: value.isDirectory == true,
                     isSymbolicLink: value.isSymbolicLink == true, byteCount: Int64(value.fileSize ?? 0), modified: value.contentModificationDate ?? .distantPast)
-            }
-            .sorted {
-                if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
-                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
     }
 
@@ -357,7 +358,10 @@ extension WorkspaceDirectoryEntry {
             case .type: if a.fileExtension != b.fileExtension { return a.fileExtension < b.fileExtension }
             case .name: break
             }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            let order = a.name.localizedStandardCompare(b.name)
+            if order != .orderedSame { return order == .orderedAscending }
+            if a.name != b.name { return a.name < b.name }
+            return a.path < b.path
         }
     }
 }
@@ -368,7 +372,7 @@ extension WorkspaceDirectoryRepository {
         var pending = [path]
         while let directory = pending.popLast() {
             try Task.checkCancellation()
-            let children = try entries(at: directory, includingHidden: hidden)
+            let children = try unsortedEntries(at: directory, includingHidden: hidden)
             for entry in children {
                 try Task.checkCancellation()
                 if query.isEmpty || entry.name.localizedStandardContains(query) { results.append(entry) }

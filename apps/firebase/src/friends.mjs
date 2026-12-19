@@ -384,9 +384,11 @@ export class FriendsStore {
    * friend sent the other. A pending request owns neither. */
   async tie(tx, a, b, friendship) {
     if (friendship?.state !== 'friends') return NO_TIE;
-    const team = await tx.get(this.db.doc(`teams/${friendship.teamId}`));
-    const sent = await tx.get(this.db.collection(`users/${b}/teamOffers`).where('fromUid', '==', a));
-    const received = await tx.get(this.db.collection(`users/${a}/teamOffers`).where('fromUid', '==', b));
+    const [team, sent, received] = await Promise.all([
+      tx.get(this.db.doc(`teams/${friendship.teamId}`)),
+      tx.get(this.db.collection(`users/${b}/teamOffers`).where('fromUid', '==', a)),
+      tx.get(this.db.collection(`users/${a}/teamOffers`).where('fromUid', '==', b))
+    ]);
     return { team, offers: [...sent.docs, ...received.docs] };
   }
   /** Ends a friendship or pending request; the pair team and the offers (`tie`, read first) end with it. */

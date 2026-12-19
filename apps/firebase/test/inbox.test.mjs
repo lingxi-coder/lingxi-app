@@ -16,6 +16,34 @@ import { notificationChanged, notificationVersion, retireNotification, runNotifi
 import { createTeamsHandler } from '../src/teams.mjs';
 
 const ref = { kind: 'team', sourceId: 'team', conversationId: 'chat', generation: 1 };
+
+test('fanout starts the shared count index while recipient cursor reads are pending', async () => {
+  const recipientReads = Promise.withResolvers();
+  const head = { exists: true, data: () => ({ memberUids: ['reader'], lastChangeSeq: 0 }) };
+  const cursor = { data: () => ({ revision: 0, sourceRevision: 0 }) };
+  const doc = { collection: () => ({ doc: () => doc }) };
+  let indexStarted = false;
+  const db = {
+    collection: doc.collection,
+    getAll: () => recipientReads.promise,
+    runTransaction: work => {
+      indexStarted = true;
+      return work({ getAll: () => [head, cursor] });
+    }
+  };
+  const store = new InboxStore(db);
+  const folded = [];
+  store.fold = async (uid, _ref, page) => { folded.push([uid, page.head, page.after]); return false; };
+
+  const fanout = store.fanout(ref, [], head);
+  try {
+    assert.equal(indexStarted, true);
+    assert.deepEqual(folded, []);
+  } finally { recipientReads.resolve([cursor]); }
+  assert.equal(await fanout, false);
+  assert.deepEqual(folded, [['reader', 0, 0]]);
+});
+
 test('manual unread is independently versioned; reads do not resolve required actions', () => {
   const r = { ...emptyRow(ref), readThrough: 5, manualUnread: true, manualUnreadRevision: 3, pendingActionCount: 1 };
   assert.equal(applyRead(r, 3, 2).readThrough, 5);

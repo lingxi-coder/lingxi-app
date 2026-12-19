@@ -9,7 +9,7 @@ internal data class TeamMentionEntity(val userId: String, val offset: Int, val l
 
     companion object {
         const val LIMIT = 200
-        private val query = Regex("(^|[${TeamsComposeLogic.SPACE}(（])@([^\r\n@]{0,120})\\z")
+        private val query = Regex("(^|[${TeamsComposeLogic.SPACE}(（])[@＠]([^\r\n@＠]{0,120})\\z")
         private val spaces = Regex("[${TeamsComposeLogic.SPACE}]+")
 
         fun at(text: String, caret: Int, entities: List<TeamMentionEntity>): MentionAt? {
@@ -81,7 +81,7 @@ internal data class TeamMentionEntity(val userId: String, val offset: Int, val l
             var matched = caret
             while (end < limit) {
                 val char = text.codePointAt(end)
-                if (char == '\r'.code || char == '\n'.code || char == '@'.code) break
+                if (char == '\r'.code || char == '\n'.code || char == '@'.code || char == '＠'.code) break
                 end += Character.charCount(char)
                 if (spaces.matches(String(Character.toChars(char)))) continue
                 val extended = searchKey(text.substring(start + 1, end))

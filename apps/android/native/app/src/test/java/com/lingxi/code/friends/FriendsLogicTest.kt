@@ -150,7 +150,7 @@ class FriendsLogicTest {
         assertEquals(12, cases.size)
         for (case in cases) {
             val query = case.getString("query")
-            assertEquals("'$query': ${case.optString("note")}", FriendsVectors.strings(case.getJSONArray("expect")), friends.filter { FriendsLogic.matchesFilter(it, query) }.map { it.uid })
+            assertEquals("'$query': ${case.optString("note")}", FriendsVectors.strings(case.getJSONArray("expect")), FriendsLogic.filterCards(friends, query).map { it.uid })
         }
     }
 

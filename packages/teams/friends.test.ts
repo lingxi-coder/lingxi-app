@@ -67,6 +67,17 @@ test('sort.cards: incoming, outgoing, then friends; the whole collection and its
   }
 });
 
+test('friend list and invite picker order missing and invalid activity by name and uid', () => {
+  const collator = friendCollator('en-US');
+  const missing = card({ uid: 'a', displayName: 'Àlice' });
+  const valid = card({ uid: 'c', displayName: 'Zoe', lastAtMs: 0 });
+  const stamped = card({ uid: 'b', displayName: 'Alice', lastAtMs: 1 });
+  const invalid = { ...stamped, lastMessage: { ...stamped.lastMessage!, at: 'invalid' } };
+  assert.deepEqual(uids(sectionCards([invalid, missing, valid], collator).friends), ['c', 'a', 'b']);
+  assert.deepEqual(uids(invitePicker([invalid, missing, valid], [], '', collator)), ['c', 'a', 'b']);
+  assert.deepEqual(uids(sectionCards([stamped, missing, valid], collator).friends), ['b', 'c', 'a']);
+});
+
 test('sort.requests: incoming before outgoing, then newest, then uid', () => {
   const { input, expect } = vectors.sort.requests;
   assert.deepEqual(uids(input.map(card).sort(compareRequests)), expect);

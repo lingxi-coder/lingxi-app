@@ -122,6 +122,16 @@ test('day labels: Today, Yesterday, then the weekday and date, with the year onl
   assert.equal(dayLabel(Date.UTC(2025, 11, 31, 12), Date.UTC(2026, 0, 1, 12), 'en', 'UTC'), 'Yesterday', 'year boundaries');
 });
 
+test('historical stream dividers keep their locale, zone, and year format across rebuilds', () => {
+  const messages = [msg(1, '2025-12-25T01:00:00.000Z'), msg(2, '2026-10-30T01:00:00.000Z')];
+  const dividers = (locale: string, timeZone: string) => buildStreamRows(messages, options({ locale, timeZone }))
+    .flatMap(row => row.type === 'date' ? [row.label] : []);
+  assert.deepEqual(dividers('en-US', 'America/Los_Angeles'), ['Wednesday, December 24, 2025', 'Thursday, October 29']);
+  assert.deepEqual(dividers('en-US', 'UTC'), ['Thursday, December 25, 2025', 'Friday, October 30']);
+  assert.match(dividers('zh-CN', 'UTC')[1]!, /10月30日/);
+  assert.deepEqual(dividers('en-US', 'America/Los_Angeles'), ['Wednesday, December 24, 2025', 'Thursday, October 29']);
+});
+
 test('clock and list times', () => {
   assert.match(formatClock(when(2, 9, 5), 'en-US', 'UTC'), /^9:05\s?AM$/);
   assert.equal(formatClock(when(2, 21, 5), 'zh-CN', 'UTC'), '21:05');

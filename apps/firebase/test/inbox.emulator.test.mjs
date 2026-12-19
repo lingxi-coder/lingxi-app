@@ -260,7 +260,7 @@ test('fanout shares bounded change windows and preserves exact pages for separat
     assert.deepEqual(page.entries.map(change => change.seq),
       Array.from({ length: Math.min(180 - cursor, 40) }, (_, index) => cursor + index + 1));
   }
-  assert.equal(prepared.get('reader-0').byId.get('message_0110').seq, 110);
+  assert.deepEqual(prepared.get('reader-0').byId.get('message_0110'), { author: { uid: 'peer', kind: 'user' } });
 
   await db.doc(thread + '/changes/change_0010').delete();
   await assert.rejects(store.fanout(ref), { code: 'CHANGE_GAP' });

@@ -145,13 +145,21 @@ const activity = (card: Pick<FriendCard, 'lastMessage'>): number | undefined => 
 const byUid = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 
 type Named = Pick<FriendCard, 'uid' | 'displayName' | 'lastMessage'>;
-/** Friends: those with a message first, the newer first; then by name; then by uid. */
-export const compareFriends = (collator: Intl.Collator) => (a: Named, b: Named): number => {
-  const x = activity(a), y = activity(b);
+const compareFriendActivity = (collator: Intl.Collator, activityOf: (card: Named) => number | undefined) => (a: Named, b: Named): number => {
+  const x = activityOf(a), y = activityOf(b);
   if (x !== undefined && y !== undefined && x !== y) return y - x;
   if ((x === undefined) !== (y === undefined)) return x === undefined ? 1 : -1;
   return collator.compare(a.displayName, b.displayName) || byUid(a.uid, b.uid);
 };
+/** Friends: those with a message first, the newer first; then by name; then by uid. */
+export const compareFriends = (collator: Intl.Collator) => compareFriendActivity(collator, activity);
+
+function sortFriends<T extends Named>(cards: T[], collator: Intl.Collator): T[] {
+  const activityByCard = new Map<Named, number | undefined>();
+  for (const card of cards) activityByCard.set(card, activity(card));
+  return cards.sort(compareFriendActivity(collator, card => activityByCard.get(card)));
+}
+
 const rank: Record<CardState, number> = { incoming: 0, outgoing: 1, friends: 2 };
 /** Requests: incoming before outgoing, then the newest first, then by uid. */
 export const compareRequests = (a: Pick<FriendCard, 'uid' | 'state' | 'since'>, b: Pick<FriendCard, 'uid' | 'state' | 'since'>): number =>
@@ -165,10 +173,11 @@ export const compareCards = (collator: Intl.Collator) => {
 };
 
 export interface FriendSections { received: FriendCard[]; sent: FriendCard[]; friends: FriendCard[] }
-/** The Requests and Friends sections of the root (D3, D4) as slices of the sorted collection. */
+/** The Requests and Friends sections of the root (D3, D4), in their respective orders. */
 export function sectionCards(cards: readonly FriendCard[], collator: Intl.Collator): FriendSections {
-  const sorted = [...cards].sort(compareCards(collator));
-  return { received: sorted.filter(card => card.state === 'incoming'), sent: sorted.filter(card => card.state === 'outgoing'), friends: sorted.filter(card => card.state === 'friends') };
+  const byState: Record<CardState, FriendCard[]> = { incoming: [], outgoing: [], friends: [] };
+  for (const card of cards) byState[card.state].push(card);
+  return { received: byState.incoming.sort(compareRequests), sent: byState.outgoing.sort(compareRequests), friends: sortFriends(byState.friends, collator) };
 }
 
 /** Contains-match on the folded name or handle; a leading `@` is dropped; empty matches everyone. */
@@ -213,7 +222,7 @@ export const canInviteFriends = (role: TeamRole): boolean => role === 'owner' ||
 /** The invite picker's list (D26): friends who are not members, in the Friends order, narrowed by the filter. Requests are never listed. */
 export const invitePicker = <T extends FriendCard>(cards: readonly T[], memberUids: Iterable<string>, query: string, collator: Intl.Collator): T[] => {
   const members = new Set(memberUids);
-  return cards.filter(card => card.state === 'friends' && !members.has(card.uid) && matchesFilter(card, query)).sort(compareFriends(collator));
+  return sortFriends(cards.filter(card => card.state === 'friends' && !members.has(card.uid) && matchesFilter(card, query)), collator);
 };
 
 // ─── One field, three kinds (D6, D7) ────────────────────────────────────────

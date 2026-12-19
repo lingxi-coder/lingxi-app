@@ -1,11 +1,15 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fsPromises, { realpath } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   MAX_FILE_SEARCH_QUERY_LENGTH,
+  MAX_WORKSPACE_ENTRIES,
+  MAX_WORKSPACE_FILES,
   WorkspaceFileSearch,
 } from '../src/main/file-search';
 
@@ -117,4 +121,104 @@ test('folder mentions include empty directories, respect exclusions, and do not 
   assert.deepEqual((await search.search(root, 'Empty Folder')).directories, ['Empty Folder']);
   assert.deepEqual((await search.search(root, '')).directories, ['src', 'Empty Folder', 'src/nested']);
   assert.deepEqual((await search.search(root, 'src/')).files, ['src/nested/main.ts']);
+});
+
+test('large cached file and folder queries preserve full-sort prefixes and independent limits', async () => {
+  const root = await realpath(workspace());
+  const files = Array.from({ length: 50_000 }, (_, index) => `app-${String(49_999 - index).padStart(5, '0')}.ts`);
+  const directories = Array.from({ length: 20_000 }, (_, index) => `app-${String(19_999 - index).padStart(5, '0')}`);
+  const search = new WorkspaceFileSearch();
+  Object.assign(search, { index: { workspace: root, files, directories, truncated: false, expiresAt: Infinity } });
+  const sortedFiles = files.slice().sort((left, right) => left.localeCompare(right));
+  const sortedDirectories = directories.slice().sort((left, right) => left.localeCompare(right));
+
+  for (const [limit, bounded] of [[1, 1], [17, 17], [50, 50], [100, 50], [0, 50], [NaN, 50]]) {
+    const result = await search.search(root, 'APP', limit);
+    assert.deepEqual(result.files, sortedFiles.slice(0, bounded));
+    assert.deepEqual(result.directories, sortedDirectories.slice(0, bounded));
+    assert.equal(result.truncated, true);
+  }
+  const folderOnly = await search.search(root, 'app/', 3);
+  assert.deepEqual(folderOnly.files, []);
+  assert.deepEqual(folderOnly.directories, sortedDirectories.slice(0, 3));
+  assert.equal(folderOnly.truncated, true);
+});
+
+test('query selection preserves observed-index order for equal score and locale keys', async () => {
+  const root = await realpath(workspace());
+  const files = ['app-Å.ts', 'app-Å.ts'];
+  const directories = ['app-Å', 'app-Å'];
+  assert.equal(files[0]!.localeCompare(files[1]!), 0);
+  const search = new WorkspaceFileSearch();
+  const index = { workspace: root, files, directories, truncated: false, expiresAt: Infinity };
+  Object.assign(search, { index });
+
+  assert.deepEqual(await search.search(root, 'app', 1), {
+    files: files.slice(0, 1), directories: directories.slice(0, 1), truncated: true,
+  });
+  assert.deepEqual(await search.search(root, 'app', 2), { files, directories, truncated: false });
+  index.truncated = true;
+  assert.equal((await search.search(root, 'unmatched', 2)).truncated, true);
+});
+
+test('cold streaming index preserves entry-budget membership and exact-boundary truncation', async (t) => {
+  const root = await realpath(workspace());
+  let count = MAX_WORKSPACE_ENTRIES;
+  let scanned = 0;
+  t.mock.method(fsPromises, 'opendir', async (target: Parameters<typeof fsPromises.opendir>[0]) => {
+    assert.equal(target, root);
+    return (async function* () {
+      for (let index = count - 1; index >= 0; index -= 1) {
+        scanned += 1;
+        yield {
+          name: `entry-${String(index).padStart(6, '0')}.ts`,
+          isSymbolicLink: () => index !== 0 && index !== MAX_WORKSPACE_ENTRIES - 1 && index !== MAX_WORKSPACE_ENTRIES,
+          isDirectory: () => false,
+          isFile: () => true,
+        };
+      }
+    })() as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const search = new WorkspaceFileSearch();
+  const expected = ['entry-000000.ts', 'entry-099999.ts'];
+  assert.deepEqual(await search.search(root, 'entry'), { files: expected, directories: [], truncated: false });
+  assert.equal(scanned, count);
+  count += 37;
+  scanned = 0;
+  search.invalidate();
+  assert.deepEqual(await search.search(root, 'entry'), { files: expected, directories: [], truncated: true });
+  assert.equal(scanned, count);
+});
+
+test('cold streaming index preserves the file cap and canonical root identity', async (t) => {
+  const root = await realpath(workspace());
+  const aliasRoot = workspace();
+  const alias = join(aliasRoot, 'workspace-link');
+  symlinkSync(root, alias);
+  let scanned = 0;
+  t.mock.method(fsPromises, 'opendir', async (target: Parameters<typeof fsPromises.opendir>[0]) => {
+    assert.equal(target, root);
+    return (async function* () {
+      for (let index = MAX_WORKSPACE_FILES; index >= 0; index -= 1) {
+        scanned += 1;
+        yield {
+          name: `entry-${String(index).padStart(6, '0')}.ts`,
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => true,
+        };
+      }
+    })() as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const search = new WorkspaceFileSearch();
+  assert.equal((await search.search(alias, 'entry-050000')).truncated, true);
+  assert.deepEqual((await search.search(root, 'entry-050000')).files, []);
+  assert.deepEqual((await search.search(root, 'entry-049999')).files, ['entry-049999.ts']);
+  assert.equal(scanned, MAX_WORKSPACE_FILES + 1, 'canonical root shares the completed index');
 });

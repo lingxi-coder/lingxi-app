@@ -59,7 +59,7 @@ internal fun InviteFriendsSheet(
     val joined = remember(state.invites) { state.invites.filterValues { it.error == FriendsError.AlreadyMember }.keys }
     val cards = remember(state.cards, state.names) { state.resolvedCards() }
     val everyone = remember(cards, memberUids, joined, collator) { FriendsLogic.invitePicker(cards, memberUids + joined, "", collator) }
-    val people = remember(everyone, query) { everyone.filter { FriendsLogic.matchesFilter(it, query) } }
+    val people = remember(everyone, query) { FriendsLogic.filterCards(everyone, query) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag(FriendsTags.INVITE_SHEET)) {
         Column(Modifier.fillMaxWidth().imePadding()) {

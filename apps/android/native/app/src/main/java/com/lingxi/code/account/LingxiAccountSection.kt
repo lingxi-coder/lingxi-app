@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,6 +46,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.R
+import com.lingxi.code.components.LXIcon
+import com.lingxi.code.components.LXIconName
 import com.lingxi.code.theme.LingXiTheme
 
 @Composable
@@ -57,23 +60,33 @@ fun LingxiAccountSection(model: AccountViewModel = viewModel()) {
         if (resource == 0) null else context.getString(resource).takeIf(String::isNotBlank)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.reload() }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val user = state.user
-        if (user != null) {
-            Text(stringResource(R.string.account_title), style = MaterialTheme.typography.titleLarge)
-            Text(user.name ?: user.email ?: stringResource(R.string.account_signed_in), modifier = Modifier.testTag("account.profile"))
-            user.email?.let { Text(it) }
-            Text(stringResource(if (user.verified) R.string.account_email_verified else R.string.account_email_unverified), style = MaterialTheme.typography.bodySmall)
-            if (!user.verified && user.email != null) TextButton(onClick = model::verifyEmail, enabled = !state.busy) { Text(stringResource(R.string.account_send_verification)) }
-            TextButton(onClick = model::reload, enabled = !state.busy) { Text(stringResource(R.string.account_refresh)) }
-            TextButton(onClick = { activity?.let(model::signOut) }, enabled = !state.busy && activity != null, modifier = Modifier.testTag("account.signout")) { Text(stringResource(R.string.account_sign_out)) }
-            AccountFeedback(state)
-            PrivacyLink()
-        } else {
-            Column(
-                Modifier.align(Alignment.CenterHorizontally).widthIn(max = 440.dp).fillMaxWidth().padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            val user = state.user
+            if (user != null) {
+                AccountProfileCard(
+                    user = user,
+                    busy = state.busy,
+                    onVerify = model::verifyEmail,
+                    onRefresh = model::reload,
+                )
+                AccountFeedback(state)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = MaterialTheme.shapes.large,
+                ) {
+                    AccountAction(
+                        label = stringResource(R.string.account_sign_out),
+                        onClick = { activity?.let(model::signOut) },
+                        enabled = !state.busy && activity != null,
+                        modifier = Modifier.testTag("account.signout"),
+                        destructive = true,
+                    )
+                }
+            } else {
                 AccountCredentials(state, model::emailSignIn, model::resetPassword, model::clearMessage)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -88,18 +101,99 @@ fun LingxiAccountSection(model: AccountViewModel = viewModel()) {
                         modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     ) { Text(stringResource(R.string.account_apple), textAlign = TextAlign.Center) }
                 }
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        stringResource(R.string.account_local_use_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    PrivacyLink()
-                }
+            }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    stringResource(R.string.account_local_use_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                PrivacyLink()
             }
         }
-        HorizontalDivider()
+    }
+}
+
+@Composable
+private fun AccountProfileCard(
+    user: AccountProfile,
+    busy: Boolean,
+    onVerify: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val name = user.name ?: user.email ?: stringResource(R.string.account_signed_in)
+    Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(shape = CircleShape, color = colors.secondaryContainer) {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        LXIcon(LXIconName.User, color = colors.onSecondaryContainer)
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("account.profile").semantics { heading() },
+                    )
+                    if (user.email != null) {
+                        if (user.email != name) {
+                            Text(user.email, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LXIcon(
+                                if (user.verified) LXIconName.Check else LXIconName.Clock,
+                                color = if (user.verified) colors.primary else colors.onSurfaceVariant,
+                                size = 16.dp,
+                            )
+                            Text(
+                                stringResource(if (user.verified) R.string.account_email_verified else R.string.account_email_unverified),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            if (!user.verified && user.email != null) {
+                HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                AccountAction(stringResource(R.string.account_send_verification), onVerify, enabled = !busy)
+            }
+            HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(horizontal = 16.dp))
+            AccountAction(stringResource(R.string.account_refresh), onRefresh, enabled = !busy)
+        }
+    }
+}
+
+@Composable
+private fun AccountAction(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = false,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RectangleShape,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        ),
+    ) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
     }
 }
 

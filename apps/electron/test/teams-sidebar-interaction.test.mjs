@@ -19,7 +19,7 @@ test('Teams chat bubbles, dataset action and resize affordance work together', a
   assert.equal((await runFixture({ LINGXI_TEST_TEAMS_CHAT_CHROME: '1' })).chatChrome, true);
 });
 
-test('the Team Bots card discloses secondary details and composer focus keeps the editor background', async () => {
+test('Team Bot rows open details and composer focus keeps the editor background', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_BOT_UI: '1' })).teamBotUi, true);
 });
 

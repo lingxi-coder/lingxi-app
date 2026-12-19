@@ -745,7 +745,9 @@ test('team settings: General, members, invitations, channel administration and B
   const shared = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(shared, new RegExp(`value="https://lingxios.net/open/team/join\\?code=${'A'.repeat(32)}"`)); assert.match(shared, /Copy<\/button>/);
   const bots = html(teamSettings(workspace, snapshot(), { initialSection: 'bots' }));
-  assert.match(bots, /Fixture Bot/); assert.match(bots, /Message Bot/); assert.match(bots, /class="tw-embed"/);
+  assert.match(bots, /aria-label="Fixture Bot" aria-haspopup="dialog"/);
+  assert.doesNotMatch(bots, /Message Bot|Publish a Desktop Bot|Find Bots in the market|This Mac|Open LingXi Desktop/);
+  assert.match(bots, /class="tw-embed"/);
   assert.match(html(teamSettings(workspace, snapshot(), { locale: 'zh-Hans' })), /删除团队/);
   workspace.selectConversation('chan-general');
   await until(() => !!snapshot().conversation, 'the selected conversation');

@@ -66,7 +66,7 @@ Use the + beside Bot chats, select an available shared Bot and open the chat. A 
 
 ## Let a Bot decide whether to reply
 
-1. In this shared Bot’s publication settings on its Mac, enable “Let the Bot decide when to answer”, set its daily limit and confirm publication. This option is off by default for each Bot. If unavailable, configure Settings → Models and services → Decision on the publishing Mac first.
+1. Open the team’s Bots settings and select the Bot to check whether it can decide when to reply. The Bot needs auto-reply enabled in its existing publication and a Decision service on the Mac that hosts it.
 2. In the group, channel or Bot DM, a participant opens “Bots that answer on their own”, selects the participating Bot and saves. This setting applies to that conversation. A group or channel has two more settings in the same window: “Most Bots that answer one message on their own” (1 to 5, 1 by default) and “Let Bots also judge messages that @mention only people” (off by default).
 3. Send a normal group or channel message without an @. An enabled, available Bot can answer or stay silent. With either switch off, an ordinary unaddressed group message does not start a task for it. A Bot DM already makes a direct request. Enabling this option there lets it leave an acknowledgement unanswered.
 
@@ -116,10 +116,9 @@ Your own rights apply. The other Bot works for you, the person who sent the mess
 
 <a id="share-bot"></a>
 
-## Share your Bot with a team
+## View Bots shared with your team
 
-1. On the Mac hosting the Bot, open the team details and its Bots. Choose Publish a Desktop Bot and select your local Bot.
-2. Set its role, members allowed to use it, files and limits. Review the audience and materials, then confirm. A permitted member can now open its Bot chat while the publishing host is available.
+On Desktop or Web, open the team’s details, choose Bots and select a Bot. Its details show its availability, maintainer, shared resources and limits. If you have access and the host is available, choose Message Bot to start a chat.
 
 - [Other ways to share a Bot](bots.md#audience)
 

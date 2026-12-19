@@ -137,6 +137,9 @@
 .tw-dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hidden; overscroll-behavior: contain; }
 .tw-dialog-panel { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .tw-dialog-title { font-size: 16px; line-height: 1.4; }
+.tw-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tw-dialog-heading .tw-dialog-title { min-inline-size: 0; overflow-wrap: anywhere; }
+.tw-dialog-heading .tw-icon-btn:focus-visible { background: var(--tw-selected); color: var(--tw-accent-text); }
 /* U8: the sentence under the title says what follows; the dialog's aria-describedby points at it. */
 .tw-dialog .tw-dialog-body { margin-top: -6px; color: var(--tw-muted); line-height: 1.5; }
 .tw-profile { display: flex; align-items: center; gap: 14px; }
@@ -719,6 +722,37 @@
   gap: 0; margin: 2px 0 0; border: 1px solid var(--tw-line); border-radius: 16px;
   background: var(--tw-surface);
 }
+.tw-team-bot-settings .team-bot-grid > li:has(> .tw-team-bot-row) + li {
+  border-block-start: 1px solid var(--tw-line);
+}
+.tw-scope button.tw-team-bot-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;
+  inline-size: 100%; min-block-size: 44px; padding: 10px 14px; border: 0;
+  text-align: start;
+}
+.tw-team-bot-row > .tw-icon { color: var(--tw-muted); }
+.tw-team-bot-row:dir(rtl) > .tw-icon { rotate: 180deg; }
+.tw-team-bot-preview { display: grid; gap: 2px; }
+.tw-team-bot-preview > :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tw-team-bot-preview > small { color: var(--tw-muted); font-size: .92em; }
+.tw-scope button.tw-team-bot-row:active { background: var(--tw-selected); }
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .tw-scope button.tw-team-bot-row:focus-visible {
+    outline: 0; background: var(--tw-selected); color: var(--tw-accent-text);
+  }
+  .tw-team-bot-row:focus-visible > .tw-icon { color: inherit; }
+}
+@media (prefers-contrast: more) {
+  .tw-scope button.tw-team-bot-row:focus-visible, .tw-dialog-heading .tw-icon-btn:focus-visible {
+    outline: 2px solid var(--tw-focus); outline-offset: -2px;
+  }
+}
+@media (forced-colors: active) {
+  .tw-scope button.tw-team-bot-row:focus-visible, .tw-dialog-heading .tw-icon-btn:focus-visible {
+    outline: 2px solid Highlight; outline-offset: -2px;
+  }
+}
+.tw-team-bot-metadata { display: grid; justify-items: start; gap: 4px; color: var(--tw-muted); overflow-wrap: anywhere; }
 .tw-embed .tw-team-bot-settings .team-directory-card {
   gap: 6px; padding: 12px 14px; border: 0; border-radius: 0; background: transparent;
 }
@@ -744,7 +778,7 @@
 .tw-bot-computer {
   display: inline-flex; align-items: center; gap: 5px; min-inline-size: 0;
 }
-.tw-team-bot-settings :is(.tw-bot-card-actions, .tw-bot-card-details) { margin-inline-start: 46px; }
+.tw-team-bot-settings .team-directory-card > :is(.tw-bot-card-actions, .tw-bot-card-details) { margin-inline-start: 46px; }
 .tw-team-bot-settings .tw-bot-card-details { border: 0; padding: 0; }
 .tw-team-bot-settings .tw-bot-card-details > summary {
   display: flex; align-items: center; gap: 5px; inline-size: fit-content; list-style: none;

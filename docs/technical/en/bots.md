@@ -13,25 +13,20 @@ In Chat or Code enter /create-bot followed by what the assistant should do. Revi
 ## Choose who uses the Bot
 
 - Your own second device: enable remote access for the personal Bot on the Mac and open it from a paired device.
-- One friend or one team: use Shared Bots in the friend chat or publish to the team’s Bot directory. The Bot runs on the maintainer’s Mac.
+- To share with one friend, use Shared Bots in the friend chat on Desktop. The Bot runs on the maintainer’s Mac.
 - For people using a hosted service, set its audience in Bot services. For someone who wants their own copy and model, share the Bot Market listing.
 
-- [Publish to a team](teams.md#share-bot)
+- [View shared team Bots](teams.md#share-bot)
 - [Open Bot services](https://lingxios.net/services)
 
 <a id="delegation"></a>
 
 ## Let Bots ask each other
 
-A Bot can ask another Bot of the same team only when both sides allow it. The settings are made by the maintainers on the Mac that publishes the Bots. How a request travels, what members see and who can cancel it are described under Teams, chats and messages.
-
-1. Publish the Bot to the team as described in “Share your Bot with a team”. In the publication settings, find “Bots asking Bots”. Bots shared with one friend and hosted Bot services do not have it.
-2. For a Bot that should take requests from other Bots, choose from whom: none (the default), any Bot of the team, or only the Bots you tick, at least one.
-3. For a Bot that should ask other Bots, tick the Bots it may ask and set how many requests it may make per UTC day. The Bot that is asked also has to accept it, so set both sides.
-4. Review the summary and confirm. When you publish a Bot again, the form starts from what it was published with. Members read the result, without changing it, in the Bot directory and in a Bot’s details on Web, Desktop, iOS and Android.
+A Bot can ask another Bot on the same team when both published configurations allow it. Select the Bot in the team’s Bots settings to see which Bots it can ask and which Bots it takes requests from.
 
 - [Let a Bot ask another Bot for help](teams.md#bot-delegation)
-- [Share your Bot with a team](teams.md#share-bot)
+- [View shared team Bots](teams.md#share-bot)
 
 <a id="no-reply"></a>
 

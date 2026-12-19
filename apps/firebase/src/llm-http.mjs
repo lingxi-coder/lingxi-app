@@ -1,3 +1,11 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+export async function writeStreamingBody(body, res, signal) {
+  if (body) await pipeline(Readable.fromWeb(body), res, { signal });
+  else res.end();
+}
+
 /**
  * Serves a fetch-style handler on a Cloud Functions request, streaming the response body as it is produced. When the
  * caller goes away the handler's signal aborts and the body is cancelled at once, so an upstream model call stops too.
@@ -6,7 +14,7 @@
  */
 export async function serveStreaming(handler, req, res, base) {
   const controller = new AbortController();
-  res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   let request;
@@ -20,20 +28,11 @@ export async function serveStreaming(handler, req, res, base) {
   const output = await handler(request, controller.signal);
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status);
-  if (!output.body) { res.end(); return; }
-  res.flushHeaders?.();
-  const reader = output.body.getReader();
-  // Cancelling resolves a pending read as done, so a quiet stream stops without waiting for its next chunk.
-  const stop = () => { reader.cancel().catch(() => undefined); };
-  controller.signal.addEventListener('abort', stop, { once: true });
+  if (output.body) res.flushHeaders?.();
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (controller.signal.aborted) { await reader.cancel(); break; }
-      res.write(Buffer.from(value));
-    }
-  } catch { /* the caller left or the stream failed; the handler has already reported it */ }
-  finally { controller.signal.removeEventListener('abort', stop); }
-  res.end();
+    await writeStreamingBody(output.body, res, controller.signal);
+  } catch (error) {
+    // Pipeline closes a partial response and cancels the source when the caller disconnects.
+    if (!controller.signal.aborted && !res.destroyed) throw error;
+  }
 }

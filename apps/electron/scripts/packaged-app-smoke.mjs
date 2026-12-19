@@ -2202,7 +2202,9 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const result = await runPackagedAppSmoke();
+    const result = process.env.LINGXI_IM_OFFLINE_SMOKE === '1'
+      ? await (await import('./packaged-im-smoke.mjs')).runPackagedImSmoke({ connectToDebugger, evaluate, reserveLoopbackPort, waitFor, waitForPackagedAppExit })
+      : await runPackagedAppSmoke();
     log(`OK ${result.appPath}`);
     for (const note of result.notes) log(note);
   } catch (error) {

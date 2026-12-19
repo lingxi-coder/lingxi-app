@@ -69,7 +69,7 @@ test('groupedNav lists every group in a fixed order with no query', () => {
   const allIds = sections.flatMap((s) => s.pages.map((p) => p.id));
   assert.equal(allIds.includes('fusion'), FUSION_AVAILABLE);
   assert.equal(new Set(allIds).size, allIds.length);
-  assert.equal(allIds.length, FUSION_AVAILABLE ? 22 : 21);
+  assert.equal(allIds.length, FUSION_AVAILABLE ? 23 : 22);
 });
 
 test('groupedNav filters to matching pages and drops empty groups', () => {

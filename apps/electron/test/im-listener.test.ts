@@ -1,0 +1,166 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ImChannels } from '../src/main/imChannels';
+import type { ImCommand, ImStatus } from '../src/shared/imChannels';
+
+async function fixture(fakeWorker = false) {
+  const root = mkdtempSync(join(tmpdir(), 'im-loopback-'));
+  const foreign = createServer((_, r) => {
+    r.writeHead(200, { 'content-type': 'text/html' });
+    r.end('not fakechat');
+  });
+  foreign.listen(0, '127.0.0.1');
+  await once(foreign, 'listening');
+  const address = foreign.address();
+  if (!address || typeof address === 'string') throw Error('missing port');
+  const port = address.port;
+  const opened: string[] = [];
+  const unavailable = (): never => {
+    throw Error('vault forbidden');
+  };
+  const entry = fakeWorker ? join(root, 'mock.mjs') : resolve('../cli/channels/main.mjs');
+  if (fakeWorker)
+    writeFileSync(
+      entry,
+      `
+   import {createInterface} from 'node:readline'
+   import {existsSync,writeFileSync} from 'node:fs'
+   const input=createInterface({input:process.stdin})
+   input.on('close',()=>process.exit(0))
+   input.once('line',line=>{
+    const {PORT}=JSON.parse(line)
+    const server=Bun.serve({hostname:'127.0.0.1',port:Number(PORT),fetch:()=>new Response('ok',{headers:{'Content-Type':'text/html','X-LingXi-Fakechat':process.env.LINGXI_IM_INSTANCE}})})
+    console.log('LXIM '+JSON.stringify({status:'running'}))
+    const waitForDrop=setInterval(async()=>{
+     if(!existsSync(import.meta.dir+'/close-listener'))return
+     clearInterval(waitForDrop)
+     await server.stop(true)
+     writeFileSync(import.meta.dir+'/closed','')
+    },10)
+    setInterval(()=>console.log('LXIM '+JSON.stringify({status:'running'})),100)
+   })
+ `,
+    );
+  const service = new ImChannels({
+    root,
+    entry,
+    account: () => 'mock',
+    bun: 'bun',
+    cli: join(root, 'never-call'),
+    vault: { isEncryptionAvailable: () => false, encryptString: unavailable, decryptString: unavailable },
+    openLocal: async (url: string) => {
+      opened.push(url);
+    },
+  });
+  const list = async () => (await service.execute({ action: 'list' })).find((r) => r.id === 'fakechat')!;
+  const { scope } = await list();
+  await service.execute({
+    action: 'save',
+    scope,
+    id: 'fakechat',
+    revision: '',
+    values: { PORT: String(port) },
+  });
+  const { revision } = await list();
+  const act = (action: Exclude<ImCommand['action'], 'list'>) =>
+    service.execute({ action, id: 'fakechat', scope, revision });
+  const wait = async (status: ImStatus) => {
+    for (let i = 0; i < 130; i++) {
+      if ((await list()).status === status) return;
+      await delay(60);
+    }
+    assert.fail('Expected ' + status + ', got ' + (await list()).status);
+  };
+  const release = async () => {
+    if (foreign.listening) {
+      foreign.close();
+      await once(foreign, 'close');
+    }
+  };
+  return {
+    port,
+    act,
+    list,
+    wait,
+    opened,
+    release,
+    drop: async (replace = false) => {
+      const work = root;
+      writeFileSync(join(work, 'close-listener'), '');
+      for (let i = 0; i < 100 && !existsSync(join(work, 'closed')); i++) await delay(20);
+      assert.ok(existsSync(join(work, 'closed')));
+      if (replace) {
+        foreign.listen(port, '127.0.0.1');
+        await once(foreign, 'listening');
+      }
+    },
+    cleanup: async () => {
+      await service.dispose();
+      await release();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test('a worker still reporting running after its listener closes cannot advertise or open the page', async (t) => {
+  const f = await fixture(true);
+  t.after(f.cleanup);
+  await f.release();
+  await f.act('start');
+  await f.wait('running');
+  await f.drop();
+  assert.notEqual((await f.list()).status, 'running');
+  await assert.rejects(f.act('open'));
+  assert.deepEqual(f.opened, []);
+  await f.wait('failed');
+});
+test('foreign HTTP 200, restart, verified open and stop', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await f.act('start');
+  await f.wait('failed');
+  await assert.rejects(f.act('open'));
+  await f.release();
+  for (let i = 0; i < 2; i++) {
+    await f.act('start');
+    await f.wait('running');
+    await f.act('open');
+    assert.equal(f.opened[i], 'http://127.0.0.1:' + f.port + '/');
+    await f.act('stop');
+    assert.equal((await f.list()).status, 'stopped');
+    await assert.rejects(f.act('open'));
+    await assert.rejects(fetch(f.opened[i], { signal: AbortSignal.timeout(1000) }));
+  }
+});
+
+test('open rechecks ownership immediately when another site replaces a healthy listener', async (t) => {
+  const f = await fixture(true);
+  t.after(f.cleanup);
+  await f.release();
+  await f.act('start');
+  await f.wait('running');
+  await f.drop(true);
+  await assert.rejects(f.act('open'));
+  assert.deepEqual(f.opened, []);
+  assert.notEqual((await f.list()).status, 'running');
+  await f.wait('failed');
+});
+test('stopping during startup invalidates late readiness and allows restarting', async (t) => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await f.release();
+  await f.act('start');
+  await f.act('stop');
+  await f.wait('stopped');
+  await assert.rejects(f.act('open'));
+  await f.act('start');
+  await f.wait('running');
+  await f.act('stop');
+  await f.wait('stopped');
+});

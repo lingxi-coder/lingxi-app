@@ -50,6 +50,7 @@ import {
   buildAudioHelperApp,
   ensureAudioHelperResourceLayout,
 } from './audio-helper.mjs';
+import { stageIm, prepareIm } from './stage-im.mjs';
 import { prepareModBun, sealModBun, stageModBun } from './mod-bun.mjs';
 import { stageCrashlytics, signCrashlytics } from './desktop-crashlytics.mjs';
 import { prepareMacGStreamerRuntime, verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
@@ -138,7 +139,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
     allowJit: true,
     disableLibraryValidation: true,
     audioInput: true,
-    camera: true,
+    camera: true, automation: true,
   });
   const brokerEntitlementsPath = join(appContainer, 'LingXiCredentialBroker.entitlements.plist');
   writeEntitlements(brokerEntitlementsPath, {
@@ -168,7 +169,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   signBinary(modCompilerPath, identity, `${identifiers.desktopBundleId}.mod-compiler`, helperEntitlementsPath);
   sealModBun(join(contents, 'Resources'));
   signBinary(packagedSidecar, identity, identifiers.bridgeServerIdentifier);
-  for (const name of TEAM_BINARIES) signBinary(join(contents, 'Resources', 'bin', name), identity, `${identifiers.desktopBundleId}.${name}`);
+  for (const name of [...TEAM_BINARIES, 'lingxi-cli']) signBinary(join(contents, 'Resources', 'bin', name), identity, `${identifiers.desktopBundleId}.${name}`);
   signBinary(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), identity, `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`);
   signBinary(join(brokerResourceRoot, 'bin', 'lingxi-credential-client'), identity, identifiers.clientIdentifier);
   signAppBundle(audioHelperAppPath, identity, audioEntitlementsPath);
@@ -176,7 +177,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   signCrashlytics(join(contents, 'Resources'), identity);
   signAppBundle(appPath, identity, appEntitlementsPath);
   verifyIdentifier(packagedSidecar, identifiers.bridgeServerIdentifier, teamId);
-  for (const name of TEAM_BINARIES) verifyIdentifier(join(contents, 'Resources', 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
+  for (const name of [...TEAM_BINARIES, 'lingxi-cli']) verifyIdentifier(join(contents, 'Resources', 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
   verifyIdentifier(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
   verifyIdentifier(modCompilerPath, `${identifiers.desktopBundleId}.mod-compiler`, teamId);
   verifyIdentifier(join(brokerResourceRoot, 'bin', 'lingxi-credential-client'), identifiers.clientIdentifier, teamId);
@@ -209,6 +210,7 @@ async function main() {
   }
   const electronApp = join(packageRoot, 'node_modules', 'electron', 'dist', 'Electron.app');
   const electronExecutable = join(electronApp, 'Contents', 'MacOS', 'Electron');
+  prepareIm();
   const cargoTargetDir = resolve(repoRoot, process.env['CARGO_TARGET_DIR'] || 'target');
   const sidecar = resolve(
     process.env['LINGXI_BRIDGE_SERVER_BIN'] ??
@@ -274,6 +276,7 @@ async function main() {
   const packagedSidecar = join(binDir, 'bridge-server');
   cpSync(join(packageRoot, 'browser-extension'), join(resources, 'browser-extension'), { recursive: true });
   copyFileSync(sidecar, packagedSidecar);
+  stageIm(resources);
   chmodSync(packagedSidecar, 0o755);
   for (const [index, path] of teamBinaries.entries()) {
     const target = join(binDir, TEAM_BINARIES[index]);

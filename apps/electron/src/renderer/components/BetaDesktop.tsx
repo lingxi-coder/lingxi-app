@@ -3131,14 +3131,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       return;
     }
     const submittingSessionId = draftSessionId.current;
-    const submittedRevision = composerDraftRevision.current;
-    const submitted: ComposerSubmissionSnapshot = {
-      sessionId: submittingSessionId, generation: imageDraftGeneration.current,
-      html: input.current?.innerHTML, text: snapshot.text, files: [...snapshot.files],
-      imageIds: imageAttachments.map((attachment) => attachment.id),
+    const submittedDraft: ComposerDraft = {
+      ...snapshot, html: input.current?.innerHTML ?? '', images: [...imageAttachments],
     };
-    const ownsVisibleDraft = () => draftSessionId.current === submitted.sessionId
-      && imageDraftGeneration.current === submitted.generation && composerDraftRevision.current === submittedRevision;
+    const submittedHistory = promptHistory.current;
+    let clearedGeneration: number | undefined;
     let submittedAutoplaySubscription: (() => void) | null = null;
     let submittedAutoplayOwner: NativeAudioOwner | null = null;
     try {
@@ -3157,7 +3154,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
           )
         : null;
       if (supportsTrackedSend && !tracked) {
-        notifySendFailure(undefined, submitted.sessionId);
+        notifySendFailure(undefined, submittingSessionId);
         return;
       }
       const queued = tracked?.queued ?? bridge.sendPrompt(
@@ -3197,21 +3194,37 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
         submittedAutoplaySubscription = offTrackedSpeech;
         autoplaySubscription.current = offTrackedSpeech;
       }
+      // The bridge has already appended the pending bubble. A slow host ACK
+      // must never clear the next draft, even if it has identical content.
+      clearComposer(submittingSessionId);
+      imageAttachmentsRef.current = [];
+      bumpDraftGeneration(submittingSessionId);
+      clearedGeneration = draftGenerationFor(submittingSessionId);
       await queued;
-      if (ownsVisibleDraft()) {
-        const latest = input.current ? richPromptSnapshot(input.current) : { text, files: selectedFiles };
-        if (matchesComposerSubmission(submitted, { ...latest, html: input.current?.innerHTML, images: imageAttachmentsRef.current })) {
-          clearComposer(submittingSessionId, submitted.imageIds);
-        }
-      } else if (submittingSessionId !== draftSessionId.current && submittingSessionId) {
-        const saved = draftsBySession.current.get(submittingSessionId);
-        if (saved && matchesComposerSubmission(submitted, saved)) clearComposer(submittingSessionId, submitted.imageIds);
-      }
     } catch {
       submittedAutoplaySubscription?.();
       if (autoplaySubscription.current === submittedAutoplaySubscription) autoplaySubscription.current = null;
       if (submittedAutoplayOwner && autoplayOwner.current?.id === submittedAutoplayOwner.id) autoplayOwner.current = null;
-      notifySendFailure(undefined, submitted.sessionId);
+      if (submittingSessionId && clearedGeneration === draftGenerationFor(submittingSessionId)
+        && !draftsBySession.current.has(submittingSessionId)) {
+        // clearComposer revoked the original blob URLs. Rebuild previews only on failure.
+        const restoredImages = submittedDraft.images.map(image => ({
+          ...image, previewUrl: `data:${image.media_type};base64,${image.base64}`,
+        }));
+        if (draftSessionId.current !== submittingSessionId) {
+          draftsBySession.current.set(submittingSessionId, { ...submittedDraft, images: restoredImages });
+          bumpDraftGeneration(submittingSessionId);
+        } else if (input.current && !input.current.innerHTML && !imageAttachmentsRef.current.length) {
+          input.current.innerHTML = submittedDraft.html;
+          promptHistory.current = submittedHistory;
+          setText(submittedDraft.text);
+          setSelectedFiles(submittedDraft.files);
+          setImageAttachments(restoredImages);
+          setVisualizationChip(visualizationChip);
+          markDraftEdited();
+        }
+      }
+      notifySendFailure(undefined, submittingSessionId);
     }
   };
 

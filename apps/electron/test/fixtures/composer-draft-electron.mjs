@@ -270,8 +270,8 @@ async function main() {
     await webContents.executeJavaScript(`document.querySelector('[aria-label="Send prompt"]').click()`);
     await waitFor(webContents, `window.__composerDraftTest.sendPending()`);
     assert.equal(await webContents.executeJavaScript(`window.__composerDraftTest.lastSentPrompt()`), 'follow-up while review runs');
-    await webContents.executeJavaScript(`window.__composerDraftTest.resolveSend()`);
     await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]')?.textContent === ''`);
+    await webContents.executeJavaScript(`window.__composerDraftTest.resolveSend()`);
 
     await webContents.executeJavaScript(`window.__composerDraftTest.setRunning(true)`);
     await setPrompt(webContents, 'pending with background review');
@@ -517,8 +517,8 @@ async function main() {
     await webContents.executeJavaScript(`document.querySelector('[aria-label="Send pending message"]').click()`);
     await waitFor(webContents, `window.__composerDraftTest.sendPending()`);
     const sentPending = await webContents.executeJavaScript(`window.__composerDraftTest.lastSentPrompt()`);
-    await webContents.executeJavaScript(`window.__composerDraftTest.resolveSend()`);
     await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]')?.textContent === ''`);
+    await webContents.executeJavaScript(`window.__composerDraftTest.resolveSend()`);
 
     // Side questions use the slash path while the main turn stays running.
     const cancellationsBeforeBtw = await webContents.executeJavaScript(`window.__composerDraftTest.cancelCount()`);

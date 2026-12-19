@@ -152,7 +152,7 @@ function composerHarness() {
     } },
     autoplayOwner: { current: null }, autoplaySubscription: { current: null },
     voicePrefs: { autoPlayReplies: false }, audio: undefined, URL: { revokeObjectURL: (url: string) => revoked.push(url) }, slashDismissed: { current: false },
-    setText: () => {}, setSelectedFiles: () => {}, setImageAttachments: (update: any) => { images = update(images); context.imageAttachmentsRef.current = images; },
+    setText: () => {}, setSelectedFiles: () => {}, setImageAttachments: (update: any) => { images = typeof update === 'function' ? update(images) : update; context.imageAttachmentsRef.current = images; },
     tr: (key: string) => key, setSendFailure: (failure: unknown) => { context.failure = failure; },
     setImageNotice: (notice: unknown) => notices.push(notice), setFilePicker: () => {}, setSlashQuery: () => {}, matchesComposerSubmission,
     visualizationChip: null, setVisualizationChip: () => {},
@@ -235,8 +235,18 @@ test('failed prompt dispatch removes its autoplay subscription while old cleanup
   assert.equal(h.spoken.length, 0);
 });
 
+test('a locally refused submission keeps the original editor intact', async () => {
+  const h = composerHarness();
+  h.context.bridge.sendTrackedPrompt = () => null;
+  await h.context.submit();
+  assert.equal(h.editor.innerHTML, 'First prompt');
+  assert.deepEqual(h.notices, []);
+  assert.equal(h.context.failure.sessionId, 'A');
+});
+
 test('a delayed dispatch ACK preserves later text and attachment edits', async () => {
   const h = composerHarness(), sent = h.context.submit();
+  assert.equal(h.editor.innerHTML, '');
   h.editor.innerHTML = 'The next draft'; h.changeImages([{ id: 'new', previewUrl: 'blob:new' }]);
   h.queued.resolve(); await sent;
   assert.equal(h.editor.innerHTML, 'The next draft'); assert.equal(h.images()[0].id, 'new'); assert.deepEqual(h.revoked, []);
@@ -253,7 +263,7 @@ test('unchanged submitted draft clears, while navigation and failed sends retain
   moved.context.draftsBySession.current.set('A', saved);
   moved.context.draftSessionId.current = 'B'; moved.context.imageDraftGeneration.current += 1; moved.editor.innerHTML = 'Private B';
   moved.queued.reject(new Error('A dispatch failed')); await failed;
-  assert.equal(moved.editor.innerHTML, 'Private B'); assert.deepEqual(moved.notices, []);
+  assert.equal(moved.editor.innerHTML, 'Private B'); assert.deepEqual(moved.notices, [null]);
   assert.equal(moved.context.draftsBySession.current.get('A'), saved);
 });
 
@@ -262,7 +272,8 @@ test('a successful send after navigation clears only the submitted session draft
   const aImage = { id: 'A-image', name: 'a.png', media_type: 'image/png', base64: 'image-data', previewUrl: 'blob:A' };
   h.changeImages([aImage]); h.context.imageAttachments = h.images();
   const sent = h.context.submit();
-  h.context.draftsBySession.current.set('A', { text: 'First prompt', files: [], html: 'First prompt', images: [aImage] });
+  assert.equal(h.editor.innerHTML, '');
+  assert.equal(h.images().length, 0);
   h.context.draftSessionId.current = 'B'; h.context.imageDraftGeneration.current += 1; h.editor.innerHTML = 'Private B';
   const bHistory = { entries: ['Private B'], index: 0, html: 'Private B' };
   h.context.promptHistory.current = bHistory;
@@ -271,15 +282,39 @@ test('a successful send after navigation clears only the submitted session draft
   assert.equal(h.dispatches.length, 1);
   assert.equal(h.context.draftsBySession.current.has('A'), false);
   assert.equal(h.editor.innerHTML, 'Private B'); assert.equal(h.context.promptHistory.current, bHistory);
-  assert.equal(h.images()[0].id, 'B-image'); assert.deepEqual(h.revoked, ['blob:A']); assert.deepEqual(h.notices, []);
+  assert.equal(h.images()[0].id, 'B-image'); assert.deepEqual(h.revoked, ['blob:A']); assert.deepEqual(h.notices, [null]);
 });
 
 test('a failed send retains the current draft and reports the failure', async () => {
-  const h = composerHarness(), sent = h.context.submit(), history = h.context.promptHistory.current;
+  const h = composerHarness(), history = h.context.promptHistory.current;
+  const sent = h.context.submit();
+  assert.equal(h.editor.innerHTML, '');
   h.queued.reject(new Error('dispatch failed')); await sent;
   assert.equal(h.editor.innerHTML, 'First prompt'); assert.equal(h.context.promptHistory.current, history);
   assert.equal(h.context.failure.sessionId, 'A');
   assert.equal(h.context.failure.message, 'remote_send_failed');
+});
+
+test('failed dispatch restores attachments in the original session after navigation', async () => {
+  const h = composerHarness();
+  h.changeImages([{ id: 'a', media_type: 'image/png', base64: 'AA==', previewUrl: 'blob:a' }]);
+  h.context.imageAttachments = h.images();
+  const sent = h.context.submit();
+  h.context.draftSessionId.current = 'B';
+  h.editor.innerHTML = 'Private B';
+  h.queued.reject(new Error('dispatch failed')); await sent;
+  assert.equal(h.editor.innerHTML, 'Private B');
+  const draft = h.context.draftsBySession.current.get('A');
+  assert.equal(draft.html, 'First prompt');
+  assert.equal(draft.images[0].previewUrl, 'data:image/png;base64,AA==');
+});
+
+test('failed dispatch cannot restore over a deliberately erased next draft', async () => {
+  const h = composerHarness(), sent = h.context.submit();
+  h.editor.innerHTML = 'Next'; h.context.markDraftEdited();
+  h.editor.innerHTML = ''; h.context.markDraftEdited();
+  h.queued.reject(new Error('dispatch failed')); await sent;
+  assert.equal(h.editor.innerHTML, '');
 });
 
 test('Flow stop and interruption cancel their captured prompt before any ID-bearing engine event', async () => {
@@ -336,7 +371,7 @@ test('an image selected during dispatch can finish reading after the ACK without
   evaluate('globalThis.addImageFiles = ' + declaration(composerSource, 'addImageFiles'), h.context);
   const sent = h.context.submit(); const attached = h.context.addImageFiles([{ name: 'next.png' }]);
   h.queued.resolve(); await sent;
-  assert.equal(h.editor.innerHTML, 'First prompt');
+  assert.equal(h.editor.innerHTML, '');
   read.resolve({ id: 'next', name: 'next.png', previewUrl: 'blob:next' }); await attached;
   assert.equal(h.images()[0].id, 'next'); assert.deepEqual(h.revoked, []);
 });

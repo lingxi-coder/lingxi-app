@@ -121,6 +121,37 @@ class GStreamerDownloadTests(unittest.TestCase):
             self.assertEqual(list(target.iterdir()), [path])
             self.assertEqual(sleep.call_args_list, [call(1), call(2)])
 
+    def test_advertised_ranges_resume_only_at_exact_offsets(self) -> None:
+        responses = [
+            {"body": b"ab", "headers": [("Content-Length", "6"), ("Accept-Ranges", "bytes")]},
+            {"status": 206, "body": b"cd", "headers": [("Content-Length", "4"), ("Content-Range", "bytes 2-5/6")]},
+            {"status": 206, "body": b"ef", "headers": [("Content-Range", "bytes 4-5/6")]},
+        ]
+        with tempfile.TemporaryDirectory() as directory, download_server(responses) as (url, requests):
+            target = pathlib.Path(directory)
+            path = gstreamer_sdk.download_artifact(self.artifact(url, b"abcdef"), target)
+            self.assertEqual(path.read_bytes(), b"abcdef")
+            self.assertEqual([r[1] for r in requests], [None, "bytes=2-", "bytes=4-"])
+            self.assertEqual(list(target.iterdir()), [path])
+
+    def test_bad_range_or_digest_discards_partial_before_full_retry(self) -> None:
+        for second in [
+            {"status": 200, "body": b"abcdef"},
+            {"status": 206, "body": b"cdef", "headers": [("Content-Range", "bytes 1-4/6")]},
+            {"status": 206, "body": b"oops", "headers": [("Content-Range", "bytes 2-5/6")]},
+        ]:
+            responses = [
+                {"body": b"ab", "headers": [("Content-Length", "6"), ("Accept-Ranges", "bytes")]},
+                second, {"body": b"abcdef"},
+            ]
+            with tempfile.TemporaryDirectory() as directory, download_server(responses) as (url, requests):
+                with patch.object(gstreamer_sdk.time, "sleep"):
+                    target = pathlib.Path(directory)
+                    path = gstreamer_sdk.download_artifact(self.artifact(url, b"abcdef"), target)
+                    self.assertEqual(path.read_bytes(), b"abcdef")
+                    self.assertEqual([r[1] for r in requests], [None, "bytes=2-", None])
+                    self.assertEqual(list(target.iterdir()), [path])
+
     def test_hash_mismatch_retries_with_fresh_parts_and_safe_logs(self) -> None:
         responses = [
             {"body": b"secret-body", "headers": [("Content-Type", "application/octet-stream; token=secret-header")]},

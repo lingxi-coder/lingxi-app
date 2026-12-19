@@ -162,12 +162,14 @@ def _download_headers(response, details: dict) -> int | None:
     return length
 
 
-def _download_once(artifact: dict, destination: pathlib.Path, details: dict) -> None:
+def _open_download(artifact: dict, details: dict, offset: int = 0):
     request = urllib.request.Request(
         artifact["url"], headers={"User-Agent": "LingXi-CI-GStreamer-SDK/1.0"}
     )
+    if offset:
+        request.add_header("Range", f"bytes={offset}-")
     try:
-        response = urllib.request.urlopen(request, timeout=60)
+        return urllib.request.urlopen(request, timeout=60)
     except urllib.error.HTTPError as error:
         try:
             _download_headers(error, details)
@@ -180,9 +182,17 @@ def _download_once(artifact: dict, destination: pathlib.Path, details: dict) -> 
     except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         raise _DownloadFailure("network connection failure", retryable=_transient_network_error(error)) from error
 
+
+def _download_once(artifact: dict, destination: pathlib.Path, details: dict) -> None:
+    response = _open_download(artifact, details)
     partial = None
     try:
         length = _download_headers(response, details)
+        if details["status"] != 200:
+            raise _DownloadFailure("expected a complete response")
+        resumable = length is not None and response.headers.get("Accept-Ranges", "").lower() == "bytes"
+        offset = 0
+        resumed = 0
         try:
             with tempfile.NamedTemporaryFile(
                 mode="wb", prefix=f".{destination.name}.", suffix=".part",
@@ -205,7 +215,23 @@ def _download_once(artifact: dict, destination: pathlib.Path, details: dict) -> 
                             "network read failure", retryable=_transient_network_error(error)
                         ) from error
                     if not block:
-                        break
+                        if length is None or details["bytes"] == length:
+                            break
+                        # Each range must advance this one temporary file. No
+                        # bytes survive a failed attempt or a digest mismatch.
+                        if not resumable or details["bytes"] <= offset or resumed >= 256:
+                            raise _DownloadFailure("short read", retryable=True)
+                        offset = details["bytes"]
+                        resumed += 1
+                        response.close()
+                        response = _open_download(artifact, details, offset)
+                        remaining = _download_headers(response, details)
+                        expected = f"bytes {offset}-{length - 1}/{length}"
+                        if (response.getcode() != 206 or remaining != length - offset
+                                or response.headers.get_all("Content-Range", []) != [expected]):
+                            raise _DownloadFailure("inconsistent range response", retryable=True)
+                        details["content_length"] = length
+                        continue
                     details["bytes"] += len(block)
                     details["digest"].update(block)
                     if details["bytes"] > MAX_DOWNLOAD_BYTES:

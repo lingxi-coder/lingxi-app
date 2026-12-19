@@ -546,9 +546,12 @@ export class ScheduledTaskService {
   }
 
   /** A task runs in one of the owner's projects, in the scheduled workspace, or in the workspace of a Bot that is not being deleted. */
-  private assertTrusted(path: string): void {
-    if (this.settings.isTrustedWorkspace(path) || this.bots?.routineBotFor(path)) return;
-    throw new Error(this.bots?.isBotWorkspace(path) ? 'paused: The Bot is unavailable.' : 'paused: The project is unavailable.');
+  private trustedWorkspaceBot(path: string): RoutineBot | undefined {
+    const bot = this.bots?.routineBotFor(path);
+    if (bot) return bot;
+    if (this.bots?.isBotWorkspace(path)) throw new Error('paused: The Bot is unavailable.');
+    if (!this.settings.isTrustedWorkspace(path)) throw new Error('paused: The project is unavailable.');
+    return undefined;
   }
 
   private async runOnce(source: SessionRuntime, runId: string, task: CronJobDto, occurrenceId: string, hostAdmitted: boolean): Promise<ScheduledRunResult> {
@@ -579,8 +582,7 @@ export class ScheduledTaskService {
     const config = task.automation;
     if (!config) throw new Error('paused: Scheduled task configuration is missing.');
     const path = source.projectPath;
-    this.assertTrusted(path);
-    const bot = this.bots?.routineBotFor(path);
+    const bot = this.trustedWorkspaceBot(path);
     const existing = config.runMode === 'selected_session' ? config.targetSessionId : config.runMode === 'task_session' ? config.ownedSessionId : undefined;
     const target = existing ? await this.validateTarget(path, existing) : undefined;
     if (!existing && config.runMode === 'selected_session') throw new Error('paused: Select a target chat.');
@@ -606,11 +608,18 @@ export class ScheduledTaskService {
     const folder = bot && !target && !managed ? bot.folderOf(task.id) : undefined;
     if (bot && !target && !managed && folder === undefined) throw new Error('paused: The folder this routine works in is not one of the Bot\'s any more. Add it again, or choose another folder for the routine.');
     const ref = target?.ref ?? { projectPath: managed?.projectPath ?? folder?.path ?? path, sessionId, mode };
+    const ownedRef = bot ? { ...ref, expectedBotId: bot.botId } : ref;
+    const requireOwner = () => {
+      const current = this.trustedWorkspaceBot(path);
+      if (bot && current?.botId !== bot.botId) throw new Error('paused: The Bot is unavailable.');
+      if (folder && current?.folderOf(task.id)?.path !== folder.path) throw new Error('paused: The Bot routine folder changed.');
+      return current;
+    };
     const previous = this.sessionQueues.get(ref.sessionId) ?? Promise.resolve();
     const operation = previous.catch(() => undefined).then(async () => {
       // Revalidate after waiting: the service, projects and targets may disappear while queued.
       this.assertRunAllowed();
-      this.assertTrusted(path);
+      requireOwner();
       const refreshedTarget = existing ? await this.validateTarget(path, existing) : undefined;
       if (refreshedTarget && (refreshedTarget.mode !== mode || refreshedTarget.path !== target?.path || refreshedTarget.ref.projectPath !== ref.projectPath)) {
         throw new Error('paused: The target chat source changed. Select the chat again.');
@@ -620,12 +629,12 @@ export class ScheduledTaskService {
       const hooks = this.options.datasetTasks?.();
       // A Bot's routine pauses rather than run without the dataset it was given, once the Bot's scope no longer names it.
       const data = hooks && await hooks.open(scheduledDatasetProgram(task, path), occurrenceId, undefined, bot && ((dataset) => {
-        if (!bot.reachesDataset(dataset)) throw new Error('paused: The dataset this routine reads is not one the Bot can use any more. Add it to the Bot\'s datasets again, or approve another one for the routine.');
+        if (!requireOwner()?.reachesDataset(dataset)) throw new Error('paused: The dataset this routine reads is not one the Bot can use any more. Add it to the Bot\'s datasets again, or approve another one for the routine.');
       }));
       if (data) {
         const inputs = await data.modelInputs();
         this.assertRunAllowed();
-        this.assertTrusted(path);
+        requireOwner();
         if (inputs.length) {
           const approved = inputs.map(({ resource, content }) => ({ resource, data: JSON.parse(content) }));
           executionTask = { ...executionTask, prompt: executionTask.prompt +
@@ -646,28 +655,31 @@ export class ScheduledTaskService {
       }
       this.assertRunAllowed();
       // The run is the Bot's before its engine starts, in whichever of the Bot's folders it works.
-      this.bots?.routineBotFor(path)?.claim(ref.sessionId);
+      requireOwner()?.claim(ref.sessionId);
       // A live runtime already owns its exact transcript. A cold target uses
       // the freshly validated catalog path before any startup hook can write.
       const transcriptPath = this.bridge.get(ref.sessionId) ? undefined : refreshedTarget?.path;
-      return this.bridge.withBackgroundSession(ref, !existing, config.model, async (runtime) => {
+      return this.bridge.withBackgroundSession(ownedRef, !existing, config.model, async (runtime) => {
         this.assertRunAllowed();
+        requireOwner();
         const summary = await runtime.runScheduledTurn(runId, executionTask, async () => {
           this.assertRunAllowed();
           const state = await runtime.getWorkspaceState();
+          requireOwner();
           if (runtime.sessionMode !== mode || !state.transcript_path || !isAbsolute(state.transcript_path)
             || basename(state.transcript_path).toLowerCase() !== `${ref.sessionId.toLowerCase()}.jsonl`
             || (target && state.transcript_path !== target.path)) {
             throw new Error('paused: The scheduled conversation source changed before admission.');
           }
-          if (!this.bots?.routineBotFor(path)) {
+          if (!bot) {
             await this.settings.conversationSpaces.register({ ...ref, mode, projectId: scopeKey === 'global' ? null : path });
           }
           await source.markCronRunStarted(runId, ref.sessionId, { transcriptPath: state.transcript_path, mode, scopeKey });
+          requireOwner();
         });
         if (data) {
           this.assertRunAllowed();
-          this.assertTrusted(path);
+          requireOwner();
           await data.finish({ summary });
         }
         return { sessionId: ref.sessionId, summary, ...(ref.projectPath !== path ? { projectPath: ref.projectPath } : {}) };

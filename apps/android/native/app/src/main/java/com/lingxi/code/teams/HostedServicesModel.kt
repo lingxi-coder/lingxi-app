@@ -25,6 +25,7 @@ internal data class HostedServicesState(
     val sessions: List<HostedServiceSession> = emptyList(),
     val session: String? = null,
     val messages: List<TeamMessage> = emptyList(),
+    val artifact: TeamArtifact? = null,
     val lastSeq: Long = 0,
     val earlier: Long? = null,
     val loadingHistory: Boolean = false,
@@ -127,7 +128,7 @@ internal class HostedServicesModel(
     }
     fun closeService() {
         pause(); log = HostedServiceLog()
-        mutableState.update { it.copy(open = null, sessions = emptyList(), session = null, messages = emptyList(), lastSeq = 0, earlier = null, loadingHistory = false, olderWindow = false, tasks = emptyList()) }
+        mutableState.update { it.copy(open = null, sessions = emptyList(), session = null, messages = emptyList(), artifact = null, lastSeq = 0, earlier = null, loadingHistory = false, olderWindow = false, tasks = emptyList()) }
     }
     suspend fun leave(): Boolean {
         val open = current.open ?: return false
@@ -136,6 +137,24 @@ internal class HostedServicesModel(
             closeService(); runCatching { refresh() }
         }
     }
+    suspend fun openArtifact(artifactId: String) {
+        val open = current.open ?: return
+        val generation = open.generation ?: return
+        val session = current.session ?: return
+        if (current.busy || current.messages.none { it.artifactId == artifactId && !it.recalled }) return
+        attempt {
+            val artifact = TeamArtifact.parse(call("/v1/teams/messages",
+                HostedServiceCommands.task(open.serviceId, generation, "readArtifact", JSONObject().put("artifactId", artifactId))))
+            if (artifact.artifactId != artifactId) throw TeamMessageFailure("INVALID_DATA")
+            mutableState.update { state ->
+                if (state.open?.serviceId == open.serviceId && state.open?.generation == generation &&
+                    state.session == session && state.messages.any { it.artifactId == artifactId && !it.recalled }) {
+                    state.copy(artifact = artifact)
+                } else state
+            }
+        }
+    }
+    fun closeArtifact() = mutableState.update { it.copy(artifact = null) }
     /** [reportId] is made once per report, so sending it again after a lost answer is the same report. */
     suspend fun report(reason: String, text: String, withSession: Boolean, reportId: String): Boolean {
         val open = current.open ?: return false
@@ -155,7 +174,7 @@ internal class HostedServicesModel(
     fun select(id: String) {
         if (id == current.session) return
         log = HostedServiceLog()
-        mutableState.update { it.copy(session = id, messages = emptyList(), lastSeq = 0, earlier = null, loadingHistory = false, olderWindow = false, tasks = emptyList()) }
+        mutableState.update { it.copy(session = id, messages = emptyList(), artifact = null, lastSeq = 0, earlier = null, loadingHistory = false, olderWindow = false, tasks = emptyList()) }
         watch()
     }
     suspend fun newSession(title: String): Boolean = attempt { makeSession(title) }
@@ -234,10 +253,19 @@ internal class HostedServicesModel(
                 val tasks = (0 until listed.length()).map { TeamTask.parse(listed.getJSONObject(it)) }.sortedBy { it.createdAt }
                 if (current.open?.serviceId != open.serviceId || current.session != session) return
                 log = next
-                mutableState.update { it.copy(messages = next.messages, lastSeq = next.lastSeq, earlier = next.earlier, olderWindow = next.olderWindow, tasks = tasks) }
+                val messages = next.messages
+                mutableState.update { state ->
+                    val artifact = state.artifact?.takeIf { currentArtifact ->
+                        messages.any { it.artifactId == currentArtifact.artifactId && !it.recalled }
+                    }
+                    state.copy(messages = messages, artifact = artifact, lastSeq = next.lastSeq, earlier = next.earlier, olderWindow = next.olderWindow, tasks = tasks)
+                }
             }
             val now = HostedServiceView.lookup(call("/v1/services", HostedServiceCommands.service("getService", open.serviceId)))
-            if (now != null && current.open?.serviceId == open.serviceId) mutableState.update { it.copy(open = now.copy(generation = now.generation ?: generation)) }
+            if (now != null && current.open?.serviceId == open.serviceId && current.open?.generation == generation) {
+                if (!now.entered || now.generation != null && now.generation != generation) closeService()
+                else mutableState.update { it.copy(open = now.copy(generation = generation)) }
+            }
         } catch (failure: TeamMessageFailure) {
             // A broken page is read again from the start next time.
             if (failure.code == "CHANGE_GAP" || failure.code == "INVALID_DATA") log = HostedServiceLog()

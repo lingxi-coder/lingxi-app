@@ -62,7 +62,8 @@ const partIndex: Check = v => integer(v) && (v as number) <= 14;
 const partData: Check = value => typeof value === 'string' && value.length >= 4 && value.length <= 955736 && /^[A-Za-z0-9+/]+={0,2}$/u.test(value);
 const uploadPage: Check = value => Array.isArray(value) && value.length >= 1 && value.length <= 3 && value.every(partData);
 const payloads: Record<string, Check> = {
-  listSharedBots: shape({}),
+  listSharedBots: v => shape({ after: optional(id), sharedBotId: optional(id) })(v)
+    && record(v) && !(v.after && v.sharedBotId),
   createConversation: shape({ conversationId: id, kind: v => ['bot_dm', 'group', 'channel'].includes(String(v)), title: v => typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 120, participantUids: list(uid, 1, 200), sharedBotIds: list(id, 1, 8) }),
   // Text for Bots, files, or both: a message with neither is an ordinary message and is not a command.
   submit: v => withFormats({ channelGeneration: optional(positive), channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)), timeZone: optional(timeZone) })(v)

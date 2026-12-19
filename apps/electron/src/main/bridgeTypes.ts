@@ -187,6 +187,8 @@ export interface SessionRef {
   projectPath: string;
   sessionId: string;
   projectId?: string | null;
+  /** A scheduled Bot turn keeps its expected owner through runtime launch. */
+  expectedBotId?: string;
   mode?: RuntimeSessionMode;
 }
 
@@ -272,6 +274,8 @@ export interface HostTurnOptions {
   signal?: AbortSignal;
   /** How long a cancelled turn is given to end before it is let go as `cancelled` all the same; ten seconds by default. */
   cancelGraceMs?: number;
+  /** Checked immediately before dispatch, after provider account loading. */
+  authorize?: () => void;
   /** Called once the engine has been handed the prompt, and not at all when it was not. */
   onSent?: () => void;
 }

@@ -56,6 +56,7 @@ struct TeamArtifactViewer: View {
                 Text(shown.old ? String(localized: "teams_doc_revision_old \(shown.revision) \(shown.currentRevision)") : String(localized: "teams_doc_revision \(shown.revision)"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("teams.artifact.revision")
+                if let reply = shown.replyText { AIText(markdown: reply).textSelection(.enabled) }
                 AIText(markdown: shown.document.body)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("teams.artifact.body")
@@ -66,24 +67,30 @@ struct TeamArtifactViewer: View {
         .navigationTitle("teams_artifact_title")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("common_close", action: onClose) }
-            ToolbarItemGroup(placement: .bottomBar) {
-                if shown.old {
-                    Button("teams_doc_show_latest") { attempt { shown = try await read() } }
-                        .accessibilityIdentifier("teams.artifact.latest")
-                } else {
-                    Button("teams_doc_edit", systemImage: "pencil") { error = ""; draft = TeamDocumentDraft(shown.document) }
-                        .labelStyle(.titleAndIcon)
-                        .accessibilityIdentifier("teams.artifact.edit")
-                }
-                Spacer()
-                Button("teams_doc_history", systemImage: "clock.arrow.circlepath") {
-                    attempt { history = try await service().listArtifactRevisions(shown.artifactId) }
-                }
-                .labelStyle(.titleAndIcon)
-                .accessibilityIdentifier("teams.artifact.history")
+            if model != nil {
+                artifactActions
             }
         }
         .disabled(busy)
+    }
+
+    private var artifactActions: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            if shown.old {
+                Button("teams_doc_show_latest") { attempt { shown = try await read() } }
+                    .accessibilityIdentifier("teams.artifact.latest")
+            } else if shown.readOnly != true {
+                Button("teams_doc_edit", systemImage: "pencil") { error = ""; draft = TeamDocumentDraft(shown.document) }
+                    .labelStyle(.titleAndIcon)
+                    .accessibilityIdentifier("teams.artifact.edit")
+            }
+            Spacer()
+            Button("teams_doc_history", systemImage: "clock.arrow.circlepath") {
+                attempt { history = try await service().listArtifactRevisions(shown.artifactId) }
+            }
+            .labelStyle(.titleAndIcon)
+            .accessibilityIdentifier("teams.artifact.history")
+        }
     }
 
     // MARK: Editing

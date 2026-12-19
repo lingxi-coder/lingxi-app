@@ -1,19 +1,30 @@
 {
   "indexes": [
     {
-      "collectionGroup": "chatSchedules",
-      "queryScope": "COLLECTION_GROUP",
+      "collectionGroup": "messages",
+      "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "dispatchAt", "order": "ASCENDING" }
+        { "fieldPath": "changeSeq", "order": "ASCENDING" },
+        { "fieldPath": "seq", "order": "ASCENDING" },
+        { "fieldPath": "editedAt", "order": "ASCENDING" }
       ]
     },
     {
-      "collectionGroup": "chatSchedules",
-      "queryScope": "COLLECTION_GROUP",
+      "collectionGroup": "messages",
+      "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "wakeKey", "order": "ASCENDING" },
-        { "fieldPath": "waitingSince", "order": "ASCENDING" }
+        { "fieldPath": "postId", "order": "ASCENDING" },
+        { "fieldPath": "changeSeq", "order": "ASCENDING" },
+        { "fieldPath": "seq", "order": "ASCENDING" },
+        { "fieldPath": "editedAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "services",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "publisher", "order": "ASCENDING" },
+        { "fieldPath": "state", "order": "ASCENDING" }
       ]
     },
     {
@@ -31,15 +42,6 @@
         { "fieldPath": "sharedBotId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" },
         { "fieldPath": "__name__", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "tasks",
-      "queryScope": "COLLECTION_GROUP",
-      "fields": [
-        { "fieldPath": "state", "order": "ASCENDING" },
-        { "fieldPath": "epoch", "order": "ASCENDING" },
-        { "fieldPath": "scheduledOccurrence.scheduledFor", "order": "ASCENDING" }
       ]
     },
     {
@@ -166,6 +168,10 @@
         },
         {
           "fieldPath": "state",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "deadline",
           "order": "ASCENDING"
         }
       ]
@@ -962,6 +968,7 @@
   ],
   "fieldOverrides": [
     { "collectionGroup": "chatSchedules", "fieldPath": "prompt", "indexes": [] },
+    { "collectionGroup": "chatSchedules", "fieldPath": "instructionAccess", "indexes": [] },
     { "collectionGroup": "tasks", "fieldPath": "scheduledOccurrence.prompt", "indexes": [] },
     { "collectionGroup": "chatScheduleReceipts", "fieldPath": "scheduleId", "indexes": [] },
     { "collectionGroup": "chatScheduleReceipts", "fieldPath": "fingerprint", "indexes": [] },
@@ -1019,9 +1026,20 @@
       "indexes": []
     },
     {
+      "collectionGroup": "executionReceipts",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "sharedBots",
       "fieldPath": "grants",
       "indexes": []
+    },
+    {
+      "collectionGroup": "sharedBots",
+      "fieldPath": "directoryReaders",
+      "indexes": [{ "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" }]
     },
     {
       "collectionGroup": "profiles",
@@ -1055,6 +1073,12 @@
     {
       "collectionGroup": "transferParts",
       "fieldPath": "data",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "transferParts",
+      "fieldPath": "expiresAt",
+      "ttl": true,
       "indexes": []
     },
     {

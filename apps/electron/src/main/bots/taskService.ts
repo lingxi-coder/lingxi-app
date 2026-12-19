@@ -19,7 +19,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { BotTasksUi } from '../../shared/bots.js';
 import type { HostTurnOptions, HostTurnResult, RemoteObserver, SessionRef } from '../bridgeTypes.js';
 import { followUpPrompt, taskPrompt } from './taskEnvelope.js';
-import { FileRefusal, MAX_FILE_BYTES, MAX_TRANSFER_BYTES, MAX_TRANSFER_FILES, transferFiles } from './taskFiles.js';
+import { FileRefusal, MAX_FILE_BYTES, MAX_TRANSFER_BYTES, MAX_TRANSFER_FILES, recoverTaskFileTransfers, transferFiles } from './taskFiles.js';
 import {
   DEFAULT_DEADLINE_MINUTES,
   DelegationError,
@@ -112,6 +112,8 @@ function iso(milliseconds: number): string {
 
 export class BotTasks implements DelegationBackend {
   private readonly tasks = new Map<string, TaskRecord>();
+  private readonly admissions = new Map<string, Promise<TaskView>>();
+  private readonly pendingFileCopies = new Map<string, Promise<void>>();
   private readonly running = new Map<string, Running>();
   private readonly waiters = new Map<string, Set<() => void>>();
   /** For each task that is `working`, the way to let the computer sleep again. */
@@ -136,13 +138,26 @@ export class BotTasks implements DelegationBackend {
   load(): void {
     const { tasks, problems } = this.taskStore.loadAll();
     for (const problem of problems) this.warn(`Bot task not read: ${problem}`);
+    const filesByBot = new Map<string, Map<string, readonly TaskFile[]>>();
     for (const task of tasks) {
       this.tasks.set(task.task_id, task);
+      for (const [bot, files] of [[task.receiver.bot_id, task.inputs], [task.sender.bot_id, task.artifacts]] as const) {
+        if (!files.length) continue;
+        const entries = filesByBot.get(bot) ?? new Map();
+        entries.set(task.task_id, files);
+        filesByBot.set(bot, entries);
+      }
       if (isActive(task.state)) {
         task.state = 'failed';
         task.reason = 'interrupted by a restart';
         this.touch(task);
       }
+    }
+    const { store } = this.options;
+    for (const { botId, record } of store.entries()) {
+      if (!record) continue;
+      recoverTaskFileTransfers(store.workspaceDir(botId), filesByBot.get(botId) ?? new Map(), () => store.nativeFileHelper(),
+        error => this.warn(`Bot ${botId}: task files could not be recovered: ${String(error)}`));
     }
   }
 
@@ -208,10 +223,10 @@ export class BotTasks implements DelegationBackend {
   }
 
   async delegate(caller: Caller, args: DelegateArguments): Promise<TaskView> {
-    const plan = this.plan(caller, args);
-    if (plan.existing !== undefined) return this.view(plan.existing);
-    const taskId = randomBytes(16).toString('base64url');
     const created = this.now();
+    const plan = this.plan(caller, args, created);
+    if (plan.existing !== undefined) return this.admissions.get(plan.existing.task_id) ?? this.view(plan.existing);
+    const taskId = randomBytes(16).toString('base64url');
     const task: TaskRecord = {
       v: 1,
       task_id: taskId,
@@ -233,19 +248,41 @@ export class BotTasks implements DelegationBackend {
     };
     // Counted from here on, so that a second call cannot slip in while the files are copied.
     this.tasks.set(taskId, task);
+    const admission = this.admit(task, args.inputs);
+    this.admissions.set(taskId, admission);
+    try { return await admission; }
+    finally { this.admissions.delete(taskId); }
+  }
+
+  private async admit(task: TaskRecord, paths: readonly string[]): Promise<TaskView> {
+    const taskId = task.task_id;
+    const validateCopy = () => {
+      if (this.now() >= task.deadline_at) this.expire(task, undefined);
+      if (task.state !== 'submitted') throw new DelegationError('state', 'The task ended while its files were being copied.');
+    };
     try {
-      const copies = await this.transfer(caller.botId, args.inputs, task.receiver.bot_id, taskId);
-      task.inputs = copies;
+      this.saveAdmission(task);
+      await this.copyForTask(taskId, () => {
+        validateCopy();
+        return this.transfer(task.sender.bot_id, paths, task.receiver.bot_id, taskId, undefined, files => {
+          validateCopy();
+          task.inputs = files;
+          this.saveAdmission(task);
+        });
+      });
     } catch (error) {
+      if (task.state !== 'submitted') return this.view(task);
       this.tasks.delete(taskId);
+      try { this.taskStore.removeAdmission(task); }
+      catch (cleanup) { this.warn(`Bot task ${taskId}: failed admission could not be removed: ${String(cleanup)}`); }
       throw this.refusal(error);
     }
     if (task.state !== 'submitted') return this.view(task);
-    this.touch(task);
+    this.announce(task);
     this.launch(task, taskPrompt({
       taskId,
-      from: this.nameOf(caller.botId),
-      goal: args.goal,
+      from: this.nameOf(task.sender.bot_id),
+      goal: task.goal,
       inputs: task.inputs,
       deadline: task.deadline_at,
       attachTool: engineToolName('attach_artifact'),
@@ -269,6 +306,8 @@ export class BotTasks implements DelegationBackend {
           ? "The Bot is waiting for its owner to answer in the Bot's chat; a follow-up cannot reach it until then."
           : `A task that is ${task.state} cannot be followed up.`);
     }
+    if (this.running.get(taskId)?.controller.signal.aborted)
+      throw new DelegationError('busy', 'The previous turn is still stopping. Try the follow-up again when it has stopped.');
     if (task.messages.length >= MAX_FOLLOW_UPS) throw new DelegationError('state', `A task takes at most ${MAX_FOLLOW_UPS} follow-ups.`);
     const target = this.requireTarget(task);
     const refused = this.mayStart(task, target);
@@ -280,15 +319,24 @@ export class BotTasks implements DelegationBackend {
       if (parent.deadline_at - this.now() < this.minuteMs) throw new DelegationError('deadline', 'The task you are doing has less than a minute left.');
       deadlineAt = Math.min(deadlineAt, parent.deadline_at);
     }
-    task.messages.push({ at: this.now(), text });
-    task.state = 'working';
-    delete task.reason;
-    delete task.result;
-    task.deadline_at = deadlineAt;
-    task.turns += 1;
-    this.touch(task);
-    this.launch(task, followUpPrompt({ taskId, from: this.nameOf(caller.botId), deadline: deadlineAt, attachTool: engineToolName('attach_artifact') }, text, this.now()), false);
-    return this.view(task);
+    const next: TaskRecord = {
+      ...task, messages: [...task.messages, { at: this.now(), text }],
+      state: 'working', deadline_at: deadlineAt, turns: task.turns + 1, updated_at: Math.max(this.now(), task.updated_at),
+    };
+    delete next.reason;
+    delete next.result;
+    try { this.saveAdmission(next); }
+    catch (error) {
+      // An fsync failure can happen after the atomic rename. Restore the old
+      // record if storage is still available, and keep the turn undispatched.
+      try { this.saveAdmission(task); }
+      catch (rollback) { this.warn(`Bot task ${taskId}: follow-up admission could not be restored: ${String(rollback)}`); }
+      throw this.refusal(error);
+    }
+    this.tasks.set(taskId, next);
+    this.announce(next);
+    this.launch(next, followUpPrompt({ taskId, from: this.nameOf(caller.botId), deadline: deadlineAt, attachTool: engineToolName('attach_artifact') }, text, this.now()), false);
+    return this.view(next);
   }
 
   async cancelTask(caller: Caller, taskId: string): Promise<TaskView> {
@@ -305,20 +353,42 @@ export class BotTasks implements DelegationBackend {
     if (task === undefined || task.receiver.bot_id !== caller.botId || task.receiver.session_id !== caller.sessionId) {
       throw new DelegationError('not_found', 'This session is not doing a task by that id.');
     }
-    if (task.state !== 'working' && task.state !== 'input-required') throw new DelegationError('state', `The task is ${task.state}; files can be attached only while it is being done.`);
-    if (task.artifacts.length >= MAX_TRANSFER_FILES) throw new DelegationError('files', `A task takes at most ${MAX_TRANSFER_FILES} files back.`);
-    if (this.options.isDeleting(task.sender.bot_id)) throw new DelegationError('unavailable', 'The Bot that sent the task is being deleted.');
-    const used = task.artifacts.reduce((sum, file) => sum + file.size, 0);
-    let copy: TaskFile;
+    const turn = task.turns;
+    const validate = () => {
+      if (isActive(task.state) && this.now() >= task.deadline_at) this.expire(task, this.running.get(taskId)?.controller);
+      if (task.state !== 'working' && task.state !== 'input-required') throw new DelegationError('state', `The task is ${task.state}; files can be attached only while it is being done.`);
+      if (task.turns !== turn) throw new DelegationError('state', 'The task advanced while its files were being copied.');
+      if (task.artifacts.length >= MAX_TRANSFER_FILES) throw new DelegationError('files', `A task takes at most ${MAX_TRANSFER_FILES} files back.`);
+      if (this.options.isDeleting(task.sender.bot_id)) throw new DelegationError('unavailable', 'The Bot that sent the task is being deleted.');
+    };
     try {
-      const copies = await this.transfer(caller.botId, [path], task.sender.bot_id, taskId, { maxFiles: 1, maxFileBytes: MAX_FILE_BYTES, maxTotalBytes: Math.max(0, MAX_TRANSFER_BYTES - used) });
-      copy = copies[0]!;
+      return await this.copyForTask(taskId, async () => {
+        validate();
+        const used = task.artifacts.reduce((sum, file) => sum + file.size, 0);
+        const [copy] = await this.transfer(caller.botId, [path], task.sender.bot_id, taskId,
+          { maxFiles: 1, maxFileBytes: MAX_FILE_BYTES, maxTotalBytes: Math.max(0, MAX_TRANSFER_BYTES - used) },
+          files => {
+            validate();
+            task.artifacts.push(files[0]!);
+            try { this.saveAdmission(task); }
+            catch (error) { task.artifacts.pop(); throw error; }
+            this.touch(task);
+          });
+        return { task_id: taskId, artifact: copy! };
+      });
     } catch (error) {
       throw this.refusal(error);
     }
-    task.artifacts.push(copy);
-    this.touch(task);
-    return { task_id: taskId, artifact: { name: copy.name, path: copy.path, size: copy.size, sha256: copy.sha256 } };
+  }
+
+  private async copyForTask<T>(taskId: string, work: () => Promise<T>): Promise<T> {
+    const operation = (this.pendingFileCopies.get(taskId) ?? Promise.resolve()).then(work);
+    const tail = operation.then(() => {}, () => {});
+    this.pendingFileCopies.set(taskId, tail);
+    try { return await operation; }
+    finally {
+      if (this.pendingFileCopies.get(taskId) === tail) this.pendingFileCopies.delete(taskId);
+    }
   }
 
   // What deleting a Bot asks
@@ -330,8 +400,12 @@ export class BotTasks implements DelegationBackend {
    */
   async botDeleting(botId: string): Promise<void> {
     const stopping: Array<Promise<void>> = [];
+    const copies: Array<Promise<void>> = [];
     for (const task of [...this.tasks.values()]) {
-      if (!isActive(task.state) || (task.receiver.bot_id !== botId && task.sender.bot_id !== botId)) continue;
+      if (task.receiver.bot_id !== botId && task.sender.bot_id !== botId) continue;
+      const copy = this.pendingFileCopies.get(task.task_id);
+      if (copy) copies.push(copy);
+      if (!isActive(task.state)) continue;
       this.settle(task, 'canceled', task.receiver.bot_id === botId ? 'The Bot was deleted.' : 'The Bot that sent the task was deleted.');
       const running = this.running.get(task.task_id);
       if (running !== undefined) {
@@ -339,6 +413,7 @@ export class BotTasks implements DelegationBackend {
         stopping.push(running.done);
       }
     }
+    await Promise.all(copies);
     if (stopping.length === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -383,7 +458,7 @@ export class BotTasks implements DelegationBackend {
     throw new DelegationError('not_found', `No Bot "${reference}". list_bots shows the Bots there are.`);
   }
 
-  private plan(caller: Caller, args: DelegateArguments): { existing?: TaskRecord; target: BotRecord; chain: string[]; parent?: TaskRecord; deadlineAt: number; digest: string } {
+  private plan(caller: Caller, args: DelegateArguments, created: number): { existing?: TaskRecord; target: BotRecord; chain: string[]; parent?: TaskRecord; deadlineAt: number; digest: string } {
     this.assertCaller(caller);
     const target = this.resolve(args.bot);
     const digest = createHash('sha256').update(JSON.stringify([target.bot_id, args.goal, args.inputs, args.deadlineMinutes ?? null])).digest('hex');
@@ -408,9 +483,9 @@ export class BotTasks implements DelegationBackend {
     if (chain.length > MAX_CHAIN) throw new DelegationError('depth', `Tasks may be handed on ${MAX_CHAIN} times at most; this one already has been.`);
     if (this.activeFor(target.bot_id) >= MAX_ACTIVE_PER_BOT) throw new DelegationError('busy', `${target.name} is already doing ${MAX_ACTIVE_PER_BOT} tasks; try again when one has finished.`);
     if (parent !== undefined && this.subtasksOf(parent) >= MAX_SUBTASKS) throw new DelegationError('too_many_subtasks', `The task you are doing may hand on ${MAX_SUBTASKS} tasks at most.`);
-    let deadlineAt = this.now() + (args.deadlineMinutes ?? DEFAULT_DEADLINE_MINUTES) * this.minuteMs;
+    let deadlineAt = created + (args.deadlineMinutes ?? DEFAULT_DEADLINE_MINUTES) * this.minuteMs;
     if (parent !== undefined) {
-      if (parent.deadline_at - this.now() < this.minuteMs) throw new DelegationError('deadline', 'The task you are doing has less than a minute left.');
+      if (parent.deadline_at - created < this.minuteMs) throw new DelegationError('deadline', 'The task you are doing has less than a minute left.');
       deadlineAt = Math.min(deadlineAt, parent.deadline_at);
     }
     return { target, chain, ...(parent !== undefined ? { parent } : {}), deadlineAt, digest };
@@ -466,10 +541,17 @@ export class BotTasks implements DelegationBackend {
     toBot: string,
     taskId: string,
     limits?: Parameters<typeof transferFiles>[4],
+    commit?: (files: TaskFile[]) => void,
   ): Promise<TaskFile[]> {
+    if (!paths.length) return [];
     const { store } = this.options;
-    const copies = await transferFiles(store.workspaceDir(fromBot), paths, store.workspaceDir(toBot), taskId, limits);
-    return copies.map(({ name, path, size, sha256 }) => ({ name, path, size, sha256 }));
+    return transferFiles(store.workspaceDir(fromBot), paths, store.workspaceDir(toBot), taskId, limits,
+      { rootsAreCanonical: true, binary: store.nativeFileHelper(), commit,
+        warn: error => this.warn(`Bot task ${taskId}: staged files could not be cleaned: ${String(error)}`) });
+  }
+
+  private saveAdmission(task: TaskRecord): void {
+    if (!this.taskStore.save(task, true)) throw new DelegationError('unavailable', 'A workspace is no longer there.');
   }
 
   /** What a failure of the files means to the Bot that asked. */
@@ -506,8 +588,15 @@ export class BotTasks implements DelegationBackend {
       const ref: SessionRef = { projectPath: this.options.store.workspaceDir(task.receiver.bot_id), sessionId: task.receiver.session_id };
       const result = await this.options.runtimes.withSession(ref, fresh, target?.model, async (runtime) => {
         if (controller.signal.aborted || !isActive(task.state)) return undefined;
+        const authorize = (): void => {
+          if (this.now() >= task.deadline_at) this.expire(task, controller);
+          controller.signal.throwIfAborted();
+          const refused = this.mayStart(task, this.record(task.receiver.bot_id));
+          if (refused) throw refused;
+        };
+        authorize();
         const watch = runtime.observeRemote((observation) => {
-          if (observation.type === 'pending') this.interaction(task, runtime);
+          if (observation.type === 'pending' && !controller.signal.aborted) this.interaction(task, runtime);
         });
         try {
           if (task.state === 'submitted') {
@@ -517,6 +606,7 @@ export class BotTasks implements DelegationBackend {
           }
           return await runtime.runHostTurn(prompt, {
             signal: controller.signal,
+            authorize,
             // The prompt shows as the sending Bot's, not as a scheduled run's.
             source: { origin: 'bot', fromBotName: this.nameOf(task.sender.bot_id) },
             onSent: () => this.options.promptSent?.(task.receiver.session_id, prompt),
@@ -527,7 +617,8 @@ export class BotTasks implements DelegationBackend {
       });
       if (result !== undefined) this.conclude(task, result);
     } catch (error) {
-      this.settle(task, 'failed', `The Bot's session could not do the task: ${oneLine(error instanceof Error ? error.message : String(error), 200)}`);
+      if (error instanceof DelegationError) this.settle(task, 'rejected', error.message);
+      else this.settle(task, 'failed', `The Bot's session could not do the task: ${oneLine(error instanceof Error ? error.message : String(error), 200)}`);
     } finally {
       clearTimeout(timer);
     }
@@ -583,12 +674,16 @@ export class BotTasks implements DelegationBackend {
   /** Record a change: stamp, save, say so to the window, and wake whoever waits for the task. */
   private touch(task: TaskRecord): void {
     task.updated_at = Math.max(this.now(), task.updated_at);
-    this.keepAwakeWhileWorking(task);
     try {
       this.taskStore.save(task);
     } catch (error) {
       this.warn(`Bot task ${task.task_id} was not saved: ${error instanceof Error ? error.message : String(error)}`);
     }
+    this.announce(task);
+  }
+
+  private announce(task: TaskRecord): void {
+    this.keepAwakeWhileWorking(task);
     try {
       this.options.changed?.([task.sender.bot_id, task.receiver.bot_id]);
     } catch (error) {

@@ -34,7 +34,16 @@ use bridge::McpEndpoint;
 use bridge_server::boot::{self, BridgeArgs};
 use client::protocol::events::{ClientEvent, ErrorKindDto};
 
+mod bot_market_files;
+mod bot_task_files;
+
 fn main() -> anyhow::Result<()> {
+    if std::env::args().skip(1).eq(["--bot-market-files"]) {
+        return bot_market_files::run();
+    }
+    if std::env::args().skip(1).eq(["--bot-task-files"]) {
+        return bot_task_files::run();
+    }
     let started_at = Instant::now();
     let catalog_worker =
         std::env::args().nth(1).as_deref() == Some("--session-catalog-worker-json");

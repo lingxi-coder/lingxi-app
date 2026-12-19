@@ -23,7 +23,9 @@ import type { PermissionModeId } from '@lingxi/bridge-client';
 import { BOT_ALLOWED_DOMAINS_MAX, BOT_CLOCK_TIME, BOT_CONFLICT_MESSAGE, BOT_REPLY_COOLDOWN_SEC_MAX, BOT_REPLY_KEYWORDS_MAX, BOT_REPLY_KEYWORD_CHARS_MAX, BOT_REPLY_POLICY_CHARS_MAX, BOT_REPLY_THRESHOLDS_DEFAULT, allowedDomain, validTimeZone } from '../../shared/bots.js';
 import { isPermissionModeId } from '../host-utils.js';
 import { isSessionId } from '../sessionIdentity.js';
+import { resolveServerBin } from '../bridgeDiscovery.js';
 import { isInside, writeFileAtomic } from './files.js';
+import { botMarketFiles, marketUpgradeJournal, type MarketFileEdit } from './marketFiles.js';
 import { projectDirName } from './projectDirName.js';
 
 export const BOT_RECORD_VERSION = 2;
@@ -195,6 +197,7 @@ export interface BotStoreOptions {
   defaultWorkspaceRoot: string;
   now?: () => number;
   newId?: () => string;
+  marketFileBinary?: () => string;
   /** A record could not be moved to the current version. */
   warn?: (message: string) => void;
 }
@@ -513,9 +516,10 @@ export function upgradeRecord(text: string, expectedId: string): BotRecord | und
 
 function parseMarketOrigin(value: unknown): BotMarketOrigin {
   const origin = plainObject(value, 'market origin');
-  exactKeys(origin, ['market','accountId','listingId','releaseId','digest','installIntent'], [], 'market origin');
+  exactKeys(origin, ['market','accountId','listingId','releaseId','digest','installIntent','copyIntent'], [], 'market origin');
   for (const key of ['accountId','listingId','releaseId']) if (typeof origin[key] !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(origin[key] as string)) throw new Error('invalid market origin');
   if (typeof origin.digest !== 'string' || !/^[a-f0-9]{64}$/.test(origin.digest) || typeof origin.installIntent !== 'string' || !/^[a-f0-9]{64}$/.test(origin.installIntent) || typeof origin.market !== 'string') throw new Error('invalid market origin');
+  if (typeof origin.copyIntent !== 'string' || !/^[A-Za-z0-9_-]{0,128}$/.test(origin.copyIntent)) throw new Error('invalid market copy');
   const url = new URL(origin.market);
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !['localhost','127.0.0.1'].includes(url.hostname))) throw new Error('invalid market origin');
   return origin as unknown as BotMarketOrigin;
@@ -539,12 +543,14 @@ export class BotStore {
   readonly locations: BotLocations;
   private readonly now: () => number;
   private readonly newId: () => string;
+  private readonly marketFileBinary: () => string;
 
   constructor(options: BotStoreOptions) {
     mkdirSync(options.userData, { recursive: true });
     const userData = realDirectory(options.userData);
     const root = join(userData, 'bots');
     mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (!lstatSync(root).isDirectory()) throw new Error('Unsafe Bot store');
     const home = realDirectory(options.home);
     const spellings = (path: string): string[] => {
       const given = [resolve(path)];
@@ -558,7 +564,7 @@ export class BotStore {
     const defaultWorkspaceRoots = spellings(options.defaultWorkspaceRoot);
     this.locations = {
       userData,
-      root: realDirectory(root),
+      root,
       trashRoot: join(userData, 'bots-trash'),
       home,
       defaultConfigHomes,
@@ -567,10 +573,12 @@ export class BotStore {
     };
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? (() => randomBytes(16).toString('base64url'));
+    this.marketFileBinary = options.marketFileBinary ?? (() => resolveServerBin());
     this.upgradeRecords(options.warn);
   }
 
   get root(): string { return this.locations.root; }
+  nativeFileHelper(): string { return this.marketFileBinary(); }
 
   /**
    * Bring every record on disk to the current version, once, when the store opens: a version 1 record is
@@ -777,6 +785,10 @@ export class BotStore {
     const path = this.recordPath(botId);
     let text: string;
     try {
+      if (!lstatSync(this.botDir(botId)).isDirectory()) throw new Error('Unsafe Bot directory');
+      if (existsSync(join(this.botDir(botId), marketUpgradeJournal))) {
+        botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'recover' });
+      }
       if (statSync(path).size > MAX_RECORD_BYTES) throw new Error('bot.json is too large');
       text = readFileSync(path, 'utf8');
     } catch (error) {
@@ -811,18 +823,27 @@ export class BotStore {
     return records.sort((left, right) => left.created_at - right.created_at || left.bot_id.localeCompare(right.bot_id));
   }
 
+  findMarketInstall(scope: Pick<BotMarketOrigin, 'market' | 'accountId' | 'listingId' | 'releaseId' | 'copyIntent'>): BotRecord | undefined {
+    return this.list().find(({ marketOrigin: origin }) => origin?.market === scope.market
+      && origin.accountId === scope.accountId && origin.listingId === scope.listingId
+      && origin.releaseId === scope.releaseId && origin.copyIntent === scope.copyIntent);
+  }
+
+  /** Atomic market materialization: the record is committed after all public content. */
+  createFromMarket(input: BotCreateInput, origin: BotMarketOrigin, prepare: (record: BotRecord) => void): BotRecord {
+    const checked = parseMarketOrigin(origin);
+    const existing = this.findMarketInstall(checked);
+    if (existing) {
+      if (existing.marketOrigin?.digest !== checked.digest) throw new Error('Bot release digest changed');
+      return existing;
+    }
+    return this.create(input, record => { record.marketOrigin = checked; prepare(record); });
+  }
+
   /**
    * Make a Bot. `prepare` runs once the folders exist and before the record is
    * written (the Bot's settings are made there); if it throws, nothing is left.
    */
-  /** Atomic market materialization: the record is committed after all public content. */
-  createFromMarket(input: BotCreateInput, origin: BotMarketOrigin, prepare: (record: BotRecord) => void): BotRecord {
-    const checked = parseMarketOrigin(origin);
-    const existing = this.list().find(bot => bot.marketOrigin?.installIntent === checked.installIntent && bot.marketOrigin.accountId === checked.accountId && bot.marketOrigin.market === checked.market);
-    if (existing) return existing;
-    return this.create(input, record => { record.marketOrigin = checked; prepare(record); });
-  }
-
   create(input: BotCreateInput, prepare?: (record: BotRecord) => void): BotRecord {
     const name = botName(input.name);
     const description = input.description === undefined ? '' : botDescription(input.description);
@@ -877,14 +898,29 @@ export class BotStore {
     }
   }
 
-  /** Change a Bot that is still at `expectedRevision`; a Bot changed meanwhile is a conflict. */
+  marketFiles(botId: string, paths: string[]): Array<string | null> {
+    this.checkedId(botId);
+    const data = JSON.parse(botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'read', paths })) as unknown;
+    if (!Array.isArray(data) || data.length !== paths.length || data.some(value => value !== null && typeof value !== 'string'))
+      throw new Error('BOT_UPGRADE_STORAGE');
+    return (data as Array<string | null>).map(value => value === null ? null : Buffer.from(value, 'base64').toString('utf8'));
+  }
+
+  marketBot(botId: string): BotRecord {
+    const [text] = this.marketFiles(botId, ['bot.json']);
+    if (text == null) throw new BotNotFoundError();
+    return parseRecord(text, botId);
+  }
+
   /**
-   * A market Bot moved to another release of the listing it was installed from. Its files are already in place; the record is
-   * what says which release it is. `name` and `description` are given only when the owner never wrote their own.
+   * A Market release commits its overlay and record together. The expected file
+   * contents are checked against the reviewed plan inside the same transaction.
    */
-  upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }): BotRecord {
+  upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }, files: MarketFileEdit[]): BotRecord {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
-    const current = this.get(botId);
+    const [text] = this.marketFiles(botId, ['bot.json']);
+    if (text == null) throw new BotNotFoundError();
+    const current = parseRecord(text, botId);
     if (current.revision !== expectedRevision) throw new BotConflictError();
     if (!current.marketOrigin) throw new Error('This Bot was not installed from the market');
     const next: BotRecord = {
@@ -895,10 +931,12 @@ export class BotStore {
       revision: current.revision + 1,
       updated_at: Math.max(this.now(), current.updated_at),
     };
-    writeFileAtomic(this.recordPath(botId), serialize(next));
+    botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'apply',
+      edits: [...files, { path: 'bot.json', before: text, after: serialize(next) }] });
     return next;
   }
 
+  /** Change a Bot that is still at `expectedRevision`; a Bot changed meanwhile is a conflict. */
   update(botId: string, expectedRevision: number, patch: BotPatch, prepare?: (record: BotRecord) => void): BotRecord {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
     const current = this.get(botId);

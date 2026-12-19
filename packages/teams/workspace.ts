@@ -344,14 +344,23 @@ class BotCards {
     if (this.running) { this.again = true; return; }
     this.running = true;
     try {
-      const result = await this.api.messages<{ bots: SharedBotCard[] }>(executionCommand(this.scope, 'listSharedBots', {}));
+      const cards: SharedBotCard[] = [];
+      let after: string | undefined;
+      do {
+        const page: { bots: SharedBotCard[]; nextCursor?: string } = await this.api.messages(
+          executionCommand(this.scope, 'listSharedBots', after ? { after } : {}));
+        if (!Array.isArray(page.bots) || page.bots.length > 100 || (page.nextCursor !== undefined
+          && (page.nextCursor !== page.bots.at(-1)?.sharedBotId || (after !== undefined && page.nextCursor <= after)))) throw new Error('INVALID_DATA');
+        cards.push(...page.bots);
+        after = page.nextCursor;
+      } while (after && !this.closed);
       if (!this.closed) {
-        for (const bot of result.bots) {
+        for (const bot of cards) {
           if (bot.state === 'paused' || ['paused', 'offline', 'maintenance', 'quota_exhausted'].includes(bot.availability ?? '')) this.blocked.add(bot.sharedBotId);
           else if (bot.availability === 'ready' && bot.ready && sharedBotUsable(bot) && (this.expiresAt(bot) ?? Infinity) > Date.now()) this.blocked.delete(bot.sharedBotId);
         }
-        this.cards = result.bots; this.expire(); clearTimeout(this.deadline);
-        const expirations = result.bots.map(this.expiresAt).filter((at): at is number => at !== undefined && Number.isFinite(at) && at > Date.now());
+        this.cards = cards; this.expire(); clearTimeout(this.deadline);
+        const expirations = cards.map(this.expiresAt).filter((at): at is number => at !== undefined && Number.isFinite(at) && at > Date.now());
         if (expirations.length) this.deadline = setTimeout(() => { this.expire(); void this.refresh(); }, Math.max(1, Math.min(...expirations) - Date.now()));
       }
     } catch (error) {

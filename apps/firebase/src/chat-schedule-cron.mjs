@@ -82,3 +82,9 @@ export function chatCron(expression, timeZone) {
 
   return { next: now => search(now, true), latest: now => search(now, false) };
 }
+
+/** A null slot checks an expired admitted task. An undefined slot has no work due. */
+export function dueChatScheduleSlot({ dispatchAt, nextRunAt, pendingFor }, now, calendar) {
+  if (dispatchAt > now) return undefined;
+  return nextRunAt <= now ? calendar().latest(now) : pendingFor ?? null;
+}

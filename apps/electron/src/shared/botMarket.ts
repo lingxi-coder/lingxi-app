@@ -127,4 +127,5 @@ export interface BotMarketOrigin {
   releaseId: string;
   digest: string;
   installIntent: string;
+  copyIntent: string;
 }

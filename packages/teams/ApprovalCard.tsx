@@ -49,7 +49,7 @@ export function ApprovalCard({ api, scope, conversationId, message, approval, st
     : error === 'WAIT_RECIPIENT_REQUIRED' ? t('tw_approval_requester_only') : error ? messageErrorText(error, locale) : '';
   return <section className="team-approval" aria-label={t('tw_approval_title')}>
     <p><b>{t('teams_approval_title_fmt', approval.title)}</b></p>
-    <ul>{approval.changes.map((change, index) => <li key={index}>{approvalChangeText(change, locale)}</li>)}</ul>
+    {approval.changes.length > 0 && <ul>{approval.changes.map((change, index) => <li key={index}>{approvalChangeText(change, locale)}</li>)}</ul>}
     {state === 'decide' ? <>
       <p className="teams-hint">{t('teams_approval_hint')}</p>
       <div className="teams-row-actions">

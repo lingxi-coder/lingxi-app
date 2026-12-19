@@ -12,7 +12,7 @@ const MAX_INLINE_ROWS = 512;
 const MAX_INLINE_CHANGES = 2048;
 const MAX_PAGE_BYTES = 8 * 1024 * 1024;
 type Read = (request: ChatReadRequest) => Promise<ChatReadResult>;
-type SourceScope = Pick<ChatReadRequest, 'teamId' | 'conversationId' | 'generation'>;
+type SourceScope = Pick<ChatReadRequest, 'teamId' | 'conversationId' | 'generation' | 'postId'>;
 export interface HistoryArchive {
   key: string;
   sha256: string;
@@ -82,9 +82,9 @@ export async function readBotInput(read: Read, stageFor: (key: string, task: str
     return part.messages;
   };
   const key = createHash('sha256').update(JSON.stringify([scope.teamId, scope.sharedBotId, scope.conversationId,
-    scope.sessionEpoch, taskId, cursor.sessionRevision, from, to, end, cursor.lastChangeSeq, inlineFrom, scoped.generation])).digest('hex');
+    scope.sessionEpoch, scope.sessionPartition ?? null, taskId, cursor.sessionRevision, from, to, end, cursor.lastChangeSeq, inlineFrom, scoped.generation])).digest('hex');
   const task = createHash('sha256').update(JSON.stringify([scope.teamId, scope.sharedBotId, scope.conversationId,
-    scope.sessionEpoch, taskId])).digest('hex');
+    scope.sessionEpoch, scope.sessionPartition ?? null, taskId])).digest('hex');
   // Later appends leave every historical page intact, including the last partial
   // edits page: its results only concern messages already consumed by this Bot.
   const version = createHash('sha256').update(JSON.stringify([task, scoped.generation, cursor.sessionRevision,

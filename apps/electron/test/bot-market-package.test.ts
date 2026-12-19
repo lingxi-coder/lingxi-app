@@ -392,7 +392,7 @@ test('Bot and application deep links remain separate and reject credentials/fore
     assert.throws(() => parseDeepLink(value));
 });
 
-test('Desktop ACK follows atomic Bot commit and exact replay recovers a lost cross-device response', async (t) => {
+for (const loss of ['before commit', 'after commit'] as const) test(`Desktop handoff resumes when the ACK is lost ${loss}`, async (t) => {
   const f = await fixture(t),
     p = f.prepared;
   const release = {
@@ -409,33 +409,47 @@ test('Desktop ACK follows atomic Bot commit and exact replay recovers a lost cro
     downloadPath: '/api/v3/bots/listing1/versions/release1/download',
   };
   let completed: { instanceId: string; releaseDigest: string } | undefined,
-    loseAck = true;
+    attempted: { instanceId: string; releaseDigest: string } | undefined,
+    loseAck = true, started = false, claimId: string | undefined, downloads = 0;
   const keys: string[] = [];
   const api = new MarketApiClient(
     async () => 'own-token',
     'https://market.test/api/v3/',
     (async (input, init) => {
       const path = new URL(String(input)).pathname;
+      if (path.endsWith('/claim')) {
+        if (!started) assert.equal(f.store.list().length, 1, 'claim happens before committing the new Bot');
+        const request = JSON.parse(init!.body as string);
+        assert.match(request.claimId, /^[a-f0-9]{64}$/u);
+        claimId = request.claimId;
+        return Response.json({ data: { status: started ? 'committing' : 'claimed', instanceId: null } });
+      }
+      if (path.endsWith('/start')) {
+        assert.equal(f.store.list().length, 1, 'start must authorize local creation');
+        assert.equal(JSON.parse(init!.body as string).claimId, claimId);
+        started = true;
+        return Response.json({ data: { status: 'committing', instanceId: null } });
+      }
       if (path.endsWith('/complete')) {
         const body = JSON.parse(init!.body as string);
+        assert.equal(body.claimId, claimId);
         assert.equal(
           f.store.list().length,
           2,
           'ACK must follow one committed installation',
         );
-        assert.equal(
-          f.store.get(body.instanceId).marketOrigin?.digest,
-          body.releaseDigest,
-        );
-        if (completed) assert.deepEqual(body, completed);
-        completed = body;
+        assert.equal(body.releaseDigest, p.preview.digest);
+        if (attempted) assert.deepEqual(body, attempted);
+        attempted = body;
         keys.push(
           (init!.headers as Record<string, string>)['Idempotency-Key']!,
         );
         if (loseAck) {
           loseAck = false;
+          if (loss === 'after commit') completed = body;
           throw new Error('receipt ACK lost');
         }
+        completed = body;
         return Response.json({ data: { status: 'installed', ...completed } });
       }
       if (path.endsWith('/bot-install-intents/handoff1'))
@@ -445,11 +459,11 @@ test('Desktop ACK follows atomic Bot commit and exact replay recovers a lost cro
             listingId: 'listing1',
             versionId: 'release1',
             releaseDigest: p.preview.digest,
-            status: completed ? 'installed' : 'awaiting_desktop',
+            status: completed ? 'installed' : started ? 'committing' : 'awaiting_desktop',
             instanceId: completed?.instanceId ?? null,
           },
         });
-      if (path.endsWith('/download')) return new Response(p.archive);
+      if (path.endsWith('/download')) { downloads++; return new Response(p.archive); }
       return Response.json({ data: release });
     }) as typeof fetch,
   );
@@ -472,6 +486,11 @@ test('Desktop ACK follows atomic Bot commit and exact replay recovers a lost cro
     ),
     /ACK lost/,
   );
+  if (loss === 'before commit') {
+    assert.equal(completed, undefined);
+    const installed = f.store.get(attempted!.instanceId);
+    f.store.upgradeFromMarket(installed.bot_id, installed.revision, { releaseId: 'release2', digest: 'f'.repeat(64) }, []);
+  }
   const retried = await new BotMarketInstaller(options).install(
     'listing1',
     'release1',
@@ -480,7 +499,10 @@ test('Desktop ACK follows atomic Bot commit and exact replay recovers a lost cro
   );
   assert.equal(retried?.bot_id, completed?.instanceId);
   assert.equal(f.store.list().length, 2);
-  assert.equal(keys[0], keys[1]);
+  assert.equal(downloads, 1, 'recovery uses the existing installation');
+  assert.equal(keys.length, loss === 'after commit' ? 1 : 2);
+  assert.equal(new Set(keys).size, 1);
+  if (loss === 'before commit') assert.equal(retried?.marketOrigin?.releaseId, 'release2');
 });
 
 test('publication recovery restores reviewed immutable bytes after restart and rejects tampered text', async (t) => {
@@ -553,10 +575,12 @@ test(
       (async (input, init) => {
         const path = new URL(String(input)).pathname;
         const receipt =
-          /\/bot-install-intents\/(handoff[12])(?:\/(complete))?$/.exec(path);
+          /\/bot-install-intents\/(handoff[12])(?:\/(claim|start|complete))?$/.exec(path);
         if (receipt) {
           const id = receipt[1]!;
-          if (receipt[2]) {
+          if (receipt[2] === 'claim') return Response.json({ data: { status: 'claimed', instanceId: null } });
+          if (receipt[2] === 'start') return Response.json({ data: { status: 'committing', instanceId: null } });
+          if (receipt[2] === 'complete') {
             const body = JSON.parse(init!.body as string);
             assert.equal(
               f.store.list().length,
@@ -649,11 +673,70 @@ test(
     assert.equal(retried?.bot_id, direct.bot_id);
     assert.equal(creates, 1);
     assert.equal(downloads, 3);
-    assert.equal(acknowledgments.get('handoff1')?.length, 2);
+    assert.equal(acknowledgments.get('handoff1')?.length, 1);
     assert.equal(acknowledgments.get('handoff2')?.length, 1);
-    assert.equal(
-      acknowledgments.get('handoff1')?.[0],
-      acknowledgments.get('handoff1')?.[1],
-    );
   },
 );
+
+test('an expired Market handoff is refused before any package download', async (t) => {
+  const { store } = botFixture(t, { ids: true });
+  const paths: string[] = [];
+  const api = new MarketApiClient(async () => 'own-token', 'https://market.test/api/v3/', (async request => {
+    paths.push(new URL(String(request)).pathname);
+    return Response.json({ data: { listingId: 'listing1', versionId: 'release1', releaseDigest: 'a'.repeat(64),
+      status: 'expired', instanceId: null } });
+  }) as typeof fetch);
+  const installer = new BotMarketInstaller({
+    store, api, accountId: () => 'own-account', assertAvailable: () => {}, changed: () => {},
+    confirm: async () => assert.fail('an expired receipt cannot open confirmation'),
+    createBot: () => assert.fail('an expired receipt cannot create a Bot'),
+  });
+  await assert.rejects(installer.install('listing1', 'release1', undefined, 'handoff1'), /handoff expired/);
+  assert.deepEqual(paths, ['/api/v3/bot-install-intents/handoff1']);
+  assert.equal(store.list().length, 0);
+});
+
+test('only one of two Desktop profiles materializes the same browser handoff', async (t) => {
+  const f = await fixture(t), other = botFixture(t, { ids: true });
+  const p = f.prepared;
+  const release = { id: 'release1', appId: 'listing1', resourceKind: 'bot', schema: 3,
+    manifest: p.preview.manifest, files: p.inventory, dependencies: [], releaseDigest: p.preview.digest,
+    sha256: sha256(p.archive), sizeBytes: p.archive.length, downloadPath: '/api/v3/bots/listing1/versions/release1/download' };
+  let claimed: string | undefined, completed: string | undefined, attempts = 0, committing = false;
+  const api = new MarketApiClient(async () => 'own-token', 'https://market.test/api/v3/', (async (request, init) => {
+    const path = new URL(String(request)).pathname;
+    if (path.endsWith('/download')) return new Response(p.archive);
+    const intent = { id: 'handoff1', listingId: 'listing1', versionId: 'release1', releaseDigest: p.preview.digest,
+      status: completed ? 'installed' : committing ? 'committing' : claimed ? 'claimed' : 'awaiting_desktop', instanceId: completed ?? null };
+    if (path.endsWith('/claim')) {
+      const { claimId } = JSON.parse(init!.body as string);
+      attempts++;
+      if (claimed && claimed !== claimId) return Response.json({ error: { code: 'INSTALL_INTENT_CLAIMED' } }, { status: 409 });
+      claimed = claimId;
+      return Response.json({ data: { ...intent, status: completed ? 'installed' : committing ? 'committing' : 'claimed' } });
+    }
+    if (path.endsWith('/start')) {
+      assert.equal(JSON.parse(init!.body as string).claimId, claimed);
+      committing = true;
+      return Response.json({ data: { ...intent, status: 'committing' } });
+    }
+    if (path.endsWith('/complete')) {
+      const { claimId, instanceId } = JSON.parse(init!.body as string);
+      assert.equal(claimId, claimed);
+      assert.equal(committing, true);
+      completed = instanceId;
+      return Response.json({ data: { ...intent, status: 'installed', instanceId } });
+    }
+    return Response.json({ data: path.endsWith('/handoff1') ? intent : release });
+  }) as typeof fetch);
+  const install = (store: typeof f.store) => new BotMarketInstaller({
+    store, api, accountId: () => 'own-account', assertAvailable: () => {}, confirm: async () => true, changed: () => {},
+    createBot: (input, origin, prepare) => store.createFromMarket(input, origin, prepare),
+  }).install('listing1', 'release1', undefined, 'handoff1');
+  const outcomes = await Promise.allSettled([install(f.store), install(other.store)]);
+  assert.equal(attempts, 2);
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+  const refused = outcomes.find(result => result.status === 'rejected') as PromiseRejectedResult;
+  assert.equal(refused.reason.code, 'INSTALL_INTENT_CLAIMED');
+  assert.deepEqual([...f.store.list(), ...other.store.list()].filter(bot => bot.marketOrigin).map(bot => bot.bot_id), [completed]);
+});

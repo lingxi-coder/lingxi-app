@@ -201,7 +201,7 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
     const changeSeq = chat.value.lastChangeSeq + 1;
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
-    tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
+    tx.update(messageRef, { attachments, editedAt: new Date(now), changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       ...(channelGeneration ? { channelGeneration } : {}),
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at: FieldValue.serverTimestamp() });

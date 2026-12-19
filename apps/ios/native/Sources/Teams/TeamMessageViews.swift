@@ -442,7 +442,7 @@ struct TeamMessageCell: View {
                 }
             }
         }
-        if ids.isEmpty, let artifactId = message.artifactId {
+        if let artifactId = message.artifactId, !ids.contains(where: { context.model.taskIndex().tasksByID[$0]?.artifactId == artifactId }) {
             Button {
                 Task { try? await context.model.openArtifact(artifactId) }
             } label: {

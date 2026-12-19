@@ -78,8 +78,8 @@ export class BotMarketHost {
       api: this.api,
       accountId: options.accountId,
       assertAvailable: () => options.service.assertAvailable(),
-      upgradeBot: (botId, expectedRevision, release) =>
-        options.service.upgradeFromMarket(botId, expectedRevision, release),
+      upgradeBot: (botId, expectedRevision, release, files) =>
+        options.service.upgradeFromMarket(botId, expectedRevision, release, files),
     });
   }
   private async remember(prepared: PreparedBotPackage): Promise<void> {

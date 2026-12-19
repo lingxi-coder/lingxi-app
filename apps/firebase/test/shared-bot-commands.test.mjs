@@ -6,7 +6,7 @@ import { explicitScheduleRequest } from '../src/shared-bots.mjs';
 const command = (action, payload) => ({ schemaVersion: 1, commandId: 'command_0001', teamId: 'team_0001', generation: 1, action, payload });
 const host = { deploymentId: 'deployment_01', hostId: 'host_0001', accountEpoch: 1 };
 
-test('a legacy host reports explicit recurring requests without intercepting an ordinary weekly report', () => {
+test('the schedule hint recognizes supported phrasing for optional DM triage', () => {
   for (const request of ['每个工作日早上 9 点汇总待办', 'Every Friday at 9 send a report', 'Please remind me daily at 9',
     '毎日 9 時に送って', '매일 오전 9시에 보내주세요', '列出定时任务']) assert.equal(explicitScheduleRequest(request), true, request);
   for (const request of ['Summarize our weekly report', 'Send this file', '汇总今天的会议记录']) assert.equal(explicitScheduleRequest(request), false, request);
@@ -16,8 +16,9 @@ test('chat schedule command shapes bind host authority separately from human man
   const hostOp = { ...host, taskId: 'task_0001', permitId: 'permit_0001', logicalStepId: 's/1' };
   const accepts = (action, payload) => sharedBotCommand.safeParse(command(action, payload)).success;
   assert.ok(accepts('hostChatSchedule', { ...hostOp, action: 'create', title: 'Report', prompt: 'List changes', cron: '0 9 * * 1-5' }));
-  assert.ok(accepts('hostChatSchedule', { ...hostOp, action: 'list' }));
+  assert.ok(!accepts('hostChatSchedule', { ...hostOp, action: 'list' }));
   const list = { ...host, taskId: hostOp.taskId, permitId: hostOp.permitId, action: 'list' };
+  assert.ok(accepts('hostChatSchedule', list));
   const after = '1796428800000:schedule_0001';
   assert.ok(accepts('hostChatSchedule', { ...list, after }));
   assert.ok(accepts('hostChatSchedule', { ...list, scheduleId: 'schedule_0001' }));

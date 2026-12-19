@@ -551,7 +551,7 @@ test('brand discovery failures never fall back to an unrelated workspace', async
   await assert.rejects(runClaim(h.service, h.globalSource, 'failed-discovery', task()), /brand paths unavailable/);
   assert.equal(h.background.length, 0);
   assert.equal(h.managedSessions.size, 0);
-  assert.deepEqual(await readdir(h.directory), ['scheduled-notifications.json']);
+  assert.deepEqual(await readdir(h.directory), ['scheduled-notification-receipts.json']);
 });
 
 // ---- The workspaces of Bots ----
@@ -750,6 +750,24 @@ test('a dataset can be approved for a Bot\'s routine only if the Bot\'s scope na
   b.remove();
   assert.throws(() => h.service.assertRoutineDataset(b.workspace, 'orders'), /DATASET_OUTSIDE_BOT_SCOPE/, 'a Bot that is gone reaches nothing');
   h.service.assertRoutineDataset(h.project, 'anything');
+});
+
+test('a Bot routine pauses when its Bot is deleted while preparing the run', async t => {
+  const h = await harness(t), b = botsOf(h);
+  const entered = deferred(), release = deferred();
+  const service = h.createService({ datasetTasks: () => ({ async open() {
+    entered.resolve();
+    await release.promise;
+    return undefined;
+  } }) });
+  t.after(() => service.dispose());
+  service.attachBots(b.api);
+  const run = runClaim(service, h.runtime({ projectPath: b.workspace, sessionId: targetId }), 'deleted-during-prepare', task());
+  await entered.promise;
+  b.deleting.add(b.workspace);
+  release.resolve();
+  await assert.rejects(run, /paused: The Bot is unavailable/u);
+  assert.deepEqual([b.claims, h.background, h.turns, h.bindings], [[], [], [], []]);
 });
 
 test('a routine of a Bot that was given no folder runs in the Bot\'s own, and is claimed all the same', async (t) => {

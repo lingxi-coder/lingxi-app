@@ -121,6 +121,28 @@ beforeEach(async () => {
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
 
+test('a wider-audience delegating Bot never receives a protected channel reply', options, async () => {
+  const conversationId = 'channel_delegation';
+  const readers = [asker, owner, member].map(actor => ({ uid: actor.uid, generation: 1 }));
+  await publishBot(botB, { ...defaults[botB], usePolicy: { mode: 'listed', members: readers } });
+  await execute('createConversation', { conversationId, kind: 'channel', title: 'Delegation',
+    participantUids: readers.map(actor => actor.uid), sharedBotIds: [botA, botB] }, asker);
+  const submitted = await execute('submit', { conversationId, channelGeneration: 1, messageId: 'initial_request',
+    changeId: 'initial_change', text: asking, targets: [botA] }, asker);
+  const taskId = submitted.tasks[0].taskId;
+  const first = await startTask(taskId, botA);
+  const parked = await pauseOn(first, botA, botB);
+  assert.equal(parked.state, 'waiting');
+  const id = delegationId(taskId, stepOf(taskId));
+  const delegated = await delegationData(id);
+  const second = await startTask(delegated.targetTaskId, botB);
+  await complete(second, botB, reply);
+  assert.deepEqual((await prepare(botA, taskId)).wait.delegation,
+    { delegationId: id, targetBotId: botB, targetName: 'Beta', outcome: 'withheld' });
+  assert.equal((await delegationData(id)).result, undefined);
+  assert.ok(!(await lines(conversationId)).some(line => line.includes(reply)));
+});
+
 test('delegateTask: a Bot asks another Bot of the Chat as itself, the other Bot answers in the Chat, and one step is one delegation', options, async () => {
   const { taskId, started } = await runA(1), before = await chatMessages(trip);
   assert.deepEqual(offered(started), [botB, botC], 'the run is offered the Bots it may ask');

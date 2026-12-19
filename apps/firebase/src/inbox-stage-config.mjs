@@ -7,7 +7,7 @@ export const inboxStageFunctions = [
   'pruneNotifications', 'prunePushRegistrations', 'pruneTeamUploads', 'sweepInboxWork',
   'onNotificationOfferRemoved', 'onInboxNotice', 'onInboxReadBatch', 'onInboxBootstrap',
   'onInboxSourceBinding', 'onInboxAssistantConsent', 'onFriendChatUpdated', 'onFriendChatRead',
-  'onTeamMembershipCleanup', 'sweepTeamMembershipCleanups', 'dispatchDueChatSchedules',
+  'onTeamMembershipCleanup', 'sweepTeamMembershipCleanups',
   ...['Team', 'Service'].flatMap(scope =>
     ['Conversation', 'Read', 'Member', 'Task', 'Policy', 'BotPolicy'].map(kind => 'onInbox' + scope + kind))
 ];

@@ -92,7 +92,7 @@ export async function delegationOffers(store, { tx, team, task, bot, deployment,
  * `{ ok: false, code }` is a refusal the delegating Bot is told in words (nothing was written); anything else that is wrong throws as every command does.
  * The caller has read everything it writes and writes only after this returns.
  */
-export async function delegate(store, { tx, team, task, bot, deployment, now, call, waitId }) {
+export async function delegate(store, { tx, team, task, bot, deployment, now, call, waitId, gate }) {
   const ref = team.collection('delegations').doc(delegationId(task.taskId, call.logicalStepId));
   const targetRef = team.collection('sharedBots').doc(call.target);
   const [existing, conversation, targetDoc] = await tx.getAll(ref, team.collection('conversations').doc(task.conversationId), targetRef);
@@ -114,6 +114,7 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
   if (await usedByRoot(tx, team, task.rootTaskId) >= delegationsPerRoot) return refused('DELEGATION_LIMIT');
   if (!bot.delegation?.daily) return refused('DELEGATION_NOT_ALLOWED');
   const messageId = botId(['delegation', ref.id]), changeId = botId(['delegation-change', ref.id]);
+  const replyTo = task.scheduledOccurrence ? gate.postId : task.messageId;
   const links = [...(task.delegation?.chain ?? chain.map((id, index) => ({ sharedBotId: id, name: index === chain.length - 1 ? bot.name : id }))), { sharedBotId: call.target, name: target.name }];
   let receipt;
   try {
@@ -122,7 +123,7 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
         quotaOwner: bot.identity.sharedBotId, dailyLimit: bot.delegation.daily,
         // Kept on the target's task, and shown with it.
         task: { delegationId: ref.id, rootTaskId: task.rootTaskId, parentTaskId: task.taskId, parentBotId: bot.identity.sharedBotId, depth, chain: links, expectReply: call.expectReply } },
-      command: { payload: { conversationId: task.conversationId, messageId, changeId, text: `@${target.name} ${call.text}`, targets: [call.target], replyTo: task.messageId,
+      command: { payload: { conversationId: task.conversationId, messageId, changeId, text: `@${target.name} ${call.text}`, targets: [call.target], ...(replyTo ? { replyTo } : {}),
         ...(conversation.data()?.kind === 'channel' ? { channelGeneration: task.channelGeneration ?? 1 } : {}) } } });
   } catch (error) {
     // `submit` writes nothing before it has checked everything: a refusal of the Chat, the person or the quota leaves the transaction as it was.

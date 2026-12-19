@@ -144,8 +144,8 @@ function attachmentsOf(value: unknown): MessageAttachment[] {
 /** The approval request on a Bot's message. A request that does not read as one is not shown as one. */
 function approvalOf(value: unknown): ListApproval | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { title, changes } = value as { title?: unknown; changes?: unknown };
-  if (typeof title !== 'string' || !Array.isArray(changes) || !changes.length) return undefined;
+  const { title, changes, privateReview } = value as { title?: unknown; changes?: unknown; privateReview?: unknown };
+  if (typeof title !== 'string' || !Array.isArray(changes) || (!changes.length && privateReview !== true)) return undefined;
   const read: ListApprovalChange[] = [];
   for (const change of changes as Array<Record<string, unknown>>) {
     if (!change || typeof change !== 'object' || !['add', 'update', 'remove'].includes(change.op as string)) return undefined;

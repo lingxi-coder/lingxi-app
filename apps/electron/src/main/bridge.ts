@@ -1230,7 +1230,8 @@ export class SessionRuntime {
         try { options.onSent?.(); } catch { /* Whoever wanted to know cannot make the turn fail. */ }
       };
       try {
-        const sent = this.sendPrompt(prompt, [], turnId, undefined, options.source ?? { origin: 'scheduled' });
+        const sent = this.sendPrompt(prompt, [], turnId, undefined, options.source ?? { origin: 'scheduled' },
+          options.authorize ? { authorize: options.authorize } : undefined);
         if (sent) sent.then(sentToEngine, failed);
         else sentToEngine();
       } catch (error) { failed(error); }

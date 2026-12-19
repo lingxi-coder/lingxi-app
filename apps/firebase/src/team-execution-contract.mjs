@@ -46,7 +46,7 @@ export const sourceMessage = z.object({
   'Recalled source must not retain text or a Dataset reference');
 export const chatInputBatch = z.object({
   schemaVersion: z.literal(1), batchId: id, teamId: id, sharedBotId: id, conversationId: id,
-  sessionEpoch: positive, expectedSessionRevision: cursor,
+  sessionEpoch: positive, sessionPartition: z.string().regex(/^[a-f0-9]{64}$/u).optional(), expectedSessionRevision: cursor,
   fromSeqExclusive: cursor, toSeqInclusive: positive, lastChangeSeq: cursor,
   bootstrap: z.boolean(), currentMessageId: id, messages: z.array(sourceMessage).min(1), changes: z.array(sourceMessage),
 }).strict().superRefine((value, ctx) => {
@@ -83,6 +83,16 @@ export function sharedBotPermits(bot, requester) {
   const record = sharedBotRecord.parse(bot), member = memberRef.parse(requester);
   return record.state === 'published' && (record.usePolicy.mode === 'all'
     || record.usePolicy.members.some(value => value.uid === member.uid && value.generation === member.generation));
+}
+
+export const sameMember = (left, right) => left.uid === right.uid && left.generation === right.generation;
+
+export function publishedInputPermits(grant, member) {
+  if (sameMember(grant.publisher, member)) return true;
+  const use = grant.usePolicy.mode === 'all' || grant.usePolicy.members.some(reader => sameMember(reader, member));
+  const source = grant.sourceAudience;
+  return use && (grant.kind === 'persona' || source.mode === 'team'
+    || source.mode === 'listed' && source.members.some(reader => sameMember(reader, member)));
 }
 
 /** Called only after the host's shared message service has checked current ACL

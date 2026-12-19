@@ -105,6 +105,7 @@ internal data class TeamChatSchedule(
     val canDisable: Boolean,
     val lastMissed: TeamChatScheduleMiss? = null,
     val pendingRun: TeamChatScheduleRun? = null,
+    val pauseReason: String? = null,
 ) {
     fun summary() = copy(details = details.copy(prompt = ""))
 
@@ -141,6 +142,7 @@ internal data class TeamChatSchedule(
             status = value.getString("status"),
             revision = value.getLong("revision"),
             nextRunAt = value.opt("nextRunAt").let { (it as? Number)?.toLong() },
+            pauseReason = value.opt("pauseReason") as? String,
             lastRun = value.optJSONObject("lastRun")?.let(TeamChatScheduleRun::parse),
             canManage = value.getBoolean("canManage"),
             canDisable = value.getBoolean("canDisable"),

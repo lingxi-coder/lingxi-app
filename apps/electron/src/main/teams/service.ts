@@ -1,3 +1,4 @@
+import { readHostSchedulePlan, type HostScheduleFeedUpdate } from './scheduleClock.js';
 import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
 import type { FirebaseOptions } from 'firebase/app';
@@ -40,6 +41,46 @@ export interface LocalTeamHost {
   stopBinding(teamId: string, sharedBotId: string): void;
   close(): void;
 }
+export function watchSharedBotScheduleFeed(sdk: Pick<typeof import('firebase/firestore'), 'collection' | 'onSnapshot' | 'query' | 'where'>,
+  db: Firestore, ownerUid: string,
+  bot: { teamId: string; sharedBotId: string; generation: number; ownerSince: number }, next: (update: HostScheduleFeedUpdate) => void,
+  failed: (error: unknown) => void, current: () => boolean, watchSnapshot?: typeof import('firebase/firestore').onSnapshot): () => void {
+  const { collection, onSnapshot, query, where } = sdk;
+  const plans = query(collection(db, 'teams', bot.teamId, 'sharedBots', bot.sharedBotId, 'chatScheduleFeed'),
+    where('ownerUid', '==', ownerUid), where('ownerGeneration', '==', bot.generation), where('ownerSince', '==', bot.ownerSince));
+  let synchronized = false;
+  return (watchSnapshot ?? onSnapshot)(plans, { includeMetadataChanges: true }, snapshot => {
+    if (!current()) return;
+    try {
+      if (snapshot.metadata.fromCache) {
+        if (synchronized) next({ kind: 'unavailable' });
+        synchronized = false;
+        return;
+      }
+      const readPlan = (doc: (typeof snapshot.docs)[number]) => {
+        const plan = readHostSchedulePlan(doc.data());
+        if (plan.id !== doc.id) throw new Error('INVALID_CHAT_SCHEDULE_FEED');
+        return plan;
+      };
+      if (!synchronized) {
+        next({ kind: 'reset', plans: snapshot.docs.map(readPlan) });
+        synchronized = true;
+        return;
+      }
+      const changed = snapshot.docChanges();
+      if (changed.length) {
+        const plans = [], removed = [];
+        for (const change of changed) {
+          const plan = readPlan(change.doc);
+          if (change.type === 'removed') removed.push({ id: plan.id, clockVersion: plan.clockVersion });
+          else plans.push(plan);
+        }
+        next({ kind: 'changes', plans, removed });
+      }
+    } catch (error) { failed(error); }
+  }, failed);
+}
+
 /** Main owns the credential and SDK; IPC carries only typed membership data. */
 export class TeamsService {
   private readonly events = new EventEmitter();
@@ -61,6 +102,7 @@ export class TeamsService {
   private readonly rosterLeases = new Map<string, { stop(): void }>();
   private stops = new Map<string, () => void>();
   private failed = new Map<string, number>();
+  private readonly hostSignalRetries = new Map<string, number>();
   private readonly stopAccount: () => void;
   private host?: LocalTeamHost;
   constructor(private readonly account: Account, private readonly config: FirebaseOptions, private readonly base = 'https://lingxios.net',
@@ -93,7 +135,7 @@ export class TeamsService {
     for (const stop of this.stops.values()) stop();
     this.releaseRosterWatches('');
     this.stops.clear();
-    this.failed.clear(); this.messageLeases.clear();
+    this.failed.clear(); this.hostSignalRetries.clear(); this.messageLeases.clear();
     const previousData = this.dataSession;
     this.dataSession = undefined; this.dataOpening = undefined;
     this.dataOperation = this.dataOperation.then(async () => { await previousData?.close(clearAuthentication); }).catch(() => undefined);
@@ -386,11 +428,19 @@ export class TeamsService {
     return result;
   }
 
+  async watchHostChatSchedules(context: TeamAccountContext, bot: { teamId: string; sharedBotId: string; generation: number; ownerSince: number },
+    next: (update: HostScheduleFeedUpdate) => void, failed: (error: unknown) => void): Promise<() => void> {
+    this.assertHostContext(context);
+    const session = await this.connect(context.uid); this.assertHostContext(context);
+    return watchSharedBotScheduleFeed(this.sdk!, session.db, context.uid, bot, next, failed,
+      () => context.epoch === this.epoch, this.watchSnapshot);
+  }
+
   async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T> {
     this.assertHostContext(context);
     if (command.schemaVersion !== 1 || ![
       'listSharedBots', 'publishSharedBot', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks', 'publishChannelMessage',
-      'prepareTask', 'validateTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getTask',
+      'claimChatSchedule', 'failScheduledPreparation', 'prepareTask', 'validateTask', 'checkTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getHostTask',
       'readTaskList', 'hostChatSchedule', 'recordOperation', 'writeTaskList', 'readAttachmentParts',
       'putTransferPart', 'offerTransfer', 'acceptTransfer', 'readTransferPart', 'completeTransfer', 'declineTask', 'recordTriage', 'listTriage', 'bidReply', 'delegateTask', 'detachDelegation',
     ].includes(command.action as string)) throw new Error('INVALID_INPUT');
@@ -398,12 +448,12 @@ export class TeamsService {
     const { collection, onSnapshot } = this.sdk!;
     if (command.action === 'listHostTasks' && typeof command.teamId === 'string') {
       const key = `host:signals:${command.teamId}:${command.generation}`;
-      if (!this.stops.has(key) && !this.failed.has(key)) {
+      if (!this.stops.has(key) && (this.hostSignalRetries.get(key) ?? 0) <= Date.now()) {
         this.stops.set(key, (this.watchSnapshot ?? onSnapshot)(collection(session.db, 'teams', command.teamId, 'signals'), { includeMetadataChanges: true }, snapshot => {
-          if (context.epoch === this.epoch && !snapshot.metadata.fromCache) this.events.emit('messages');
+          if (context.epoch === this.epoch && !snapshot.metadata.fromCache && snapshot.docChanges().length) this.events.emit('messages');
         }, () => {
           if (context.epoch !== this.epoch) return;
-          this.stops.get(key)?.(); this.stops.delete(key); this.failed.set(key, command.generation as number);
+          this.stops.get(key)?.(); this.stops.delete(key); this.hostSignalRetries.set(key, Date.now() + 30_000);
           this.events.emit('change', { invalidated: true });
         }));
       }

@@ -31,6 +31,7 @@ export class FakeSession implements TaskRuntime {
 
   runHostTurn(prompt: string, options?: HostTurnOptions): Promise<HostTurnResult> {
     return new Promise((resolve, reject) => {
+      options?.authorize?.();
       this.turns.push({ prompt, options, finish: resolve, fail: reject });
       options?.signal?.addEventListener('abort', () => { if (!this.ignoreAbort) resolve({ status: 'cancelled', text: '' }); }, { once: true });
       // The engine has the prompt as soon as the turn is under way.
@@ -55,10 +56,12 @@ export class FakeRuntimes implements TaskRuntimes {
   readonly sessions = new Map<string, FakeSession>();
   readonly opened: Array<{ ref: SessionRef; empty: boolean; model: string | undefined }> = [];
   failWith: Error | undefined;
+  beforeOpen?: () => Promise<void>;
   ignoreAbort = false;
 
   async withSession<T>(ref: SessionRef, empty: boolean, model: string | undefined, operation: (runtime: TaskRuntime) => Promise<T>): Promise<T> {
     this.opened.push({ ref, empty, model });
+    if (this.beforeOpen) await this.beforeOpen();
     if (this.failWith !== undefined) throw this.failWith;
     let session = this.sessions.get(ref.sessionId);
     if (session === undefined) {

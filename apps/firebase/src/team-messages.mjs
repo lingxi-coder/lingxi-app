@@ -10,7 +10,7 @@ import { mirrorHttpRead } from './inbox-store.mjs';
 import { shard } from './inbox-model.mjs';
 import { channelCommand, channelFields, channelMessageFields, countPostReply, executeChannelCommand, interactWithPost } from './channel-settings.mjs';
 import { PAIR_CONVERSATION_ID, createTeamConversation } from './team-conversations.mjs';
-import { SharedBotsStore } from './shared-bots.mjs';
+import { recallProtectedAnswer, SharedBotsStore } from './shared-bots.mjs';
 import { completeLastMessage, contentPreview, messagePreview } from './team-message-preview.mjs';
 import { recallAttachments } from './team-attachments.mjs';
 import { mentionEntitiesSchema, mentionFields, mentionMemberRefs, preserveMentionEntities, validMentionEntities } from './team-mentions.mjs';
@@ -217,7 +217,7 @@ export class TeamMessagesStore {
       if (input.operation === 'create' && existing.exists) fail(409, 'MESSAGE_ID_CONFLICT');
       if (input.operation !== 'create' && (!m || m.author.kind !== 'user' || m.author.uid !== user.uid)) fail(403, 'MESSAGE_AUTHOR_REQUIRED');
       if (m?.recalled) fail(409, 'MESSAGE_RECALLED');
-      if (input.operation === 'edit' && m.kind === 'visualization') fail(409, 'MESSAGE_IMMUTABLE');
+      if (input.operation === 'edit' && (m.kind === 'visualization' || m.restrictedReply)) fail(409, 'MESSAGE_IMMUTABLE');
       const clock = this.clock();
       const activateVisualization = visualization
         ? await confirmVisualizationDelivery(tx, teamRef, c, input, user.uid, visualization, clock)
@@ -238,6 +238,7 @@ export class TeamMessagesStore {
         ? await channelMessageFields(tx, ref, c, `user:${user.uid}`,
           { replied, replyTo: input.replyTo, expectedMode: input.channelMode, failWith: fail }) : {};
       const releaseFiles = input.operation === 'recall' ? await recallAttachments(tx, teamRef, m, clock) : () => {};
+      const revokeAnswer = input.operation === 'recall' ? await recallProtectedAnswer(tx, teamRef, ref.id, input.messageId, m, clock) : () => {};
       // A recalled message takes its round and its waiting tasks with it.
       const recall = input.operation === 'recall' ? await recalled(tx, teamRef, ref.id, input.messageId, m) : { write() {} };
       // A new message also goes to the Chat's Bots that answer unasked; each one's host decides whether it does.
@@ -277,6 +278,7 @@ export class TeamMessagesStore {
           ...(m.formats?.length || formats?.length ? { formats: formats ?? [] } : {}),
           text: input.text, editedAt: now, changeSeq, changeId: input.changeId,
           ...(input.operation === 'recall' ? { recalled: true,
+            ...(m.restrictedReply ? { artifactId: FieldValue.delete() } : {}),
             ...(m.resourceRef ? { resourceRef: null, resourceGrant: null } : {}),
             ...(m.visualization ? { visualization: null } : {}) } : {}) });
         // Only the newest message is mirrored. An older edit/recall leaves the pointer alone; a recall never leaves its text behind.
@@ -285,7 +287,7 @@ export class TeamMessagesStore {
             ...(input.operation === 'recall' ? { recalled: true } : {}) };
         }
       }
-      tx.update(ref, update); tx.create(changeRef, change); releaseFiles(); recall.write(clock);
+      tx.update(ref, update); tx.create(changeRef, change); releaseFiles(); revokeAnswer(); recall.write(clock);
       return { messageId: input.messageId, changeId: input.changeId, changeSeq };
     }, ['list', 'readStates', 'postHistory', 'history', 'sync'].includes(input.action) ? { readOnly: true } : undefined);
   }

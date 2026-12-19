@@ -317,7 +317,9 @@ private fun ColumnScope.ServiceSession(model: HostedServicesModel, state: Hosted
         if (state.earlier != null) item("earlier") {
             TextButton(onClick = model::loadEarlier, enabled = !state.loadingHistory) { Text(stringResource(R.string.teams_messages_earlier)) }
         }
-        items(state.messages, key = { it.id }) { message -> ServiceMessage(message, service) }
+        items(state.messages, key = { it.id }) { message ->
+            ServiceMessage(message, service, !state.busy) { artifactId -> scope.launch { model.openArtifact(artifactId) } }
+        }
         items(unanswered, key = { "task:" + it.taskId }) { task -> ServiceTaskLine(task, state, model) }
     }
     if (state.olderWindow && ref != null) {
@@ -353,6 +355,7 @@ private fun ColumnScope.ServiceSession(model: HostedServicesModel, state: Hosted
             },
         )
     }
+    state.artifact?.let { HostedArtifactViewer(it, model::closeArtifact) }
     if (choosing) AlertDialog(
         onDismissRequest = { choosing = false }, title = { Text(stringResource(R.string.services_sessions)) },
         text = {
@@ -379,7 +382,7 @@ private fun ColumnScope.ServiceSession(model: HostedServicesModel, state: Hosted
  * tint of the row, never a bubble, and the service's carry its name. The name, the Question tag and the text are one accessibility element.
  */
 @Composable
-private fun ServiceMessage(message: TeamMessage, service: HostedServiceView) {
+private fun ServiceMessage(message: TeamMessage, service: HostedServiceView, canReadArtifact: Boolean, onArtifact: (String) -> Unit) {
     val bot = message.authorKind != "user"
     Row(
         Modifier.fillMaxWidth().padding(start = if (bot) 16.dp else 48.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
@@ -402,6 +405,14 @@ private fun ServiceMessage(message: TeamMessage, service: HostedServiceView) {
                 // The Bot writes Markdown: the chat's renderer, web links only. What the person typed is shown as typed.
                 TeamsBotText.rendersMarkdown(message.authorKind, message.recalled) -> AIText(markdown = message.text, modifier = Modifier.fillMaxWidth(), onOpenLink = rememberTeamBotLinkOpener())
                 else -> Text(message.text, style = MaterialTheme.typography.bodyLarge)
+            }
+            val artifactId = message.artifactId
+            if (bot && !message.recalled && artifactId != null) {
+                TextButton(
+                    enabled = canReadArtifact,
+                    onClick = { onArtifact(artifactId) },
+                    modifier = Modifier.testTag("services.artifact.open.${message.id}"),
+                ) { Text(stringResource(R.string.teams_artifact_open)) }
             }
         }
     }

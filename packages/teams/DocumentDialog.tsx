@@ -91,11 +91,12 @@ export function DocumentDialog({ api, scope, first, locale, renderMarkdown, peop
   const old = shown.revision < shown.currentRevision;
   return <Dialog title={shown.document.title} onClose={onClose}><article className="tw-artifact">
     <p className="tw-hint">{old ? t('tw_doc_revision_old_fmt', shown.revision, shown.currentRevision) : t('teams_doc_revision_fmt', shown.revision)}</p>
+    {shown.replyText && body(shown.replyText)}
     {body(shown.document.body)}
     {alert}
     <div className="tw-dialog-actions">
       {old ? <button type="button" disabled={busy} onClick={() => void attempt(async () => setShown(await read()))}>{t('teams_doc_show_latest')}</button>
-        : <button type="button" disabled={busy} onClick={() => { setError(''); setDraft({ ...shown.document }); }}>{t('teams_doc_edit')}</button>}
+        : !shown.readOnly && <button type="button" disabled={busy} onClick={() => { setError(''); setDraft({ ...shown.document }); }}>{t('teams_doc_edit')}</button>}
       <button type="button" disabled={busy} onClick={() => void attempt(async () => setHistory(await api.messages<ArtifactRevisions>(executionCommand(scope, 'listArtifactRevisions', { artifactId }))))}>{t('teams_doc_history')}</button>
       <button type="button" onClick={onClose}>{t('common_close')}</button>
     </div>

@@ -53,7 +53,7 @@ import type { PermissionModeId } from '@lingxi/bridge-client';
 
 import { isPermissionModeId } from '../host-utils.js';
 import { LOCAL_APP_MCP_DESCRIPTOR, LOCAL_APP_MCP_SERVER_NAME } from '../local-apps/mcpGateway.js';
-import { writeFileAtomic } from './files.js';
+import { TASK_TRANSFER_DIRECTORY, writeFileAtomic } from './files.js';
 import { routerToolRules } from './routerTools.js';
 import { stillBound, type BotRecord, type BotStore, type BotWorkspace } from './store.js';
 
@@ -95,6 +95,7 @@ export function pathRule(tool: 'Read' | 'Edit', absolutePath: string, directory 
 function isolatedPaths(store: BotStore, botId: string): string[] {
   const { userData, root, defaultConfigHomes, defaultWorkspaceRoots, defaultGlobalConfigs } = store.locations;
   const paths = new Set<string>(store.otherEntries(botId));
+  paths.add(join(store.botDir(botId), TASK_TRANSFER_DIRECTORY));
   // Every entry of the data folder but the Bots folder, whatever put it there:
   // the bridge's lockfiles, the settings, the account, the logs, the trash.
   for (const name of readdirSync(userData)) {

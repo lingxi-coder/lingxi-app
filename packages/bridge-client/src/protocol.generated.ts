@@ -2,7 +2,7 @@
 // Do not edit. Run scripts/checks/generate-client-protocol.py after updating the pin.
 // Nested DTOs and semantic validation remain in protocol.ts and validation.ts.
 
-// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=906d5d813a0a669b event_source=d95cf14732b3b6a4
+// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=a01a30b88764ad4b event_source=d95cf14732b3b6a4
 
 import type {
   AccountUsageRowDto,

@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from xml.etree.ElementTree import Element
 
 from run_goal_mobile_ci import android_failure_location
@@ -46,3 +47,19 @@ class AndroidFailureTests(unittest.TestCase):
             trace = f"INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: guest-probe={probe}\n"
             self.assertEqual(guest_exit_detail(trace, "UnifiedLocalAppsAcceptanceTest"), f", probe={probe}")
         self.assertEqual(guest_exit_detail("guest-probe=private", "UnifiedLocalAppsAcceptanceTest"), "")
+
+    def test_guest_exit_assertion_omits_streams_before_junit_serialization(self):
+        source = (Path(__file__).resolve().parents[2] /
+                  "apps/android/native/app/src/androidTest/java/com/lingxi/code/apps/"
+                  "UnifiedLocalAppsAcceptanceTest.kt").read_text()
+        start = source.index("val probe = when (tools.exitCode)")
+        end = source.index('val python = publish("python")', start)
+        assertions = source[start:end]
+        self.assertIn('assertEquals("guest-probe=$probe", 0, tools.exitCode)', assertions)
+        self.assertNotIn("tools.stderr", assertions)
+
+        detail = Element("failure", type="java.lang.AssertionError",
+                         message="guest-probe=node expected:<0> but was:<42>")
+        detail.text = "GUEST_STREAM_SENTINEL"
+        self.assertEqual(android_failure_location(detail, "example.UnifiedLocalAppsAcceptanceTest"),
+                         "java.lang.AssertionError, exit=42, probe=node")

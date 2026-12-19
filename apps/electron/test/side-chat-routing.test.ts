@@ -15,7 +15,7 @@ test('side commands retain admission correlation and work during a parent turn',
 });
 
 test('Side Chat slash requests carry validated inline images to runtime admission', () => {
-  const command = { type: 'run_slash_command', raw: '/model ready-model', images: [{ media_type: 'image/png', base64: 'AQID' }] };
+  const command = { type: 'run_slash_command', raw: '/model ready-model', images: [{ media_type: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }] };
   assert.deepEqual(validateClientCommand(submit(command)), submit(command));
   const source = readFileSync(join(process.cwd(), 'src/renderer/bridge/useSideChats.ts'), 'utf8');
   assert.doesNotMatch(source, /run_slash_command'\s*&&\s*side\.images\.length/);
@@ -63,4 +63,12 @@ test('child event envelope preserves a valid side identity and rejects an empty 
 test('Side Chat model checkpoints and restoration remain host-private', () => {
   assert.throws(() => validateClientCommand({ type: 'side_chat_restore', side_id: 'side-1', checkpoint_json: '{}', events_json: [] }));
   assert.throws(() => validateClientCommand(submit({ type: 'side_chat_restore', side_id: 'side-1', checkpoint_json: '{}', events_json: [] })));
+});
+
+test('dynamic commands require the matching child catalog and never enable nested sides', () => {
+  const catalog = new Map([['side-1', new Set(['review-doc', 'side'])]]);
+  const request = submit({ type: 'run_slash_command', raw: '/review-doc README', images: [], turn_id: 1 });
+  assert.deepEqual(validateClientCommand(request, undefined, catalog), request);
+  assert.throws(() => validateClientCommand({ ...request, side_id: 'side-2' }, undefined, catalog), /not allowed/);
+  assert.throws(() => validateClientCommand(submit({ type: 'run_slash_command', raw: '/side', images: [] }), undefined, catalog), /not allowed/);
 });

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge-client';
 import type { AllowedClientCommand } from '../../shared/clientCommands';
+import { appendUserPrompt } from './conversation';
 import type { ImageAttachment } from './imageInput';
-import { acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, type SideChatState } from './sideChatState';
+import { acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
 import { acknowledgeSideSlashPrompt, isSideSlashTerminalError, restoreSideSlashPromptAfterError, type SideSlashSubmissionSnapshot } from './sideSlashDraftRecovery.js';
 
 type SideEnvelope = { type: string; side_id?: string; side_ids?: string[]; request_id?: string; events_json?: string[]; request?: PermissionRequest; event_json?: string; message?: string };
@@ -17,6 +18,7 @@ export function useSideChats(hostId?: string) {
   const ended = useRef(new Set<string>());
   const sequences = useRef(new Map<string, number>());
   const submitting = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const ending = useRef(new Set<string>());
   const send = useCallback((sessionId: string, command: object) => {
     const host = window.lingxi;
@@ -102,7 +104,12 @@ export function useSideChats(hostId?: string) {
           setSides((current) => {
             const side = current[id];
             if (!side) return current;
-            let next = reduceSideChat(side, inner);
+            // The child stores the raw skill invocation only in replay. Its first
+            // live turn_started confirms that it belongs in the transcript.
+            const admitted = slash && inner.type === 'turn_started'
+              ? { ...side, conversation: appendUserPrompt(side.conversation, slash.text, slash.images) }
+              : side;
+            let next = reduceSideChat(admitted, inner);
             if (restoreAfterError && slash) next = restoreSideSlashPromptAfterError(next, slash);
             return { ...current, [id]: next };
           });
@@ -179,26 +186,42 @@ export function useSideChats(hostId?: string) {
     if (side.restoring) throw new Error('This Side Chat is being restored.');
     if (side.closing) throw new Error('Side Chat is closing');
     const isPrompt = text !== undefined;
-    if (isPrompt && submitting.current.has(side.id)) return;
-    if (isPrompt) submitting.current.add(side.id);
+    // Keep permission changes (including native confirmation) and prompt
+    // admission mutually exclusive. Cancellation and approvals must stay live.
+    const exclusive = isPrompt || ('type' in command && command.type === 'set_permission_mode');
+    if (exclusive) {
+      if (submitting.current.has(side.id)) throw new Error('Side Chat is processing another request.');
+      submitting.current.add(side.id);
+      setBusyIds(new Set(submitting.current));
+    }
     try {
       const isSlash = isPrompt && 'type' in command && command.type === 'run_slash_command';
       const turnId = isSlash ? ++nextSlashTurn.current : undefined;
+      const plan = text === undefined ? undefined : sidePlanPrompt(text);
+      if (plan) {
+        await request(side.hostId, { type: 'side_chat_submit', side_id: side.id,
+          command_json: JSON.stringify({ type: 'set_permission_mode', mode: 'plan' }) }, side.id);
+      }
       const submittedCommand = turnId === undefined ? command : { ...command, turn_id: turnId };
       const slash: SideSlashSubmissionSnapshot | undefined = turnId === undefined || text === undefined
         ? undefined
         : { hostId: side.hostId, sideId: side.id, turnId, text, images: [...(images ?? [])], draftRevision: side.draftRevision, acknowledged: false, terminalError: false };
       await request(side.hostId, { type: 'side_chat_submit', side_id: side.id, command_json: JSON.stringify(submittedCommand) }, side.id, text, images, slash);
-      if ('type' in command && command.type === 'set_model') {
+      if ('type' in command && (command.type === 'set_model' || command.type === 'set_permission_mode')) {
         await request(side.hostId, { type: 'side_chat_submit', side_id: side.id, command_json: JSON.stringify({ type: 'get_conversation_controls' }) }, side.id);
       }
     }
     catch (error) { setSides((current) => current[side.id] ? { ...current, [side.id]: { ...current[side.id], error: String(error) } } : current); throw error; }
-    finally { if (isPrompt) submitting.current.delete(side.id); }
+    finally {
+      if (exclusive) {
+        submitting.current.delete(side.id);
+        setBusyIds(new Set(submitting.current));
+      }
+    }
   }, [request]);
   const visibleSides = Object.values(sides).filter((side) => side.hostId === hostId);
   const selected = visibleSides.find((side) => side.id === selectedId) ?? visibleSides.at(-1);
-  return { sides: visibleSides, selected, open, setOpen, select: setSelectedId, create,
+  return { sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
     draft(id: string, draft: string) { setSides((current) => {
       const side = current[id];
       if (!side || side.draft === draft) return current;
@@ -213,8 +236,19 @@ export function useSideChats(hostId?: string) {
     }); },
     sendPrompt(side: SideChatState) {
       const images = side.images.map(({ media_type, base64 }): ImageRefDto => ({ media_type, base64 }));
+      const plan = sidePlanPrompt(side.draft);
+      if (plan !== undefined) {
+        const command = plan ? { type: 'send_prompt', text: plan, images } : { type: 'set_permission_mode', mode: 'plan' };
+        return submit(side, command, side.draft, plan ? side.images : []);
+      }
       const command = sideCommandInput(side.draft, images);
       return submit(side, command, side.draft, side.images);
+    },
+    dismissResult(id: string) {
+      setSides(current => {
+        const side = current[id];
+        return side ? { ...current, [id]: { ...side, conversation: { ...side.conversation, commandResult: null } } } : current;
+      });
     },
     submit,
     async end(side: SideChatState) {

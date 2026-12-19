@@ -2213,6 +2213,7 @@ export class SessionRuntime {
   }
 
   private readonly sideChatRecovery = new SideChatRecovery();
+  private readonly sideCommands = new Map<string, Set<string>>();
   private readonly liveSideChats = new Set<string>();
   private readonly pendingSideCreates = new Set<string>();
 
@@ -2933,7 +2934,22 @@ export class SessionRuntime {
       if (event.type === 'side_chat_error' && event.request_id) this.pendingSideCreates.delete(event.request_id);
       if (event.type === 'side_chat_list') { this.pendingSideCreates.clear(); this.liveSideChats.clear(); for (const id of event.side_ids) this.liveSideChats.add(id); }
       if (event.type === 'side_chat_snapshot') this.liveSideChats.add(event.side_id);
-      if (event.type === 'side_chat_ended') this.liveSideChats.delete(event.side_id);
+      if (event.type === 'side_chat_event' && this.liveSideChats.has(event.side_id)) {
+        // Only the child runtime can advertise additional commands. Never use the parent's catalog.
+        try {
+          const inner = JSON.parse(event.event_json) as ClientEvent;
+          if (inner.type === 'slash_command_catalog' || inner.type === 'commands_changed') {
+            this.sideCommands.set(event.side_id, new Set(inner.commands.flatMap(entry => [entry.name, ...(entry.aliases ?? [])])));
+          }
+        } catch { /* Ignore malformed child events. */ }
+      }
+      if (event.type === 'side_chat_list') {
+        for (const id of this.sideCommands.keys()) if (!this.liveSideChats.has(id)) this.sideCommands.delete(id);
+      }
+      if (event.type === 'side_chat_ended') {
+        this.liveSideChats.delete(event.side_id);
+        this.sideCommands.delete(event.side_id);
+      }
       if (event.type.startsWith('side_chat_')) {
         this.broadcastClientEvent(event);
         this.notifyActivityChanged();
@@ -4051,7 +4067,7 @@ export class SessionRuntime {
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
-    const input = validateClientCommand(command, this.activeWorkspace);
+    const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
     if (input.type === 'run_slash_command' && /^\/(?:clear|reset|new)(?:\s|$)/.test(input.raw)) {
       throw new Error('Start a new chat using the desktop session controls.');
     }
@@ -4062,6 +4078,16 @@ export class SessionRuntime {
       : input;
     if (this.draftModeRestorationRequired) throw new Error('Wait for the conversation mode to be ready before sending a command.');
     if (validated.type === 'run_slash_command') this.assertModeReadyForSlashCommand();
+    if (validated.type === 'side_chat_submit') {
+      const child = JSON.parse(validated.command_json);
+      if (child.type === 'set_permission_mode') {
+        const mode = validateClientCommand(child);
+        if (mode.type === 'set_permission_mode' && mode.mode === 'bypassPermissions') {
+          if (!await this.opts.confirmBypassPermissions?.()) throw new Error('Bypass Permissions mode was not accepted');
+          authorize?.();
+        }
+      }
+    }
     if (validated.type.startsWith('side_chat_')) {
       const client = this.requireClient();
       if (validated.type === 'side_chat_create') this.pendingSideCreates.add(validated.request_id);
@@ -4665,6 +4691,7 @@ export class SessionRuntime {
     await this.oauthPersistence;
     this.sideChatRecovery.interrupt();
     this.liveSideChats.clear();
+    this.sideCommands.clear();
     this.pendingSideCreates.clear();
     this.connectionLockfilePath = null;
     this.clearPendingConnectionOperations();

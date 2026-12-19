@@ -1937,6 +1937,20 @@ function trustedManager(confirm?: () => Promise<boolean>): {
   return { manager, commands };
 }
 
+test('Side Chat full access requires separate native confirmation and stays scoped to the child', async () => {
+  const command = { type: 'side_chat_submit', request_id: 'mode', side_id: 'child',
+    command_json: JSON.stringify({ type: 'set_permission_mode', mode: 'bypassPermissions' }) };
+  for (const accepted of [false, true]) {
+    let calls = 0;
+    const { manager, commands } = trustedManager(async () => { calls++; return accepted; });
+    const result = (manager as any).dispatchCommand(command);
+    if (accepted) await result;
+    else await assert.rejects(result, /not accepted/);
+    assert.equal(calls, 1);
+    assert.deepEqual(commands, accepted ? [command] : []);
+  }
+});
+
 test('bypassPermissions is refused when the acceptance dialog is declined', async () => {
   let confirmCalls = 0;
   const { manager, commands } = trustedManager(async () => {

@@ -284,7 +284,7 @@ type ValidatedClientCommand = Exclude<ClientCommand, { type: 'set_permission_mod
   | { type: 'set_permission_mode'; mode: PermissionModeId };
 
 /** Runtime validator for the deliberately small desktop command surface. */
-export function validateClientCommand(value: unknown, workspace?: string): ValidatedClientCommand {
+export function validateClientCommand(value: unknown, workspace?: string, sideCommands?: ReadonlyMap<string, ReadonlySet<string>>): ValidatedClientCommand {
   const input = object(value);
   const type = input['type'];
   if (typeof type !== 'string' || !ALLOWED_COMMANDS.has(type)) throw new Error('command is not allowed');
@@ -317,7 +317,14 @@ export function validateClientCommand(value: unknown, workspace?: string): Valid
           throw new Error('listing is not allowed in Side Chat');
         }
       }
-      if (childType === 'run_slash_command' && !/^\/(?:help|model|compact)(?:\s|$)/.test(String(child['raw']))) throw new Error('slash command is not allowed in Side Chat');
+      if (childType === 'run_slash_command') {
+        const slash = validateClientCommand(child);
+        if (slash.type !== 'run_slash_command') throw new Error('invalid side command');
+        const name = slash.raw.slice(1).split(/\s/, 1)[0]!;
+        if (name === 'side' || (!['help', 'model', 'compact'].includes(name) && !sideCommands?.get(side_id)?.has(name))) {
+          throw new Error('slash command is not allowed in Side Chat');
+        }
+      }
       if (childType === 'send_prompt' && /^\s*\/side(?:\s|$)/i.test(String(child['text']))) throw new Error('nested Side Chat is not allowed');
       // The runtime validates the full ordinary command DTO and owns the child permission broker.
       return { type, side_id, request_id, command_json };

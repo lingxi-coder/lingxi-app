@@ -1,9 +1,10 @@
+import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import '../../src/renderer/global.css';
 const projectPath = '/fixture/LingXi';
-const activeSession = { projectPath, sessionId: 'parent' };
+const activeSession = { mode: 'code' as const, projectId: projectPath, projectPath, sessionId: 'parent' };
 const connectionCallbacks = new Set<(envelope: any) => void>();
 const records = new Map<string, string[]>();
 const callbacks = new Set<(envelope: any) => void>();
@@ -15,10 +16,11 @@ const inner = (side_id: string, event: any) => { records.get(side_id)?.push(JSON
 (window as any).sideFixture = { state, emit, inner, reconnect: () => connectionCallbacks.forEach((callback) => callback({ sessionId: 'parent', event: { status: 'connected' } })) };
 const snapshot = {
   revision: 1,
+  conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: [projectPath], selectedProject: projectPath, activeSession }),
   settings: { version: 1, projects: [projectPath], activeProject: projectPath, activeSession, pinnedSessions: [], archivedSessions: [], theme: new URLSearchParams(location.search).get('theme') ?? 'light' },
   activeSession, workspace: { path: projectPath, trusted: true }, connection: { status: 'connected' },
   runtimes: [{ ...activeSession, connection: { status: 'connected' }, turnActive: true, pendingInteractions: 0, pendingAskUserQuestions: 0 }],
-  projectCatalogs: { [projectPath]: { sessions: [] } }, providerAccountSnapshot: fixtureAccountSnapshot(['openai']), diagnostics: [], versions: { app: '0.1.0', electron: '43.1.1' },
+  projectCatalogs: { [projectPath]: { sessions: [] } }, providerAccountSnapshot: fixtureAccountSnapshot(['openai'], models.models), diagnostics: [], versions: { app: '0.1.0', electron: '43.1.1' },
 };
 (window as any).lingxi = {
   platform: 'darwin', isElectron: true,
@@ -53,10 +55,22 @@ const snapshot = {
       if (state.rejectNext || input.raw?.startsWith('/side')) { state.rejectNext = false; emit({ type: 'side_chat_error', request_id: command.request_id, side_id: command.side_id, message: 'This command is not allowed in Side Chat' }); return; }
       setTimeout(() => {
         emit({ type: 'side_chat_submitted', request_id: command.request_id, side_id: command.side_id });
+        if (input.type === 'run_slash_command' && input.raw.startsWith('/review-doc ')) {
+          inner(command.side_id, { type: 'turn_started', turn_id: input.turn_id });
+          inner(command.side_id, { type: 'text_delta', text: 'Skill completed.' });
+          inner(command.side_id, { type: 'turn_ended', turn_id: input.turn_id, outcome: { type: 'completed' } });
+        }
         if (input.type === 'list_models') inner(command.side_id, models);
-        if (input.type === 'set_model') controls.controls.qualified_model = input.model;
+        if (input.type === 'set_model') {
+          controls.controls.qualified_model = input.model;
+          inner(command.side_id, { type: 'model_changed', model: input.model });
+        }
+        if (input.type === 'set_permission_mode') {
+          controls.controls.permission = { requested: input.mode, effective: input.mode, options: [] };
+          inner(command.side_id, { type: 'permission_mode_changed', mode: input.mode });
+        }
         if (input.type === 'get_conversation_controls' || input.type === 'set_model') inner(command.side_id, controls);
-        if (input.type === 'refresh_listings') inner(command.side_id, { type: 'slash_commands', commands: [] });
+        if (input.type === 'refresh_listings') inner(command.side_id, { type: 'slash_command_catalog', commands: [{ name: 'review-doc', source: 'project', description: 'Review' }, { name: 'help', source: 'builtin', description: 'Help' }] });
         if (input.type === 'cancel') inner(command.side_id, { type: 'turn_ended', turn_id: 1, outcome: { type: 'completed' } });
         if (input.type === 'send_prompt') {
           records.get(command.side_id)?.push(JSON.stringify({ type: 'message_complete', message: { role: 'user', blocks: [{ type: 'text', text: input.text }] } }));

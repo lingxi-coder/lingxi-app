@@ -31,10 +31,10 @@ function renderInLocale(locale: DesktopLocale, element: React.ReactElement): str
 
 test('side chat and reference surfaces translate controls without changing user content', () => {
   const side: any = { id: 'side-1', draft: 'User draft', images: [], permissions: [], questions: [],
-    desktop: { models: [], currentModel: 'user-model', conversationControls: undefined }, conversation: { items: [], running: false }, closing: false };
+    desktop: { models: [], modelDetails: [], currentModel: 'user-model', conversationControls: undefined }, conversation: { items: [], running: false }, closing: false };
   const controller = { open: true, selected: side, sides: [side, { ...side, id: 'side-2' }] } as any;
   for (const locale of DESKTOP_LOCALES) {
-    const sideHtml = renderInLocale(locale, React.createElement(SideChatPanel, { controller }));
+    const sideHtml = renderInLocale(locale, React.createElement(SideChatPanel, { controller, bridge: { desktop: side.desktop } as any, onOpenProviderSettings: noop }));
     const tabsHtml = renderInLocale(locale, React.createElement(SideChatTabs, { controller }));
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_side_number', locale, 1))), locale);
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_side_number', locale, 2))), locale);

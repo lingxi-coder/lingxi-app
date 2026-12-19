@@ -48,9 +48,16 @@ export function reduceSideChat(side: SideChatState, event: ClientEvent): SideCha
   return next;
 }
 export function acknowledgeSidePrompt(side: SideChatState, text: string, images: readonly ImageRefDto[] = []): SideChatState {
+  const prompt = sidePlanPrompt(text) ?? (/^\s*\//.test(text) ? '' : text);
   return { ...side, draft: side.draft === text ? '' : side.draft, error: undefined,
-    conversation: /^\s*\//.test(text) ? side.conversation : appendUserPrompt(side.conversation, text, images) };
+    conversation: prompt ? appendUserPrompt(side.conversation, prompt, images) : side.conversation };
 }
+
+export function sidePlanPrompt(text: string): string | undefined {
+  const match = /^\s*\/plan(?:\s+([\s\S]*))?$/.exec(text);
+  return match ? (match[1] ?? '').trim() : undefined;
+}
+
 export function sideCommandInput(text: string, images: readonly ImageRefDto[] = []) {
   return /^\s*\//.test(text)
     ? { type: 'run_slash_command', raw: text.trim(), images: [...images] }

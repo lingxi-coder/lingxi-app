@@ -88,6 +88,36 @@ export function watchSharedBotScheduleFeed(sdk: Pick<typeof import('firebase/fir
   }, failed);
 }
 
+export async function completeBotVisualization<T>(command: Record<string, unknown>,
+  openVisualization: OpenBotVisualization | undefined,
+  call: <V>(path: string, body: Record<string, unknown>, signal?: AbortSignal) => Promise<V>): Promise<T> {
+  if (!command.payload || typeof command.payload !== 'object' || !('visualization' in command.payload)) return call<T>('/messages', command);
+  const { visualization, ...payload } = command.payload;
+  const artifact = typeof (payload as Record<string, unknown>).taskId === 'string'
+    ? parseVisualizationArtifact(visualization, (payload as { taskId: string }).taskId) : undefined;
+  const completion = { ...command, payload };
+  const file = artifact && await openVisualization?.(artifact).catch(() => undefined);
+  if (!artifact || !file) return call<T>('/messages', completion);
+  try {
+    const { bindings } = artifact.parts[0].data;
+    const parts = [{ mediaType: 'application/json', data: { version: 2, package: file.transfer.package, bindings } }];
+    const body = { action: 'completeBot', completion, artifact: { artifactId: artifact.artifactId, name: artifact.name, parts } };
+    const response = await call<VisualizationUpload | { status: 'completed'; result: T }>('/visualizations', { ...body, stage: 'prepare' });
+    if (response.status === 'completed') return response.result;
+    const { teamId, conversationId, generation } = response;
+    try {
+      await uploadVisualizationParts(<V>(part: Record<string, unknown>, signal?: AbortSignal) =>
+        call<V>('/visualizations', { ...part, teamId, conversationId, generation }, signal), file.transfer, response);
+    } catch (error) {
+      // The commit path can settle this task as text if the channel limit was lowered.
+      if (!(error instanceof TeamsApiError) || error.code !== 'VISUALIZATION_TOO_LARGE') throw error;
+    }
+    const finished = await call<{ status: 'completed'; result: T }>('/visualizations', { ...body, stage: 'commit' });
+    if (finished.status !== 'completed') throw new Error('INVALID_DATA');
+    return finished.result;
+  } finally { await file.close(); }
+}
+
 /** Main owns the credential and SDK; IPC carries only typed membership data. */
 export class TeamsService {
   private readonly events = new EventEmitter();
@@ -623,34 +653,10 @@ export class TeamsService {
     // The context was asserted just above with no await since, so the request is sent under it.
     if (command.action === 'startTask' || command.action === 'continueTask') return this.request<T>('/messages', command, true);
     if (command.action === 'completeTask' && command.payload && typeof command.payload === 'object' && 'visualization' in command.payload) {
-      const { visualization, ...payload } = command.payload;
-      const artifact = typeof (payload as Record<string, unknown>).taskId === 'string'
-        ? parseVisualizationArtifact(visualization, (payload as { taskId: string }).taskId) : undefined;
-      const completion = { ...command, payload };
-      const file = artifact && await openVisualization?.(artifact).catch(() => undefined);
-      const call = <V>(path: string, body: Record<string, unknown>, signal?: AbortSignal) => {
+      return completeBotVisualization<T>(command, openVisualization, <V>(path: string, body: Record<string, unknown>, signal?: AbortSignal) => {
         this.assertHostContext(context);
         return this.checked<V>(context.uid, path, body, signal);
-      };
-      if (!artifact || !file) return call<T>('/messages', completion);
-      try {
-        const { bindings } = artifact.parts[0].data;
-        const parts = [{ mediaType: 'application/json', data: { version: 2, package: file.transfer.package, bindings } }];
-        const body = { action: 'completeBot', completion, artifact: { artifactId: artifact.artifactId, name: artifact.name, parts } };
-        const response = await call<VisualizationUpload | { status: 'completed'; result: T }>('/visualizations', { ...body, stage: 'prepare' });
-        if (response.status === 'completed') return response.result;
-        const { teamId, conversationId, generation } = response;
-        try {
-          await uploadVisualizationParts(<V>(part: Record<string, unknown>, signal?: AbortSignal) =>
-            call<V>('/visualizations', { ...part, teamId, conversationId, generation }, signal), file.transfer, response);
-        } catch (error) {
-          // The commit path can settle this task as text if the channel limit was lowered.
-          if (!(error instanceof TeamsApiError) || error.code !== 'VISUALIZATION_TOO_LARGE') throw error;
-        }
-        const finished = await call<{ status: 'completed'; result: T }>('/visualizations', { ...body, stage: 'commit' });
-        if (finished.status !== 'completed') throw new Error('INVALID_DATA');
-        return finished.result;
-      } finally { await file.close(); }
+      });
     }
     const result = await this.checked<T>(context.uid, '/messages', command, signal); this.assertHostContext(context); return result;
   }

@@ -21,6 +21,7 @@ configs:
   FullDebug: debug
   FullRelease: release
   DatasetDebug: debug
+  DatasetRelease: release
 
 settings:
   base:
@@ -189,6 +190,13 @@ targets:
           LINGXI_DEEP_LINK_SCHEME: lingxi-datasetqa
           LINGXI_DATASET_BROWSER_ORIGIN: https://lx-release-qa-47a8573.web.app
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
+        DatasetRelease:
+          PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.datasetqa.release
+          CODE_SIGN_ENTITLEMENTS: ""
+          FIREBASE_REVERSED_CLIENT_ID: com.lingxi.code.datasetqa.release.firebase
+          LINGXI_DEEP_LINK_SCHEME: lingxi-datasetqa-release
+          LINGXI_TEAMS_API_ORIGIN: https://lxi-data-https-stg-261119-e3d7.web.app
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
     preBuildScripts:
       - name: Select Firebase application
         basedOnDependencyAnalysis: false
@@ -203,7 +211,14 @@ targets:
             echo "error: Firebase iOS bundle ID does not match the selected build configuration."
             exit 1
           fi
-          if [ "${CONFIGURATION}" = "DatasetDebug" ]; then
+          if [ "${CONFIGURATION}" = "DatasetRelease" ]; then
+            CONFIG_PROJECT=$(/usr/libexec/PlistBuddy -c 'Print :PROJECT_ID' "${FIREBASE_CONFIG}")
+            test "${CONFIG_PROJECT}" = "lxi-data-https-stg-261119-e3d7"
+            if ! printf '%s\n' "${LINGXI_TEAMS_API_ORIGIN%/}" | grep -Eq '^https://(lxi-data-https-stg-261119-e3d7|lx-release-qa-[a-f0-9]{7,12})\.web\.app$'; then
+              echo "error: DatasetRelease requires a product Stage HTTPS origin."
+              exit 1
+            fi
+          elif [ "${CONFIGURATION}" = "DatasetDebug" ]; then
             CONFIG_PROJECT=$(/usr/libexec/PlistBuddy -c 'Print :PROJECT_ID' "${FIREBASE_CONFIG}")
             if [ "${CONFIG_PROJECT}" = "lingxi-5e4b2" ] || [ -z "${LINGXI_TEAMS_API_ORIGIN:-}" ] || [ "${LINGXI_TEAMS_API_ORIGIN%/}" = "https://lingxios.net" ]; then
               echo "error: DatasetDebug requires an independent Firebase project and Teams HTTPS origin."
@@ -254,8 +269,9 @@ targets:
           - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)
         script: |
           set -eu
-          # Local/debug and simulator builds do not upload symbols or reports.
+          # Stage device builds keep their symbols with the acceptance evidence.
           case "${CONFIGURATION}:${PLATFORM_NAME}" in
+            DatasetRelease:iphoneos) exit 0 ;;
             *Release:iphoneos) ;;
             *) exit 0 ;;
           esac
@@ -358,6 +374,9 @@ targets:
         DatasetDebug:
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.datasetqa.widget
           CODE_SIGN_ENTITLEMENTS: ""
+        DatasetRelease:
+          PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.datasetqa.release.widget
+          CODE_SIGN_ENTITLEMENTS: ""
 
   LingxiCodeUITests:
     type: bundle.ui-testing
@@ -371,6 +390,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.uitests
         GENERATE_INFOPLIST_FILE: true
+      configs:
+        DatasetRelease:
+          PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.datasetqa.release.uitests
 
 # Run the unit tests under the app scheme so `xcodebuild -scheme LingxiCode test`
 # executes the engine round-trip suite.
@@ -438,5 +460,12 @@ schemes:
     build:
       targets:
         LingxiCode: all
+        LingxiCodeUITests: [test]
+    test:
+      config: DatasetRelease
+      targets:
+        - LingxiCodeUITests
     run:
       config: DatasetDebug
+    archive:
+      config: DatasetRelease

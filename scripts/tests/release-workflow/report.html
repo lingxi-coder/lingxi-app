@@ -1,0 +1,25 @@
+<h2>Order review</h2>
+<p>Compare the report, then record a review for order 7.</p>
+<label>Review note <input id="review-note" maxlength="160" type="text"></label>
+<button id="review-postgres" type="button">Save to PostgreSQL</button>
+<button id="review-dataset" type="button">Save to Dataset</button>
+<p id="review-result" role="status"></p>
+<script>
+  function bindReview(button, alias) {
+    document.querySelector(button).addEventListener('click', async () => {
+      const output = document.querySelector('#review-result');
+      try {
+        const note = document.querySelector('#review-note').value;
+        const result = await lingxi.data.patch(alias, {
+          record: 'order_7',
+          changes: { review_status: 'accepted', review_note: note }
+        });
+        output.textContent = result?.status === 'pending' ? 'Waiting for Local App' : 'Review saved';
+      } catch (error) {
+        output.textContent = error.message === 'DATA_CANCELLED' ? 'Review cancelled' : 'Review unavailable';
+      }
+    });
+  }
+  bindReview('#review-postgres', 'orderDatabase');
+  bindReview('#review-dataset', 'reviewDataset');
+</script>

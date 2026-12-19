@@ -35,6 +35,10 @@ export function visualizationChannelEnabled(channels, team, conversation) {
   return (channels ?? '').split(',').some(value => value.trim() === '*' || value.trim() === team + '/' + conversation);
 }
 
+export function botVisualizationEditEnabled(channels, team, conversation) {
+  return (channels ?? '').split(',').some(value => value.trim() === `${team}/${conversation}`);
+}
+
 export const visualizationPackage = z.object({
   title,
   htmlBytes: z.number().int().min(1).max(maxPackageBytes),

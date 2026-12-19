@@ -31,7 +31,9 @@ interface ServerState {
 interface RunState { run: LocalAppMcpRun; controller: AbortController; published: boolean; servers: ServerState[]; abort(): void }
 export interface LocalAppMcpOptions { changed?(): void; retryMs?: number; heartbeatMs?: number; timeoutMs?: number }
 /** Which applications' tools a host client may see; a client given none sees every application's. */
-export type LocalAppFilter = (appId: string) => boolean;
+export type LocalAppToolPurpose = 'agent' | 'visualization';
+const visualizationAction = 'com.lingxi/visualizationAction';
+export type LocalAppFilter = (appId: string, releaseDigest: string) => boolean;
 const key = (appId: string, runId: string) => `${appId}/${runId}`;
 
 /** One upstream connection per declared server and app run, shared by all host MCP clients. */
@@ -270,16 +272,19 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
       inputSchema: { ...tool.inputSchema, $comment: `LingXi application release: ${server.owner.run.releaseDigest}. ${typeof tool.inputSchema.$comment === 'string' ? tool.inputSchema.$comment : ''}` },
       description: `${server.owner.run.manifest.name} / ${server.name} / ${tool.name}\n${tool.description ?? ''}` };
   }
-  tools(allowed?: LocalAppFilter): Tool[] {
-    return [...this.index().values()].filter(({server}) => this.live(server.owner) && (allowed?.(server.owner.run.appId) ?? true))
+  tools(allowed?: LocalAppFilter, purpose: LocalAppToolPurpose = 'agent'): Tool[] {
+    return [...this.index().values()].filter(({server, tool}) => this.live(server.owner)
+      && (tool._meta?.[visualizationAction] === true) === (purpose === 'visualization')
+      && (allowed?.(server.owner.run.appId, server.owner.run.releaseDigest) ?? true))
       .map(entry => this.definition(entry)).sort((a, b) => a.name.localeCompare(b.name));
   }
   /** `allowed` is asked again when the tool answers: a client that lost the application meanwhile gets no result, and the application's connection is left alone. */
-  async call(params: CallToolRequest['params'], signal: AbortSignal, discoveredDefinition: string | undefined, allowed?: LocalAppFilter): Promise<CallToolResult> {
+  async call(params: CallToolRequest['params'], signal: AbortSignal, discoveredDefinition: string | undefined, allowed?: LocalAppFilter, purpose: LocalAppToolPurpose = 'agent'): Promise<CallToolResult> {
     if (params.task) throw new McpError(ErrorCode.InvalidParams, 'Application MCP gateway supports synchronous tools only.');
     const entry = this.index().get(params.name);
     if (!entry || !this.live(entry.server.owner) || entry.server.channel !== entry.channel
-      || (allowed && !allowed(entry.server.owner.run.appId)) || !discoveredDefinition
+      || (allowed && !allowed(entry.server.owner.run.appId, entry.server.owner.run.releaseDigest)) || (entry.tool._meta?.[visualizationAction] === true) !== (purpose === 'visualization')
+      || !discoveredDefinition
       || JSON.stringify(this.definition(entry)) !== discoveredDefinition)
       throw new McpError(ErrorCode.InvalidParams, 'The application tool is unavailable or changed. Refresh the tool list and review its permissions.');
     const { server, channel, tool } = entry;
@@ -287,7 +292,7 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
       const result = await channel.client.callTool({ ...params, name: tool.name }, CallToolResultSchema, {
         signal: AbortSignal.any([signal, server.owner.controller.signal, server.owner.run.signal]), timeout: 120_000,
       });
-      if (allowed && !allowed(server.owner.run.appId)) throw new McpError(ErrorCode.InvalidParams, 'The application tool is unavailable or changed. Refresh the tool list and review its permissions.');
+      if (allowed && !allowed(server.owner.run.appId, server.owner.run.releaseDigest)) throw new McpError(ErrorCode.InvalidParams, 'The application tool is unavailable or changed. Refresh the tool list and review its permissions.');
       const current = this.index().get(params.name);
       if (!this.live(server.owner) || !server.owner.published || server.channel !== channel || current?.channel !== channel
         || JSON.stringify(this.definition(current)) !== discoveredDefinition) throw new McpError(ErrorCode.InternalError, 'Application tool or authorization changed. Its outcome may be unknown; the call was not retried.');

@@ -33,3 +33,6 @@ captures/
 .signing/
 app/libs/*.aar
 app/src/androidTest/assets/crashlytics/
+
+# Local inputs and dependencies used by Stage release QA.
+app/src/playRelease/google-services.json

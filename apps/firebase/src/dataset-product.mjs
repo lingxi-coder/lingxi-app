@@ -113,6 +113,8 @@ export function createDatasetGateway(origin, fetchRequest = fetch) {
     return forward(path, 'Bearer ' + token, body, signal, body?.command?.action === 'liveHost' ? liveHostTimeoutMs : commandTimeoutMs);
   }
   async function datasets(db, user, token, body, signal) {
+    // The visualization endpoint checks the live channel admission and any pinned Local App action.
+    if (body?.command?.action === 'visualization') throw new LingxiDataError(403, 'DATA_ACCESS_REQUIRED');
     if (body?.action !== 'share') return command(token, body, signal);
     const input = publish.parse(body);
     const { dataset, via, operation, destination, mode, projection, readers, reshare, audienceDigest } = input;

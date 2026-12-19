@@ -109,3 +109,7 @@ test-harness/conversation-*.txt
 patch*.py
 test_output*.txt
 tmp/
+
+# Local inputs and dependencies used by Stage release QA.
+/apps/ios/native/Resources/Firebase/com.lingxi.code.datasetqa.release/
+/packages/teams/node_modules

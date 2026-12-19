@@ -486,11 +486,28 @@ test('lastMessage: edits of the newest message keep the sender and are truncated
 test('channel management delegates without giving a team owner message access and redeems one current invite', options, async () => {
   const room = { ...scope, conversationId: 'morning-room' };
   const call = (op, args = {}, actor = owner) => execute({ action: 'channelSettings', teamId, generation: 1,
-    request: { op, ...(op === 'list' ? {} : { conversationId: room.conversationId }), ...args } }, actor);
+    request: { op, conversationId: room.conversationId, ...args } }, actor);
+  const handler = createTeamsHandler({ store: teams, verifyToken: async token => {
+    const user = [owner, alice].find(candidate => candidate.uid === token);
+    if (!user) throw new Error('Invalid fixture token');
+    return user;
+  } });
+  const postChannelSettings = (actor, request) => handler(new Request('https://fixture.local/v1/teams/messages', {
+    method: 'POST', headers: { Authorization: `Bearer ${actor.uid}` },
+    body: JSON.stringify({ action: 'channelSettings', teamId, generation: 1, request }),
+  }));
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Morning', participantUids: [alice.uid, hidden.uid] }, alice);
   await assert.rejects(execute({ action: 'history', ...room }), { code: 'CONVERSATION_REQUIRED' });
-  assert.deepEqual((await call('list')).channels, [{ id: room.conversationId, title: 'Morning' }]);
+  const response = await postChannelSettings(owner, { op: 'list' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { channels: [{ id: room.conversationId, title: 'Morning' }] });
+  const denied = await postChannelSettings(alice, { op: 'list' });
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: { code: 'CHANNEL_ADMIN_REQUIRED' } });
   await call('admin', { uid: alice.uid, enabled: true });
+  const roster = await postChannelSettings(owner, { op: 'get', conversationId: room.conversationId });
+  assert.equal(roster.status, 200);
+  assert.deepEqual(await roster.json(), { members: [alice.uid, hidden.uid], admins: [alice.uid], code: null });
   await assert.rejects(call('admin', { uid: hidden.uid, enabled: true }, alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
   await call('profile', { title: 'Morning Meeting', description: 'Agenda and notes' }, alice);
   await call('remove', { uid: hidden.uid }, alice);

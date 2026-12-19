@@ -1,0 +1,60 @@
+import json
+import threading
+import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+
+from android_agent_fixture import agent_reply, McpHandler
+
+
+def payload(text, tools=(), result=None):
+    messages = [{"role": "user", "content": text}]
+    if result is not None:
+        messages.append({"role": "tool", "content": result})
+    return {"messages": messages, "tools": [{"type": "function", "function": {"name": t}} for t in tools]}
+
+
+class AgentTests(unittest.TestCase):
+    def test_chat_history_is_the_only_source_of_the_answer(self):
+        marker = "ANDROID_CHAT_CONTEXT_abc123456789"
+        data = payload(f"Remember this marker for my next message: {marker}")
+        self.assertEqual(agent_reply(data), "context-seed")
+        second = payload("What exact marker did I ask you to remember?")
+        self.assertIsNone(agent_reply(second))
+        second["messages"][:0] = data["messages"]
+        self.assertEqual(agent_reply(second), marker)
+
+    def test_question_requires_a_tool_result(self):
+        names = ["AskUserQuestion", "StructuredOutput"]
+        question = "Choose acceptance fruit"
+        self.assertEqual(agent_reply(payload(question, names))["function"]["name"], names[0])
+        self.assertIsNone(agent_reply(payload(question, names, "APPLE PEAR")))
+        reply = agent_reply(payload(question, names, "PEAR"))
+        self.assertEqual(json.loads(reply["function"]["arguments"]), {"answer": "PEAR"})
+
+    def test_mcp_roundtrip_and_rejection(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), McpHandler) as server:
+            server.nonce = "mcp_" + "9" * 32
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                def post(method, params):
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+                    try:
+                        conn.request("POST", "/mcp", json.dumps({"id": 1, "method": method, "params": params}))
+                        response = conn.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        conn.close()
+                self.assertEqual(post("initialize", {"protocolVersion": "2025-03-26"})[0], 200)
+                names = [t["name"] for t in json.loads(post("tools/list", {})[1])["result"]["tools"]]
+                self.assertEqual(post("tools/call", {"name": names[1]})[0], 400)
+                prompt = "Call the authorized acceptance_nonce tool"
+                tools = ["mcp__test__" + names[0], "StructuredOutput"]
+                self.assertEqual(agent_reply(payload(prompt, tools))["function"]["name"], tools[0])
+                result = json.loads(post("tools/call", {"name": names[0]})[1])["result"]
+                reply = agent_reply(payload(prompt, tools, result))
+                self.assertEqual(json.loads(reply["function"]["arguments"]), {"nonce": server.nonce})
+            finally:
+                server.shutdown()
+                worker.join()

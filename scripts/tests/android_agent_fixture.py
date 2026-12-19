@@ -1,0 +1,115 @@
+"""Loopback contracts for Android local app tool and chat tests."""
+
+import json
+import re
+import secrets
+import subprocess
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def tool(name, args):
+    return {"id": "call_" + secrets.token_hex(8), "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+def agent_reply(body):
+    """Derive replies only from actual messages and tools in this request."""
+    messages = body["messages"]
+    user = [json.dumps(m["content"]) for m in messages if m["role"] == "user"]
+    if not user:
+        return None
+    prompt = user[-1]
+    if "Remember this marker for my next message:" in prompt:
+        return "context-seed"
+    if "What exact marker did I ask you to remember" in prompt:
+        markers = set(re.findall(r"ANDROID_CHAT_CONTEXT_[a-f0-9]{12}\b", " ".join(user[:-1])))
+        return markers.pop() if len(markers) == 1 else None
+
+    names = {t["function"]["name"] for t in body.get("tools", []) if t["type"] == "function"}
+    results = [m["content"] for m in messages if m["role"] == "tool"]
+    if "Call the authorized acceptance_nonce tool" in prompt:
+        if not results:
+            allowed = [n for n in names if n.endswith("__acceptance_nonce")]
+            return tool(allowed[0], {}) if len(allowed) == 1 else None
+        nonces = set(re.findall(r"mcp_[a-f0-9]{32}\b", json.dumps(results)))
+        if len(nonces) == 1 and "StructuredOutput" in names:
+            return tool("StructuredOutput", {"nonce": nonces.pop()})
+        return None
+
+    for question in ("Choose acceptance fruit", "Cancel acceptance task"):
+        if question not in prompt:
+            continue
+        if not results and "AskUserQuestion" in names:
+            options = [{"label": fruit, "description": "Select " + fruit} for fruit in ("APPLE", "PEAR")]
+            return tool("AskUserQuestion", {"questions": [
+                {"question": question, "header": "Fruit", "options": options, "multiSelect": False}
+            ]})
+        choices = set(re.findall(r"\b(?:APPLE|PEAR)\b", json.dumps(results)))
+        if len(choices) == 1 and "StructuredOutput" in names:
+            return tool("StructuredOutput", {"answer": choices.pop()})
+    return None
+
+
+class McpHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.send_error(405)
+
+    def do_POST(self):
+        if self.path != "/mcp":
+            return self.send_error(404)
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= 65536:
+                return self.send_error(413)
+            request = json.loads(self.rfile.read(size))
+            method = request["method"]
+            params = request.get("params", {})
+            if method == "notifications/initialized":
+                self.send_response(202)
+                self.end_headers()
+                return
+            if method == "initialize":
+                result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "android-test", "version": "1"}}
+            elif method == "tools/list":
+                result = {"tools": [{"name": name, "description": "Return the test nonce",
+                                     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
+                                    for name in ("acceptance_nonce", "forbidden_nonce")]}
+            elif method == "tools/call" and params.get("name") == "acceptance_nonce" and not params.get("arguments"):
+                result = {"content": [{"type": "text", "text": self.server.nonce}]}
+            elif method == "ping":
+                result = {}
+            else:
+                return self.send_error(400)
+            data = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return self.send_error(400)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@contextmanager
+def android_mcp():
+    with ThreadingHTTPServer(("127.0.0.1", 0), McpHandler) as server:
+        server.nonce = "mcp_" + secrets.token_hex(16)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        adb = ["adb", "-e", "reverse"]
+        socket = "tcp:18867"
+        thread.start()
+        try:
+            subprocess.run([*adb, "--no-rebind", socket, f"tcp:{server.server_port}"], check=True, timeout=30)
+            try:
+                yield {"fixtureNonce": server.nonce, "mcpDiscovery": "inline"}
+            finally:
+                subprocess.run([*adb, "--remove", socket], check=True, timeout=30)
+        finally:
+            server.shutdown()
+            thread.join()

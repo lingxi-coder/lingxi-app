@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+from android_agent_fixture import agent_reply
+
 MARKER = "SKILL_BACKGROUND_WAKE_PROBE"
 NONCE = re.compile(r"SKILL_NONCE_[0-9A-F]{32}\b")
 MODEL = "lingxi-local-app-fixture"
@@ -71,6 +73,8 @@ class SkillHandler(BaseHTTPRequestHandler):
                 return self.respond(413, {})
             body = json.loads(self.rfile.read(size))
             row, call = observe(body)
+            if not row["marker"]:
+                call = agent_reply(body)
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.respond(400, {})
         with self.server.lock:
@@ -80,18 +84,24 @@ class SkillHandler(BaseHTTPRequestHandler):
                 row["status"] = 422
             return self.respond(422, {})
         # The app observes a still-pending request at 22s before moving foreground.
-        if self.server.stop.wait(self.server.delay):
+        if row["marker"] and self.server.stop.wait(self.server.delay):
             return
         common = {"id": "chatcmpl-skill", "model": MODEL, "created": int(time.time())}
+        is_text = isinstance(call, str)
+        message = {"role": "assistant"}
+        if is_text:
+            message["content"] = call
+        else:
+            message["tool_calls"] = [dict(call, index=0) if body.get("stream") else call]
+        reason = "stop" if is_text else "tool_calls"
         if body.get("stream"):
             def chunk(delta, finish=None):
                 choice = {"index": 0, "delta": delta, "finish_reason": finish}
                 return "data: " + json.dumps(dict(common, object="chat.completion.chunk", choices=[choice])) + "\n\n"
-            data = chunk({"role": "assistant", "tool_calls": [dict(call, index=0)]})
-            self.respond(200, data + chunk({}, "tool_calls") + "data: [DONE]\n\n", "text/event-stream")
+            data = chunk(message)
+            self.respond(200, data + chunk({}, reason) + "data: [DONE]\n\n", "text/event-stream")
         else:
-            message = {"role": "assistant", "content": None, "tool_calls": [call]}
-            choice = {"index": 0, "message": message, "finish_reason": "tool_calls"}
+            choice = {"index": 0, "message": message, "finish_reason": reason}
             self.respond(200, dict(common, object="chat.completion", choices=[choice]))
         with self.server.lock:
             row["status"] = 200

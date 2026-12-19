@@ -1462,7 +1462,7 @@ class LocalAppAgentAcceptanceTest {
         photo: Boolean = true,
         tools: Set<String> = emptySet(),
         skills: Set<String> = emptySet(),
-        selectedModel: JSONObject? = null,
+        selectedModel: JSONObject? = loopbackSelection,
     ): JSONObject {
         val catalog = apps.agentHost(JSONObject().put("op", "catalog")) as JSONObject
         val args = InstrumentationRegistry.getArguments()
@@ -2017,7 +2017,7 @@ class LocalAppAgentAcceptanceTest {
         return JSONObject().put("id", messageId).put("role", "assistant").put("content", text)
     }
 
-    @Test fun externalBrowserPersistentChatStoresHistoryAndIsolatesThreads() = runBlocking<Unit> {
+    @Test fun externalBrowserPersistentChatStoresHistoryAndIsolatesThreads() = agentAcceptance {
         val apps = UnifiedLocalApps.get(context)
         val sources = mutableListOf<File>(); val ids = mutableListOf<String>()
         val runId = "external-chat-" + UUID.randomUUID()
@@ -2345,7 +2345,7 @@ class LocalAppAgentAcceptanceTest {
         } finally { ids.forEach { runCatching { apps.remove(it) } }; sources.forEach { it.deleteRecursively() } }
     }
 
-    @Test fun nativeQuestionApprovalAndTaskCancellationAreTaskScoped() = runBlocking<Unit> {
+    @Test fun nativeQuestionApprovalAndTaskCancellationAreTaskScoped() = agentAcceptance {
         val apps = UnifiedLocalApps.get(context); val sources = mutableListOf<File>()
         val tools = setOf("builtin:AskUserQuestion")
         val app = publish(apps, sources, tools); val other = publish(apps, sources)
@@ -2478,30 +2478,37 @@ class LocalAppAgentAcceptanceTest {
         }
     }
 
-    @Test fun externalGatewayRejectsInvalidRunAgentInput() = runBlocking<Unit> {
+    private var loopbackSelection: JSONObject? = null
+
+    private fun agentAcceptance(block: suspend () -> Unit) = runBlocking<Unit> {
         val args = InstrumentationRegistry.getArguments()
-        if (args.getString("seedInterruptedSkillFixture") == "true") {
-            // Validation must finish before inference. Use the isolated provider
-            // so the test exercises real catalog selection even on a fresh AVD.
-            withAcceptanceProvider(
-                requireNotNull(args.getString("fixtureProviderUrl")),
-                requireNotNull(args.getString("fixtureProviderModel")),
-                requireNotNull(args.getString("fixtureProviderKey")),
-            ) { resources ->
-                resources.appAgentHostTouched = true
-                val provider = resources.fixtureProvider
-                verifyGatewayInputs(JSONObject().put("providerId", provider.id).put("modelId", provider.model))
+        if (args.getString("seedInterruptedSkillFixture") != "true") {
+            block()
+            return@runBlocking
+        }
+        val url = requireNotNull(args.getString("fixtureProviderUrl"))
+        val uri = java.net.URI(url)
+        require(uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port > 0)
+        withAcceptanceProvider(
+            url, requireNotNull(args.getString("fixtureProviderModel")),
+            requireNotNull(args.getString("fixtureProviderKey")),
+        ) { resources ->
+            resources.appAgentHostTouched = true
+            val provider = resources.fixtureProvider
+            loopbackSelection = JSONObject().put("providerId", provider.id).put("modelId", provider.model)
+            try {
+                block()
+            } finally {
+                loopbackSelection = null
             }
-        } else {
-            verifyGatewayInputs(null)
         }
     }
 
-    private suspend fun verifyGatewayInputs(model: JSONObject?) {
+    @Test fun externalGatewayRejectsInvalidRunAgentInput() = agentAcceptance {
         val apps = UnifiedLocalApps.get(context); val sources = mutableListOf<File>()
         val app = publish(apps, sources)
         try {
-            configure(apps, app.id, photo = false, selectedModel = model)
+            configure(apps, app.id, photo = false)
             val launch = apps.start(app.id)
             assertEquals(403, browserCall(launch, "agent.run", JSONObject(), "https://other.example").getInt("httpStatus"))
             assertEquals(403, browserCall(launch, "agent.run", JSONObject()).getInt("httpStatus"))
@@ -2542,7 +2549,7 @@ class LocalAppAgentAcceptanceTest {
     }
 
     /** Run with adb reverse tcp:18867 tcp:18867 and the public MCP fixture. */
-    @Test fun exactMcpGrantRequiresNativeApprovalAndRevokeFencesTask() = runBlocking<Unit> {
+    @Test fun exactMcpGrantRequiresNativeApprovalAndRevokeFencesTask() = agentAcceptance {
         val apps = UnifiedLocalApps.get(context); val sources = mutableListOf<File>(); val ids = mutableListOf<String>()
         val config = File(com.lingxi.code.project.MobileUserStorage.directories(context).configHome, "mcp-config.json")
         val original = config.takeIf { it.exists() }?.readText()

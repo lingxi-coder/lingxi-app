@@ -216,7 +216,9 @@ def android_regressions(command, results, paired_direct_apps):
     started = time.time()
     if paired_direct_apps:
         from android_skill_fixture import android_skill
-        with android_skill() as args:
+        from android_agent_fixture import android_mcp
+        with android_skill() as args, android_mcp() as mcp:
+            args.update(mcp)
             flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
             regression = subprocess.run([*command, *filters, *flags], cwd=ANDROID, check=False)
     else:

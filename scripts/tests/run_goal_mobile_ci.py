@@ -163,10 +163,12 @@ def guest_exit_detail(trace, classname):
         "MobileLinuxProductColdStartAcceptanceTest",
     }:
         return ""
+    probe = re.search(r"\bguest-probe=(uid-command|uid-value|home-value|python3|node|npm|shell)(?=\s|$)", trace)
+    probe_detail = f", probe={probe[1]}" if probe else ""
     match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
     if not match:
-        return ""
-    detail = f", exit={match[1]}"
+        return probe_detail
+    detail = f", exit={match[1]}{probe_detail}"
     # This trace can contain credentials, paths and UI contents. Never
     # interpolate the matched text or print the command line.
     for marker, category in (

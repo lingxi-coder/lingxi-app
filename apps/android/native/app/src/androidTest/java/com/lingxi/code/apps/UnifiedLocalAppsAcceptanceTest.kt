@@ -451,8 +451,16 @@ class UnifiedLocalAppsAcceptanceTest {
                     command = "/bin/sh", args = listOf("-lc", "set -e; id -u || exit 40; printf '%s\\n' \"\$HOME\"; command -v python3 || exit 41; command -v node || exit 42; command -v npm || exit 43"),
                     cwd = directories.configGuestPath, env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
                 ))
-                assertEquals(tools.stderr, 0, tools.exitCode)
-                assertTrue(tools.stdout, tools.stdout.startsWith("1000\n${directories.guestHome}\n"))
+                val probe = when (tools.exitCode) {
+                    40 -> "uid-command"
+                    41 -> "python3"
+                    42 -> "node"
+                    43 -> "npm"
+                    else -> "shell"
+                }
+                assertEquals("guest-probe=$probe " + tools.stderr, 0, tools.exitCode)
+                assertTrue("guest-probe=uid-value", tools.stdout.startsWith("1000\n"))
+                assertTrue("guest-probe=home-value", tools.stdout.startsWith("1000\n${directories.guestHome}\n"))
 
                 val python = publish("python")
                 val node = publish("node")

@@ -2,6 +2,7 @@ import { chatAudioModel } from '../shared/realtimeAudio.js';
 import { DecisionToolBridge } from './decisionToolBridge.js';
 import { DataToolBridge } from './dataToolBridge.js';
 import { providerAccountRenewFailureCode } from './provider-accounts.js';
+import { SideChatStore } from './sideChatStore.js';
 import { SideChatRecovery } from './sideChatRecovery.js';
 import { replayCheckpointState, RuntimeEventReplay } from './runtimeEventReplay.js';
 import { canResume } from './remoteControl/snapshot.js';
@@ -2213,6 +2214,24 @@ export class SessionRuntime {
   }
 
   private readonly sideChatRecovery = new SideChatRecovery();
+  private savedSidesOpened = false;
+
+  private openSavedSides(): void {
+    const storage = this.opts.sideChatStorage;
+    const client = this.client;
+    const generation = this.generation;
+    if (!storage || !client || !this.sessionMode || !this.projectPath || this.disposing || this.disposed ||
+      this.savedSidesOpened || !this.opts.accessState?.().trusted) return;
+    this.savedSidesOpened = true;
+    const account = storage.account();
+    const warn = () => this.diagnostics.add('warn', 'host', 'Side Chat local recovery unavailable');
+    this.sideChatRecovery.attach(new SideChatStore(storage, account, this.sessionId, this.projectPath, this.sessionMode, warn));
+    void this.sideChatRecovery.resumeSaved(command => {
+      if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
+        !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
+      client.sendCommand(command);
+    }, warn).catch(warn);
+  }
   private readonly sideCommands = new Map<string, Set<string>>();
   private readonly liveSideChats = new Set<string>();
   private readonly pendingSideCreates = new Set<string>();
@@ -4089,9 +4108,14 @@ export class SessionRuntime {
       }
     }
     if (validated.type.startsWith('side_chat_')) {
+      if ((!this.ownedTranscriptPath || this.sessionHasHistory || this.recoveredLiveConnection) &&
+        !this.needsSessionResume && !this.resumeOperationInProgress &&
+        (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) this.openSavedSides();
       const client = this.requireClient();
+      if (validated.type === 'side_chat_end') this.sideChatRecovery.requestEnd(validated.side_id);
       if (validated.type === 'side_chat_create') this.pendingSideCreates.add(validated.request_id);
       try { client.sendCommand(validated); } catch (error) {
+        if (validated.type === 'side_chat_end') this.sideChatRecovery.cancelEnd(validated.side_id);
         if (validated.type === 'side_chat_create') this.pendingSideCreates.delete(validated.request_id);
         throw error;
       }
@@ -4392,6 +4416,7 @@ export class SessionRuntime {
       }
       assertCurrent();
       this.ownedSessionResumeRequired = false;
+      this.openSavedSides();
     }).finally(() => {
       this.resumeOperationInProgress = false;
       this.notifyActivityChanged();

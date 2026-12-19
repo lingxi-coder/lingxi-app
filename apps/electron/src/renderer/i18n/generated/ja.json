@@ -1599,7 +1599,7 @@
   "desktop_navigation_retry_end": "終了を再試行",
   "desktop_navigation_end": "終了",
   "desktop_navigation_hide_side": "サイドチャットを隠す",
-  "desktop_navigation_side_temporary": "サイドチャットは一時的なもので、アプリを閉じると消えます。",
+  "desktop_navigation_side_temporary": "サイドチャットはこの端末に暗号化して保存し、再起動時に元の会話と一緒に復元できます。終了すると履歴が削除されます。",
   "desktop_navigation_side_empty": "この会話のコンテキストを使って質問しましょう。",
   "desktop_navigation_closing_side": "サイドチャットを終了中…",
   "desktop_navigation_side_message": "サイドチャットのメッセージ",

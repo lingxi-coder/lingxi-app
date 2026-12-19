@@ -1,6 +1,7 @@
+import type { SideChatStore } from './sideChatStore.js';
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 
-interface Checkpoint {
+export interface SideCheckpoint {
   context: string;
   events: string[];
 }
@@ -11,8 +12,57 @@ interface PendingRestore {
 
 /** Private model context stays in the host and never enters renderer/remote replay. */
 export class SideChatRecovery {
-  private readonly checkpoints = new Map<string, Checkpoint>();
+  private readonly checkpoints = new Map<string, SideCheckpoint>();
   private readonly pending = new Map<string, PendingRestore>();
+
+  private store?: SideChatStore;
+  private readonly dirty = new Set<string>();
+  private timer?: NodeJS.Timeout;
+  private readonly changed = new Set<string>();
+  private readonly ending = new Set<string>();
+
+  requestEnd(id: string): void {
+    this.ending.add(id);
+  }
+  cancelEnd(id: string): void {
+    this.ending.delete(id);
+  }
+
+  attach(store: SideChatStore): void {
+    this.store = store;
+  }
+
+  async resumeSaved(send: (command: ClientCommand) => void, warn: () => void): Promise<void> {
+    if (!this.store) return;
+    const entries = this.store.load();
+    for (const [id, checkpoint] of entries) {
+      if (this.checkpoints.has(id)) continue;
+      this.checkpoints.set(id, checkpoint);
+      try {
+        await this.restore(send, [[id, checkpoint]]);
+      } catch {
+        this.checkpoints.delete(id);
+        warn();
+      }
+    }
+  }
+
+  private schedule(id: string): void {
+    if (!this.store || !this.checkpoints.has(id)) return;
+    this.dirty.add(id);
+    this.timer ??= setTimeout(() => this.flush(), 500).unref();
+  }
+
+  flush(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const id of this.dirty) {
+      const checkpoint = this.checkpoints.get(id);
+      if (checkpoint) this.store?.save(id, checkpoint);
+      this.changed.delete(id);
+    }
+    this.dirty.clear();
+  }
 
   get size(): number {
     return this.checkpoints.size;
@@ -24,10 +74,16 @@ export class SideChatRecovery {
         context: event.checkpoint_json,
         events: event.events_json,
       });
+      this.schedule(event.side_id);
       return true;
     }
-    if (event.type === 'side_chat_event')
-      this.checkpoints.get(event.side_id)?.events.push(event.event_json);
+    if (event.type === 'side_chat_event') {
+      const checkpoint = this.checkpoints.get(event.side_id);
+      if (checkpoint) {
+        checkpoint.events.push(event.event_json);
+        this.changed.add(event.side_id);
+      }
+    }
     if (event.type === 'side_chat_permission')
       this.checkpoints.get(event.side_id)?.events.push(JSON.stringify(event));
     if (event.type === 'side_chat_snapshot') {
@@ -35,24 +91,30 @@ export class SideChatRecovery {
       if (checkpoint) checkpoint.events = event.events_json;
       this.pending.get(event.side_id)?.resolve();
     }
-    if (event.type === 'side_chat_error' && event.side_id)
+    if (event.type === 'side_chat_error' && event.side_id) {
+      if (!event.request_id) this.cancelEnd(event.side_id);
       this.pending.get(event.side_id)?.reject(new Error(event.message));
+    }
     if (event.type === 'side_chat_ended') {
+      this.dirty.delete(event.side_id);
+      this.changed.delete(event.side_id);
+      // The engine also emits ended on idle expiry. Only an acknowledged
+      // user action deletes the durable copy, never an idle eviction.
+      if (this.ending.delete(event.side_id)) this.store?.remove(event.side_id);
+      else {
+        const last = this.checkpoints.get(event.side_id);
+        if (last) this.store?.save(event.side_id, last);
+      }
       this.checkpoints.delete(event.side_id);
-      this.pending
-        .get(event.side_id)
-        ?.reject(new Error('Side Chat ended during recovery.'));
+      this.pending.get(event.side_id)?.reject(new Error('Side Chat ended during recovery.'));
     }
     return false;
   }
 
-  async restore(send: (command: ClientCommand) => void): Promise<void> {
-    for (const [id, checkpoint] of [...this.checkpoints]) {
+  async restore(send: (command: ClientCommand) => void, entries = [...this.checkpoints]): Promise<void> {
+    for (const [id, checkpoint] of entries) {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => finish(new Error('Side Chat recovery timed out.')),
-          15_000,
-        );
+        const timer = setTimeout(() => finish(new Error('Side Chat recovery timed out.')), 15_000);
         timer.unref();
         const finish = (error?: Error): void => {
           clearTimeout(timer);
@@ -83,6 +145,9 @@ export class SideChatRecovery {
 
   clear(): void {
     this.interrupt();
+    for (const id of this.changed) this.dirty.add(id);
+    this.flush();
+    this.ending.clear();
     this.checkpoints.clear();
   }
 }

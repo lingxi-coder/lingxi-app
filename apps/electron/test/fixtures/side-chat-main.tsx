@@ -7,6 +7,12 @@ const projectPath = '/fixture/LingXi';
 const activeSession = { mode: 'code' as const, projectId: projectPath, projectPath, sessionId: 'parent' };
 const connectionCallbacks = new Set<(envelope: any) => void>();
 const records = new Map<string, string[]>();
+const restoredId = new URLSearchParams(location.search).get('restored');
+if (restoredId) records.set(restoredId, [
+  JSON.stringify({ type: 'message_complete', message: { role: 'user', blocks: [{ type: 'text', text: 'Recovered child prompt' }] } }),
+  JSON.stringify({ type: 'text_delta', text: 'Recovered child reply' }),
+  JSON.stringify({ type: 'turn_ended', outcome: { type: 'completed' } }),
+]);
 const callbacks = new Set<(envelope: any) => void>();
 const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, rejectNext: false, delayAck: false, failCleanup: false };
 const emit = (event: any) => { const envelope = { sessionId: 'parent', sequence: ++state.sequence, event }; callbacks.forEach((callback) => callback(envelope)); };

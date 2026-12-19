@@ -70,7 +70,7 @@ try {
   await run(`document.querySelector('[aria-label="New Side Chat"]').click()`);
   await wait(`document.querySelector('[aria-label="Select Side Chat"]').options.length === 2`);
   await check(`${theme}: multiple sides selectable`, `document.querySelector('[aria-label="Select Side Chat"]').value === 'side-2'`);
-  await check(`${theme}: empty side has a centered dedicated welcome`, `(() => { const panel = document.querySelector('.side-chat-panel'); const empty = panel.querySelector('.side-chat-empty'); const body = panel.querySelector('.side-chat-body').getBoundingClientRect(); const welcome = empty.getBoundingClientRect(); return empty.querySelector('h2').textContent === 'Side Chat' && empty.textContent.includes('temporary') && !panel.querySelector('.desktop-empty-steps') && Math.abs((welcome.top + welcome.bottom) / 2 - (body.top + body.bottom) / 2) < 1; })()`);
+  await check(`${theme}: empty side has a centered dedicated welcome`, `(() => { const panel = document.querySelector('.side-chat-panel'); const empty = panel.querySelector('.side-chat-empty'); const body = panel.querySelector('.side-chat-body').getBoundingClientRect(); const welcome = empty.getBoundingClientRect(); return empty.querySelector('h2').textContent === 'Side Chat' && empty.textContent.includes('restored with the main chat') && !panel.querySelector('.desktop-empty-steps') && Math.abs((welcome.top + welcome.bottom) / 2 - (body.top + body.bottom) / 2) < 1; })()`);
   await delay(100);
   writeFileSync(join(output, `side-${theme}-empty.png`), (await window.webContents.capturePage()).toPNG());
   await sideDraft('prompt admitted during picker hydration');
@@ -220,6 +220,17 @@ try {
   await run(`document.querySelector('[aria-label="Send pending message"]').click()`);
   await wait(`sideFixture.state.parentPrompts.length === 1`);
   await check(`${theme}: sideways rich-file prompt stays parent`, `sideFixture.state.creates === sideFixture.state.beforeMentionCreates + 1 && sideFixture.state.parentPrompts[0].includes('/sideways explain') && sideFixture.state.parentPrompts[0].includes('@src/app.ts')`);
+
+  const selected = await run(`document.querySelector('[aria-label="Select Side Chat"]').value`);
+  await window.loadURL(`${url}?theme=${theme}&restored=${selected}`);
+  await wait(`document.querySelector('.side-chat-panel')?.innerText.includes('Recovered child reply')`);
+  await check(`${theme}: renderer restart restores the selected side without sending anything`,
+    `document.querySelector('[aria-label="Select Side Chat"]').value === '${selected}' && document.querySelector('.side-chat-panel').innerText.includes('Recovered child prompt') && !sideFixture.state.creates && !sideFixture.state.promptSubmits && !sideFixture.state.parentPrompts.length`);
+  await run(`document.querySelector('.desktop-inspector-trigger').click()`);
+  await wait(`!document.querySelector('.side-chat-panel')`);
+  await window.loadURL(`${url}?theme=${theme}&restored=${selected}&hidden=1`);
+  await wait(`!!document.querySelector('[aria-label="Select Side Chat"]')`);
+  await check(`${theme}: hidden side stays available after restart`, `!document.querySelector('.side-chat-panel')`);
 
  }
 } catch (error) { errors.push(String(error)); }

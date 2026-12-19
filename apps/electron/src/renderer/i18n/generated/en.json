@@ -1633,7 +1633,7 @@
   "desktop_navigation_retry_end": "Retry End",
   "desktop_navigation_end": "End",
   "desktop_navigation_hide_side": "Hide Side Chat",
-  "desktop_navigation_side_temporary": "Side chats are temporary and disappear when you close the app.",
+  "desktop_navigation_side_temporary": "Open side chats can be saved securely on this device and restored with the main chat. Ending a side chat deletes its history.",
   "desktop_navigation_side_empty": "Ask a question using this chat’s context.",
   "desktop_navigation_closing_side": "Closing Side Chat…",
   "desktop_navigation_side_message": "Side Chat message",

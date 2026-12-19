@@ -70,11 +70,11 @@ export const navigationCatalog: Record<string, Record<string, string>> = {
     "ko": "사이드 채팅 숨기기"
   },
   "desktop_navigation_side_temporary": {
-    "zh-Hans": "侧边会话是临时的，关闭应用后便会消失。",
-    "zh-Hant": "側邊對話是暫時的，關閉應用程式後便會消失。",
-    "en": "Side chats are temporary and disappear when you close the app.",
-    "ja": "サイドチャットは一時的なもので、アプリを閉じると消えます。",
-    "ko": "사이드 채팅은 임시 대화이며 앱을 닫으면 사라집니다."
+    "zh-Hans": "未结束的侧聊可在本机加密保存，重启后随主会话恢复。结束侧聊会删除记录。",
+    "zh-Hant": "未結束的側邊對話可在本機加密儲存，重新啟動後隨主對話還原。結束側邊對話會刪除記錄。",
+    "en": "Open side chats can be saved securely on this device and restored with the main chat. Ending a side chat deletes its history.",
+    "ja": "サイドチャットはこの端末に暗号化して保存し、再起動時に元の会話と一緒に復元できます。終了すると履歴が削除されます。",
+    "ko": "사이드 채팅은 이 기기에 암호화하여 저장하고 재시작 시 기본 채팅과 함께 복원할 수 있습니다. 종료하면 기록이 삭제됩니다."
   },
   "desktop_navigation_side_empty": {
     "zh-Hans": "使用此会话的上下文提问。",

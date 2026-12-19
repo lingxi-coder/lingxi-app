@@ -12,6 +12,18 @@ export function useSideChats(hostId?: string) {
   const [sides, setSides] = useState<Record<string, SideChatState>>({});
   const [selectedId, setSelectedId] = useState<string>();
   const [open, setOpen] = useState(false);
+  // Only UI preferences belong in renderer storage. Actual history and model
+  // context are owned by the native host.
+  const restoredFor = useRef<string>();
+  useEffect(() => {
+    restoredFor.current = hostId;
+    if (!hostId) { setOpen(false); return; }
+    try {
+      const saved = JSON.parse(localStorage.getItem('side-chat-view:' + hostId) ?? 'null');
+      setSelectedId(typeof saved?.id === 'string' ? saved.id : undefined);
+      setOpen(saved?.open === true);
+    } catch { setOpen(false); setSelectedId(undefined); }
+  }, [hostId]);
   const pending = useRef(new Map<string, Pending>());
   const pendingSlash = useRef(new Map<string, SideSlashSubmissionSnapshot>());
   const nextSlashTurn = useRef(Date.now());
@@ -221,6 +233,12 @@ export function useSideChats(hostId?: string) {
   }, [request]);
   const visibleSides = Object.values(sides).filter((side) => side.hostId === hostId);
   const selected = visibleSides.find((side) => side.id === selectedId) ?? visibleSides.at(-1);
+  useEffect(() => {
+    if (!hostId || !selected || restoredFor.current !== hostId) return;
+    try {
+      localStorage.setItem('side-chat-view:' + hostId, JSON.stringify({ id: selected.id, open }));
+    } catch { /* Private windows can still recover from the native snapshot. */ }
+  }, [hostId, selected?.id, open]);
   return { sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
     draft(id: string, draft: string) { setSides((current) => {
       const side = current[id];

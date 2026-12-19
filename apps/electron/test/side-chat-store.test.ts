@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
+import { SessionRuntime } from '../src/main/bridge.js';
+import { SideChatStore, type SideChatStorage } from '../src/main/sideChatStore.js';
+import { SideChatRecovery } from '../src/main/sideChatRecovery.js';
+
+const session = '11111111-2222-4333-8444-555555555555';
+const child = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+function environment(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'side-restart-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Opaque vault handles keep this test independent of the user's Keychain.
+  const secrets = new Map<string, string>();
+  const storage: SideChatStorage = {
+    root,
+    account: () => 'alice',
+    vault: {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
+      encryptString: (value) => {
+        const handle = String(secrets.size);
+        secrets.set(handle, value);
+        return Buffer.from(handle);
+      },
+      decryptString: (value) => secrets.get(value.toString())!,
+    },
+  };
+  const warnings: string[] = [];
+  const store = (id = session, project = '/project', mode = 'code') =>
+    new SideChatStore(storage, storage.account(), id, project, mode, () => warnings.push('storage failure'));
+  return { storage, warnings, store };
+}
+
+function checkpoint(id = child): ClientEvent {
+  return {
+    type: 'side_chat_checkpoint',
+    side_id: id,
+    checkpoint_json: JSON.stringify({
+      version: 1,
+      side_id: id,
+      host_session_id: 'sess:' + session,
+      context: { permission_mode: 'bypassPermissions', history: ['private parent context'] },
+    }),
+    events_json: [JSON.stringify({ type: 'text_delta', text: 'private reply' })],
+  };
+}
+
+test('quit flushes a pending save, cold startup restores only the same owner, explicit end removes it', async (t) => {
+  const { storage, store, warnings } = environment(t);
+  const first = new SideChatRecovery();
+  first.attach(store());
+  first.observe(checkpoint());
+  first.observe({
+    type: 'side_chat_event',
+    side_id: child,
+    event_json: '{"type":"text_delta","text":"tail"}',
+  });
+  first.clear();
+  assert.equal(first.size, 0);
+  const folder = join(storage.root, readdirSync(storage.root)[0]!);
+  assert.equal(readFileSync(join(folder, readdirSync(folder)[0]!), 'utf8'), '0');
+  assert.equal(store('foreign').load().size, 0);
+  assert.equal(store(session, '/other').load().size, 0);
+  assert.equal(store(session, '/project', 'chat').load().size, 0);
+  storage.account = () => 'bob';
+  assert.equal(store().load().size, 0);
+  storage.account = () => 'alice';
+  const next = new SideChatRecovery();
+  next.attach(store());
+  const sent: ClientCommand[] = [];
+  await next.resumeSaved(
+    (command) => {
+      sent.push(command);
+      if (command.type !== 'side_chat_restore') throw new Error();
+      assert.equal(JSON.parse(command.checkpoint_json).context.permission_mode, 'default');
+      assert.equal(command.events_json.length, 2);
+      next.observe({ type: 'side_chat_snapshot', side_id: child, events_json: command.events_json });
+    },
+    () => warnings.push('restore failed'),
+  );
+  assert.deepEqual(warnings, []);
+  assert.equal(sent.length, 1);
+  next.requestEnd(child);
+  next.observe({ type: 'side_chat_ended', side_id: child });
+  next.clear();
+  assert.equal(store().load().size, 0);
+});
+
+test('idle expiry retains history, a damaged sibling does not block recovery, insecure storage never writes', (t) => {
+  const { storage, store, warnings } = environment(t);
+  const recovery = new SideChatRecovery();
+  recovery.attach(store());
+  recovery.observe(checkpoint());
+  recovery.observe({ type: 'side_chat_ended', side_id: child });
+  const folder = join(storage.root, readdirSync(storage.root)[0]!);
+  writeFileSync(join(folder, 'a'.repeat(64) + '.enc'), 'invalid');
+  assert.ok(store().load().has(child));
+  assert.equal(warnings.length, 1);
+  storage.vault.isEncryptionAvailable = () => false;
+  recovery.observe(checkpoint('other'));
+  recovery.clear();
+  assert.equal(readdirSync(folder).length, 2);
+  assert.equal(warnings.length, 2);
+});
+
+test('two desktop runtime owners can recover without a new prompt or broadcasting private context', async (t) => {
+  const { storage } = environment(t);
+  const sent: ClientCommand[] = [];
+  const renderer: ClientEvent[] = [];
+  const launch = () => {
+    const runtime = new SessionRuntime({
+      sessionId: session,
+      expectedSessionMode: 'code',
+      projectPath: '/project',
+      sideChatStorage: storage,
+      launchConfig: () => ({ workspace: '/project', trusted: true }),
+      accessState: () => ({ workspace: '/project', trusted: true }),
+    });
+    const host = runtime as any;
+    const client = Object.assign(new EventEmitter(), {
+      sendCommand(command: ClientCommand) {
+        sent.push(command);
+        if (command.type === 'side_chat_restore')
+          client.emit('event', {
+            type: 'side_chat_snapshot',
+            side_id: child,
+            events_json: command.events_json,
+          });
+      },
+    });
+    host.client = client;
+    host.activeWorkspace = '/project';
+    host.broadcastClientEvent = (event: ClientEvent) => renderer.push(event);
+    host.wireClient(client, host.generation);
+    return { host, client };
+  };
+  const first = launch();
+  await first.host.dispatchCommand({ type: 'side_chat_list' });
+  first.client.emit('event', checkpoint());
+  first.host.client = null;
+  await first.host.dispose();
+  const second = launch();
+  await second.host.dispatchCommand({ type: 'side_chat_list' });
+  await second.host.dispatchCommand({ type: 'side_chat_list' });
+  assert.deepEqual(
+    sent.map((command) => command.type),
+    ['side_chat_list', 'side_chat_restore', 'side_chat_list', 'side_chat_list'],
+  );
+  assert.deepEqual(
+    renderer.map((event) => event.type),
+    ['side_chat_snapshot'],
+  );
+  assert.ok(!JSON.stringify(renderer).includes('private parent context'));
+  await second.host.dispatchCommand({ type: 'side_chat_end', side_id: child });
+  second.client.emit('event', { type: 'side_chat_ended', side_id: child });
+  second.host.client = null;
+  await second.host.dispose();
+  assert.deepEqual(readdirSync(join(storage.root, readdirSync(storage.root)[0]!)), []);
+});

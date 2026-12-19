@@ -1633,7 +1633,7 @@
   "desktop_navigation_retry_end": "重試結束",
   "desktop_navigation_end": "結束",
   "desktop_navigation_hide_side": "隱藏側邊對話",
-  "desktop_navigation_side_temporary": "側邊對話是暫時的，關閉應用程式後便會消失。",
+  "desktop_navigation_side_temporary": "未結束的側邊對話可在本機加密儲存，重新啟動後隨主對話還原。結束側邊對話會刪除記錄。",
   "desktop_navigation_side_empty": "使用此對話的上下文提問。",
   "desktop_navigation_closing_side": "正在關閉側邊對話…",
   "desktop_navigation_side_message": "側邊對話訊息",

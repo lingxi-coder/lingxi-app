@@ -1599,7 +1599,7 @@
   "desktop_navigation_retry_end": "종료 다시 시도",
   "desktop_navigation_end": "종료",
   "desktop_navigation_hide_side": "사이드 채팅 숨기기",
-  "desktop_navigation_side_temporary": "사이드 채팅은 임시 대화이며 앱을 닫으면 사라집니다.",
+  "desktop_navigation_side_temporary": "사이드 채팅은 이 기기에 암호화하여 저장하고 재시작 시 기본 채팅과 함께 복원할 수 있습니다. 종료하면 기록이 삭제됩니다.",
   "desktop_navigation_side_empty": "이 채팅의 컨텍스트를 사용하여 질문하세요.",
   "desktop_navigation_closing_side": "사이드 채팅 닫는 중…",
   "desktop_navigation_side_message": "사이드 채팅 메시지",

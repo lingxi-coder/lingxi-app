@@ -1633,7 +1633,7 @@
   "desktop_navigation_retry_end": "重试结束",
   "desktop_navigation_end": "结束",
   "desktop_navigation_hide_side": "隐藏侧边会话",
-  "desktop_navigation_side_temporary": "侧边会话是临时的，关闭应用后便会消失。",
+  "desktop_navigation_side_temporary": "未结束的侧聊可在本机加密保存，重启后随主会话恢复。结束侧聊会删除记录。",
   "desktop_navigation_side_empty": "使用此会话的上下文提问。",
   "desktop_navigation_closing_side": "正在关闭侧边会话…",
   "desktop_navigation_side_message": "侧边会话消息",

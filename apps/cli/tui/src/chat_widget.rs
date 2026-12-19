@@ -5987,18 +5987,22 @@ impl ChatWidget {
         }
         let args = args.trim();
         // `/sandbox exclude "<pattern>"`
-        if let Some(rest) = args.strip_prefix("exclude") {
+        if let Some(rest) = args
+            .strip_prefix("exclude")
+            .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+        {
             let rest = rest.trim();
-            if rest.is_empty() {
+            let clean = ['"', '\'']
+                .into_iter()
+                .find_map(|q| rest.strip_prefix(q)?.strip_suffix(q))
+                .unwrap_or(rest);
+            if clean.trim().is_empty() {
                 return self.show_system_text(
                     "Error: Please provide a command pattern to exclude (e.g., /sandbox exclude \"npm run test:*\")",
                     true,
                 );
             }
-            // Strip a single surrounding pair of quotes (claude-code's
-            // /^["']|["']$/g cleanup).
-            let clean = rest.trim_matches(|c| c == '"' || c == '\'').to_string();
-            return ChatOutcome::SandboxAction(SandboxAction::Exclude(clean));
+            return ChatOutcome::SandboxAction(SandboxAction::Exclude(clean.to_owned()));
         }
         // Unknown non-empty subcommand.
         if !args.is_empty() {
@@ -8456,7 +8460,21 @@ mod tests {
         assert!(matches!(a, SandboxAction::Exclude(ref p) if p == "npm run test:*"));
         // Empty exclude + an unknown subcommand render error lines, no effect.
         assert!(matches!(w.cmd_sandbox("exclude"), ChatOutcome::Continue));
-        assert!(matches!(w.cmd_sandbox("bogus"), ChatOutcome::Continue));
+        for input in [
+            "bogus",
+            "excluded",
+            "excludeXYZ",
+            "exclude ''",
+            "exclude \"  \"",
+        ] {
+            assert!(
+                matches!(w.cmd_sandbox(input), ChatOutcome::Continue),
+                "{input}"
+            );
+        }
+        assert!(
+            matches!(w.cmd_sandbox("exclude\t\"'quoted'\""),ChatOutcome::SandboxAction(SandboxAction::Exclude(ref p)) if p=="'quoted'")
+        );
     }
 
     /// `/config key=value`: applies live-settable keys with a confirmation and

@@ -264,6 +264,7 @@
   "bots_sandbox_switch_hint": "이 Bot이 셸에서 실행하는 명령은 Bot 자신의 폴더와 허용한 폴더에만 접근할 수 있고, 아래 호스트에만 연결할 수 있습니다. 켜든 끄든 Bot의 파일 도구는 해당 폴더로 제한됩니다.",
   "bots_sandbox_why_no_sandbox_exec": "이 Mac에는 샌드박스에 필요한 sandbox-exec이 없습니다.",
   "bots_sandbox_why_no_bwrap": "이 컴퓨터에 bubblewrap(bwrap)이 설치되어 있지 않습니다. 패키지 관리자로 설치하면 샌드박스를 켤 수 있습니다.",
+  "bots_sandbox_why_no_socat": "이 컴퓨터에 socat이 설치되어 있지 않습니다. 패키지 관리자로 설치하면 샌드박스를 켤 수 있습니다.",
   "bots_sandbox_why_wsl1": "이 컴퓨터는 WSL 1에서 실행 중이라 샌드박스를 사용할 수 없습니다. WSL 2에서는 가능합니다.",
   "bots_sandbox_why_platform": "이 운영 체제는 샌드박스를 지원하지 않습니다.",
   "bots_sandbox_unavailable": "이 기기에서는 이 Bot을 격리할 수 없습니다.",

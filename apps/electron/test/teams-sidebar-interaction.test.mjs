@@ -23,7 +23,7 @@ test('Team Bot rows open details and composer focus keeps the editor background'
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_BOT_UI: '1' })).teamBotUi, true);
 });
 
-test('Team settings opens from the home gear and menu, keeps the chat draft and adapts to the window', async () => {
+test('Team settings opens from the team menu, keeps the chat draft and adapts to the window', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_SETTINGS: '1' })).teamSettings, true);
 });
 

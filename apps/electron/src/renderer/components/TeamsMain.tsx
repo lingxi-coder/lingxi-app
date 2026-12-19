@@ -25,8 +25,8 @@ const ChannelJoinDialog = lazy(() => import('../../../../../packages/teams/Chann
 
 /**
  * The Teams page: the open conversation, its details panel, and the settings window. The sidebar
- * (`TeamsSidebar`) is the other half; both read the one workspace the window holds. This is a separate chunk, so
- * the conversation and the Bot cards in it load when the page is first shown and not when the window opens.
+ * (`TeamsSidebar`) is the other half; both read the one workspace the window holds. The conversation UI
+ * loads when the Teams page is first shown.
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
@@ -103,10 +103,9 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
         <div className="teams-conversation" ref={settings.setSurface}>
           {!settings.open ? status : null}
           {channelInvite && !currentChannelInvite && onResumeChannelInvite ? <button type="button" className="tw-link" onClick={onResumeChannelInvite}>{t('teams_settings_resume_channel_invite')}</button> : null}
-          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
+          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} showMemberHome={false}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
             panelId={details.id} covered={details.covered || settings.open || !!addingCurrent || currentInvite || !!currentChannelInvite}
-            onOpenTeamSettings={opener => settings.show({ scope: 'team', teamId: snapshot.selectedTeamId }, opener)}
             onOpenConversationSettings={opener => { if (conversationTarget) settings.show(conversationTarget, opener); }}
             detailsOpen={details.open} onToggleDetails={opener => {
               if (conversationTarget) details.toggle(conversationTarget, opener);

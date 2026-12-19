@@ -58,6 +58,8 @@ export interface TeamConversationViewProps {
   onExitPost?(): void;
   workspace: TeamsWorkspace;
   snapshot: TeamsSnapshot;
+  /** Show the team's Bot directory and recent work when no conversation is selected. */
+  showMemberHome?: boolean;
   /** Whether the settings window or details drawer is open. */
   detailsOpen?: boolean;
   onOpenConversationSettings?(opener: HTMLButtonElement): void;
@@ -111,7 +113,7 @@ function emptyState(snapshot: TeamsSnapshot, locale: string): { title: string; b
  * and is rebuilt (drafts aside) whenever another one is opened.
  */
 export function TeamConversationView(props: TeamConversationViewProps): ReactElement {
-  const { snapshot, locale,notificationTarget } = props;
+  const { snapshot, locale, notificationTarget, showMemberHome = true } = props;
   const [dismissed, setDismissed] = useState('');
   const token = notificationTarget ? JSON.stringify([snapshot.uid, notificationTarget.key,
     notificationTarget.generation, notificationTarget.through, notificationTarget.messageId,
@@ -121,10 +123,11 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   if (!conversation || !model || !team) {
     const { title, body } = emptyState(snapshot, locale);
-    const openSettings = team && !snapshot.selectedConversationId && !snapshot.creation ? props.onOpenTeamSettings : undefined;
+    const homeTeam = !snapshot.selectedConversationId && !snapshot.creation ? team : undefined;
+    const openSettings = homeTeam ? props.onOpenTeamSettings : undefined;
     const chrome = hasTopbar || openSettings ? <ChatTopbarHeader><header className="tw-conv-head">
       <div className="tw-conv-identity tw-team-home-heading">
-        {team && openSettings ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.team.id === team.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
+        {homeTeam ? <TeamMark id={homeTeam.id} name={homeTeam.name} avatar={snapshot.detail?.team.id === homeTeam.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
         <div className="tw-conv-title"><h2>{team?.name ?? t('teams_title')}</h2></div>
         {openSettings ? <button type="button" className="tw-icon-btn" id={props.panelId ? props.panelId + '-opener' : undefined} data-team-settings-home="" data-team-settings-opener=""
           aria-label={t('tw_team_settings')} title={t('tw_team_settings')} aria-haspopup={props.onOpenConversationSettings ? 'dialog' : undefined}
@@ -133,7 +136,7 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
       <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} />
     </header></ChatTopbarHeader> : null;
     if (snapshot.loading) return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty"><p className="tw-empty-line" role="status">{t('teams_loading')}</p></section></>;
-    if (team && !snapshot.selectedConversationId && !snapshot.creation) return <>{chrome}<MemberHome key={`${snapshot.uid}:${team.id}:${team.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} /></>;
+    if (homeTeam && showMemberHome) return <>{chrome}<MemberHome key={`${snapshot.uid}:${homeTeam.id}:${homeTeam.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} /></>;
     return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty">
       <div className="tw-empty"><h2>{title}</h2><p>{body}</p><p className="tw-hint">{platformNotice(locale)}</p></div>
       {snapshot.creation ? <CreationBanner workspace={props.workspace} snapshot={snapshot} locale={locale} /> : null}

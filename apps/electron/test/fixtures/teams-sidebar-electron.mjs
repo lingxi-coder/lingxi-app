@@ -171,13 +171,13 @@ try {
     await configureFixtureWindow(win);
     await setViewport(1280, 850);
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-    const homeGear = '.desktop-window-toolbar button[data-team-settings-home]';
+    const switcher = `${sidebar} .tw-switcher`;
     const nav = `${teamSettings} .tw-settings-nav`;
     const layout = `${teamSettings} .tw-settings-layout`;
     const inviteMember = `${teamSettings} .tw-team-invite-member`;
     const field = `${teamSettings} input[maxlength="80"]`;
     const editor = '.teams-conversation .tw-message-editor';
-    await wait(`document.querySelector('${homeGear}') && document.querySelector('${row('chan-general')}')`);
+    await wait(`document.querySelector('${row('chan-general')}')`);
     const groupLead = `${row('dm-group')} .tw-row-lead .tw-avatar`;
     await wait(`document.querySelector('${groupLead}')`);
     assert.equal(await run(`document.querySelectorAll('${groupLead}').length`), 1);
@@ -186,7 +186,7 @@ try {
     assert.equal(await run(`document.querySelector('${groupLead}').getBoundingClientRect().width`), 36);
     const sidebarWidth = () => run(`document.querySelector('${sidebar}').clientWidth`);
     const initialWidth = await sidebarWidth();
-    await press(homeGear);
+    await openTeamSettings();
     await wait(`document.querySelector(${JSON.stringify(settingsDialog)})?.matches(':modal')`);
     await assertDialogCentered(settingsDialog);
     assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Team channel directory', 'Invites', 'Assign channel duties', 'Bots']);
@@ -218,8 +218,8 @@ try {
       writeFileSync(join(screenshots, 'team-settings-desktop.png'), (await win.webContents.capturePage()).toPNG());
     }
     await click(closeSettings);
-    await wait(`document.activeElement === document.querySelector('${homeGear}')`);
-    await press(homeGear);
+    await wait(`document.activeElement === document.querySelector('${switcher}')`);
+    await openTeamSettings();
     await pickSettingsSection(teamSettings, 'Team channel directory');
     const openChannel = `${teamSettings} button[aria-label="Open channel · general"]`;
     await wait(`document.querySelector(${JSON.stringify(openChannel)})`);
@@ -341,13 +341,12 @@ try {
     await setViewport(1280, 850);
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await wait(`document.querySelector('${row('chan-general')}')`);
-    const homeCard = '.tw-member-home .bot-card-surface';
+    const botChat = row('bot-chat');
     const cardAvatar = selector => run(`document.querySelector('${selector} img[data-agent-avatar]')?.dataset.agentAvatar`);
     const cardRadius = selector => run(`getComputedStyle(document.querySelector('${selector}')).borderTopLeftRadius`);
-    await wait(`document.querySelector('${homeCard} .bot-card-name')`);
-    const sharedAvatar = await cardAvatar(homeCard);
-    assert.ok(sharedAvatar, 'Team home uses the published Bot avatar');
-    const sharedRadius = await cardRadius(homeCard);
+    await wait(`document.querySelector('${botChat} img[data-agent-avatar]')`);
+    const sharedAvatar = await cardAvatar(botChat);
+    assert.ok(sharedAvatar, 'the Bot chat uses the published Bot avatar');
     await click(row('chan-general'));
     const composerFocusInput = '.teams-conversation .tw-message-editor';
     await wait(`document.querySelector('${composerFocusInput}')`);
@@ -370,8 +369,8 @@ try {
     await wait(`document.querySelector('${botRow}')`);
     assert.equal(await run(`document.querySelectorAll('${botPanel} button').length`), 3, 'the directory has one action per Bot');
     assert.doesNotMatch(await run(`document.querySelector('${botPanel}').innerText`), /Studio Mac|Design Mac mini|Maintainer|Message Bot|Publish a Desktop Bot|Find Bots|This Mac/);
-    assert.equal(await cardAvatar(botRow), sharedAvatar, 'settings uses the same Bot avatar as Team home');
-    assert.equal(await cardRadius(`${teamSettings} .team-bot-grid`), sharedRadius, 'the grouped list uses the shared surface radius');
+    assert.equal(await cardAvatar(botRow), sharedAvatar, 'settings uses the same Bot avatar as the Bot chat');
+    const sharedRadius = await cardRadius(`${teamSettings} .team-bot-grid`);
     await run(`document.querySelector('${botRow}').focus()`);
     const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' });
@@ -539,7 +538,9 @@ try {
   // Teams mode: the workspace's own sidebar, the Teams page beside it, and the mode saved.
   await click(railTeams);
   await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 4`);
-  await wait(`document.querySelector('.teams-page .tw-member-home')`);
+  await wait(`document.querySelector('.teams-conversation .tw-conv-empty h2')?.textContent === 'Choose a conversation'`);
+  assert.equal(await run(`document.querySelectorAll('.tw-member-home, ${sidebar} .tw-home, .desktop-window-toolbar [data-team-settings-home]').length`), 0);
+  assert.equal(await shown('.desktop-window-toolbar .tw-team-home-heading .tw-team-mark'), true);
   assert.deepEqual(await marked(), ['Teams']);
   assert.equal(await run(`document.querySelector('${sidebar} .tw-switcher-name').textContent`), 'Acme');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} h3')).map(heading => heading.textContent)`), ['Channels', 'Direct messages', 'Bot chats']);
@@ -557,7 +558,6 @@ try {
     return title.width > 100 && time.top >= title.bottom - 1 && item.scrollWidth === item.clientWidth;
   })()`);
   await run("document.documentElement.style.fontSize = ''");
-  assert.match(await run(`document.querySelector('.teams-page').textContent`), /Team Bots/);
   assert.equal(await run(`Boolean(document.querySelector('.sidebar-new-chat'))`), false, 'the projects belong to their own view');
   assert.deepEqual((await writes()).at(-1), ['updateSettings', { sidebar: { mode: 'teams' } }]);
   // With no chat selected the topbar still owns the team's connection state.
@@ -930,6 +930,8 @@ try {
     for (const theme of ['light', 'dark']) {
       await load(`?saved=teams&theme=${theme}`);
       await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 4`);
+      await wait(`document.querySelector('.teams-conversation .tw-conv-empty h2')?.textContent === 'Choose a conversation'`);
+      await snap(`teams-home-${theme}.png`);
       await click(row('chan-general'));
       await wait(`document.querySelectorAll('.teams-conversation .tw-msg').length === 7`);
       await delay(500);

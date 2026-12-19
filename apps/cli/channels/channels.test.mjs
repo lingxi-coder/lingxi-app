@@ -499,3 +499,20 @@ test('Matrix blocks encrypted rooms and rechecks before delivery', async () => {
     expect(sent).toBe(0)
   }
 })
+
+test('a new room cannot evict an accepted turn or a paused binding at capacity', async () => {
+  const rows = Array.from({ length: 512 }, (_, i) => ({
+    room: String(i), sender: 'u', key: JSON.stringify([String(i), 'u']),
+    paused: i !== 0, version: 0, count: 0, updated: 0,
+  }))
+  const replies = []
+  const receive = bridge(['u'], async text => ({ text, session: crypto.randomUUID() }),
+    error => { throw error }, () => {}, { load: () => rows, save: () => {} })
+  const message = room => ({ room, sender: 'u', id: 'one', text: room, reply: text => replies.push(text) })
+  const first = receive(message('0'))
+  expect(receive(message('new'))).toBe(false)
+  await first
+  await receive(message('new'))
+  expect(replies).toEqual(['0', 'new'])
+  expect(receive.control('resume', rows[1].key)).toBe(true)
+})

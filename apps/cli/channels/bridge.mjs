@@ -57,6 +57,8 @@ export function bridge(
   changed = () => {},
   store,
 ) {
+  // Keep queued and in-flight conversations alive until their replies settle.
+  const outstanding = new Map()
   const seen = new Set(),
     sessions = new Map(
       (store?.load() ?? []).filter((row) => allow.includes(row.sender)).map((row) => [row.key, row]),
@@ -103,11 +105,9 @@ export function bridge(
       console.error('IM queue full')
       return false
     }
-    seen.add(event)
-    if (seen.size > 4096) seen.delete(seen.values().next().value)
     if (!sessions.has(key)) {
       if (sessions.size >= 512) {
-        const victim = Array.from(sessions.values()).find((s) => !s.paused)
+        const victim = Array.from(sessions.values()).find((s) => !s.paused && !outstanding.has(s))
         if (!victim) return false
         sessions.delete(victim.key)
       }
@@ -115,8 +115,11 @@ export function bridge(
     }
     const row = sessions.get(key),
       version = row.version
-    if (row.paused) return false
     const current = () => sessions.get(key) === row && row.version === version
+    seen.add(event)
+    if (seen.size > 4096) seen.delete(seen.values().next().value)
+    if (row.paused) return false
+    outstanding.set(row, (outstanding.get(row) ?? 0) + 1)
     pending++
     queue = queue
       .then(async () => {
@@ -126,7 +129,7 @@ export function bridge(
         if (store && !validSession(result.session)) throw Error('Invalid session')
         row.session = result.session
         persist()
-        if(store)publish()
+        if (store) publish()
         await reply(result.text)
         if (!current()) return
         row.updated = Date.now()
@@ -135,7 +138,12 @@ export function bridge(
         publish()
       })
       .catch(warn)
-      .finally(() => pending--)
+      .finally(() => {
+        pending--
+        const remaining = outstanding.get(row) - 1
+        if (remaining) outstanding.set(row, remaining)
+        else outstanding.delete(row)
+      })
     return queue
   }
 }

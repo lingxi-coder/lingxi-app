@@ -761,11 +761,11 @@ private fun ProviderPreset.localizedSub(kind: ProviderKind): String = when (kind
 /**
  * [ConnStatus.label] stays the literal zh-Hans copy on the model (pinned by
  * `SettingsMockTest`, a pure-JVM test); this resolves the real localized
- * text at the two render sites in this file, reusing the existing
+ * text shown in Settings, reusing the existing
  * `settings_provider_status_*` catalog keys.
  */
 @Composable
-private fun ConnStatus.localizedLabel(): String = when (this) {
+internal fun ConnStatus.localizedLabel(): String = when (this) {
     ConnStatus.Configured -> stringResource(R.string.settings_provider_status_configured)
     ConnStatus.Connected -> stringResource(R.string.settings_provider_status_connected)
     ConnStatus.Idle -> stringResource(R.string.settings_provider_status_idle)

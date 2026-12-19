@@ -41,7 +41,10 @@ fn cli_headless_mcp_staging_uses_real_host_and_rejects_stale_etags() {
             "--test-threads=1",
         ])
         .current_dir(&root_path)
-        .env_clear();
+        .env_clear()
+        // Use the runtime workspace's stack size for the debug-only runner.
+        // An explicit setting inherited below still takes precedence.
+        .env("RUST_MIN_STACK", "16777216");
     for name in ["HOME", "PATH", "TERM", "LANG", "LC_ALL", "RUST_MIN_STACK"] {
         if let Some(value) = std::env::var_os(name) {
             child.env(name, value);
@@ -235,8 +238,12 @@ for line in sys.stdin:
         crate::background_launch::BackgroundLaunchOptions::default(),
         permission::PermissionMode::Default,
     ));
+    let live = Arc::new(std::sync::OnceLock::new());
     let services = Arc::new(CliHeadlessServices {
         background_forker: background_forker.clone(),
+        live: live.clone(),
+        name: None,
+        bypass_available: false,
         auto_connect_ide: false,
     });
     let mut desktop = DesktopConfig::default();
@@ -296,14 +303,28 @@ for line in sys.stdin:
         empty["response"],
         json!({"added":[],"removed":[],"errors":{}})
     );
-    let status = control(
-        &mut input,
-        &mut stdout,
-        "status",
-        json!({"subtype":"mcp_status"}),
-        &mut captured,
-    )
-    .await;
+    // Initialization may return before the startup MCP connection settles.
+    // Retry pending only. A terminal failure must reach the assertions below.
+    let status = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut attempt = 0;
+        loop {
+            let status = control(
+                &mut input,
+                &mut stdout,
+                &format!("status-{attempt}"),
+                json!({"subtype":"mcp_status"}),
+                &mut captured,
+            )
+            .await;
+            if status["response"]["mcpServers"][0]["status"] != "pending" {
+                break status;
+            }
+            attempt += 1;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("MCP startup remained pending");
     assert_eq!(status["response"]["mcpServers"][0]["name"], "operator");
     assert_eq!(status["response"]["mcpServers"][0]["status"], "connected");
     assert_eq!(status["response"]["mcpServers"][0]["source"], "dynamic");
@@ -371,6 +392,12 @@ for line in sys.stdin:
         .await
         .unwrap()
         .unwrap();
+    // Mirror the process host's post-run teardown before waiting for EOF.
+    // The live receive gate retains the orchestrator and its output sink.
+    if let Some(registration) = live.get() {
+        lingxi_core::host::uds_inbox::stop_process_inbox();
+        registration.deregister();
+    }
     assert_eq!(exit.code, 0, "{exit:?}");
     assert_eq!(exit.shutdown, HeadlessShutdownStatus::Complete, "{exit:?}");
     assert_eq!(exit.delivery, HeadlessDeliveryStatus::Complete, "{exit:?}");

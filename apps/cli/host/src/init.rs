@@ -649,9 +649,9 @@ fn load_routing(
         .and_then(|eff| eff.settings.routing)
 }
 
-/// Extract MCP entries from CLI rule lists. A comma inside a different
-/// tool's content rule must never become a separate MCP grant.
-fn cli_mcp_permission_rules(
+/// Extract MCP, Agent and SendMessage entries. A comma inside another tool's content
+/// rule must never create a new grant or deny rule.
+fn cli_tool_permission_rules(
     allowed: Option<&[String]>,
     denied: Option<&[String]>,
 ) -> Vec<permission::PermissionRule> {
@@ -680,18 +680,20 @@ fn cli_mcp_permission_rules(
                 false
             }) {
                 let name = entry.trim();
-                let Some(server) = name.strip_prefix("mcp__") else {
-                    continue;
-                };
-                if server.is_empty()
-                    || !server
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
+                let value = PermissionRuleValue::from_rule_string(name);
+                if value.tool_name != "Agent"
+                    && name != "SendMessage"
+                    && !name.strip_prefix("mcp__").is_some_and(|server| {
+                        !server.is_empty()
+                            && server
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
+                    })
                 {
                     continue;
                 }
                 rules.push(PermissionRule {
-                    value: PermissionRuleValue::from_rule_string(name),
+                    value,
                     behavior,
                     source: PermissionRuleSource::CliArg,
                 });
@@ -703,7 +705,7 @@ fn cli_mcp_permission_rules(
 
 #[test]
 fn mcp_cli_rules_retain_provenance_and_skip_nested_text() {
-    let rules = cli_mcp_permission_rules(
+    let rules = cli_tool_permission_rules(
         Some(&["Bash(echo a,mcp__nested,b), mcp__fixture__echo".into()]),
         Some(&["mcp__fixture__other".into(), "mcp__second__*".into()]),
     );
@@ -715,6 +717,40 @@ fn mcp_cli_rules_retain_provenance_and_skip_nested_text() {
     assert!(rules
         .iter()
         .all(|r| r.source == permission::PermissionRuleSource::CliArg));
+}
+
+#[test]
+fn send_message_cli_rules_require_a_direct_entry() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Agent,SendMessage,Bash(a,SendMessage,b),SendMessage(broken".into()]),
+        Some(&["SendMessage".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[0].value.tool_name, "Agent");
+    assert_eq!(rules[1].value.tool_name, "SendMessage");
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[2].value.tool_name, "SendMessage");
+    assert_eq!(rules[2].behavior, permission::PermissionBehavior::Deny);
+    assert!(rules
+        .iter()
+        .all(|rule| rule.source == permission::PermissionRuleSource::CliArg));
+}
+
+#[test]
+fn agent_cli_rules_keep_content_source_and_aliases() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Bash(echo a,Agent,b), Agent(Plan)".into()]),
+        Some(&["Task(Explore),Agent,Agent(broken".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert!(rules.iter().all(|rule| rule.value.tool_name == "Agent"
+        && rule.source == permission::PermissionRuleSource::CliArg));
+    assert_eq!(rules[0].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[0].value.rule_content_text(), Some("Plan"));
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Deny);
+    assert_eq!(rules[1].value.rule_content_text(), Some("Explore"));
+    assert_eq!(rules[2].behavior, permission::PermissionBehavior::Deny);
+    assert!(rules[2].value.rule_content.is_none());
 }
 
 /// Resolve a deterministic [`DesktopConfig`] from `Argv` + `std::env`.
@@ -1128,7 +1164,7 @@ pub(crate) fn resolve_desktop_config_at(
         // CLI `--mcp-config <configs...>` servers (parsed above), merged over the
         // discovered servers in `build()`.
         __desktop_config.cli_mcp_servers = cli_mcp_servers;
-        __desktop_config.cli_mcp_permission_rules = cli_mcp_permission_rules(
+        __desktop_config.cli_mcp_permission_rules = cli_tool_permission_rules(
             argv.allowed_tools.as_deref(),
             argv.disallowed_tools.as_deref(),
         );

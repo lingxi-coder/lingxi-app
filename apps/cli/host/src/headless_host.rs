@@ -20,10 +20,25 @@ pub(crate) fn process_stderr() -> Output {
 struct CliHeadlessServices {
     background_forker: Arc<crate::bg_session_forker::CliBgSessionForker>,
     auto_connect_ide: bool,
+    live: Arc<std::sync::OnceLock<Arc<crate::agents_registry::SessionRegistration>>>,
+    name: Option<String>,
+    bypass_available: bool,
 }
 
 #[async_trait::async_trait]
 impl HeadlessHostServices for CliHeadlessServices {
+    fn native_agent_sdk(&self) -> bool {
+        true
+    }
+
+    fn agent_session_title(&self) -> Option<&str> {
+        self.name.as_deref().filter(|name| !name.trim().is_empty())
+    }
+
+    fn explicit_messaging_socket(&self) -> bool {
+        crate::mode::messaging_socket_override().is_some()
+    }
+
     fn mcp_local_staging_root(&self, session_cwd: &Path) -> Option<std::path::PathBuf> {
         // This process adapter owns a local workspace. Bind each call to the
         // session's resolved cwd, including an accepted directory relocation.
@@ -44,6 +59,43 @@ impl HeadlessHostServices for CliHeadlessServices {
     ) -> Result<(), String> {
         self.background_forker
             .bind_runtime(&runtime.orchestrator, runtime.session_cwd.clone());
+        // Bind only a process-owned CLI inbox. An embedded runtime can host
+        // several independent sessions and must never share a process inbox.
+        #[cfg(unix)]
+        if runtime.orchestrator.uses_headless_agent_catalog().await
+            && (crate::mode::messaging_socket_override().is_some()
+                || runtime
+                    .orchestrator
+                    .advertised_tool_names()
+                    .await
+                    .iter()
+                    .any(|tool| tool == "SendMessage"))
+        {
+            let id = runtime.orchestrator.current_session_id().await.to_string();
+            let name = self
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let registration = self.live.get_or_init(|| {
+                Arc::new(crate::agents_registry::SessionRegistration::register(
+                    &crate::run::lingxi_home_dir(),
+                    Some(&id),
+                    name,
+                ))
+            });
+            let mode = runtime.orchestrator.permission_mode();
+            lingxi_core::host::live_sessions::set_process_permission_mode(
+                mode.as_deref().unwrap_or("default"),
+                self.bypass_available,
+            );
+            crate::mode::ensure_live_messaging(
+                &id,
+                name,
+                Some(registration),
+                runtime.orchestrator.clone(),
+            );
+        }
         if self.auto_connect_ide {
             if let Err(error) = runtime.orchestrator.ide_auto_connect_if_single().await {
                 eprintln!("Warning: could not connect to local IDE: {error}");
@@ -234,9 +286,15 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         rewind_files: argv.rewind_files.clone(),
         ..HeadlessOptions::default()
     };
+    let live = Arc::new(std::sync::OnceLock::new());
     let services = Arc::new(CliHeadlessServices {
         background_forker,
         auto_connect_ide: argv.ide,
+        live: live.clone(),
+        name: argv.name.clone(),
+        bypass_available: !argv.restricted_enabled()
+            && (argv.allow_dangerously_skip_permissions
+                || permission_mode == permission::PermissionMode::BypassPermissions),
     });
     #[cfg(unix)]
     let io = match crate::headless_process_io::open() {
@@ -298,6 +356,10 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         HeadlessSignals::new(signal_rx),
     )
     .await;
+    if let Some(registration) = live.get() {
+        lingxi_core::host::uds_inbox::stop_process_inbox();
+        registration.deregister();
+    }
     signal_listener.abort();
     let _ = signal_listener.await;
     result.code

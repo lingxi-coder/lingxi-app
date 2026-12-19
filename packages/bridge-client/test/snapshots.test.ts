@@ -2296,6 +2296,22 @@ test('tool call carriers are required on transcript and streaming events', () =>
   assert.throws(() => validateClientEvent({ ...result, display: undefined }), /tool result display/);
 });
 
+test('empty tool output is valid in live and replayed results, but non-string bodies are rejected', () => {
+  const result = {
+    type: 'tool_use_result', id: 'grep-1', tool: 'Grep', result_json: '{"content":""}',
+    is_error: false, display: { body: '', body_lines: 0 },
+  };
+  assert.deepEqual(validateClientEvent(result), result);
+  const replay = {
+    type: 'session_agent_message', session_id: 'session', agent_id: 'agent', message_index: 0,
+    message_uuid: 'message', message: { role: 'user', images: [], blocks: [{ ...result, type: 'tool_result' }] },
+  };
+  assert.deepEqual(validateClientEvent(replay), replay);
+  for (const body of [null, 0, {}, []]) {
+    assert.throws(() => validateClientEvent({ ...result, display: { body, body_lines: 0 } }), /invalid tool result display body/);
+  }
+});
+
 test('permission snapshots parse as PermissionRequest / PermissionResolved', () => {
   for (const file of listSnapshots('permission')) {
     if (file === 'resolved.json') {

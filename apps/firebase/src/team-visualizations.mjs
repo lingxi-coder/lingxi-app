@@ -11,7 +11,7 @@ import { createDatasetChangeWaiter, initialWatchCheckMs, runDatasetWatchCheck } 
 import { activeChannelGeneration } from './team-duties.mjs';
 import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualizations, trackVisualization, visualizationPart, visualizationQuota } from './team-visualization-storage.mjs';
 import {
-  canonical, visualizationAudience, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
+  canonical, visualizationAudience, visualizationChannelReaders, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
   maxPackageMiB, maxPackageParts, messageId, mode, packageBytes, packagePartBytes, partSize, projection, sameAudience, scope, threadAccess,
   versionId, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
 } from './team-visualization-contract.mjs';
@@ -81,6 +81,12 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     const row = source.data(), message = document.data();
     if (thread.kind !== 'channel' && (!row?.taskId || row.bindings.length)
         && !thread.participants.includes('user:' + user.uid)) return;
+    if (thread.kind === 'channel') {
+      const generation = activeChannelGeneration(thread, user.uid);
+      const readers = row?.channelReaders;
+      if (!generation || !readers || typeof readers !== 'object' || Array.isArray(readers)
+          || !Object.hasOwn(readers, user.uid) || readers[user.uid] !== generation) return;
+    }
     if (row?.status === 'active' && Object.hasOwn(row.audience, user.uid) && row.audience[user.uid] === input.generation
         && row.destination.team === input.teamId && row.destination.conversation === input.conversationId
         && message && !message.recalled && message.visualization?.reference?.page === input.message
@@ -191,7 +197,8 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const value = { uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
         title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
         ...(publisher ? { directRequester: publisher }
-          : { channelAuthorUid, channelGeneration, channelMode: thread.posting?.mode ?? 'chat' }) };
+          : { channelAuthorUid, channelGeneration, channelReaders: visualizationChannelReaders(thread, audience, task),
+            channelMode: thread.posting?.mode ?? 'chat' }) };
       tx.create(ref, value);
       trackVisualization(tx, team, artifact(page, version));
       tx.create(operation, { intentDigest });

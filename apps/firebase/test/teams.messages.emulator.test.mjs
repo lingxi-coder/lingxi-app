@@ -196,7 +196,9 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   assert.equal((await inboxRow(alice)).unreadCount, 1);
   assert.equal((await inboxRow(owner)).unreadCount, 0);
   assert.equal((await db.collection('users/alice/inboxNotices').get()).size, 0, 'a regular channel message uses the channel notification preference');
-  assert.equal((await db.doc(`teamVisualizations/${message}/versions/${version}`).get()).data().status, 'active');
+  const activeCard = (await db.doc(`teamVisualizations/${message}/versions/${version}`).get()).data();
+  assert.equal(activeCard.status, 'active');
+  assert.deepEqual(activeCard.channelReaders, { owner: 1, alice: 1 });
   const locator = { message, version };
   const verify = cards => call({ action: 'checkBatch', cards }, alice);
   assert.deepEqual(await verify([locator, { ...locator, message: 'viz_missing' }, locator]), { active: [true, false, true] });

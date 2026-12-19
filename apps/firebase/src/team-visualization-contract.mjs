@@ -5,7 +5,7 @@ import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { isResourceRef } from './dataset-resource.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
-import { requireChannelGeneration } from './team-duties.mjs';
+import { activeChannelGeneration, requireChannelGeneration } from './team-duties.mjs';
 import { cancelVisualizationCleanup, rowRef } from './team-visualization-storage.mjs';
 
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
@@ -216,6 +216,17 @@ export function confirmVisualizationBindings(tx, channel, audience, owner, messa
   return checkBindings(batchDocumentReads(tx), channel, audience, owner, message, version, title, items);
 }
 
+export function visualizationChannelReaders(thread, audience, task) {
+  const captured = task?.channelInputAudience;
+  const previous = new Map((captured?.channelReaders ?? []).map(({ uid, generation }) => [uid, generation]));
+  const participants = new Set(thread.participants);
+  return Object.fromEntries(Object.keys(audience).map(uid => {
+    const generation = activeChannelGeneration(thread, uid, participants);
+    if (!generation || (captured && previous.get(uid) !== generation)) fail(409, 'DATA_SHARE_CHANGED');
+    return [uid, generation];
+  }));
+}
+
 export function checkVisualizationChannel(thread, row) {
   if (thread.kind !== 'channel' && !row.directRequester) fail(409, 'DATA_SHARE_CHANGED');
   if (row.directRequester) {
@@ -225,6 +236,7 @@ export function checkVisualizationChannel(thread, row) {
     return;
   }
   requireChannelGeneration(thread, row.channelAuthorUid, row.channelGeneration, fail);
+  if (!sameAudience(row.channelReaders, visualizationChannelReaders(thread, row.audience))) fail(409, 'DATA_SHARE_CHANGED');
   if (row.channelMode !== (thread.posting?.mode ?? 'chat')) fail(409, 'CHANNEL_MODE_CHANGED');
 }
 

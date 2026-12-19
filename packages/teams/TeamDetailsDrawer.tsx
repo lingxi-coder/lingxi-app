@@ -107,12 +107,16 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const detailsLabel = t(scope === 'team' ? 'tw_team_settings' : channel ? embedded ? 'tw_channel_details_settings' : 'tw_channel_details' : 'teams_conversation_details');
   const teamSection = controller?.target?.scope === 'team' ? controller.target.section : undefined;
   const title = scope === 'team' ? team?.name ?? label : label;
+  const subtitle = scope === 'team' && team ? t(team.memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', team.memberCount)
+    : channel ? `${t('teams_conversation_channel')} · ${count}` : count;
+  const avatar = scope === 'team' && team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.profile?.avatar} />
+    : conversation ? <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={40} render={renderAvatar} /> : null;
   const header = <header className={covering ? 'tw-conv-head tw-drawer-head' : 'tw-drawer-head'}>
-    {scope === 'team' && team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.profile?.avatar} />
-      : conversation ? <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={40} render={renderAvatar} /> : null}
-    <div className="tw-drawer-title"><h2 ref={heading} tabIndex={-1} title={embedded ? title : undefined}>{title}</h2>
-      <p>{scope === 'team' && team ? t(team.memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', team.memberCount)
-        : channel ? `${t('teams_conversation_channel')} · ${count}` : count}</p></div>
+    {embedded && conversation && team ? <span className="tw-drawer-avatar">{avatar}</span> : avatar}
+    <div className="tw-drawer-title" data-single-line={embedded || undefined}>
+      <h2 ref={heading} tabIndex={-1} title={embedded ? title : undefined}>{title}</h2>
+      <p title={embedded ? subtitle : undefined}>{subtitle}</p>
+    </div>
     {covering && workspace ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} /> : null}
     {controller && mode !== 'overlay' ? <button ref={layoutButton} type="button" className="tw-icon-btn"
       aria-label={t(mode === 'expanded' ? 'tw_panel_restore' : 'tw_panel_expand')} onClick={() => {

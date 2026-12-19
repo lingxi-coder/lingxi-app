@@ -742,8 +742,11 @@
   .tw-resize:is(:hover, :focus-visible, :active)::after { background: Highlight; forced-color-adjust: none; opacity: 1; }
 }
 .tw-drawer-head { display: flex; align-items: center; gap: 12px; padding: 16px 14px; flex: none; }
+/* Reserve the same space for the team mark and the larger conversation avatar. */
+.tw-drawer-avatar { display: grid; place-items: center; flex: none; min-inline-size: 40px; min-block-size: 40px; }
 .tw-drawer-title { flex: 1; min-width: 0; }
 .tw-drawer-title h2, .tw-drawer-title strong { overflow-wrap: anywhere; }
+.tw-drawer-title[data-single-line] :is(h2, p) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tw-drawer-title h2 { font-size: 17px; line-height: 1.25; }
 .tw-drawer-title h2:focus { outline: 0; }
 .tw-drawer-title p { font-size: 12px; color: var(--tw-muted); }
@@ -1822,11 +1825,11 @@ button.tw-lookup-who { text-align: start; }
   margin: 0 0 .125rem;
   background: var(--tw-panel-group);
 }
-.tw-scope .tw-drawer-scope > .tw-tab { min-block-size: 2rem; border: 0; }
+.tw-scope .tw-drawer-scope > .tw-tab { min-block-size: 2rem; font-weight: 600; }
 .tw-scope .tw-drawer-scope > .tw-tab[aria-selected='true'] {
   background: var(--tw-selected);
   color: var(--tw-fg);
-  font-weight: 650;
+  border-color: transparent;
 }
 .tw-settings-surface > .tw-drawer:not([hidden]) { display: flex; }
 
@@ -1904,12 +1907,6 @@ button.tw-lookup-who { text-align: start; }
   .tw-panel-settings .tw-settings-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container teams-drawer (width < 22rem) {
-  .tw-settings-surface .tw-drawer-title h2 {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-  }
   .tw-panel-settings .tw-form-row { grid-template-columns: minmax(0, 1fr); }
 }
 @media (pointer: coarse) {

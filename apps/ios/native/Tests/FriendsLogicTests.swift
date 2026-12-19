@@ -132,7 +132,7 @@ final class FriendsLogicTests: XCTestCase {
         XCTAssertEqual(cases.count, 12)
         for testCase in cases {
             let query = try XCTUnwrap(testCase["query"] as? String)
-            XCTAssertEqual(friends.filter { FriendsLogic.matches($0, query: query) }.map(\.uid), strings(testCase["expect"]), "'\(query)': \(testCase["note"] ?? "")")
+            XCTAssertEqual(FriendsLogic.filterCards(friends, query: query).map(\.uid), strings(testCase["expect"]), "'\(query)': \(testCase["note"] ?? "")")
         }
     }
 

@@ -7,7 +7,7 @@ struct TeamMentionEntity: Codable, Equatable, Sendable {
     let length: Int
 
     static let limit = 200
-    private static let query = try! NSRegularExpression(pattern: #"(^|[\s(（])@([^\r\n@]{0,120})\z"#)
+    private static let query = try! NSRegularExpression(pattern: #"(^|[\s(（])[@＠]([^\r\n@＠]{0,120})\z"#)
 
     static func at(_ text: String, caret: Int, entities: [Self]) -> MentionAt? {
         let before = String(decoding: text.utf16.prefix(caret), as: UTF16.self) as NSString
@@ -72,7 +72,7 @@ struct TeamMentionEntity: Codable, Equatable, Sendable {
         for index in tail.indices {
             let char = tail[index]
             let next = tail.index(after: index)
-            if char.isNewline || char == "@" { break }
+            if char.isNewline || char == "@" || char == "＠" { break }
             end += char.utf16.count
             if end > start + 1 + max(120, name.utf16.count) { break }
             if char.unicodeScalars.allSatisfy(AvatarIdentity.isSpace) { continue }

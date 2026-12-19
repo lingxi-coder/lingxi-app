@@ -33,7 +33,7 @@ struct FriendsListView: View {
 
     var body: some View {
         let sections = FriendsLogic.sections(friends.list, locale: locale)
-        let shown = sections.friends.filter { FriendsLogic.matches($0, query: query) }
+        let shown = FriendsLogic.filterCards(sections.friends, query: query)
         let offers = friends.sortedOffers
         let strings = TeamsListStrings.current
         return ScrollViewReader { proxy in

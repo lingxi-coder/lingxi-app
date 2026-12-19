@@ -119,7 +119,7 @@ internal fun FriendsListScreen(
     val incoming = arranged.filter { it.state == FriendState.Incoming }
     val outgoing = arranged.filter { it.state == FriendState.Outgoing }
     val friends = arranged.filter { it.state == FriendState.Friends }
-    val shown = remember(friends, query) { friends.filter { FriendsLogic.matchesFilter(it, query) } }
+    val shown = remember(friends, query) { FriendsLogic.filterCards(friends, query) }
     val offers = remember(state.offers, state.nowMs, focusedOffer) {
         state.offers.sortedWith(compareBy<TeamOffer> { it.teamId != focusedOffer }.then(FriendsLogic.compareOffers(state.nowMs)))
     }

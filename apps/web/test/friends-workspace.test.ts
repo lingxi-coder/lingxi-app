@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { LookupResult, Proof } from '../../../packages/teams/friends';
+import type { FriendIdentity, LookupResult, Proof } from '../../../packages/teams/friends';
 import { conversation, message } from './support/fakeTeams';
 import { block, card, friendsFixture, offer, pairTeamId, pointer, profile, settle, uid, until } from './support/fakeFriends';
 
@@ -25,6 +25,32 @@ test('the workspace runs the three owner-only listeners and nothing per friend, 
   assert.deepEqual(await workspace.confirm(handle, found(), ''), { error: 'INVALID_SESSION' });
   assert.deepEqual(await workspace.lookup(handle), { error: 'INVALID_SESSION' });
   assert.equal(fake.commands.length, 0);
+});
+
+test('a Team member dialog can look up and add the member without opening Friends feeds or reading the account profile', async context => {
+  const { fake, teams, workspace } = friendsFixture(f => f.lookup({ uid: 'sam', relation: 'incoming' }), { feeds: 'none' });
+  context.after(() => workspace.close());
+  const proof: Proof = { kind: 'team', teamId: 'team-aaaa', uid: 'sam' };
+  const lookup = await workspace.lookup(proof);
+  assert.ok('result' in lookup);
+  assert.deepEqual(await workspace.confirm(proof, lookup.result, ''), { done: 'friends', name: 'Sam' });
+  assert.deepEqual(fake.open, { cards: 0, blocks: 0, offers: 0 });
+  assert.equal(fake.profileCalls, 0);
+  assert.equal(teams.openWatches, 0);
+});
+
+test('a Team invitation picker watches only friend cards, including after a retry', async context => {
+  const { fake, workspace, snapshot } = friendsFixture(f => { f.cards = [card('bob')]; }, { feeds: 'cards' });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  assert.equal(snapshot().cards[0]?.uid, 'bob');
+  assert.deepEqual(fake.open, { cards: 1, blocks: 0, offers: 0 });
+  fake.failCards();
+  workspace.retry();
+  await ready(snapshot);
+  assert.equal(await workspace.offerTeam('team-aaaa', 'bob'), '');
+  assert.deepEqual(fake.open, { cards: 1, blocks: 0, offers: 0 });
+  assert.equal(fake.profileCalls, 0);
 });
 
 test('blocks are newest first; a failing listener is shown and retry restarts both', async context => {
@@ -377,6 +403,54 @@ test('a profile that cannot be read, or says what the card says, changes nothing
   fake.api.readProfile = async () => { throw new Error('permission-denied'); };
   await workspace.refreshFriend('bob');
   assert.equal(snapshot().cards[0]!.displayName, 'Bob');
+});
+
+test('a new profile read replaces the earlier override and can clear an old handle or avatar', async context => {
+  const { fake, workspace, snapshot } = friendsFixture(f => { f.cards = [card('bob', { handle: 'old' })]; });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  fake.api.readProfile = async () => ({ displayName: 'Robert', handle: 'rob', avatar: 'profile-avatar' });
+  await workspace.refreshFriend('bob');
+  assert.equal(snapshot().cards[0]?.displayName, 'Robert');
+  assert.equal(snapshot().cards[0]?.handle, 'rob');
+  assert.equal(snapshot().cards[0]?.avatar, 'profile-avatar');
+
+  fake.api.readProfile = async () => ({ displayName: 'Bob', avatar: null });
+  await workspace.refreshFriend('bob');
+  assert.equal(snapshot().cards[0]?.displayName, 'Bob');
+  assert.equal(snapshot().cards[0]?.handle, undefined);
+  assert.equal(snapshot().cards[0]?.avatar, null);
+});
+
+test('removing a friend evicts the profile and rejects a delayed reply after re-friending', async context => {
+  const { fake, workspace, snapshot } = friendsFixture(f => { f.cards = [card('bob')]; f.names.set('bob', { displayName: 'Robert' }); });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  await workspace.refreshFriend('bob');
+  assert.equal(snapshot().cards[0]?.displayName, 'Robert');
+
+  let finish!: (identity: FriendIdentity) => void;
+  fake.api.readProfile = () => new Promise(resolve => { finish = resolve; });
+  const refresh = workspace.refreshFriend('bob');
+  fake.emitCards([]);
+  fake.emitCards([card('bob', { teamId: pairTeamId('bob-new'), displayName: 'Rejoined Bob' })]);
+  assert.equal(snapshot().cards[0]?.displayName, 'Rejoined Bob');
+  finish({ displayName: 'Previous friendship' });
+  await refresh;
+  assert.equal(snapshot().cards[0]?.displayName, 'Rejoined Bob');
+});
+
+test('a new generation cannot pick up an earlier profile read for the same pair', async context => {
+  const { fake, workspace, snapshot } = friendsFixture(f => { f.cards = [card('bob')]; });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  let finish!: (identity: FriendIdentity) => void;
+  fake.api.readProfile = () => new Promise(resolve => { finish = resolve; });
+  const refresh = workspace.refreshFriend('bob');
+  fake.emitCards([card('bob', { generation: 2, displayName: 'New Bob' })]);
+  finish({ displayName: 'Old Bob' });
+  await refresh;
+  assert.equal(snapshot().cards[0]?.displayName, 'New Bob');
 });
 
 // ── Team offers (F4, D26 to D30) ──

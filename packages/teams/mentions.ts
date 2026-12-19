@@ -16,7 +16,7 @@ export function isMentionEntity(value: unknown): value is MentionEntity {
 
 export function memberMentionAt(text: string, caret: number, entities: readonly MentionEntity[]) {
   const before = text.slice(0, caret);
-  const match = /(^|[\s(（])@([^\r\n@]{0,120})(?![\s\S])/u.exec(before);
+  const match = /(^|[\s(（])[@＠]([^\r\n@＠]{0,120})(?![\s\S])/u.exec(before);
   if (!match) return null;
   const query = match[2]!;
   const start = before.length - query.length - 1;
@@ -72,7 +72,7 @@ export function mentionReplacementEnd(text: string, start: number, caret: number
   if (!typed || typed === target || !startsNamePart(typed)) return caret;
   let end = caret, matched = caret;
   for (const char of text.slice(caret, start + 1 + Math.max(120, name.length))) {
-    if (/[\r\n@]/u.test(char)) break;
+    if (/[\r\n@＠]/u.test(char)) break;
     end += char.length;
     if (/\s/u.test(char)) continue;
     const extended = mentionSearchKey(text.slice(start + 1, end));

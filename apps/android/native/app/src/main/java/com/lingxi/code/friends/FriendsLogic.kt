@@ -349,12 +349,14 @@ internal object FriendsLogic {
         return Normalizer.normalize(Normalizer.normalize(lower, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036F' }, Normalizer.Form.NFC)
     }
 
-    /** A blank query matches everyone; a leading `@` is dropped; otherwise the name or the handle must contain it. */
-    fun matchesFilter(card: FriendCard, query: String): Boolean {
+    /** Filter the cards by folded name or handle. A blank query matches everyone, and a leading `@` is dropped. */
+    fun filterCards(cards: List<FriendCard>, query: String): List<FriendCard> {
         var needle = foldName(jsTrim(query))
         if (needle.startsWith("@")) needle = jsTrim(needle.substring(1))
-        if (needle.isEmpty()) return true
-        return foldName(card.displayName).contains(needle) || (card.handle != null && foldName(card.handle).contains(needle))
+        if (needle.isEmpty()) return cards
+        return cards.filter { card ->
+            foldName(card.displayName).contains(needle) || (card.handle != null && foldName(card.handle).contains(needle))
+        }
     }
 
     // --- Unread and badge (D13, D14) ----------------------------------------------------------------------
@@ -426,8 +428,10 @@ internal object FriendsLogic {
      * Who the Invite friends picker lists (D26, vector `offers.picker`): the friends who are not members of the team, in the Friends order of D5,
      * narrowed by the filter. Requests are never listed.
      */
-    fun invitePicker(cards: List<FriendCard>, memberUids: Set<String>, query: String, collator: Collator): List<FriendCard> =
-        cards.filter { it.state == FriendState.Friends && it.uid !in memberUids }.sortedWith(compareFriends(collator)).filter { matchesFilter(it, query) }
+    fun invitePicker(cards: List<FriendCard>, memberUids: Set<String>, query: String, collator: Collator): List<FriendCard> {
+        val eligible = cards.filter { it.state == FriendState.Friends && it.uid !in memberUids }
+        return filterCards(eligible, query).sortedWith(compareFriends(collator))
+    }
 
     /** Only an owner or an admin invites friends, whatever the member count: a full team still shows it and the server answers MEMBER_LIMIT (D26, vector `offers.entry`). */
     fun canInviteFriends(role: String): Boolean = role == "owner" || role == "admin"

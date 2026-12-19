@@ -22,21 +22,23 @@ export type StreamRow =
   | { type: 'message'; key: string; message: TeamMessage; grouped: boolean };
 
 const dayFormatters = new Map<string, Intl.DateTimeFormat>();
-const listTimeFormatters = new Map<string, Intl.DateTimeFormat>();
-const listTimeOptions = {
+const timeFormatters = new Map<string, Intl.DateTimeFormat>();
+const timeOptions = {
   clock: { hour: 'numeric', minute: '2-digit' },
   weekday: { weekday: 'short' },
   date: { month: 'short', day: 'numeric' },
   year: { year: 'numeric', month: 'short', day: 'numeric' },
+  longDay: { weekday: 'long', month: 'long', day: 'numeric' },
+  longDayWithYear: { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' },
 } satisfies Record<string, Intl.DateTimeFormatOptions>;
 
-function formatListInstant(ms: number, locale: string, timeZone: string | undefined, style: keyof typeof listTimeOptions): string {
+function formatInstant(ms: number, locale: string, timeZone: string | undefined, style: keyof typeof timeOptions): string {
   const key = `${locale}:${timeZone ?? ''}:${style}`;
-  let formatter = listTimeFormatters.get(key);
+  let formatter = timeFormatters.get(key);
   if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, { timeZone, ...listTimeOptions[style] });
-    if (listTimeFormatters.size >= 64) listTimeFormatters.clear();
-    listTimeFormatters.set(key, formatter);
+    formatter = new Intl.DateTimeFormat(locale, { timeZone, ...timeOptions[style] });
+    if (timeFormatters.size >= 64) timeFormatters.clear();
+    timeFormatters.set(key, formatter);
   }
   return formatter.format(ms);
 }
@@ -60,19 +62,27 @@ function instant(value: string | null | undefined): number | undefined {
 }
 const asMs = (now: Date | number) => typeof now === 'number' ? now : now.getTime();
 
+function currentDays(now: Date | number, timeZone?: string) {
+  const today = dayKey(asMs(now), timeZone);
+  return { today, yesterday: previousDay(today) };
+}
+
+function formatDayLabel(ms: number, day: string, days: ReturnType<typeof currentDays>, locale: string, timeZone?: string): string {
+  if (day === days.today) return teamsText(locale)('tw_day_today');
+  if (day === days.yesterday) return teamsText(locale)('tw_day_yesterday');
+  const style = day.slice(0, 4) === days.today.slice(0, 4) ? 'longDay' : 'longDayWithYear';
+  return formatInstant(ms, locale, timeZone || undefined, style);
+}
+
 /** "Today", "Yesterday", or a long weekday + date (with the year when it is not this one). */
 export function dayLabel(ms: number, now: Date | number, locale: string, timeZone?: string): string {
-  const nowMs = asMs(now), day = dayKey(ms, timeZone), today = dayKey(nowMs, timeZone);
-  if (day === today) return teamsText(locale)('tw_day_today');
-  if (day === previousDay(today)) return teamsText(locale)('tw_day_yesterday');
-  const sameYear = day.slice(0, 4) === today.slice(0, 4);
-  return new Intl.DateTimeFormat(locale, { ...(timeZone ? { timeZone } : {}), weekday: 'long', month: 'long', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) }).format(ms);
+  return formatDayLabel(ms, dayKey(ms, timeZone), currentDays(now, timeZone), locale, timeZone);
 }
 
 /** Hour and minute of a message in the viewer's locale. Empty for a missing or invalid time. */
 export function formatClock(value: string | null | undefined, locale: string, timeZone?: string): string {
   const ms = instant(value);
-  return ms === undefined ? '' : formatListInstant(ms, locale, timeZone, 'clock');
+  return ms === undefined ? '' : formatInstant(ms, locale, timeZone, 'clock');
 }
 
 /** Compact conversation-list time: clock today, "Yesterday", weekday this week, then the date. */
@@ -80,12 +90,12 @@ export function formatListTime(value: string | null | undefined, now: Date | num
   const ms = instant(value);
   if (ms === undefined) return '';
   const nowMs = asMs(now), day = dayKey(ms, timeZone), today = dayKey(nowMs, timeZone);
-  if (day === today) return formatListInstant(ms, locale, timeZone, 'clock');
+  if (day === today) return formatInstant(ms, locale, timeZone, 'clock');
   if (day === previousDay(today)) return teamsText(locale)('tw_day_yesterday');
   // Two to six days back a weekday name is unambiguous; seven days back would repeat today's.
-  if (day >= previousDay(today, 6) && day < today) return formatListInstant(ms, locale, timeZone, 'weekday');
+  if (day >= previousDay(today, 6) && day < today) return formatInstant(ms, locale, timeZone, 'weekday');
   const sameYear = day.slice(0, 4) === today.slice(0, 4);
-  return formatListInstant(ms, locale, timeZone, sameYear ? 'date' : 'year');
+  return formatInstant(ms, locale, timeZone, sameYear ? 'date' : 'year');
 }
 
 const postTimeFormatters = new Map<string, Intl.RelativeTimeFormat>();
@@ -123,12 +133,17 @@ export function firstUnreadMessage(messages: readonly TeamMessage[], lastReadSeq
  */
 export function buildStreamRows(messages: readonly TeamMessage[], options: StreamOptions): StreamRow[] {
   const anchor = firstUnreadMessage(messages, options.lastReadSeq, options.uid);
+  const { now, locale, timeZone } = options;
   const rows: StreamRow[] = [];
   let previous: TeamMessage | undefined, previousTime: number | undefined, lastDay: string | undefined;
+  let days: ReturnType<typeof currentDays> | undefined;
   for (const message of messages) {
-    const time = instant(message.createdAt), day = time === undefined ? undefined : dayKey(time, options.timeZone);
+    const time = instant(message.createdAt), day = time === undefined ? undefined : dayKey(time, timeZone);
     const startsDay = day !== undefined && day !== lastDay;
-    if (startsDay) rows.push({ type: 'date', key: `date:${day}`, label: dayLabel(time!, options.now, options.locale, options.timeZone) });
+    if (startsDay) {
+      days ??= currentDays(now, timeZone);
+      rows.push({ type: 'date', key: `date:${day}`, label: formatDayLabel(time!, day, days, locale, timeZone) });
+    }
     const unread = message === anchor;
     if (unread) rows.push({ type: 'unread', key: 'unread' });
     const grouped = !!previous && !startsDay && !unread && !previous.recalled && sameAuthor(previous.author, message.author)

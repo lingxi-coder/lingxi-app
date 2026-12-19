@@ -1,4 +1,4 @@
-import { mentionReplacementEnd, shiftMentionEntities } from '../../../packages/teams/mentions.js';
+import { memberMentionAt, mentionReplacementEnd, shiftMentionEntities } from '../../../packages/teams/mentions.js';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -31,6 +31,13 @@ const luminance = (hex: string) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 const contrast = (a: string, b: string) => { const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m) as [number, number]; return (x + 0.05) / (y + 0.05); };
+
+test('a fullwidth mention opener works at a boundary without consuming the following mention', () => {
+  assert.deepEqual(memberMentionAt('🦉 （＠李', 6, []), { start: 4, query: '李' });
+  assert.equal(memberMentionAt('abc＠李', 5, []), null);
+  assert.equal(memberMentionAt('@bob＠李', 6, []), null);
+  assert.equal(mentionReplacementEnd('＠张＠李', 0, 2, '张＠李'), 2);
+});
 
 test('member mention editor operations agree with the native vectors', () => {
   const { compose: { memberMentions } } = JSON.parse(readFileSync(

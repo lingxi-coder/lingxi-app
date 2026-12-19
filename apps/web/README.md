@@ -14,15 +14,17 @@ npm run build
 
 ## 发布到 Firebase Hosting
 
-官网使用当前项目 `lingxi-5e4b2` 的 Firebase Hosting，配置位于仓库根目录 `firebase.json`。
-静态资源来自 `apps/web/dist`；`/v1/**` 同域转发到 `catalogApi`，其余路由使用 SPA 回退。
+官网使用项目 `lingxi-5e4b2` 的 Firebase Hosting。仓库根目录的 `firebase.json` 维护请求头和路由。`/v1/**` 按路径转发到对应的后端函数。`/assets` 及其子路径不回退到首页，缺失资源返回 404。
+
+在 `apps/web` 下运行以下命令，使用 Firebase CLI 的本地模拟器检查本次构建。
 
 ```sh
 npm ci
 npm run build
-cd ../..
-firebase deploy --only hosting --project lingxi-5e4b2
+npm run test:hosting
 ```
+
+发布时在同一目录执行 `npm run deploy:hosting`。它会重新构建并使用配套的 `firebase.hosting.json` 发布 `dist/`。构建只为本次生成的哈希文件添加一年缓存，直接使用根配置会让这些文件每次重新验证。生成的配置位于公开目录之外，无需提交。
 
 默认站点 https://lingxi-5e4b2.web.app，模型后台 `/admin/models`。
 官网自定义域名 `lingxios.net` 的 DNS/证书切换和后台部署记录见

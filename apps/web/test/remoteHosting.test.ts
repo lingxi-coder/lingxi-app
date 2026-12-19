@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { remoteBotRoute, remoteSessionRoute } from '../src/app/router';
+import { immutableAssetHeaders } from '../scripts/hosting';
+import { appRoutes, remoteBotRoute, remoteSessionRoute } from '../src/app/router';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(readFileSync(path.join(here, '../../../firebase.json'), 'utf8')) as {
@@ -89,20 +90,18 @@ test('the workspace alone gets Firestore connectivity and invitation and friend 
   }
 });
 
-// Firebase Hosting's globs, as far as firebase.json uses them: `**` crosses `/`, `*` does not, `{a,b}` is either.
 const WORKSPACE = '/{chat,inbox,notifications,projects,teams,friends,services}{,/**}';
-const escapeLiteral = (text: string): string => text.replace(/[.+?^${}()|[\]\\]/gu, '\\$&');
-const globBody = (glob: string): string => glob.split('**').map((part) => part.split('*').map(escapeLiteral).join('[^/]*')).join('.*');
-const braceBody = (glob: string): string => {
-  const brace = /^(?<head>[^{]*)\{(?<options>[^}]*)\}(?<tail>.*)$/u.exec(glob);
-  return brace ? `${globBody(brace.groups!.head!)}(?:${brace.groups!.options!.split(',').map(globBody).join('|')})${braceBody(brace.groups!.tail!)}` : globBody(glob);
-};
-const globToRegExp = (glob: string): RegExp => new RegExp(`^${braceBody(glob)}$`, 'u');
-const matches = (source: string, route: string): boolean => globToRegExp(source).test(route);
+const matches = (source: string, route: string): boolean => path.posix.matchesGlob(route, source);
+const rewriteFor = (route: string) => config.hosting.rewrites.find(entry => matches(entry.source, route));
+const cacheFor = (route: string, rules = config.hosting.headers) => rules
+  .filter(entry => matches(entry.source, route))
+  .flatMap(entry => entry.headers)
+  .filter(header => header.key === 'Cache-Control')
+  .at(-1)?.value;
 
 test('membership and friend requests reach teamsApi before the general catalog rewrite', () => {
   for (const route of ['/v1/teams', '/v1/teams/session', '/v1/teams/team-test', '/v1/friends', '/v1/friends/profile', '/v1/services']) {
-    assert.deepEqual(config.hosting.rewrites.find(entry => matches(entry.source, route))?.function,
+    assert.deepEqual(rewriteFor(route)?.function,
       { functionId: 'teamsApi', region: 'us-central1' });
   }
 });
@@ -122,6 +121,35 @@ test('the globs of firebase.json are read as Hosting reads them', () => {
   assert.ok(matches('/assets/*', '/assets/a.js') && !matches('/assets/*', '/assets/a/b.js'));
 });
 
+test('only the current hashed bundle files get immutable caching, and missing assets never reach the SPA', () => {
+  const assets = immutableAssetHeaders([
+    'assets/index-ab12_X-y.js', 'assets/app-Cd345678.css', 'assets/logo.svg',
+    'assets/unsafe*-Cd345678.js', 'index.html', 'other/index-ab12_X-y.js',
+  ]);
+  assert.deepEqual(assets.map(entry => entry.source), ['/assets/app-Cd345678.css', '/assets/index-ab12_X-y.js']);
+  const rules = [...config.hosting.headers, ...assets];
+  for (const { source } of assets) assert.equal(cacheFor(source, rules), 'public,max-age=31536000,immutable');
+  for (const route of ['/assets', '/assets/', '/assets/index-ab12_X-z.js', '/assets/logo.svg', '/assets/icons/missing.png']) {
+    assert.equal(rewriteFor(route), undefined, route);
+    assert.equal(cacheFor(route, rules), 'no-cache', route);
+  }
+  assert.equal(rewriteFor('/assets-other/page')?.destination, '/index.html');
+});
+
+test('SPA entry points revalidate while private pages, API routes and update metadata keep their own policies', () => {
+  for (const route of [...appRoutes, '/index.html', '/docs/api-reference', '/remote/host/session', '/open/team/join', '/open/friend/add']) {
+    assert.equal(rewriteFor(route)?.destination, '/index.html', route);
+    const privatePage = /^\/(admin|chat|inbox|notifications|projects|teams|friends|services|open)(\/|$)/u.test(route);
+    assert.equal(cacheFor(route), privatePage ? 'no-store' : 'no-cache', route);
+  }
+  assert.equal(cacheFor('/desktop-updates.json'), 'public,max-age=300');
+  assert.equal(cacheFor('/.well-known/assetlinks.json'), 'public,max-age=300');
+  for (const [route, functionId] of [['/v1/inbox', 'inboxApi'], ['/v1/models', 'catalogApi']]) {
+    assert.deepEqual(rewriteFor(route)?.function, { functionId, region: 'us-central1' });
+    assert.equal(cacheFor(route), undefined);
+  }
+});
+
 test('a Bot page is served the app and the strict policy, the same as a session page', () => {
   const botPage = remoteBotRoute('AbC_-xYz0123456789AAAA', 'bot:a/b 1');
   const sessionPage = remoteSessionRoute('AbC_-xYz0123456789AAAA', 'sess:a/b 1');
@@ -130,7 +158,6 @@ test('a Bot page is served the app and the strict policy, the same as a session 
       .filter((entry) => matches(entry.source, route) && entry.headers.some((header) => header.key === 'Content-Security-Policy'))
       .map((entry) => entry.source);
     assert.deepEqual(withPolicy, ['/remote/**'], route);
-    const rewrite = config.hosting.rewrites.find((entry) => matches(entry.source, route));
-    assert.deepEqual(rewrite, { source: '**', destination: '/index.html' }, `${route} is answered with the app, not with a function`);
+    assert.equal(rewriteFor(route)?.destination, '/index.html', route);
   }
 });

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test:hosting": "firebase emulators:exec --config firebase.hosting.json --project demo-lingxi-hosting --only hosting \"node test/hosting.emulator.mjs\"",
+    "deploy:hosting": "npm run build && firebase deploy --config firebase.hosting.json --only hosting --project lingxi-5e4b2",
     "docs:sync": "node scripts/sync-docs.mjs",
     "docs:check": "node scripts/sync-docs.mjs --check",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",

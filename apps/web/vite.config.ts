@@ -4,6 +4,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { immutableAssetHeaders } from './scripts/hosting';
 import { availableRustdocManifest } from './scripts/rustdoc-availability';
 
 function compilerDocumentation(): Plugin {
@@ -34,6 +35,21 @@ const bridgeClient = path.join(repoRoot, 'packages/bridge-client/src');
 const electronSrc = path.join(repoRoot, 'apps/electron/src');
 const { version } = JSON.parse(readFileSync(path.join(webRoot, 'package.json'), 'utf8')) as { version: string };
 
+function firebaseHosting(): Plugin {
+  return {
+    name: 'firebase-hosting',
+    apply: 'build',
+    async writeBundle({ dir }, bundle) {
+      const { hosting } = JSON.parse(readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
+      if (dir !== path.resolve(repoRoot, hosting.public)) return;
+      // Keep the CLI config outside the public directory. Its paths are relative to apps/web.
+      hosting.public = path.relative(webRoot, dir);
+      hosting.headers.push(...immutableAssetHeaders(Object.keys(bundle)));
+      await writeFile(path.join(webRoot, 'firebase.hosting.json'), JSON.stringify({ hosting }, null, 2) + '\n');
+    },
+  };
+}
+
 // Remote Control reuses code that lives next to the other clients; `tsconfig.json` has the same map for the
 // type checker, and `test/remoteImports.test.ts` checks that nothing reached through it needs a package this
 // app does not declare. The bare `@lingxi/bridge-client` is the types-only `protocol.ts` rather than the
@@ -48,7 +64,7 @@ const sharedSources = [
 ];
 
 export default defineConfig({
-  plugins: [react(), compilerDocumentation()],
+  plugins: [react(), compilerDocumentation(), firebaseHosting()],
   resolve: { alias: sharedSources, dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator'] },
   define: { __LINGXI_WEB_VERSION__: JSON.stringify(version) },
   // The dev server only serves files under the app by default; the shared sources are two directories up.

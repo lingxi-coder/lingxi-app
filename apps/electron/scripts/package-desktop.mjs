@@ -183,7 +183,8 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   assertBinaryArchitecture(packagedSidecar, paths, 'packaged bridge-server sidecar');
   if (!commandAvailable('/usr/bin/codesign')) throw new Error('codesign is required for macOS package tests');
   signBinary(packagedSidecar, '-', BRIDGE_SERVER_IDENTIFIER);
-  signBinary(join(binDir, 'lingxi-cli'), '-', BUNDLE_ID + '.lingxi-cli');
+  const cliName = 'lingxi-cli';
+  signBinary(join(binDir, cliName), '-', `${BUNDLE_ID}.${cliName}`);
   signMacGStreamerRuntime(join(contents, 'Frameworks'), '-');
   signBinary(packagedModCompiler, '-', `${BUNDLE_ID}.mod-compiler`);
   sealModBun(resources);

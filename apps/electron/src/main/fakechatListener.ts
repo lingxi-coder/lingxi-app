@@ -8,7 +8,7 @@ function probe(url: string, instance: string): Promise<boolean> {
     const request = get(url, { method: 'HEAD', agent: false }, (response) => {
       const valid =
         response.statusCode === 200 &&
-        response.headers['x-lingxi-fakechat'] === instance &&
+        response.headers['x-fakechat-instance'] === instance &&
         response.headers['content-type']?.split(';')[0] === 'text/html';
       response.destroy();
       resolve(valid);

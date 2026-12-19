@@ -35,7 +35,7 @@ async function fixture(fakeWorker = false) {
    input.on('close',()=>process.exit(0))
    input.once('line',line=>{
     const {PORT}=JSON.parse(line)
-    const server=Bun.serve({hostname:'127.0.0.1',port:Number(PORT),fetch:()=>new Response('ok',{headers:{'Content-Type':'text/html','X-LingXi-Fakechat':process.env.LINGXI_IM_INSTANCE}})})
+    const server=Bun.serve({hostname:'127.0.0.1',port:Number(PORT),fetch:()=>new Response('ok',{headers:{'Content-Type':'text/html','X-Fakechat-Instance':process.env.LINGXI_IM_INSTANCE}})})
     console.log('LXIM '+JSON.stringify({status:'running'}))
     const waitForDrop=setInterval(async()=>{
      if(!existsSync(import.meta.dir+'/close-listener'))return

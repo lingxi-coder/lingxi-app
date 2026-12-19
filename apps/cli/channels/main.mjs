@@ -117,7 +117,7 @@ async function start() {
     )
   const root = process.env.LINGXI_IM_STATE
   if (!root || !isAbsolute(root)) {
-    console.error('Set LINGXI_IM_STATE to a private absolute directory')
+    console.error('Set the IM state path to a private absolute directory')
     throw Error()
   }
   const token = get(name === 'matrix' ? 'ACCESS_TOKEN' : 'BOT_TOKEN')

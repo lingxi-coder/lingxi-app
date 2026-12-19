@@ -200,7 +200,7 @@ Bun.serve({
       return new Response(HTML, { headers: {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
-        ...(process.env.LINGXI_IM_INSTANCE ? { 'X-LingXi-Fakechat': process.env.LINGXI_IM_INSTANCE } : {}),
+        ...(process.env.LINGXI_IM_INSTANCE ? { 'X-Fakechat-Instance': process.env.LINGXI_IM_INSTANCE } : {}),
       } })
     }
     return new Response('404', { status: 404 })

@@ -88,7 +88,6 @@ G1	apps/cli/host/src/init.rs	LINGXI
 G1	apps/cli/host/src/init.rs	\.lingxi
 G1	apps/cli/host/src/lib/tests/cli_mode_settings_tests.rs	\.lingxi
 G1	apps/cli/host/src/mode.rs	LINGXI
-G1	apps/cli/host/src/mode.rs	LingXi
 G1	apps/cli/host/src/mode.rs	\.lingxi
 G1	apps/cli/host/src/process_wrapper.rs	LINGXI
 G1	apps/cli/host/src/repl.rs	LingXi

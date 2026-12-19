@@ -37,7 +37,7 @@ export function weixin(token, send = post) {
   async function api(method, body) {
     const data = await send(
       'https://ilinkai.weixin.qq.com/ilink/bot/' + method,
-      { ...body, base_info: { channel_version: '1.0.0', bot_agent: 'LingXi' } },
+      { ...body, base_info: { channel_version: '1.0.0', bot_agent: 'IM Assistant' } },
       token,
       {
         AuthorizationType: 'ilink_bot_token',

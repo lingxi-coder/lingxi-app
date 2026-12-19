@@ -153,7 +153,7 @@ function viber(token, receive, send) {
           reply: async (text) => {
             const result = await send(
               'https://chatapi.viber.com/pa/send_message',
-              { receiver: sender, sender: { name: 'LingXi' }, type: 'text', text },
+              { receiver: sender, sender: { name: 'IM Assistant' }, type: 'text', text },
               undefined,
               { 'X-Viber-Auth-Token': token },
             )

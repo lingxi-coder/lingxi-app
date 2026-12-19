@@ -1,3 +1,4 @@
+import { CONFIG_DIR_ENV } from './host-utils.js';
 import { FakechatListener } from './fakechatListener.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -152,7 +153,7 @@ export class ImChannels {
       'LOCALAPPDATA',
       'APPDATA',
       'LANG',
-      'LINGXI_CONFIG_DIR',
+      CONFIG_DIR_ENV,
     ]) {
       if (process.env[k]) env[k] = process.env[k];
     }

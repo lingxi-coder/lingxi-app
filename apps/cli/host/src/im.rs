@@ -19,7 +19,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> i32 {
     host.args(["--no-install", "--no-env-file"])
         .arg(entry)
         .args(args)
-        .env("LINGXI_IM_CLI", exe);
+        .env(format!("{}IM_CLI", branding::ENV_PREFIX), exe);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

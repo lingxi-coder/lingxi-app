@@ -1294,6 +1294,60 @@ async function assertScheduledPersistenceAfterRestart(page, records, workspaceRo
   log('scheduled project/No project create, pause, edit, restart, history and delete verified');
 }
 
+async function prepareSideRestart(page, sessionId, userDataDir) {
+  const marker = 'Side restart ' + randomUUID();
+  const request = {type: 'side_chat_create', request_id: randomUUID(), initial_input: marker};
+  await setupSmokeCollectors(page, sessionId);
+  await evaluate(page, `window.lingxi.command(${JSON.stringify(sessionId)}, ${JSON.stringify(request)})`);
+  const id = await waitFor(() => evaluate(page, `window.__lingxiSmoke.events.find(e => e.type === 'side_chat_created')?.side_id`),
+    { label: 'side creation' });
+  await waitFor(() => evaluate(page, `window.__lingxiSmoke.events.some(e => e.type === 'side_chat_event' && e.side_id === '${id}' && JSON.parse(e.event_json).type === 'turn_ended')`),
+    { label: 'first child model reply' });
+  const directory = join(userDataDir, 'side-chats');
+  const file = await waitFor(() => {
+    if (!existsSync(directory)) return;
+    for (const folder of readdirSync(directory)) {
+      const name = createHash('sha256').update(id).digest('hex') + '.enc';
+      const path = join(directory, folder, name);
+      if (existsSync(path)) return path;
+    }
+  }, { label: 'encrypted Side Chat checkpoint' });
+  assert.ok(!readFileSync(file).includes(marker), 'plaintext prompt in Side Chat storage');
+  log('Side Chat persisted an encrypted child checkpoint before quit');
+  return { sessionId, id, marker, file };
+}
+
+async function verifySideRestart(page, probe, { sessionId, id, marker, file }) {
+  await waitFor(() => evaluate(page, `window.lingxi.bootstrap().then(s => s.activeSession?.sessionId === '${sessionId}')`),
+    { label: 'restored main session' });
+  await waitFor(() => evaluate(page, `document.querySelector('.side-chat-tab select')?.value === '${id}'`),
+    { label: 'same child tab after relaunch' });
+  await evaluate(page, `document.querySelector('.side-chat-tab select').click()`);
+  await waitFor(() => evaluate(page, `(() => {
+    const stage = document.querySelector('.side-chat-panel .desktop-stage');
+    return stage?.textContent.includes('${marker}') && stage.textContent.includes('Custom provider verified.');
+  })()`), { label: 'restored Side Chat prompt and answer' });
+  const followup = 'Continue ' + randomUUID();
+  const start = probe.requests.length;
+  await evaluate(page, `(() => {
+    const input = document.querySelector('.side-chat-panel textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '${followup}');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor(() => evaluate(page, `document.querySelector('.side-chat-send')?.disabled === false`), { label: 'enabled child composer' });
+  await evaluate(page, `document.querySelector('.side-chat-send').click()`);
+  const request = await waitFor(() => probe.requests.slice(start).find(r => r.body.includes(followup)),
+    { label: 'second child model request' });
+  assert.ok(request.authenticated && request.body.includes(marker) && request.body.includes('Custom provider verified.'),
+    'continued model request must include the first child exchange');
+  await waitFor(() => evaluate(page, `document.querySelector('.side-chat-panel .desktop-stage')?.textContent.split('Custom provider verified.').length === 3`),
+    { label: 'continued child reply rendered' });
+  await evaluate(page, `document.querySelector('.side-chat-tab button').click()`);
+  await waitFor(async () => !existsSync(file) && await evaluate(page, `!document.querySelector('.side-chat-tab')`),
+    { label: 'explicit side end deletes the encrypted checkpoint and tab' });
+  log('Side Chat restart passed: same child, visible history, authenticated continuation with prior context, second reply, explicit deletion');
+}
+
 async function prepareCustomProvider(page, probe, restore = false) {
   const sessionId = await evaluate(page, `(async () => {
     const current = await window.lingxi.bootstrap();
@@ -2113,6 +2167,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     assert.notEqual(otherSession, coldSession);
     await assertCustomProviderRequest(page, customProbe, otherSession);
     scheduledRecords = await assertScheduledPersistenceBeforeRestart(page, `${customProbe.providerId}/smoke-model`);
+    const sideRestart = await prepareSideRestart(page, otherSession, runtimePaths.userDataDir);
 
     assertNoRendererErrors();
     await waitForTemporaryCredentialBroker(tempHome, brokerManifest.channel, protectedBrokerProcessIds);
@@ -2137,6 +2192,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     await monitorRenderer(page);
     await checkAnonymousAccount(page, 'relaunch');
     await waitFor(() => evaluate(page, 'window.lingxi?.bootstrap().then(b => b.connection?.status === "connected")'), { label: 'restarted custom provider app' });
+    await verifySideRestart(page, customProbe, sideRestart);
     await assertScheduledPersistenceAfterRestart(page, scheduledRecords, join(tempHome, '.lingxi-workspaces'));
     await assertColdSessionOpen(page, coldSession, async () => {
       const activation = appLauncher.launch(cdpPort, runtimePaths.userDataDir);

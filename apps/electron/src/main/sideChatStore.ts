@@ -11,6 +11,7 @@ export interface SideChatStorage {
   root: string;
   vault: Vault;
   account: () => string;
+  ready?: () => Promise<unknown>;
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -21,6 +22,8 @@ const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === '
 export class SideChatStore {
   private readonly directory: string;
   private readonly owner: string;
+  private readonly order = new Map<string, number>();
+  private nextOrder = 0;
   constructor(
     private readonly storage: SideChatStorage,
     private readonly account: string,
@@ -49,16 +52,18 @@ export class SideChatStore {
     return join(this.directory, digest(id) + '.enc');
   }
 
-  save(id: string, checkpoint: SideCheckpoint): void {
+  save(id: string, checkpoint: SideCheckpoint): boolean {
     const target = this.path(id);
     const temporary = target + '.' + randomUUID() + '.tmp';
     try {
+      if (!this.order.has(id)) this.order.set(id, ++this.nextOrder);
       const bytes = this.secureVault().encryptString(
-        JSON.stringify({ version: 1, owner: this.owner, id, ...checkpoint }),
+        JSON.stringify({ version: 1, owner: this.owner, id, order: this.order.get(id), ...checkpoint }),
       );
       mkdirSync(this.directory, { recursive: true, mode: 0o700 });
       writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 });
       renameSync(temporary, target);
+      return true;
     } catch {
       try {
         rmSync(temporary, { force: true });
@@ -66,14 +71,27 @@ export class SideChatStore {
         /* encrypted temporary file only */
       }
       this.warn();
+      return false;
     }
   }
 
-  remove(id: string): void {
-    try {
-      rmSync(this.path(id), { force: true });
-    } catch {
+  remove(id: string): boolean {
+    if (this.storage.account() !== this.account) {
       this.warn();
+      return false;
+    }
+    const path = this.path(id);
+    const retired = path + '.ended';
+    try {
+      // Never load a retired checkpoint even if cleanup is interrupted.
+      renameSync(path, retired);
+      this.order.delete(id);
+      rmSync(retired, { force: true });
+      return true;
+    } catch (error) {
+      if (missing(error)) return true;
+      this.warn();
+      return false;
     }
   }
 
@@ -114,11 +132,14 @@ export class SideChatStore {
           data.context.permission_mode = 'default';
           row.context = JSON.stringify(data);
         }
+        const order = Number.isSafeInteger(row.order) ? row.order : this.nextOrder + 1;
+        this.order.set(row.id, order);
+        this.nextOrder = Math.max(this.nextOrder, order);
         result.set(row.id, { context: row.context, events: row.events });
       } catch {
         this.warn();
       }
     }
-    return result;
+    return new Map([...result].sort(([a], [b]) => this.order.get(a)! - this.order.get(b)!));
   }
 }

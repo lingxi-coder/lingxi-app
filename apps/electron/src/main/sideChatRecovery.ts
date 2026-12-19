@@ -19,6 +19,7 @@ export class SideChatRecovery {
   private readonly dirty = new Set<string>();
   private timer?: NodeJS.Timeout;
   private readonly changed = new Set<string>();
+  private readonly failedRemovals = new Set<string>();
   private readonly ending = new Set<string>();
 
   requestEnd(id: string): void {
@@ -56,12 +57,15 @@ export class SideChatRecovery {
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
+    for (const id of this.failedRemovals) {
+      if (this.store?.remove(id)) this.failedRemovals.delete(id);
+    }
     for (const id of this.dirty) {
       const checkpoint = this.checkpoints.get(id);
-      if (checkpoint) this.store?.save(id, checkpoint);
+      if (checkpoint && this.store && !this.store.save(id, checkpoint)) continue;
+      this.dirty.delete(id);
       this.changed.delete(id);
     }
-    this.dirty.clear();
   }
 
   get size(): number {
@@ -100,8 +104,9 @@ export class SideChatRecovery {
       this.changed.delete(event.side_id);
       // The engine also emits ended on idle expiry. Only an acknowledged
       // user action deletes the durable copy, never an idle eviction.
-      if (this.ending.delete(event.side_id)) this.store?.remove(event.side_id);
-      else {
+      if (this.ending.delete(event.side_id)) {
+        if (this.store && !this.store.remove(event.side_id)) this.failedRemovals.add(event.side_id);
+      } else {
         const last = this.checkpoints.get(event.side_id);
         if (last) this.store?.save(event.side_id, last);
       }
@@ -147,6 +152,8 @@ export class SideChatRecovery {
     this.interrupt();
     for (const id of this.changed) this.dirty.add(id);
     this.flush();
+    this.dirty.clear();
+    this.changed.clear();
     this.ending.clear();
     this.checkpoints.clear();
   }

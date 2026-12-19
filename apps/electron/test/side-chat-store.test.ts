@@ -163,3 +163,66 @@ test('two desktop runtime owners can recover without a new prompt or broadcastin
   await second.host.dispose();
   assert.deepEqual(readdirSync(join(storage.root, readdirSync(storage.root)[0]!)), []);
 });
+
+test('transient storage failure retries on quit and preserves sibling ordering across restart', (t) => {
+  const { storage, store, warnings } = environment(t);
+  const recovery = new SideChatRecovery();
+  const owner = store();
+  recovery.attach(owner);
+  const ids = ['third', 'first', 'second'];
+  for (const id of ids) recovery.observe(checkpoint(id));
+  storage.vault.isEncryptionAvailable = () => false;
+  recovery.flush();
+  assert.equal(warnings.length, ids.length);
+  storage.vault.isEncryptionAvailable = () => true;
+  recovery.clear();
+  assert.deepEqual([...store().load().keys()], ids);
+  storage.account = () => 'another';
+  assert.equal(owner.remove(ids[0]!), false);
+  storage.account = () => 'alice';
+  assert.deepEqual([...store().load().keys()], ids);
+});
+
+test('a pending local account read cannot prematurely bind side storage to anonymous', async (t) => {
+  const { storage, store } = environment(t);
+  const recovery = new SideChatRecovery();
+  recovery.attach(store());
+  recovery.observe(checkpoint());
+  recovery.clear();
+  let ready!: () => void;
+  const pending = new Promise<void>((resolve) => (ready = resolve));
+  storage.ready = () => pending;
+  storage.account = () => 'local';
+  const sent: string[] = [];
+  const runtime = new SessionRuntime({
+    sessionId: session,
+    expectedSessionMode: 'code',
+    projectPath: '/project',
+    sideChatStorage: storage,
+    launchConfig: () => ({ workspace: '/project', trusted: true }),
+    accessState: () => ({ workspace: '/project', trusted: true }),
+  });
+  const host = runtime as any;
+  host.activeWorkspace = '/project';
+  host.client = {
+    sendCommand(command: ClientCommand) {
+      sent.push(command.type);
+      if (command.type === 'side_chat_restore')
+        host.sideChatRecovery.observe({
+          type: 'side_chat_snapshot',
+          side_id: child,
+          events_json: command.events_json,
+        });
+    },
+  };
+  const listing = runtime.dispatchCommand({ type: 'side_chat_list' });
+  assert.deepEqual(sent, []);
+  storage.account = () => 'alice';
+  ready();
+  await listing;
+  assert.deepEqual(sent, ['side_chat_restore', 'side_chat_list']);
+  storage.account = () => 'another';
+  await assert.rejects(runtime.dispatchCommand({ type: 'side_chat_end', side_id: child }), /account changed/);
+  host.client = null;
+  await runtime.dispose();
+});

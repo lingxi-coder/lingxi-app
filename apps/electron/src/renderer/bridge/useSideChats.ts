@@ -14,9 +14,9 @@ export function useSideChats(hostId?: string) {
   const [open, setOpen] = useState(false);
   // Only UI preferences belong in renderer storage. Actual history and model
   // context are owned by the native host.
-  const restoredFor = useRef<string>();
+  const [restoredFor, setRestoredFor] = useState<string>();
   useEffect(() => {
-    restoredFor.current = hostId;
+    setRestoredFor(hostId);
     if (!hostId) { setOpen(false); return; }
     try {
       const saved = JSON.parse(localStorage.getItem('side-chat-view:' + hostId) ?? 'null');
@@ -149,7 +149,13 @@ export function useSideChats(hostId?: string) {
         }
         request?.resolve(id);
       } else if (event.type === 'side_chat_ended' && id) {
-        ending.current.delete(`${sessionId}:${id}`);
+        if (ending.current.delete(`${sessionId}:${id}`)) {
+          try {
+            const key = 'side-chat-view:' + sessionId;
+            if (JSON.parse(localStorage.getItem(key) ?? 'null')?.id === id) localStorage.removeItem(key);
+          } catch { /* Optional UI preference only. */ }
+          setSelectedId(current => current === id ? undefined : current);
+        }
         ended.current.add(`${sessionId}:${id}`);
         for (const [key, slash] of pendingSlash.current) if (slash.hostId === sessionId && slash.sideId === id) pendingSlash.current.delete(key);
         for (const [requestId, admission] of pending.current) if (admission.sideId === id && admission.hostId === sessionId) {
@@ -234,11 +240,12 @@ export function useSideChats(hostId?: string) {
   const visibleSides = Object.values(sides).filter((side) => side.hostId === hostId);
   const selected = visibleSides.find((side) => side.id === selectedId) ?? visibleSides.at(-1);
   useEffect(() => {
-    if (!hostId || !selected || restoredFor.current !== hostId) return;
+    // A sibling can arrive before the previously selected child's snapshot.
+    if (!hostId || !selected || restoredFor !== hostId || (selectedId && selectedId !== selected.id)) return;
     try {
       localStorage.setItem('side-chat-view:' + hostId, JSON.stringify({ id: selected.id, open }));
     } catch { /* Private windows can still recover from the native snapshot. */ }
-  }, [hostId, selected?.id, open]);
+  }, [hostId, selected?.id, selectedId, restoredFor, open]);
   return { sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
     draft(id: string, draft: string) { setSides((current) => {
       const side = current[id];

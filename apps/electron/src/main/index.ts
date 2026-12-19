@@ -682,7 +682,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   }, app.getVersion(), counts => diagnostics.add('info', 'host', diagnosticEvent('telemetry_delivery', { ...counts })));
   let accountSkills: AccountSkillsService | undefined;
   bridge = new SessionRuntimeManager({
-    sideChatStorage: { root: join(userData, 'side-chats'), vault: safeStorage, account: () => account.snapshot().user?.uid ?? 'local' },
+    sideChatStorage: {
+      root: join(userData, 'side-chats'), vault: safeStorage,
+      ready: () => account.execute({ type: 'status' }),
+      account: () => account.snapshot().user?.uid ?? 'local',
+    },
     accountSkills: (projectPath, sessionId) => bots?.ownsSession({projectPath, sessionId})
       ? undefined : accountSkills?.runtimePayload(),
     getTelemetryConfig: () => settings.getTelemetryConfig(),

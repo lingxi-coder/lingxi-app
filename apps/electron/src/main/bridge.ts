@@ -2214,16 +2214,25 @@ export class SessionRuntime {
   }
 
   private readonly sideChatRecovery = new SideChatRecovery();
-  private savedSidesOpened = false;
+  private savedSidesOwner?: string;
 
-  private openSavedSides(): void {
+  private async openSavedSides(): Promise<void> {
     const storage = this.opts.sideChatStorage;
     const client = this.client;
     const generation = this.generation;
-    if (!storage || !client || !this.sessionMode || !this.projectPath || this.disposing || this.disposed ||
-      this.savedSidesOpened || !this.opts.accessState?.().trusted) return;
-    this.savedSidesOpened = true;
+    if (!storage || !client || !this.sessionMode || !this.projectPath) return;
+    if (storage.ready) await storage.ready();
+    if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
+      !this.opts.accessState?.().trusted) return;
     const account = storage.account();
+    if (this.savedSidesOwner === account) return;
+    if (this.savedSidesOwner !== undefined) {
+      if (this.liveSideChats.size || this.pendingSideCreates.size || this.sideChatRecovery.size) {
+        throw new Error('Reopen the conversation after switching Side Chat accounts.');
+      }
+      this.sideChatRecovery.clear();
+    }
+    this.savedSidesOwner = account;
     const warn = () => this.diagnostics.add('warn', 'host', 'Side Chat local recovery unavailable');
     this.sideChatRecovery.attach(new SideChatStore(storage, account, this.sessionId, this.projectPath, this.sessionMode, warn));
     void this.sideChatRecovery.resumeSaved(command => {
@@ -4110,7 +4119,9 @@ export class SessionRuntime {
     if (validated.type.startsWith('side_chat_')) {
       if ((!this.ownedTranscriptPath || this.sessionHasHistory || this.recoveredLiveConnection) &&
         !this.needsSessionResume && !this.resumeOperationInProgress &&
-        (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) this.openSavedSides();
+        (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) await this.openSavedSides();
+      if (this.savedSidesOwner !== undefined && this.opts.sideChatStorage?.account() !== this.savedSidesOwner)
+        throw new Error('Side Chat account changed. Reopen this conversation.');
       const client = this.requireClient();
       if (validated.type === 'side_chat_end') this.sideChatRecovery.requestEnd(validated.side_id);
       if (validated.type === 'side_chat_create') this.pendingSideCreates.add(validated.request_id);
@@ -4416,7 +4427,7 @@ export class SessionRuntime {
       }
       assertCurrent();
       this.ownedSessionResumeRequired = false;
-      this.openSavedSides();
+      void this.openSavedSides().catch(() => this.diagnostics.add('warn', 'host', 'Side Chat owner unavailable'));
     }).finally(() => {
       this.resumeOperationInProgress = false;
       this.notifyActivityChanged();

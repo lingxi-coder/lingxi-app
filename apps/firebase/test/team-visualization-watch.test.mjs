@@ -406,3 +406,23 @@ test('channel publication preserves each reader admission through delivery', asy
   const task = { channelInputAudience: { channelReaders: [{ uid: 'a', generation: 3 }, { uid: 'b', generation: 4 }] } };
   assert.throws(() => visualizationChannelReaders(thread, audience, task), { code: 'DATA_SHARE_CHANGED' });
 });
+
+test('channel cards require an explicit matching admission even for the original author', async () => {
+  const { viewer, locator, db, row: publication } = gatewayFixture();
+  const api = createTeamVisualizations({ db, bucket: {}, core: async () => ({ ok: true }) });
+  const read = () => api.execute(viewer, 'fixture-token', {
+    ...locator, action: 'data', alias: 'report', request: { action: 'read' },
+  });
+  delete publication.channelReaders;
+  publication.channelAuthorUid = 'another';
+  publication.channelGeneration = 1;
+  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  publication.channelAuthorUid = viewer.uid;
+  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  for (const readers of [null, {}, { another: 1 }, { [viewer.uid]: 2 }, { [viewer.uid]: '1' }]) {
+    publication.channelReaders = readers;
+    await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  }
+  publication.channelReaders = { [viewer.uid]: 1 };
+  assert.deepEqual(await read(), { ok: true });
+});

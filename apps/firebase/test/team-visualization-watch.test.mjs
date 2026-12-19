@@ -379,7 +379,7 @@ test('a transient snapshot failure gets one fresh authorization and one retry', 
   }
 });
 
-test('legacy channel cards prove only the original author generation and never bypass an explicit map', async () => {
+test('channel cards require an explicit matching admission even for the original author', async () => {
   const { viewer, locator, db, publication } = gatewayFixture();
   const api = createTeamVisualizations({ db, bucket: {}, core: async () => ({ ok: true }) });
   const read = () => api.execute(viewer, 'fixture-token', {
@@ -390,10 +390,11 @@ test('legacy channel cards prove only the original author generation and never b
   publication.channelGeneration = 1;
   await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
   publication.channelAuthorUid = viewer.uid;
+  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  for (const readers of [null, {}, { another: 1 }, { [viewer.uid]: 2 }, { [viewer.uid]: '1' }]) {
+    publication.channelReaders = readers;
+    await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
+  }
+  publication.channelReaders = { [viewer.uid]: 1 };
   assert.deepEqual(await read(), { ok: true });
-  publication.channelGeneration = 2;
-  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
-  publication.channelGeneration = 1;
-  publication.channelReaders = {};
-  await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
 });

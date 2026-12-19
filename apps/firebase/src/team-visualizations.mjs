@@ -85,9 +85,9 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     if (thread.kind !== 'channel' && (!row?.taskId || row.bindings.length)
         && !thread.participants.includes('user:' + user.uid)) return;
     if (thread.kind === 'channel') {
-      // Before reader generations were captured, only the channel author's admission was recorded.
-      const legacyAuthor = row && !Object.hasOwn(row, 'channelReaders') && row.channelAuthorUid === user.uid;
-      const generation = legacyAuthor ? row.channelGeneration : row?.channelReaders?.[user.uid];
+      const readers = row?.channelReaders;
+      if (!readers || Array.isArray(readers) || !Object.hasOwn(readers, user.uid)) return;
+      const generation = readers[user.uid];
       if (!Number.isSafeInteger(generation) || generation < 1 || generation !== activeChannelGeneration(thread, user.uid)) return;
     }
     if (row?.status === 'active' && Object.hasOwn(row.audience, user.uid) && row.audience[user.uid] === input.generation

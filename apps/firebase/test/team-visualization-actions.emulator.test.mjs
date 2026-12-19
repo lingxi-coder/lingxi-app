@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { after, before, test } from 'node:test';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { key } from '../src/team-visualization-contract.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
@@ -189,6 +189,14 @@ test('leaving and rejoining a channel invalidates the original visualization gen
   const f = await fixture(t);
   await f.conversation.update({ 'channelMemberGenerations.user:editor': 2 });
   await assert.rejects(f.patch(), { code: 'DATA_ACCESS_REQUIRED' });
+  assert.equal(f.reads(), 0);
+  assert.equal((await f.queue.count().get()).data().count, 0);
+});
+
+test('a legacy channel author cannot queue a write without an explicit reader generation', { skip: !emulator }, async t => {
+  const f = await fixture(t);
+  await f.publication.update({ channelReaders: FieldValue.delete() });
+  await assert.rejects(f.patch(f.owner), { code: 'DATA_ACCESS_REQUIRED' });
   assert.equal(f.reads(), 0);
   assert.equal((await f.queue.count().get()).data().count, 0);
 });

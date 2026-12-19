@@ -102,7 +102,8 @@ scenario('layout: an owner invites friends from the Invites tab; the Friends wor
   await page.click(page.button('Invites'));
   assert.deepEqual(friends.open, { cards: 0, blocks: 0, offers: 0 }, 'the Teams page runs no Friends listener');
   await page.click(page.button('Invite friends'));
-  await until(() => friends.open.cards === 1 && friends.open.offers === 1, 'the picker\'s Friends workspace'); await page.during(() => undefined);
+  await until(() => friends.open.cards === 1, 'the picker\'s Friends workspace'); await page.during(() => undefined);
+  assert.deepEqual(friends.open, { cards: 1, blocks: 0, offers: 0 }, 'the picker subscribes only to friend cards');
   const dialog = () => page.find(node => node.type === 'dialog')[0]!;
   assert.match(textOf(dialog()), /Invite friends to “Acme”/);
   const names = () => dialog().findAll((node: any) => node.type === 'b').map(textOf);

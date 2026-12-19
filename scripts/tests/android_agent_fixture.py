@@ -46,9 +46,13 @@ def agent_reply(body):
             return tool("AskUserQuestion", {"questions": [
                 {"question": question, "header": "Fruit", "options": options, "multiSelect": False}
             ]})
-        choices = set(re.findall(r"\b(?:APPLE|PEAR)\b", json.dumps(results)))
-        if len(choices) == 1 and "StructuredOutput" in names:
-            return tool("StructuredOutput", {"answer": choices.pop()})
+        if len(results) == 1 and "StructuredOutput" in names:
+            try:
+                answer = json.loads(results[0])["answers"][question]
+            except (ValueError, KeyError, TypeError):
+                return None
+            if answer in ("APPLE", "PEAR"):
+                return tool("StructuredOutput", {"answer": answer})
     return None
 
 

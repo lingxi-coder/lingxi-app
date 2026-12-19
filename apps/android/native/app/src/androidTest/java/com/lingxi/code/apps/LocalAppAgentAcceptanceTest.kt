@@ -28,6 +28,8 @@ import java.util.UUID
 /** Product Agent acceptance through the actual app gateway and system-selected browser. */
 @RunWith(AndroidJUnit4::class)
 class LocalAppAgentAcceptanceTest {
+    @get:org.junit.Rule val onboarding: org.junit.rules.TestRule = com.lingxi.code.SkipOnboardingRule()
+
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
 
@@ -245,7 +247,6 @@ class LocalAppAgentAcceptanceTest {
         val unlistedSkillFileSha256: String,
         val unlistedSkillNonceSha256: String,
         val prompt: String,
-        val outputSchema: JSONObject,
         val chatTitle: String,
         val reportKey: String,
         val runId: String,
@@ -286,7 +287,6 @@ class LocalAppAgentAcceptanceTest {
         val unlistedSkillFileSha256: String,
         val unlistedSkillNonceSha256: String,
         val prompt: String,
-        val outputSchema: JSONObject,
         val chatTitle: String,
         val runId: String,
         val reportKey: String,
@@ -416,7 +416,7 @@ class LocalAppAgentAcceptanceTest {
         })
         assertFalse("The submitted user message must not contain the Skill nonce",
             observedRequest.optBoolean("userMessageContainsSkillNonce"))
-        assertTrue("The provider must receive the host-owned StructuredOutput tool",
+        assertFalse("Persistent Chat must not request a structured response",
             observedRequest.optBoolean("structuredOutputToolPresent"))
         assertTrue("The provider request must still be pending before the native wake",
             observedRequest.isNull("status"))
@@ -509,8 +509,8 @@ class LocalAppAgentAcceptanceTest {
             startedInput.toString().contains(input.skillNonce))
         assertEquals("RUN_FINISHED", terminal.getString("type"))
         assertEquals(input.runId, terminal.getString("runId"))
-        val result = terminal.getJSONObject("result")
-        assertEquals(input.skillNonce, result.getString("answer"))
+        assertFalse(submittedOptions.has("outputSchema"))
+        val result = assertPlainChatReply(events, input.runId, task.getString("threadId"), input.skillNonce)
         assertEquals("The browser-side read-only recovery marker correlates this public run",
             "agui:p:${input.reportKey}:${input.runId}", browserMarker.getString("title"))
         val chatPage = agentCall(input.launch, "agent.chats.list", JSONObject().put("limit", 50)) as JSONObject
@@ -523,9 +523,10 @@ class LocalAppAgentAcceptanceTest {
         val history = agentCall(input.launch, "agent.chats.history",
             JSONObject().put("chatId", chat.getString("chatId")).put("limit", 50)) as JSONObject
         val historyMessages = history.getJSONArray("messages")
-        assertTrue((0 until historyMessages.length()).any {
-            historyMessages.getJSONObject(it).optString("role") == "assistant"
-        })
+        val reply = (0 until historyMessages.length()).map { historyMessages.getJSONObject(it) }
+            .single { it.optString("role") == "assistant" }
+        assertEquals(result.getString("id"), reply.getString("id"))
+        assertEquals(input.skillNonce, reply.getString("content"))
 
         val finalFixtureState = fixtureState(input.providerBaseUrl)
         val finalRows = finalFixtureState.getJSONArray("requests")
@@ -564,7 +565,6 @@ class LocalAppAgentAcceptanceTest {
             .put("unlistedNeighborSkillNonceObservedByProvider", false)
             .put("skillApprovedByNativeHost", input.savedSettings.getJSONArray("skills").length() == 1)
             .put("prompt", input.prompt)
-            .put("outputSchema", input.outputSchema)
             .put("chatTitle", input.chatTitle)
             .put("browserPackage", input.browserPackage)
             .put("publicRunId", input.runId)
@@ -672,7 +672,7 @@ class LocalAppAgentAcceptanceTest {
                 val task = withTimeout(5_000) { taskGet(launch, scenario.runId) }
                 val error = task.optJSONObject("error")
                 val result = task.optJSONObject("result")
-                val answer = result?.opt("answer") as? String
+                val answer = result?.opt("content") as? String
                 evidence.put("task", JSONObject()
                     .put("runIdSha256", sha256(task.optString("runId").toByteArray()))
                     .put("state", task.optString("state", "unknown"))
@@ -741,7 +741,7 @@ class LocalAppAgentAcceptanceTest {
             name: $skillId
             description: $skillDescription
             ---
-            When asked to execute the approved acceptance skill for this app, return exactly the token below as the structured answer.
+            When asked to execute the approved acceptance skill for this app, return exactly the token below as the entire plain text answer.
             Do not infer, alter, or add words to the token.
 
             $skillNonce
@@ -753,17 +753,14 @@ class LocalAppAgentAcceptanceTest {
         assertFalse(unlistedSkillFrontMatter.contains(unlistedSkillNonce))
         assertTrue(unlistedSkillInstructions.contains(unlistedSkillNonce))
         assertEquals(1, unlistedSkillBody.split(unlistedSkillNonce).size - 1)
-        val prompt = "SKILL_BACKGROUND_WAKE_PROBE: Run the approved acceptance skill declared by this app. Return its exact value as the answer."
-        val outputSchema = JSONObject("""{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}""")
+        val prompt = "SKILL_BACKGROUND_WAKE_PROBE: Run the approved acceptance skill declared by this app. Return only its exact value as plain text."
         val chatTitle = "AG-UI Skill acceptance " + UUID.randomUUID()
         val runId = "external-skill-wake-" + UUID.randomUUID()
         val reportKey = UUID.randomUUID().toString().replace("-", "").take(8)
         assertFalse(prompt.contains(skillNonce))
-        assertFalse(outputSchema.toString().contains(skillNonce))
         assertFalse(chatTitle.contains(skillNonce))
         assertFalse(skillDescription.contains(skillNonce))
         assertFalse(prompt.contains(unlistedSkillNonce))
-        assertFalse(outputSchema.toString().contains(unlistedSkillNonce))
         assertFalse(chatTitle.contains(unlistedSkillNonce))
         assertFalse(unlistedSkillDescription.contains(unlistedSkillNonce))
         return SkillAcceptanceScenario(
@@ -778,7 +775,6 @@ class LocalAppAgentAcceptanceTest {
             unlistedSkillFileSha256 = sha256(unlistedSkillBody.toByteArray(Charsets.UTF_8)),
             unlistedSkillNonceSha256 = sha256(unlistedSkillNonce.toByteArray(Charsets.UTF_8)),
             prompt = prompt,
-            outputSchema = outputSchema,
             chatTitle = chatTitle,
             runId = runId,
             reportKey = reportKey,
@@ -835,6 +831,9 @@ class LocalAppAgentAcceptanceTest {
                 url = providerBaseUrl,
                 key = "",
                 model = providerModel,
+                contextWindows = if (providerModel == "lingxi-local-app-fixture") {
+                    mapOf(providerModel to 128_000)
+                } else emptyMap(),
                 status = ConnStatus.Configured,
                 enabled = true,
                 credentialConfigured = true,
@@ -991,14 +990,13 @@ class LocalAppAgentAcceptanceTest {
                     messages:[{id:'message-'+runId,role:'user',content:[{type:'text',text:'${scenario.prompt}'}]}],
                     forwardedProps:{'com.lingxi.localApp':{
                       version:1,
-                      outputSchema:{type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false},
                       tools:[],skills:[skillId],maxTurns:8,timeoutMs:180000
                     }}
                   };
                   phase='R';
                   const sent=await chat.send(input);
-                  if(!sent.result||typeof sent.result.answer!=='string'||!Array.isArray(sent.newMessages)){
-                    throw new Error('Persistent Host/Harness Chat did not return a structured Skill result.');
+                  if(sent.newMessages?.length!==1||sent.newMessages[0].role!=='assistant'||!sent.newMessages[0].content){
+                    throw new Error('Persistent Host/Harness Chat did not return a Skill answer.');
                   }
                 }
                 phase='W';
@@ -1009,7 +1007,8 @@ class LocalAppAgentAcceptanceTest {
                 const replay=await localApp.agent.createClient({threadId:chat.id}).connectAgent(
                   {runId},{onEvent({event}){replayCallbacks.push(event.type);}}
                 );
-                replayResultPresent=Boolean(replay.result);
+                const reply=replay.newMessages?.[0];
+                replayResultPresent=Boolean(reply?.content);
                 phase='task-get';
                 const task=await localApp.agent.tasks.get(runId);
                 recoveredTaskState=typeof task.state==='string'?task.state:'unknown';
@@ -1030,18 +1029,19 @@ class LocalAppAgentAcceptanceTest {
                 if(task.state!=='succeeded'||task.threadId!==chat.id||started.length!==1||
                    terminal?.type!=='RUN_FINISHED'||terminal.runId!==runId||
                    replayCallbacks[0]!=='RUN_STARTED'||replayCallbacks[replayCallbacks.length-1]!=='RUN_FINISHED'||
-                   replayCallbacks.includes('RUN_ERROR')||!replay.result?.answer||
-                   replay.result.answer!==terminal.result.answer){
+                   replayCallbacks.includes('RUN_ERROR')||replay.newMessages?.length!==1||
+                   reply?.role!=='assistant'||!reply.content||
+                   reply.content!==eventPage.events.filter(e=>e.type==='TEXT_MESSAGE_CONTENT').map(e=>e.delta).join('')){
                   throw new Error('Same-run read-only recovery did not replay one terminal Skill task.');
                 }
                 phase='history';
                 const history=await chat.history({limit:50});
-                if(!history.messages.some(message=>message.role==='assistant')){
+                if(!history.messages.some(message=>message.role==='assistant'&&message.id===reply.id&&message.content===reply.content)){
                   throw new Error('Persistent Chat history did not retain an assistant turn.');
                 }
                 phase='V';
                 output.textContent=JSON.stringify({acceptance:'SKILL_BACKGROUND_WAKE_PASS',runId,chatId:chat.id,
-                  taskState:task.state,result:replay.result,replayCallbacks,eventTypes,historyRoles:history.messages.map(message=>message.role)});
+                  taskState:task.state,reply,replayCallbacks,eventTypes,historyRoles:history.messages.map(message=>message.role)});
                 await new Promise(resolve=>requestAnimationFrame(()=>resolve()));
                 phase='M';
                 await createFixtureChatOnce({requestId:'$successRequestId',title:'agui:p:${scenario.reportKey}:${scenario.runId}'});
@@ -1196,7 +1196,6 @@ class LocalAppAgentAcceptanceTest {
                     unlistedSkillFileSha256 = scenario.unlistedSkillFileSha256,
                     unlistedSkillNonceSha256 = scenario.unlistedSkillNonceSha256,
                     prompt = scenario.prompt,
-                    outputSchema = scenario.outputSchema,
                     chatTitle = scenario.chatTitle,
                     reportKey = scenario.reportKey,
                     runId = scenario.runId,

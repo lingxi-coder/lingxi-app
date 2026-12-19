@@ -29,7 +29,8 @@ class AgentTests(unittest.TestCase):
         question = "Choose acceptance fruit"
         self.assertEqual(agent_reply(payload(question, names))["function"]["name"], names[0])
         self.assertIsNone(agent_reply(payload(question, names, "APPLE PEAR")))
-        reply = agent_reply(payload(question, names, "PEAR"))
+        result = {"questions": [{"options": ["APPLE", "PEAR"]}], "answers": {question: "PEAR"}}
+        reply = agent_reply(payload(question, names, json.dumps(result)))
         self.assertEqual(json.loads(reply["function"]["arguments"]), {"answer": "PEAR"})
 
     def test_mcp_roundtrip_and_rejection(self):

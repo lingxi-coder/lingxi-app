@@ -12,8 +12,7 @@ def request():
     return {
         "model": MODEL,
         "messages": [{"role": "system", "content": TOKEN}, {"role": "user", "content": MARKER}],
-        "tools": [{"type": "function", "function": {
-            "name": "StructuredOutput", "parameters": {"properties": {"answer": {}}}}}],
+        "tools": [],
     }
 
 
@@ -30,11 +29,13 @@ class SkillFixtureTests(unittest.TestCase):
         self.assertTrue(row["userMessageContainsSkillNonce"])
         self.assertIsNone(call)
 
-    def test_requires_tool_and_input(self):
-        for key in ("tools", "messages"):
-            body = request()
-            body[key] = []
-            self.assertIsNone(observe(body)[1])
+    def test_plain_chat_rejects_structured_output_and_missing_instructions(self):
+        body = request()
+        body["tools"] = [{"type": "function", "function": {"name": "StructuredOutput"}}]
+        self.assertIsNone(observe(body)[1])
+        body = request()
+        body["messages"].pop(0)
+        self.assertIsNone(observe(body)[1])
 
     def test_loopback_stream_and_receipt(self):
         with skill_server(delay=0) as port:
@@ -45,8 +46,8 @@ class SkillFixtureTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             parts = response.read().decode().splitlines()
             delta = json.loads(parts[0].removeprefix("data: "))["choices"][0]["delta"]
-            args = json.loads(delta["tool_calls"][0]["function"]["arguments"])
-            self.assertEqual(args, {"answer": TOKEN})
+            self.assertEqual(delta["content"], TOKEN)
+            self.assertNotIn("tool_calls", delta)
             self.assertIn("data: [DONE]", parts)
             client.request("GET", "/__fixture/state")
             raw = client.getresponse().read()

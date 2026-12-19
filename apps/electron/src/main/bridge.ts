@@ -3236,6 +3236,11 @@ export class SessionRuntime {
         this.resolvedPermissionIds.add(event.request_id);
         this.clearPendingPermission(event.request_id);
       }
+      // ExitPlanMode restores the session's previous permission mode in the engine.
+      if (event.type === 'tool_use_result' && event.tool === 'ExitPlanMode' && !event.is_error) {
+        try { client.sendCommand({ type: 'get_conversation_controls' }); }
+        catch (error) { this.diagnostics.add('warn', 'bridge', `failed to refresh permissions after Plan: ${sanitizeDiagnostic(error)}`); }
+      }
       if (event.type === 'tool_use_result' || event.type === 'ask_user_question_resolved' || event.type === 'permission_request_resolved') {
         this.completePendingSessionResumeIfReady();
       }

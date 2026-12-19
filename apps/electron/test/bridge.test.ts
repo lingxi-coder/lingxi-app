@@ -1426,6 +1426,23 @@ test('computer access requests broadcast to renderers and are tracked as pending
   assert.equal((manager as any).pendingComputerAccessIds.size, 0);
 });
 
+test('successful ExitPlanMode refreshes authoritative session permissions', () => {
+  const runtime = new SessionRuntime({ launchConfig: () => ({ workspace: '/workspace', trusted: true }) });
+  const commands: unknown[] = [];
+  const client = audioContextEventClient();
+  client.sendCommand = (command) => { commands.push(command); };
+  (runtime as any).wireClient(client, 0);
+  (runtime as any).activeTurn = true;
+  const result = { type: 'tool_use_result', id: 'exit', result_json: '{}', tool: 'ExitPlanMode', is_error: false };
+
+  client.emit('event', { ...result, tool: 'Bash' });
+  client.emit('event', { ...result, is_error: true });
+  assert.deepEqual(commands, []);
+
+  client.emit('event', result);
+  assert.deepEqual(commands, [{ type: 'get_conversation_controls' }]);
+});
+
 test('AskUserQuestion events are tracked and cleared across disconnect', async () => {
   const manager = new SessionRuntime({
     launchConfig: () => ({ workspace: '/workspace', trusted: true }),

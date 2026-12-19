@@ -649,8 +649,8 @@ fn load_routing(
         .and_then(|eff| eff.settings.routing)
 }
 
-/// Extract MCP, Agent and SendMessage entries. A comma inside another tool's content
-/// rule must never create a new grant or deny rule.
+/// Forward supported CLI rules to the policy gate. A comma inside a
+/// different tool's content rule must never become a separate grant.
 fn cli_tool_permission_rules(
     allowed: Option<&[String]>,
     denied: Option<&[String]>,
@@ -680,20 +680,20 @@ fn cli_tool_permission_rules(
                 false
             }) {
                 let name = entry.trim();
-                let value = PermissionRuleValue::from_rule_string(name);
-                if value.tool_name != "Agent"
-                    && name != "SendMessage"
-                    && !name.strip_prefix("mcp__").is_some_and(|server| {
-                        !server.is_empty()
-                            && server
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
-                    })
-                {
+                let parsed = PermissionRuleValue::from_rule_string(name);
+                let read =
+                    parsed.tool_name == "Read" && (name == "Read" || name.starts_with("Read("));
+                let mcp = name.strip_prefix("mcp__").is_some_and(|server| {
+                    !server.is_empty()
+                        && server
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
+                });
+                if !read && !mcp && parsed.tool_name != "Agent" && name != "SendMessage" {
                     continue;
                 }
                 rules.push(PermissionRule {
-                    value,
+                    value: parsed,
                     behavior,
                     source: PermissionRuleSource::CliArg,
                 });
@@ -751,6 +751,25 @@ fn agent_cli_rules_keep_content_source_and_aliases() {
     assert_eq!(rules[1].value.rule_content_text(), Some("Explore"));
     assert_eq!(rules[2].behavior, permission::PermissionBehavior::Deny);
     assert!(rules[2].value.rule_content.is_none());
+}
+
+#[test]
+fn cli_read_rules_retain_scope_and_ignore_nested_or_malformed_grants() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Bash(echo x,Read,y), Read(./src/**),Read(unfinished".into()]),
+        Some(&["Read(./private/**),Read".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert_eq!(
+        rules[0].value,
+        permission::PermissionRuleValue::from_rule_string("Read(./src/**)")
+    );
+    assert_eq!(rules[0].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Deny);
+    assert_eq!(rules[2].value.tool_name, "Read");
+    assert!(rules
+        .iter()
+        .all(|r| r.source == permission::PermissionRuleSource::CliArg));
 }
 
 /// Resolve a deterministic [`DesktopConfig`] from `Argv` + `std::env`.
@@ -1402,6 +1421,16 @@ pub(crate) async fn build_cli_runtime_from_config(
 ) -> Result<Runtime, InitError> {
     #[cfg(test)]
     let test_home = isolate_test_runtime_config(&mut cfg)?;
+    if cfg.session_composition()
+        == harness_runtime::desktop::DesktopSessionComposition::InteractiveCli
+    {
+        harness_runtime::headless::host::configure_interactive_request_state(
+            &mut cfg,
+            argv.thinking_display.clone(),
+        );
+        cfg.system_prompt_override = argv.resolve_system_prompt();
+        cfg.append_system_prompt = argv.resolve_append_system_prompt();
+    }
     let forker = cfg.bg_session_forker.as_ref().map(|_| {
         Arc::new(crate::bg_session_forker::CliBgSessionForker::new(
             cfg.lingxi_home.clone(),
@@ -1413,7 +1442,14 @@ pub(crate) async fn build_cli_runtime_from_config(
     if let Some(forker) = &forker {
         cfg.bg_session_forker = Some(forker.clone());
     }
+    let interactive = cfg.session_composition()
+        == harness_runtime::desktop::DesktopSessionComposition::InteractiveCli;
     let mut runtime = build_runtime_from_config(cfg, output).await?;
+    if interactive {
+        runtime
+            .orchestrator
+            .bind_interactive_session_name(argv.name.clone());
+    }
     #[cfg(test)]
     if test_home.is_some() {
         runtime.test_home = test_home;
@@ -1643,6 +1679,9 @@ impl From<session::branch::PublishedBranch> for PublishedBranchSource {
         }
     }
 }
+
+mod cli_import;
+pub(crate) use cli_import::import_selected_cli_file;
 
 /// Retain the physical source and the bytes read at the first selected open.
 /// Callers may pass this receipt through UI selection and process handoff;

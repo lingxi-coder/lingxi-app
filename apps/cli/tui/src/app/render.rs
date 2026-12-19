@@ -69,9 +69,13 @@ impl<'cb> RataApp<'cb> {
         &mut self,
         terminal: &mut crate::terminal::Terminal<B>,
     ) -> io::Result<()> {
-        terminal.begin_sync_update()?;
+        let replay = self.chat_widget.take_terminal_replay_required();
+        let defer_sync = self.fullscreen && !replay;
+        if !defer_sync {
+            terminal.begin_sync_update()?;
+        }
         let result = (|| {
-            if self.chat_widget.take_terminal_replay_required() {
+            if replay {
                 terminal.reset_for_replay()?;
                 self.selection.clear();
             }
@@ -90,9 +94,17 @@ impl<'cb> RataApp<'cb> {
                 terminal.set_bottom_viewport_height(self.viewport_height(size.width))?;
                 self.flush_scrollback(terminal)?;
             }
-            self.draw(terminal)
+            if defer_sync {
+                terminal.draw_fullscreen(|frame| self.chat_widget.render_fullscreen_frame(frame))
+            } else {
+                self.draw(terminal)
+            }
         })();
-        let end = terminal.end_sync_update();
+        let end = if defer_sync {
+            Ok(())
+        } else {
+            terminal.end_sync_update()
+        };
         result.and(end)?;
         self.chat_widget
             .bottom_pane()

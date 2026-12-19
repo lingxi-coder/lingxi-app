@@ -2845,3 +2845,38 @@ test('obsolete owner commands are rejected before helper dispatch', () => {
     assert.throws(() => validateNativeAudioCommand({ type, owner: { kind: 'dictation', id: 'old' }, recognitionMode: 'localOnly' }), /unknown|unsupported|invalid/);
   }
 });
+
+test('helper events preserve audio destination only while the account still matches', async () => {
+  const helper = new FakeHelperProcess();
+  const session = { sessionId: 'session', profileId: 'p', accountScope: 'account' };
+  const manager = new NativeAudioManager({
+    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
+    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(),
+    spawnHelper: () => helper as any,
+    getAudioSessionContext: () => ({ ...session }),
+    providerAudio: { capabilities: async () => ({ sessionContext: { ...session } }) } as any,
+  });
+  try {
+    const pending = manager.request({ type: 'get_snapshot' });
+    const envelope = await nextEnvelope(helper);
+    helper.stdout.write(JSON.stringify({ id: envelope.id, type: 'response', result: { type: 'snapshot', snapshot: snapshot({}) } }) + '\n');
+    await pending;
+    const scopes: Array<string | undefined> = [];
+    manager.onEvent(event => {
+      if (event.type === 'snapshot_changed') scopes.push(event.snapshot.sessionContext?.accountScope);
+    });
+    const notify = () => helper.stdout.write(JSON.stringify({
+      type: 'event', event: { type: 'snapshot_changed', snapshot: snapshot({ activeRecordingCount: 1 }) },
+    }) + '\n');
+    notify();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scopes.at(-1), 'account');
+    session.accountScope = 'different';
+    notify();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scopes.at(-1), undefined);
+  } finally {
+    await manager.dispose();
+    helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+  }
+});

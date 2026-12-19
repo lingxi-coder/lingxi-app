@@ -17,16 +17,36 @@ class AndroidRealtimeAgentTest {
     private val config = AudioConfigurationV4(conversation = AudioConversationPreference(mode = "realtime"))
 
     @Test
-    fun interruptionModeWithoutVerifiedAecFailsBeforeProviderAndDeviceDispatch() = runTest {
+    fun unknownModeFailsBeforeProviderAndDeviceDispatch() = runTest {
         val cloud = Cloud()
         val driver = Driver()
         val core = AndroidAudioServiceCore(Runtime(), driver, 64, provider = cloud)
         try {
-            core.openRealtimeAgent(request, config.copy(conversation = config.conversation.copy(interaction = "interruptible")), Callbacks())
-            throw AssertionError("unsupported AEC mode was accepted")
+            core.openRealtimeAgent(request, config.copy(conversation = config.conversation.copy(interaction = "unknown")), Callbacks())
+            throw AssertionError("unknown mode was accepted")
         } catch (error: AudioOperationException) { assertEquals(DeviceAudioErrorKind.Unsupported, error.kind) }
         assertEquals(0, cloud.opened)
         assertEquals(0, driver.captures)
+    }
+
+    @Test
+    fun interruptiblePlaybackKeepsCaptureAndDoesNotAcknowledgeDiscardedAudio() = runTest {
+        val cloud = Cloud()
+        val driver = Driver()
+        val core = AndroidAudioServiceCore(Runtime(), driver, 64, provider = cloud)
+        core.openRealtimeAgent(request, config.copy(conversation =
+            config.conversation.copy(interaction = "interruptible")), Callbacks())
+        driver.captureStarted.await()
+        cloud.event("""{"type":"audio_delta","audioBase64":"AQACAA==","itemId":"one","sampleRateHz":24000,"channels":1,"encoding":"pcm16"}""")
+        driver.playbackStarted.await()
+        cloud.event("""{"type":"turn_completed"}""")
+        runCurrent()
+        cloud.event("""{"type":"interrupted"}""")
+        runCurrent()
+        assertFalse(cloud.acknowledged.isCompleted)
+        assertEquals(1, driver.captures)
+        assertFalse(cloud.committed.isCompleted)
+        core.cancel(request.identity)
     }
 
     @Test

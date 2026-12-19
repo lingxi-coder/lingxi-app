@@ -1,3 +1,4 @@
+import type { ChatRecording } from '../../shared/realtimeAudio';
 import { FUSION_AVAILABLE, unavailableFusionCommand } from '../../shared/fusionAvailability.js';
 import type { SessionMetadataSelection } from '../../shared/sessionWorkspace.js';
 import { EMPTY_TRANSCRIPT_HISTORY, initialHistory, recentTranscript, type SessionHistoryPreview, type SessionResumePreview } from '../../shared/sessionHistory.js';
@@ -1467,7 +1468,7 @@ export function useBridge(): UseBridge {
     images: ImageRefDto[] = [],
     imageNames: string[] = [],
     filePaths: string[] = [],
-    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string } = {},
+    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording } = {},
   ): { token: DesktopTurnToken; queued: Promise<void> } | null => {
     const trimmed = text.trim();
     const boundFlow = options.purpose === 'flow' && Boolean(options.sessionId);
@@ -1503,7 +1504,7 @@ export function useBridge(): UseBridge {
     pendingTrackedDispatches.current.add(token.clientTurnId);
     const context = options.visualizationContext;
     const queued = host.sendPrompt(sessionId, trimmed, images, token.turnId,
-      context ? { id: context.id, revision: context.revision } : undefined).then(() => {
+      context ? { id: context.id, revision: context.revision } : undefined, options.recording).then(() => {
       pendingTrackedDispatches.current.delete(token.clientTurnId);
       cancelledTrackedTokens.current.delete(token.clientTurnId);
       if (removedRuntimeIds.current.has(sessionId)) return;
@@ -2382,10 +2383,10 @@ export function useBridge(): UseBridge {
     operation: AudioOperationDto,
     configurationRevision?: number,
     configurationOverride?: AudioConfigurationV4,
-    flow?: NativeAudioFlowLease,
+    flow?: NativeAudioFlowLease | 'settings',
   ): Promise<NativeAudioOperationResponse> => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
-    const sessionId = flow?.sessionId ?? activeSessionIdRef.current;
+    const sessionId = flow && flow !== 'settings' ? flow.sessionId : activeSessionIdRef.current;
     const response = await host.audio.execute(operation, configurationRevision, configurationOverride, flow);
     if (sessionId === activeSessionIdRef.current) setAudioSnapshot(response.snapshot);
     return response;
@@ -2402,7 +2403,7 @@ export function useBridge(): UseBridge {
     }
   }, [host]);
 
-  const audioCancel = useCallback(async (flow?: NativeAudioFlowLease) => {
+  const audioCancel = useCallback(async (flow?: NativeAudioFlowLease | 'settings') => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
     await host.audio.cancel(flow);
   }, [host]);
@@ -2412,7 +2413,7 @@ export function useBridge(): UseBridge {
     await host.audio.retainFlow(sessionId, leaseId, retain);
   }, [host]);
 
-  const audioFinishListen = useCallback(async (flow?: NativeAudioFlowLease) => {
+  const audioFinishListen = useCallback(async (flow?: NativeAudioFlowLease | 'settings') => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
     await host.audio.finishListen(flow);
   }, [host]);

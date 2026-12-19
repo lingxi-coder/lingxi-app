@@ -1,3 +1,4 @@
+import { chatAudioModel } from '../shared/realtimeAudio.js';
 import { DecisionToolBridge } from './decisionToolBridge.js';
 import { DataToolBridge } from './dataToolBridge.js';
 import { providerAccountRenewFailureCode } from './provider-accounts.js';
@@ -3712,7 +3713,20 @@ export class SessionRuntime {
     const needsIdentityCommit = !this.sessionIdentityCommitted;
     const traceContext = this.telemetryRevoked ? undefined : this.telemetry?.beginTurn(turnId, prompt.length, source?.origin);
     try {
-      this.requireClient().sendPrompt(prompt, {
+      const recording = admission?.recording;
+      if (recording) {
+        const target = this.audioSessionContext;
+        if (!turnId || recording.sessionId !== this.sessionId || target?.sessionId !== recording.sessionId ||
+            target.profileId !== recording.profileId ||
+            target.accountScope !== recording.accountScope || chatAudioModel(this.selectedModelReference) !== recording.model) {
+          throw new Error('Audio destination changed. Check the conversation and model.');
+        }
+        this.requireClient().sendCommand({
+          type: 'send_audio_prompt', session_id: this.sessionId, profile_id: recording.profileId,
+          model: recording.model, turn_id: turnId, text: recording.question,
+          wav_base64: Buffer.from(recording.wav).toString('base64'),
+        });
+      } else this.requireClient().sendPrompt(prompt, {
         images: validatedImages,
         ...(traceContext ? { traceContext } : {}),
         ...(turnId !== undefined ? { turnId } : {}),

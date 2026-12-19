@@ -374,11 +374,11 @@ private fun FlowModeContent(
     // assistant reply while speaking.
     val caption = when (phase) {
         OrbPhase.Listening -> ""
-        OrbPhase.Thinking -> voiceState.userCaption
+        OrbPhase.Thinking -> voiceState.assistantCaption.ifBlank { voiceState.userCaption }
         OrbPhase.Speaking -> voiceState.assistantCaption.ifBlank { assistantText }
         OrbPhase.Idle -> if (voiceState.didSend) voiceState.assistantCaption.ifBlank { assistantText } else ""
     }
-    val isAi = phase == OrbPhase.Speaking || (phase == OrbPhase.Idle && voiceState.didSend)
+    val isAi = (phase == OrbPhase.Thinking && voiceState.assistantCaption.isNotBlank()) || phase == OrbPhase.Speaking || (phase == OrbPhase.Idle && voiceState.didSend)
 
     val label = when (phase) {
         OrbPhase.Idle, OrbPhase.Listening -> stringResource(R.string.voice_flow_listening_label)

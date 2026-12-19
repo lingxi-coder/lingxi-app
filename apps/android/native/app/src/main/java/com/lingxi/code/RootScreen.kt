@@ -3393,6 +3393,19 @@ internal fun RootScreen(
                         voiceActive = false
                         onVoiceHoldRelease()
                     },
+                    recordingAction = {
+                        (currentEngineSource as? com.lingxi.code.conversation.EngineConversationSource)?.let { engine ->
+                            if (state.sessionReady && !state.sessionTransitioning && !state.streaming && attachment == null &&
+                                state.visualizationChip == null && draft.isBlank()) {
+                                com.lingxi.code.conversation.RecordedPromptButton(
+                                    engine, state.session.id, state.model.id, chatViewModel::sendRecording,
+                                    com.lingxi.code.conversation.NativeReplyTarget.from(
+                                        settingsState.voice.conversation, settingsState.voiceCapability.providerRealtime,
+                                    ),
+                                )
+                            }
+                        }
+                    },
                     onFlowModeClick = {
                         if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
                             chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))

@@ -745,6 +745,13 @@ function validateCommand(name: string, v: unknown): void {
       assert.ok(isString(o['request_id']) && isString(o['operation_json']));
       rec(JSON.parse(o['operation_json'] as string));
       break;
+    case 'send_audio_prompt':
+      for (const field of ['session_id', 'profile_id', 'model', 'text', 'wav_base64']) {
+        assert.ok(isString(o[field]));
+      }
+      assert.ok(isNumber(o['turn_id']));
+      assert.equal(Buffer.from(o['wav_base64'] as string, 'base64').toString('ascii', 0, 4), 'RIFF');
+      break;
     case 'send_prompt':
       assert.ok(isString(o['text']));
       assert.ok(Array.isArray(o['images']));

@@ -68,14 +68,17 @@ import androidx.compose.ui.unit.dp
 
 private const val VoiceRate = 16_000
 private const val VoiceSeconds = 60
-private const val VoiceBytes = VoiceRate * 2 * VoiceSeconds
+
 
 @Composable
 internal fun TeamVoiceMessageButton(
     enabled: Boolean,
+    limitSeconds: Int = VoiceSeconds,
     onBusy: (Boolean) -> Unit,
     onFile: (TeamChosenFile) -> Unit,
 ) {
+    require(limitSeconds in 1..VoiceSeconds)
+    val byteLimit = VoiceRate * 2 * limitSeconds
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current
@@ -108,20 +111,20 @@ internal fun TeamVoiceMessageButton(
                     beginning = SystemClock.elapsedRealtime()
                     coroutineScope {
                         val capture = launch {
-                            while (pcm.size() < VoiceBytes) {
+                            while (pcm.size() < byteLimit) {
                                 val frame = port.nextInput() ?: break
-                                val remaining = VoiceBytes - pcm.size()
+                                val remaining = byteLimit - pcm.size()
                                 pcm.write(frame.pcm16le, 0, minOf(remaining, frame.pcm16le.size))
                             }
                             done.complete(Unit)
                         }
                         val timer = launch {
                             while (isActive) {
-                                seconds = ((SystemClock.elapsedRealtime() - beginning) / 1000).toInt().coerceIn(0, VoiceSeconds)
+                                seconds = ((SystemClock.elapsedRealtime() - beginning) / 1000).toInt().coerceIn(0, limitSeconds)
                                 delay(150)
                             }
                         }
-                        try { withTimeoutOrNull(VoiceSeconds * 1000L) { done.await() } }
+                        try { withTimeoutOrNull(limitSeconds * 1000L) { done.await() } }
                         finally { capture.cancelAndJoin(); timer.cancel() }
                     }
                 } finally { port.stop() }

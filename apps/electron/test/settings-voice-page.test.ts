@@ -194,7 +194,7 @@ test('the page saves explicit v4 preferences and executes model/audio work throu
   const source = readFileSync(new URL('../src/renderer/components/settings/pages/Voice.tsx', import.meta.url), 'utf8');
   for (const command of ['install_model', 'cancel_model', 'remove_model', 'request_authorization']) assert.match(source, new RegExp(command));
   assert.match(source, /audioExecute/);
-  assert.match(source, /audioExecute\(operation, undefined, configurationOverride\)/);
+  assert.match(source, /audioExecute\(operation, undefined, configurationOverride, 'settings'\)/);
   assert.match(source, /voicePreviewRequest\(displayDraft, snapshot\.localeTag/);
   assert.match(source, /voiceSelectionOptionValue\(displayDraft\.speech\.voice, displayDraft\.speech\.offlineModelId\)/);
   assert.match(source, /saveVoiceDraftIfUnchanged\(/);

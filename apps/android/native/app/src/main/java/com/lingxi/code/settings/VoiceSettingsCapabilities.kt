@@ -384,7 +384,9 @@ private suspend fun awaitTts(context: Context): TextToSpeech {
 private fun microphonePermissionStatus(context: Context): VoicePermissionStatus = when {
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
         VoicePermissionStatus.Granted
-    Build.VERSION.SDK_INT >= 23 -> VoicePermissionStatus.Denied
+    // A negative permission check alone cannot distinguish a first launch from a denial.
+    Build.VERSION.SDK_INT >= 23 && context.getSharedPreferences("voice_permission", Context.MODE_PRIVATE)
+        .getBoolean("requested", false) -> VoicePermissionStatus.Denied
     else -> VoicePermissionStatus.Unknown
 }
 

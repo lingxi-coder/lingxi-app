@@ -114,7 +114,7 @@ final class TeamVoiceCapture {
     private static let sampleRate: UInt32 = 16_000
     private let device = IOSRealtimeAudioDevice()
 
-    func record(onStart: () -> Void) async throws -> Data {
+    func record(limitSeconds: Int = 60, onStart: () -> Void) async throws -> Data {
         let invalidations = await VoiceAudioSessionCoordinator.shared.invalidationEvents()
         do {
             let frames = try await device.startTimestamped(
@@ -123,7 +123,7 @@ final class TeamVoiceCapture {
             try Task.checkCancellation()
             onStart()
             let deadline = Task {
-                do { try await Task.sleep(for: .seconds(Self.durationLimit)) }
+                do { try await Task.sleep(for: .seconds(limitSeconds)) }
                 catch { return }
                 await stop()
             }
@@ -136,7 +136,7 @@ final class TeamVoiceCapture {
             }
             defer { deadline.cancel(); interruption.cancel() }
 
-            let maximumBytes = Int(Self.sampleRate) * Self.durationLimit * 2
+            let maximumBytes = Int(Self.sampleRate) * limitSeconds * 2
             var pcm = Data()
             for try await frame in frames {
                 try Task.checkCancellation()
@@ -163,6 +163,7 @@ struct TeamVoiceButton: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.theme) private var theme
     let disabled: Bool
+    var limitSeconds = TeamVoiceCapture.durationLimit
     let onBusy: (Bool) -> Void
     let onFile: (TeamChosenFile) -> Void
     @State private var capture: TeamVoiceCapture?
@@ -178,7 +179,7 @@ struct TeamVoiceButton: View {
             }
             if let began {
                 TimelineView(.periodic(from: began, by: 1)) { timeline in
-                    let seconds = Int(max(0, min(Double(TeamVoiceCapture.durationLimit), timeline.date.timeIntervalSince(began))))
+                    let seconds = Int(max(0, min(Double(limitSeconds), timeline.date.timeIntervalSince(began))))
                     Text(verbatim: String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit().font(.caption)
                 }
             }
@@ -218,7 +219,7 @@ struct TeamVoiceButton: View {
                 }
             }
             do {
-                let wav = try await selected.record { if capture === selected { began = Date() } }
+                let wav = try await selected.record(limitSeconds: limitSeconds) { if capture === selected { began = Date() } }
                 guard capture === selected, !Task.isCancelled else { return }
                 onFile(TeamChosenFile(name: String(localized: "teams_media_voice") + " \(UUID().uuidString.prefix(8)).wav", type: "audio/wav", data: wav))
             } catch AudioServiceFailure.permissionDenied {

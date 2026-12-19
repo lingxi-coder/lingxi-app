@@ -50,7 +50,9 @@ public struct AudioCloudBinding: Codable, Equatable, Sendable {
     public var binding: String
     public var profileId: String?
     public var modelId: String?
-    public init(binding: String = "follow_session", profileId: String? = nil, modelId: String? = nil) {
+    public var workspaceId: String?
+    public init(binding: String = "follow_session", profileId: String? = nil, modelId: String? = nil, workspaceId: String? = nil) {
+        self.workspaceId = workspaceId
         self.binding = binding; self.profileId = profileId; self.modelId = modelId
     }
 }
@@ -261,7 +263,7 @@ public enum AudioConfigurationNormalizer {
 
     private static func cloud(_ value: Any?) -> AudioCloudBinding {
         let raw = value as? [String: Any] ?? [:]
-        return AudioCloudBinding(binding: raw["binding"] as? String ?? "follow_session", profileId: modelID(raw["profileId"]), modelId: modelID(raw["modelId"]))
+        return AudioCloudBinding(binding: raw["binding"] as? String ?? "follow_session", profileId: modelID(raw["profileId"]), modelId: modelID(raw["modelId"]), workspaceId: modelID(raw["workspaceId"]))
     }
     private static func conversation(_ value: Any?) -> AudioConversationPreference {
         let raw = value as? [String: Any] ?? [:]

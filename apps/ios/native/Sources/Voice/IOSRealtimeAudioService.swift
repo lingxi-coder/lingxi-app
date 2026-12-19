@@ -94,6 +94,7 @@ final class IOSRealtimeAudioService {
     private var stopUnconfirmed = false
     private var retiringSession: IosRealtimeAudioSession?
     private var inputEnabled = false
+    private var duplex = false
     private var supportsTruncation = false
     private var pendingPlaybackAcknowledgements = 0
     @ObservationIgnored private var invalidationTask: Task<Void, Never>?
@@ -232,7 +233,8 @@ final class IOSRealtimeAudioService {
         guard IOSAudioProviderService.shared.sessionContext(for: owner) != nil else { throw AudioServiceFailure.unavailable }
         generation &+= 1
         let operation = generation
-        guard snapshot.configuration.conversation.interaction == "turn_based" else { throw AudioServiceFailure.unsupported }
+        duplex = snapshot.configuration.conversation.interaction == "interruptible"
+        guard duplex || snapshot.configuration.conversation.interaction == "turn_based" else { throw AudioServiceFailure.unsupported }
         turnOwnership.resetAfterSessionEnd()
         caption = ""
         errorMessage = nil
@@ -293,6 +295,7 @@ final class IOSRealtimeAudioService {
     /// Admit the user action before scheduling the native call so navigation
     /// cannot close the owner between the tap and the first FFI suspension.
     func commitInput() {
+        guard !duplex else { return }
         guard let session, phase == .listening, !closeAfterCurrentTurn,
               !turnOwnership.hasPendingWork else { return }
         let operation = generation
@@ -308,7 +311,9 @@ final class IOSRealtimeAudioService {
     }
 
     func interrupt() async {
-        guard let session else { return }
+        // Duplex barge-in is driven by speech. A turn-based tap must not abort
+        // a standalone provider that has no history-truncation capability.
+        guard !duplex, let session else { return }
         let operation = generation
         guard supportsTruncation else {
             // The Agent must never keep audio history claiming unplayed media.
@@ -487,7 +492,7 @@ final class IOSRealtimeAudioService {
                         do {
                             for try await pcm in input {
                                 guard let self, self.generation == expectedGeneration, !Task.isCancelled else { return }
-                                if self.inputEnabled, let session = self.session { try await session.sendAudio(pcm: pcm) }
+                                if self.inputEnabled || (self.duplex && !self.closeAfterCurrentTurn), let session = self.session { try await session.sendAudio(pcm: pcm) }
                             }
                         } catch is CancellationError {
                         } catch {

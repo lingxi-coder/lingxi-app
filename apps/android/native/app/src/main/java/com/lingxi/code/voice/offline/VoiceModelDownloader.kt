@@ -369,10 +369,12 @@ object VoiceModelDownloader {
      * first so a late write cannot recreate the directory.
      */
     @Synchronized
-    fun remove(entry: GeneratedOfflineModelEntry) {
+    fun remove(entry: GeneratedOfflineModelEntry): Boolean {
+        if (appContext == null || _states.value[entry.id] != ModelState.Ready) return false
         jobs.remove(entry.id)?.cancel()
-        if (appContext != null) modelDir(entry.id).deleteRecursively()
-        set(entry.id, ModelState.NotInstalled)
+        val deleted = modelDir(entry.id).deleteRecursively()
+        set(entry.id, if (deleted) ModelState.NotInstalled else ModelState.Failed("Model removal failed"))
+        return deleted
     }
 
     private fun set(id: String, state: ModelState) = _states.update { it + (id to state) }

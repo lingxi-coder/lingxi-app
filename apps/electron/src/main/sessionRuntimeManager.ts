@@ -1,3 +1,4 @@
+import { isRecordedTurn } from '../shared/realtimeAudio.js';
 import { assertSessionRef, isSessionId } from './sessionIdentity.js';
 import type { ClientEvent, PermissionModeId } from '@lingxi/bridge-client';
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
@@ -979,10 +980,17 @@ export class SessionRuntimeManager {
       }
       return replay;
     });
-    ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown) => {
+    ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown, recording?: unknown) => {
       this.assertSender(event);
       const runtime = this.requireById(sessionId);
       await this.waitForRuntimeReadiness(runtime, event, sessionId);
+      if (recording !== undefined) {
+        if (!isRecordedTurn(recording) || !('question' in recording) || typeof recording.question !== 'string'
+          || recording.question.length > 4096 || recording.sessionId !== sessionId || !Array.isArray(images)
+          || images.length || visualizationContext || !Number.isSafeInteger(turnId)) throw new Error('Invalid audio prompt');
+        return runtime.sendPrompt(text, [], turnId, undefined, undefined,
+          { requireIdleFor: 'audio', recording: { ...recording, question: recording.question } });
+      }
       return runtime.sendPrompt(text, images, turnId, visualizationContext);
     });
     ipcMain.handle(CH_VISUALIZATION_MOUNT, (event: IpcMainInvokeEvent, sessionId: unknown, reference: unknown, theme: unknown, locale: unknown, expanded: unknown) => {

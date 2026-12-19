@@ -209,4 +209,4 @@ private fun Any?.toPlainValue(): Any? = when (this) {
 
 private fun com.lingxi.code.voice.audio.AudioCloudBinding.toStorageMap(): Map<String, Any?> = mapOf(
     "binding" to binding, "profileId" to profileId, "modelId" to modelId,
-)
+) + (workspaceId?.let { mapOf("workspaceId" to it) } ?: emptyMap())

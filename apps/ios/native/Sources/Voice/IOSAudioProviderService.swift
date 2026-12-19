@@ -431,7 +431,7 @@ final class IOSAudioProviderService {
     }
 
     func pinRealtime(snapshot: AudioConfigurationSnapshot, owner: IOSAudioOwner) async throws -> (host: IosAudioProviderHost, requestJSON: String, owner: IOSAudioOwner?) {
-        guard snapshot.configuration.conversation.interaction == "turn_based" else {
+        guard ["turn_based", "interruptible"].contains(snapshot.configuration.conversation.interaction) else {
             throw AudioServiceFailure.nativeFailure("Interruptible realtime capture is unavailable. Select turn-based conversation.")
         }
         let binding = snapshot.configuration.conversation.cloud
@@ -746,7 +746,7 @@ final class IOSAudioProviderService {
         var object: [String: Any] = [
             "operationId": operationID,
             "kind": kind,
-            "cloud": ["binding": binding.binding, "profileId": binding.profileId as Any? ?? NSNull(), "modelId": binding.modelId as Any? ?? NSNull()],
+            "cloud": ["binding": binding.binding, "profileId": binding.profileId as Any? ?? NSNull(), "modelId": binding.modelId as Any? ?? NSNull(), "workspaceId": binding.workspaceId as Any? ?? NSNull()],
             "language": resolveAudioLanguageForNativeDevice(configured: snapshot.configuration.language),
             "timeoutMs": min(timeoutBudgetMs ?? 120_000, 120_000),
             "maxPayloadBytes": maximumBytes ?? IOSAudioService.shared.maximumPayloadBytes ?? maxAudioPayloadBytes(),

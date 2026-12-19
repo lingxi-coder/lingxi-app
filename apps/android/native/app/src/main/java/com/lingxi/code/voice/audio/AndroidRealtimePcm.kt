@@ -189,6 +189,10 @@ internal class AndroidRealtimePcmPlayback(private val context: android.content.C
                 var offset = 0
                 while (offset < chunk.size) {
                     val count = native.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_BLOCKING)
+                    // Pause/flush can unblock AudioTrack.write with zero or an error.
+                    // An intentional stop must not fail the still-live microphone lane.
+                    if (stopped.get()) throw kotlinx.coroutines.CancellationException("Realtime playback interrupted")
+                    currentCoroutineContext().ensureActive()
                     if (count <= 0) throw AudioOperationException(DeviceAudioErrorKind.NativeFailure, "Realtime speaker write failed.")
                     offset += count; framesWritten += count / 2
                 }

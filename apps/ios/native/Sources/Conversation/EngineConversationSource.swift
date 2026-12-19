@@ -1637,8 +1637,16 @@ final class EngineConversationSource: ConversationSource {
         await withCheckedContinuation { nativeSubmissionWaiters[key, default: []].append($0) }
     }
 
+    private func submissionID(_ command: ClientCommand) -> UInt64? {
+        switch command {
+        case let .sendPrompt(_, _, _, id, _): return id
+        case let .sendAudioPrompt(_, _, _, id, _, _): return id
+        default: return nil
+        }
+    }
+
     private func nativeSubmissionFinished(_ command: ClientCommand, epoch: UInt64) {
-        guard case let .sendPrompt(_, _, _, turnID?, _) = command else { return }
+        guard let turnID = submissionID(command) else { return }
         let key = NativeSubmissionKey(turnID: turnID, epoch: epoch)
         nativeSubmissionsInFlight.remove(key)
         for waiter in nativeSubmissionWaiters.removeValue(forKey: key) ?? [] { waiter.resume() }
@@ -2123,7 +2131,7 @@ final class EngineConversationSource: ConversationSource {
         try Task.checkCancellation()
         let ownsTurnAdmission: Bool
         switch command {
-        case .sendPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .resumeWorkflow, .forceCompact:
+        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .resumeWorkflow, .forceCompact:
             guard isAvailableForPrompts else { throw LocalAppServiceFailure("AUTHORING_PENDING", "The app authoring binding is not ready.") }
             ownsTurnAdmission = true
         case .newSession, .resumeSession, .clearSession:
@@ -2468,7 +2476,7 @@ final class EngineConversationSource: ConversationSource {
                               !model.sessionTransitionPending, !sideEnded, !sideClosing,
                               let token = admit() else { return false }
                         admittedToken = token
-                        if case let .sendPrompt(_, _, _, turnID?, _) = command {
+                        if let turnID = submissionID(command) {
                             nativeSubmissionsInFlight.insert(NativeSubmissionKey(turnID: turnID, epoch: epoch))
                         }
                         continuation.resume(returning: token)
@@ -2568,6 +2576,102 @@ final class EngineConversationSource: ConversationSource {
         images: [ImageRefDto],
         selectedSlashCommand: ConversationSlashCommand?
     ) async -> ConversationTurnToken? {
+        await sendInternal(text, sourceCodeUnits: sourceCodeUnits, images: images,
+                           selectedSlashCommand: selectedSlashCommand, recording: nil)
+    }
+
+    /// One reviewed recording, one fresh provider connection, no microphone or Agent history.
+    private func isCurrentVoiceTarget(_ binding: AudioPromptBinding, _ target: NativeVoiceTarget) -> Bool {
+        if target.question == nil { return NativeVoiceTarget.current == target }
+        return target.profile == binding.profileId && model.activeModelId.split(separator: "/").last.map(String.init) == target.model
+    }
+
+    func nativeVoiceReply(binding: AudioPromptBinding, target: NativeVoiceTarget, wave: Data) async throws -> Data {
+        guard let handle, AudioPromptDraft.valid(wave), await recordingBinding() == binding,
+              isCurrentVoiceTarget(binding, target) else { throw AudioServiceFailure.unavailable }
+        let op = UUID().uuidString.lowercased()
+        var request: [String: Any] = [
+            "kind": "realtime", "operationId": op, "interaction": target.question == nil ? "isolated" : "chat_voice", "timeoutMs": 120000, "maxPayloadBytes": 8388608,
+            "cloud": ["binding": "explicit_profile", "profileId": target.profile, "modelId": target.model, "workspaceId": target.workspaceId as Any? ?? NSNull()],
+            "session": ["sessionId": binding.sessionId, "profileId": target.profile, "accountScope": "unbound"]
+        ]
+        if let question = target.question { request["question"] = question }
+        if let voice = target.voice { request["voice"] = voice }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+        let listener = IOSRealtimeAudioListenerAdapter()
+        let host = buildIosSessionAudioProviderHost(engine: handle)
+        let socket = try await startIosRealtimeAudio(engine: handle, providerHost: host, requestJson: json, listener: listener)
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            listener.finish()
+        }
+        defer { timeout.cancel(); listener.finish() }
+        do {
+            var pcm = Data()
+            var sent = false
+            for try await raw in listener.events {
+                try Task.checkCancellation()
+                guard let event = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                      event["sessionId"] as? String == binding.sessionId, event["operationId"] as? String == op
+                else { throw AudioServiceFailure.invalidRequest }
+                switch event["type"] as? String {
+                case "session_ready":
+                    guard !sent, event["isolated"] as? Bool == true, event["requestedProfileId"] as? String == target.profile,
+                          event["model"] as? String == target.model, let format = event["inputFormat"] as? [String: Any],
+                          let rate = format["sampleRateHz"] as? Int, await recordingBinding() == binding,
+                          isCurrentVoiceTarget(binding, target) else { throw AudioServiceFailure.unavailable }
+                    let input = try NativeVoiceTarget.input(wave, rate: rate)
+                    for offset in stride(from: 0, to: input.count, by: rate * 2) {
+                        try Task.checkCancellation()
+                        try await socket.sendAudio(pcm: input.subdata(in: offset..<min(input.count, offset + rate * 2)))
+                    }
+                    try await socket.commitInput()
+                    sent = true
+                case "audio_delta":
+                    guard sent, event["sampleRateHz"] as? Int == 24000, event["channels"] as? Int == 1,
+                          event["encoding"] as? String == "pcm16", let base64 = event["audioBase64"] as? String,
+                          let chunk = Data(base64Encoded: base64), !chunk.isEmpty, chunk.count.isMultiple(of: 2),
+                          chunk.count + pcm.count <= 8388608 else { throw AudioServiceFailure.invalidRequest }
+                    pcm.append(chunk)
+                case "agent_turn_completed":
+                    guard sent, !pcm.isEmpty else { throw AudioServiceFailure.unavailable }
+                    await socket.abort()
+                    return pcm
+                case "closed", "error", "tool_call", "interrupted": throw AudioServiceFailure.unavailable
+                default: continue
+                }
+            }
+            throw AudioServiceFailure.unavailable
+        } catch {
+            await socket.abort()
+            throw error
+        }
+    }
+
+    func recordingBinding() async -> AudioPromptBinding? {
+        guard let handle, !isSideChat, !model.streaming, !model.sessionTransitionPending else { return nil }
+        let reference = model.activeModelId
+        let raw = await handle.audioSessionContext()
+        guard let context = try? JSONDecoder().decode(AudioPromptBinding.self, from: Data(raw.utf8)),
+              !context.profileId.isEmpty, !context.sessionId.isEmpty,
+              reference == model.activeModelId,
+              canonicalSessionID(context.sessionId) == canonicalSessionID(model.activeSessionId)
+        else { return nil }
+        return context
+    }
+
+    func sendRecording(_ recording: AudioPromptDraft) async -> Bool {
+        guard await recordingBinding() == recording.binding else { return false }
+        let title = String(localized: "audio_recorded_message")
+        let caption = recording.question.isEmpty ? title : title + " · " + recording.question
+        return await sendInternal(caption, sourceCodeUnits: nil, images: [],
+                                  selectedSlashCommand: nil, recording: recording) != nil
+    }
+
+    private func sendInternal(
+        _ text: String, sourceCodeUnits: [UInt16]?, images: [ImageRefDto],
+        selectedSlashCommand: ConversationSlashCommand?, recording: AudioPromptDraft?
+    ) async -> ConversationTurnToken? {
         guard !FusionAvailability.blocks(text) else { return nil }
         if Self.isCompactSlash(text), model.streaming || model.slashCommandPending {
             model.compactRejectionID = UUID()
@@ -2631,6 +2735,11 @@ final class EngineConversationSource: ConversationSource {
         guard !isSideChat || !model.streaming else { return nil }
         let currentOwner = canonicalSessionID(model.activeSessionId)
         if durableOwnerIsBlocked(currentOwner) { return nil }
+        if let recording {
+            guard !model.streaming, chip == nil, !isSideChat,
+                  recording.reference == model.activeModelId,
+                  canonicalSessionID(recording.binding.sessionId) == currentOwner else { return nil }
+        }
         if model.streaming {
             if !isBashInput && SlashCommandMatcher.isGoalClear(text) {
                 guard images.isEmpty else { return nil }
@@ -2821,10 +2930,19 @@ final class EngineConversationSource: ConversationSource {
         let submittedOwner = expectedOwner
         let submittedSideID = sideID
         let submittedSideParent = sideParentSessionID
-        let token = await dispatchPrompt(.sendPrompt(
-            text: ClientTextDto(codeUnits: prompt.sourceCodeUnits), promptMode: prompt.promptMode,
-            images: prompt.images, turnId: prompt.turnId,
-            visualizationContext: chip.map { VisualizationRefDto(id: $0.id, revision: $0.revision) }),
+        let command: ClientCommand
+        if let recording {
+            command = .sendAudioPrompt(sessionId: recording.binding.sessionId,
+                                       profileId: recording.binding.profileId,
+                                       model: String(recording.reference.split(separator: "/").last ?? ""),
+                                       turnId: prompt.turnId, text: recording.question,
+                                       wavBase64: recording.wave.base64EncodedString())
+        } else {
+            command = .sendPrompt(text: ClientTextDto(codeUnits: prompt.sourceCodeUnits),
+                                  promptMode: prompt.promptMode, images: prompt.images, turnId: prompt.turnId,
+                                  visualizationContext: chip.map { VisualizationRefDto(id: $0.id, revision: $0.revision) })
+        }
+        let token = await dispatchPrompt(command,
             epoch: admissionEpoch, generation: admissionGeneration, admit: { [self] in
                 guard !model.streaming, !model.slashCommandPending, pauseAcknowledgements.isEmpty,
                       unresolvedRecoveryTurnID == nil, !model.isSelectedAgentReadOnly,

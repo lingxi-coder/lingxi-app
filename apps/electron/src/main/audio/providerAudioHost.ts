@@ -121,7 +121,7 @@ export class ProviderAudioHost {
       try {
         const request = { ...this.request('realtime', configuration.conversation.cloud, session), interaction: configuration.conversation.interaction, language: configuration.language, ...(configuration.conversation.voice ? { voice: configuration.conversation.voice.id } : {}) };
         let result = parseCapability(await this.run('capabilities', request));
-        realtimeReadiness = { supported: result.supported, ready: result.readiness === 'ready' && configuration.conversation.interaction === 'turn_based', reason: configuration.conversation.interaction !== 'turn_based' ? '桌面未验证回声消除，请使用轮流说话。' : result.reason,
+        realtimeReadiness = { supported: result.supported, ready: result.readiness === 'ready', reason: result.reason,
           ...(result.profileId ? { profileId: result.profileId } : {}), ...(result.providerId ? { providerId: result.providerId } : {}), ...(result.modelId ? { defaultModelId: result.modelId } : {}), modelIds: result.models.map((entry) => entry.id), models: result.models };
       } catch { realtimeReadiness = { supported: true, ready: false, reason: '实时音频服务无法连接，请检查 profile 与凭据。' }; }
     }

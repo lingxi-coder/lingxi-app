@@ -133,11 +133,15 @@ fun SettingsHost(
     val audioRoutingSession = engineSource?.activeSessionState?.collectAsStateWithLifecycle()?.value
     val audioRoutingModel = engineSource?.modelState?.collectAsStateWithLifecycle()?.value
     val runtimeMcpServers = engineSource?.mcpServers?.collectAsStateWithLifecycle()?.value.orEmpty()
+    var audioResume by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        if (navController.currentDestination?.route == SettingsRoutes.VOICE) audioResume++
+    }
     val probedVoiceCapability by produceState(
         initialValue = state.voiceCapability,
         key1 = context.applicationContext,
         key2 = state.voice,
-        key3 = listOf(modelStates, state.llmProviders, audioRoutingSession, audioRoutingModel),
+        key3 = listOf(modelStates, state.llmProviders, audioRoutingSession, audioRoutingModel, audioResume),
     ) {
         value = probeVoiceCapabilitySnapshot(
             context = context.applicationContext,

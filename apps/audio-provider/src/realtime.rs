@@ -127,10 +127,11 @@ impl Drop for CompletionGuard {
     }
 }
 
+mod chat_reply;
 /// One native capture/playback owner. Dropping it cancels tools and closes transport.
 pub struct NativeRealtimeSession {
     input: mpsc::Sender<RealtimeAgentInput>,
-    control: RealtimeControl,
+    control: Option<RealtimeControl>,
     cancel: CancellationToken,
     forward_cancel: CancellationToken,
     input_format: RealtimeAudioFormat,
@@ -146,6 +147,7 @@ pub(crate) async fn prepare_provider_realtime(
     host: &AudioProviderHost,
     mut request: AudioRequest,
     mut prepared: RealtimeAgentContext,
+    allow_standalone: bool,
 ) -> Result<PreparedRealtimeProvider, Value> {
     if request.kind != "realtime" {
         return Err(failure(
@@ -172,13 +174,36 @@ pub(crate) async fn prepare_provider_realtime(
         .audio()
         .capabilities(&route)
         .map_err(|_| failure("unsupported", "selected audio profile is unavailable"))?;
-    if !caps.agent_conversation {
+    // The media-attachment route is always Agent-owned. Only native hosts can
+    // create a standalone session; never reinterpret a failed Agent request.
+    let isolated = allow_standalone
+        && (request.cloud.binding == "explicit_profile"
+            || matches!(
+                request.interaction.as_deref(),
+                Some("isolated" | "interruptible")
+            )
+            || matches!(caps.provider_id.as_str(), "zhipu" | "qwen"));
+    if isolated {
+        if caps.native_realtime_contract.is_none()
+            || (request.interaction.as_deref() == Some("interruptible")
+                && caps.provider_id == "google")
+        {
+            return Err(failure(
+                "unsupported",
+                "standalone audio requires manual turns",
+            ));
+        }
+        prepared.history.clear();
+        prepared.instructions.clear();
+        prepared.tools.clear();
+    } else if !caps.agent_conversation {
         return Err(failure(
             "unsupported",
             "selected profile lacks the native Agent realtime contract",
         ));
     }
-    if request.interaction.as_deref() == Some("interruptible")
+    if !isolated
+        && request.interaction.as_deref() == Some("interruptible")
         && !caps
             .native_realtime_contract
             .is_some_and(|contract| contract.audio_truncation)
@@ -273,17 +298,49 @@ pub(crate) async fn prepare_provider_realtime(
         sdk::HttpTransport::new()
             .map_err(|_| failure("unavailable", "native realtime transport is unavailable"))?,
     );
+    let connect = async {
+        let config = AudioRealtimeConfig {
+            model: request.cloud.model_id.clone(),
+            voice: request.voice.clone(),
+            instructions: (!isolated).then_some(instructions),
+        };
+        if isolated {
+            connect_isolated_audio_in(
+                &snapshot,
+                &route,
+                config,
+                credential,
+                transport,
+                RealtimeLimits::default(),
+                request.cloud.workspace_id.as_deref(),
+            )
+            .await
+        } else {
+            connect_audio_conversation(
+                &snapshot,
+                &route,
+                config,
+                tools,
+                prepared.history.clone(),
+                credential,
+                transport,
+                RealtimeLimits::default(),
+            )
+            .await
+        }
+    };
     let connected = tokio::select! {biased;
         _=cancel.cancelled()=>return Err(failure("cancelled","native realtime was cancelled")),
-        result=tokio::time::timeout(Duration::from_millis(request.timeout_ms),connect_audio_conversation(
-            &snapshot,&route,AudioRealtimeConfig {model:request.cloud.model_id.clone(),voice:request.voice.clone(),instructions:Some(instructions)},tools,prepared.history.clone(),credential,transport,RealtimeLimits::default()
-        ))=>result.map_err(|_|failure("timeout","native realtime connection deadline exceeded"))?.map_err(|_|failure("provider_error","native realtime connection failed"))?,
+        result=tokio::time::timeout(Duration::from_millis(request.timeout_ms),connect)=>
+            result.map_err(|_|failure("timeout","native realtime connection deadline exceeded"))?
+                .map_err(|_|failure("provider_error","native realtime connection failed"))?,
     };
     selected.account.succeeded().await;
     let input_format_json = format_json(&connected.input_format)?;
     let output_format_json = format_json(&connected.output_format)?;
     let model_id = connected.model.clone();
     let completion_boundary = match (caps.provider_id.as_str(), model_id.as_str()) {
+        ("zhipu" | "qwen", _) if isolated => RealtimeCompletionBoundary::ExplicitResponse,
         ("openai", _) => RealtimeCompletionBoundary::ExplicitResponse,
         ("google", "gemini-3.8-live") => RealtimeCompletionBoundary::Gemini38,
         _ => {
@@ -294,7 +351,8 @@ pub(crate) async fn prepare_provider_realtime(
         }
     };
     let session_ready = json!({
-        "type":"session_ready",
+        "type":"session_ready","isolated":isolated,
+        "requestedProfileId":prepared.audio_profile_name,
         "model":model_id,
         "profileId":route.profile_name,
         "accountScope":route.account_scope,
@@ -303,7 +361,7 @@ pub(crate) async fn prepare_provider_realtime(
         "capabilities":connected.capabilities
     });
     let provider_id = caps.provider_id.clone();
-    let image_input_supported = provider_id == "openai";
+    let image_input_supported = !isolated && provider_id == "openai";
     let usage_context = json!({
         "operationId":request.operation_id.clone(),
         "profileId":route.profile_name.clone(),
@@ -353,6 +411,165 @@ fn requested_audio_profile(request: &AudioRequest) -> Result<String, Value> {
     Ok(profile.clone())
 }
 
+/// An independent session never passes provider events through the Agent or writes its ledger.
+async fn run_isolated(
+    mut run: NativeRealtimeRun,
+    model: &str,
+    duplex: bool,
+) -> Result<orchestrator::RealtimeAgentEnd, orchestrator::OrchestratorError> {
+    use orchestrator::{OrchestratorError, RealtimeAgentEnd as End};
+    let invalid = || OrchestratorError::Internal("standalone audio protocol error".into());
+    let mut ready = false;
+    let mut current: Option<String> = None;
+    use crate::duplex::{Action, Detector};
+    let mut detector = Detector::default();
+    let mut awaiting = false;
+    let mut cancel_deadline = None;
+    let mut cancelling = false;
+    let mut playing = false;
+    let mut deferred = false;
+    let deadline = tokio::time::sleep(Duration::from_secs(1800));
+    tokio::pin!(deadline);
+    loop {
+        let event = tokio::select! {
+            biased;
+            _=run.cancel.cancelled()=>return Ok(End::Cancelled),
+            _=&mut deadline=>return Ok(End::Deadline),
+            _=async {if let Some(at)=cancel_deadline {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await}}=>return Err(invalid()),
+            _=run.output.closed()=>return Ok(End::Closed),
+            input=run.inputs.recv()=>{
+                match input {
+                    None=>return Ok(End::Closed),
+                    Some(RealtimeAgentInput::PlaybackCompleted{..})=>{playing=false;continue;},
+                    Some(RealtimeAgentInput::Provider(input)) if ready && duplex=>{
+                        let RealtimeInput::Audio{data,format:RealtimeAudioFormat::Pcm16{sample_rate_hz}}=input else {continue;};
+                        for action in detector.push(&data,sample_rate_hz) {
+                            match action {
+                                Action::Start=>{
+                                    if playing || awaiting || current.is_some() {
+                                        run.output.try_send(RealtimeAgentOutput::Provider(RealtimeEvent::Interrupted)).map_err(|_|invalid())?;
+                                        playing=false;
+                                    }
+                                    if !cancelling && (awaiting || current.is_some()) {
+                                        run.control.send(RealtimeInput::Interrupt).map_err(|_|invalid())?;
+                                        cancelling=true;
+                                        cancel_deadline=Some(tokio::time::Instant::now()+Duration::from_secs(5));
+                                    }
+                                }
+                                Action::Audio(data)=>{
+                                    let input=RealtimeInput::Audio{data:data.into(),format:RealtimeAudioFormat::Pcm16{sample_rate_hz}};
+                                    run.control.send(isolated_input(model,input).map_err(|_|invalid())?).map_err(|_|invalid())?;
+                                }
+                                Action::End=>{
+                                    if cancelling {deferred=true;continue;}
+                                    run.control.send(RealtimeInput::CommitAudio).map_err(|_|invalid())?;
+                                    run.control.send(RealtimeInput::ContinueResponse).map_err(|_|invalid())?;
+                                    awaiting=true;
+                                }
+                            }
+                        }
+                    },
+                    Some(RealtimeAgentInput::Provider(input)) if ready=>{
+                        let input=isolated_input(model,input).map_err(|_|invalid())?;
+                        run.control.send(input).map_err(|_|invalid())?;
+                    }
+                    _=>return Err(invalid()),
+                }
+                continue;
+            }
+            event=run.events.next()=>event
+        };
+        let Some(event) = event else {
+            return Ok(End::Closed);
+        };
+        for event in isolated_events(model, event).map_err(|_| invalid())? {
+            if cancelling {
+                match event {
+                    RealtimeEvent::TurnCompleted { .. } => {
+                        cancelling = false;
+                        cancel_deadline = None;
+                        awaiting = false;
+                        if let Some(turn_id) = current.take() {
+                            run.output
+                                .try_send(RealtimeAgentOutput::AgentTurnCompleted { turn_id })
+                                .map_err(|_| invalid())?;
+                        }
+                        if deferred {
+                            deferred = false;
+                            run.control
+                                .send(RealtimeInput::CommitAudio)
+                                .map_err(|_| invalid())?;
+                            run.control
+                                .send(RealtimeInput::ContinueResponse)
+                                .map_err(|_| invalid())?;
+                            awaiting = true;
+                        }
+                        continue;
+                    }
+                    RealtimeEvent::Closed { .. }
+                    | RealtimeEvent::ConnectionInterrupted { .. }
+                    | RealtimeEvent::ProviderError { .. } => return Err(invalid()),
+                    _ => continue,
+                }
+            }
+            // Local onset already flushed the player. The SDK appends a second
+            // Interrupted marker after its cancelled response.done boundary.
+            if duplex && matches!(event, RealtimeEvent::Interrupted) {
+                continue;
+            }
+            if matches!(event, RealtimeEvent::AudioDelta { .. }) {
+                playing = true;
+            }
+            if matches!(event, RealtimeEvent::TurnCompleted { .. }) {
+                awaiting = false;
+            }
+            match &event {
+                RealtimeEvent::SessionReady if ready => continue,
+                RealtimeEvent::SessionReady => ready = true,
+                RealtimeEvent::Closed { .. } => return Ok(End::Closed),
+                RealtimeEvent::ProviderError { .. }
+                | RealtimeEvent::ConnectionInterrupted { .. } => return Err(invalid()),
+                RealtimeEvent::TurnCompleted {
+                    status: Some(status),
+                    ..
+                } if !matches!(status.as_str(), "completed" | "succeeded" | "success") => {
+                    return Err(invalid());
+                }
+                _ => {}
+            }
+            let mut batch = Vec::with_capacity(3);
+            if current.is_none()
+                && matches!(
+                    event,
+                    RealtimeEvent::TurnStarted { .. }
+                        | RealtimeEvent::AudioDelta { .. }
+                        | RealtimeEvent::TurnCompleted { .. }
+                )
+            {
+                let id = uuid::Uuid::new_v4().to_string();
+                current = Some(id.clone());
+                batch.push(RealtimeAgentOutput::AgentResponseStarted { turn_id: id });
+            }
+            let complete = matches!(event, RealtimeEvent::TurnCompleted { .. });
+            batch.push(RealtimeAgentOutput::Provider(event));
+            if complete {
+                batch.push(RealtimeAgentOutput::AgentTurnCompleted {
+                    turn_id: current.take().ok_or_else(invalid)?,
+                });
+            }
+            for output in batch {
+                tokio::select! {
+                        biased;
+                        _=run.cancel.cancelled()=>return Ok(End::Cancelled),
+                        _=&mut deadline=>return Ok(End::Deadline),
+                _=async {if let Some(at)=cancel_deadline {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await}}=>return Err(invalid()),
+                        result=run.output.send(output)=>if result.is_err(){return Ok(End::Closed)}
+                    }
+            }
+        }
+    }
+}
+
 impl NativeRealtimeSession {
     /// Connect once with an authoritative Agent snapshot. Credentials and profile
     /// configuration remain in the supplied app-scoped audio host.
@@ -399,7 +616,10 @@ impl NativeRealtimeSession {
                 "current Agent session cannot prepare native realtime",
             )
         })?;
-        let provider = prepare_provider_realtime(host, request, prepared).await?;
+        if request.interaction.as_deref() == Some("chat_voice") {
+            return chat_reply::start(host, request, prepared, runner).await;
+        }
+        let provider = prepare_provider_realtime(host, request, prepared, true).await?;
         let PreparedRealtimeProvider {
             request,
             prepared,
@@ -438,7 +658,7 @@ impl NativeRealtimeSession {
         let task_completion = completion.clone();
         let session = Arc::new(Self {
             input,
-            control: provider_control.clone(),
+            control: Some(provider_control.clone()),
             cancel: agent_cancel.clone(),
             forward_cancel: forward_cancel.clone(),
             input_format,
@@ -449,10 +669,20 @@ impl NativeRealtimeSession {
         let control = provider_control.clone();
         let driver = tokio::spawn(driver.run());
         let task_cancel = agent_cancel.clone();
+        let isolated_model = session_ready["isolated"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| {
+                session_ready["model"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            });
+        let duplex = request.interaction.as_deref() == Some("interruptible");
         let agent = tokio::spawn(async move {
             let _completion = CompletionGuard(task_completion);
             let _registration = agent_registration;
-            let result = runner(NativeRealtimeRun {
+            let run = NativeRealtimeRun {
                 prepared,
                 control: provider_control,
                 events: provider_events,
@@ -464,8 +694,15 @@ impl NativeRealtimeSession {
                 },
                 image_input_supported,
                 cancel: task_cancel.clone(),
-            })
-            .await;
+            };
+            let result = if let Some(model) = isolated_model {
+                // The owner guard captured by runner lives until this session ends.
+                let result = run_isolated(run, &model, duplex).await;
+                drop(runner);
+                result
+            } else {
+                runner(run).await
+            };
             task_cancel.cancel();
             let _ = control
                 .abort(RealtimeClose::normal("native Agent session ended"))
@@ -553,7 +790,11 @@ impl NativeRealtimeSession {
         self.active()?;
         match (item_id, audio_end_ms) {
             (Some(item_id), Some(audio_end_ms)) => {
-                if !self.control.capabilities().audio_truncation {
+                if !self
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.capabilities().audio_truncation)
+                {
                     return Err(failure(
                         "unsupported",
                         "this provider cannot truncate played audio; use turn-based capture",
@@ -611,10 +852,14 @@ impl NativeRealtimeSession {
             self.wait_closed().await;
             return Ok(());
         }
+        let Some(control) = &self.control else {
+            self.cancel.cancel();
+            self.wait_closed().await;
+            return Ok(());
+        };
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            self.control
-                .close(RealtimeClose::normal("native audio closed")),
+            control.close(RealtimeClose::normal("native audio closed")),
         )
         .await;
         self.cancel.cancel();
@@ -622,8 +867,7 @@ impl NativeRealtimeSession {
         match result {
             Ok(Ok(())) => Ok(()),
             _ => {
-                let _ = self
-                    .control
+                let _ = control
                     .abort(RealtimeClose::normal("native audio close interrupted"))
                     .await;
                 Err(failure(
@@ -645,10 +889,11 @@ impl NativeRealtimeSession {
         self.closing.store(true, Ordering::Release);
         self.forward_cancel.cancel();
         self.cancel.cancel();
-        let _ = self
-            .control
-            .abort(RealtimeClose::normal("native audio aborted"))
-            .await;
+        if let Some(control) = &self.control {
+            let _ = control
+                .abort(RealtimeClose::normal("native audio aborted"))
+                .await;
+        }
         self.wait_closed().await;
     }
 }
@@ -1208,6 +1453,33 @@ mod tests {
     fn request(session_id: &str, profile_id: &str) -> AudioRequest {
         serde_json::from_value(json!({"operationId":"op","kind":"realtime","cloud":{"binding":"follow_session"},"session":{"sessionId":session_id,"profileId":profile_id,"accountScope":lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE}})).unwrap()
     }
+    #[tokio::test]
+    async fn chat_recording_uses_only_the_confirmed_audio_and_question() {
+        let transport=Arc::new(crate::tests::NativeWireCapture::default());
+        let host=AudioProviderHost::test_with_transport(transport.clone(),Some("fixture"));
+        let mut context=prepared();
+        context.session_profile_name="openai".into();
+        context.profile_name=Some("openai".into());
+        context.instructions="PRIVATE_PROJECT".into();
+        let req=host.parse(&json!({"operationId":"one","kind":"realtime","interaction":"chat_voice",
+            "question":"describe","cloud":{"binding":"explicit_profile","profileId":"openai","modelId":"gpt-audio-1.5"}}).to_string()).unwrap();
+        let (lane,mut events)=chat_reply::start(&host,req,context,()).await.unwrap();
+        let ready:Value=serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+        assert_eq!(ready["type"],"session_ready");
+        lane.send_audio(vec![0;3200]).unwrap();
+        lane.commit_input().unwrap();
+        let next=tokio::time::timeout(Duration::from_secs(3),events.recv()).await.unwrap().unwrap();
+        let delta:Value=serde_json::from_str(&next).unwrap();
+        assert_eq!(delta["audioBase64"],"AQI=","{delta}");
+        lane.close().await.unwrap();
+        let sent=transport.sent.lock().unwrap();
+        assert_eq!(sent.len(),1);
+        assert!(sent[0].0.ends_with("/chat/completions"));
+        let body:Value=serde_json::from_slice(&sent[0].1).unwrap();
+        assert!(!body.to_string().contains("PRIVATE_PROJECT"));
+        assert_eq!(body["messages"][0]["content"][1]["text"],"describe");
+        assert_eq!(body["audio"]["format"],"pcm16");
+    }
     fn prepared() -> orchestrator::RealtimeAgentContext {
         orchestrator::RealtimeAgentContext {
             session_id: "current-session".into(),
@@ -1226,6 +1498,215 @@ mod tests {
             tools: vec![],
         }
     }
+    #[tokio::test]
+    async fn isolated_sessions_exchange_pcm_and_end_turns_without_agent_work() {
+        use futures::{channel::mpsc as wire, StreamExt};
+        use sdk::protocol::{ProviderProfile, Region, Secret};
+        struct Echo(Arc<Mutex<Vec<String>>>, bool);
+        struct EchoSink(
+            wire::UnboundedSender<Result<RealtimeFrame, RealtimeError>>,
+            Arc<Mutex<Vec<String>>>,
+            bool,
+        );
+        #[async_trait::async_trait]
+        impl RealtimeSink for EchoSink {
+            async fn ping(&mut self, _: Bytes) -> Result<(), RealtimeError> {
+                Ok(())
+            }
+            fn abort(&mut self) {}
+            async fn close(&mut self, _: RealtimeClose) -> Result<(), RealtimeError> {
+                Ok(())
+            }
+            async fn send(&mut self, frame: RealtimeFrame) -> Result<(), RealtimeError> {
+                let RealtimeFrame::Text(bytes) = frame else {
+                    panic!("unexpected binary frame")
+                };
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                let kind = value["type"].as_str().unwrap();
+                self.1.lock().unwrap().push(kind.to_string());
+                if kind == "session.update" {
+                    assert!(value["session"].get("instructions").is_none());
+                    assert!(value["session"].get("tools").is_none());
+                    self.0
+                        .unbounded_send(Ok(RealtimeFrame::text(
+                            json!({"type":"session.updated","session":{}}).to_string(),
+                        )))
+                        .unwrap();
+                }
+                if kind == "response.cancel" {
+                    for event in [
+                        json!({"type":"response.audio.delta","delta":"CQI=","item_id":"stale"}),
+                        json!({"type":"response.done","response":{"id":"response-1","status":"cancelled"}}),
+                    ] {
+                        self.0
+                            .unbounded_send(Ok(RealtimeFrame::text(event.to_string())))
+                            .unwrap();
+                    }
+                }
+                if kind == "response.create" {
+                    for event in [
+                        json!({"type":"response.created","response":{"id":"response-1"}}),
+                        json!({"type":"response.audio.delta","delta":"BwA=","item_id":"item-1"}),
+                        json!({"type":"response.done","response":{"id":"response-1","status":"completed"}}),
+                    ] {
+                        if self.2
+                            && event["type"] == "response.done"
+                            && !self
+                                .1
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|k| k == "response.cancel")
+                        {
+                            continue;
+                        }
+                        self.0
+                            .unbounded_send(Ok(RealtimeFrame::text(event.to_string())))
+                            .unwrap();
+                    }
+                }
+                Ok(())
+            }
+        }
+        #[async_trait::async_trait]
+        impl RealtimeTransport for Echo {
+            async fn connect(
+                &self,
+                req: RealtimeConnectRequest,
+            ) -> Result<RealtimeConnection, RealtimeError> {
+                if req.endpoint.contains("aliyuncs.com") {
+                    assert!(req.endpoint.starts_with("wss://ws-override."));
+                }
+                let (tx, rx) = wire::unbounded();
+                tx.unbounded_send(Ok(RealtimeFrame::text(
+                    json!({"type":"session.created","session":{}}).to_string(),
+                )))
+                .unwrap();
+                Ok(RealtimeConnection {
+                    outbound: Box::new(EchoSink(tx, self.0.clone(), self.1)),
+                    inbound: rx.boxed(),
+                })
+            }
+        }
+        for duplex in [false, true] {
+            for (vendor, url) in [
+                ("zhipu", "https://open.bigmodel.cn/api/paas/v4"),
+                ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            ] {
+                let profile:ProviderProfile=serde_json::from_value(json!({"profile_name":"fixture","provider_id":vendor,"base_url":url,
+                "auth":"api_key","protocol":"open_ai_chat","models":[],"extra":{"workspace_id":"ws-test"}})).unwrap();
+                let snapshot = sdk::LlmClientBuilder::new(&[profile])
+                    .unwrap()
+                    .with_region(Region::International)
+                    .build()
+                    .unwrap()
+                    .snapshot();
+                let sent = Arc::new(Mutex::new(vec![]));
+                let connected = connect_isolated_audio_in(
+                    &snapshot,
+                    &sdk::audio::AudioRoute::new("fixture", "test"),
+                    AudioRealtimeConfig::default(),
+                    Secret::new("test".into()),
+                    Arc::new(Echo(sent.clone(), duplex)),
+                    RealtimeLimits::default(),
+                    Some("ws-override"),
+                )
+                .await
+                .unwrap();
+                let driver = tokio::spawn(connected.driver.run());
+                let (tx, inputs) = mpsc::channel(8);
+                let (output, mut rx) = mpsc::channel(16);
+                let cancel = CancellationToken::new();
+                let run = NativeRealtimeRun {
+                    prepared: prepared(),
+                    control: connected.control,
+                    events: connected.events,
+                    inputs,
+                    output,
+                    limits: Default::default(),
+                    image_input_supported: false,
+                    cancel: cancel.clone(),
+                };
+                let task =
+                    tokio::spawn(async move { run_isolated(run, &connected.model, duplex).await });
+                let ready = json!({"type":"session_ready"});
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    assert_eq!(
+                        canonical_agent_event(rx.recv().await.unwrap(), &ready)
+                            .unwrap()
+                            .unwrap(),
+                        ready
+                    );
+                    for turn in 0..2 {
+                        if duplex {
+                            let mut data = 4000i16.to_le_bytes().repeat(1600);
+                            data.extend(vec![0u8; 19200]);
+                            tx.send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
+                                data: data.into(),
+                                format: connected.input_format.clone(),
+                            }))
+                            .await
+                            .unwrap();
+                            if turn == 1 {
+                                for expected in ["interrupted", "agent_turn_completed"] {
+                                    assert_eq!(
+                                        canonical_agent_event(rx.recv().await.unwrap(), &ready)
+                                            .unwrap()
+                                            .unwrap()["type"],
+                                        expected
+                                    );
+                                }
+                            }
+                        } else {
+                            for input in [
+                                RealtimeInput::Audio {
+                                    data: Bytes::from_static(&[1, 0]),
+                                    format: connected.input_format.clone(),
+                                },
+                                RealtimeInput::CommitAudio,
+                                RealtimeInput::ContinueResponse,
+                            ] {
+                                tx.send(RealtimeAgentInput::Provider(input)).await.unwrap();
+                            }
+                        }
+                        for kind in [
+                            "agent_response_started",
+                            "turn_started",
+                            "audio_delta",
+                            "turn_completed",
+                            "agent_turn_completed",
+                        ] {
+                            let event = canonical_agent_event(rx.recv().await.unwrap(), &ready)
+                                .unwrap()
+                                .unwrap();
+                            assert_eq!(event["type"], kind);
+                            if kind == "audio_delta" {
+                                assert_eq!(event["sampleRateHz"], 24000);
+                                assert_eq!(event["audioBase64"], "BwA=");
+                                if duplex && turn == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+                cancel.cancel();
+                task.await.unwrap().unwrap();
+                driver.abort();
+                assert_eq!(
+                    sent.lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|kind| kind.as_str() == "response.create")
+                        .count(),
+                    2
+                );
+            }
+        }
+    }
+
     #[test]
     fn stale_session_or_profile_is_rejected_before_rebinding() {
         let mut old = request("old-session", "current-profile");

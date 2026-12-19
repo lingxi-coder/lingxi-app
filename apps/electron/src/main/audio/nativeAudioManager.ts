@@ -756,8 +756,17 @@ export class NativeAudioManager {
       operation: { type: 'play', pcm_base64: pcmBase64, sample_rate_hz: sampleRateHz }, max_payload_bytes: this.getCapabilities().max_payload_bytes });
   }
 
-  async playRealtimeAudio(sessionId: string, pcmBase64: string, sampleRateHz: number): Promise<AudioOperationResultDto> {
-    return this.playMediaAudio({ type: 'session', session_id: sessionId }, pcmBase64, sampleRateHz);
+  async playRealtimeAudio(sessionId: string, pcmBase64: string, sampleRateHz: number, signal?: AbortSignal): Promise<AudioOperationResultDto> {
+    if (!signal) return this.playMediaAudio({ type: 'session', session_id: sessionId }, pcmBase64, sampleRateHz);
+    await this.ensureCapabilities();
+    signal.throwIfAborted();
+    const identity = { id: randomUUID(), generation: ++this.streamGeneration, service_epoch: this.getCapabilities().service_epoch };
+    const abort = () => { void this.cancelOwnedAudioRequest(identity).catch(() => undefined); };
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      return await this.executeAudioRequest({ identity, owner: { type: 'session', session_id: sessionId },
+        operation: { type: 'play', pcm_base64: pcmBase64, sample_rate_hz: sampleRateHz }, max_payload_bytes: this.getCapabilities().max_payload_bytes });
+    } finally { signal.removeEventListener('abort', abort); }
   }
 
   getCapabilities(): NonNullable<NativeAudioSnapshot['capabilities']> {
@@ -2388,7 +2397,13 @@ export class NativeAudioManager {
     const envelope = value as NativeAudioHelperEnvelope;
     if (envelope.type === 'event') {
       const event = validateNativeAudioEvent(envelope.event);
-      if (event.type !== 'input_level' && event.type !== 'capture_chunk') this.applySnapshot(event.snapshot);
+      if (event.type !== 'input_level' && event.type !== 'capture_chunk') {
+        this.applySnapshot(event.snapshot);
+        // Native events cannot carry the account-bound route. Enrich them just as a snapshot
+        // read does, or starting the microphone would invalidate the recording draft.
+        this.emit({ ...event, snapshot: this.getSnapshot() });
+        return;
+      }
       if (event.type === 'capture_chunk' && (!this.streamCaptureOwners.has(`${event.owner.kind}:${event.owner.id}`) || !sameIdentity(this.streamCaptureIdentities.get(`${event.owner.kind}:${event.owner.id}`), event.identity))) return;
       this.emit(event);
       return;

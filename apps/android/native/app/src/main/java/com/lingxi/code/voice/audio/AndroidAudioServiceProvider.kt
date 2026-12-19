@@ -144,6 +144,15 @@ internal object AndroidAudioServiceProvider {
         service?.invalidate()
     }
 
+    suspend fun removeOfflineModel(
+        context: Context, entry: com.lingxi.code.voice.offline.GeneratedOfflineModelEntry,
+    ): Boolean {
+        val core = get(context)
+        return core.removeIdleModel(newIdentity(core.capabilities().serviceEpoch), entry.id) {
+            com.lingxi.code.voice.offline.VoiceModelDownloader.remove(entry)
+        }
+    }
+
     private fun newIdentity(serviceEpoch: Long): AudioOperationIdentity {
         val next = generation.incrementAndGet()
         require(next <= 9_007_199_254_740_991L) { "audio operation generation is exhausted" }

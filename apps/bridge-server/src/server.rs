@@ -4212,6 +4212,54 @@ impl BridgeConnection {
         if self.reject_if_policy_refused(slash_turn_id).await {
             return;
         }
+        let command = match command {
+            ClientCommand::SendAudioPrompt {
+                session_id,
+                profile_id,
+                model,
+                text,
+                wav_base64,
+                turn_id,
+            } => {
+                let bound = match self.router.as_ref() {
+                    Some(router) => router.audio_session_context().await,
+                    None => (None, None, None),
+                };
+                let current = match self.driver.as_ref() {
+                    Some(driver) => driver.current_session_id().await,
+                    None => None,
+                };
+                let caption = if !self.turn_running.load(Ordering::SeqCst)
+                    && current.as_ref() == Some(&session_id)
+                    && bound.0 == current
+                    && bound.1.as_ref() == Some(&profile_id)
+                {
+                    llm_runtime::recorded_prompt::stage(session_id, profile_id, model, text, wav_base64)
+                        .ok()
+                } else {
+                    None
+                };
+                let Some(caption) = caption else {
+                    let sink = self.unscoped_event_sink();
+                    let message: ClientTextDto = "Invalid recording or stale audio destination.".into();
+                    sink.emit(ClientEvent::Error {
+                        kind: ErrorKindDto::Rejected,
+                        message: message.clone(),
+                    })
+                    .await;
+                    emit_slash_terminal_failure(sink.as_ref(), Some(turn_id), message).await;
+                    return;
+                };
+                ClientCommand::SendPrompt {
+                    text: caption.into(),
+                    prompt_mode: None,
+                    images: Vec::new(),
+                    turn_id: Some(turn_id),
+                    visualization_context: None,
+                }
+            }
+            other => other,
+        };
         if matches!(
             &command,
             ClientCommand::SendPrompt { .. } | ClientCommand::TaskMessage { .. }

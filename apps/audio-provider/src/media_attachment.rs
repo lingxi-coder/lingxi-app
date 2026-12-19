@@ -328,7 +328,7 @@ impl AppMediaConversationAttachment {
         if let Some(connector) = &self.test_provider_connector {
             return connector(provider, request, prepared).await;
         }
-        prepare_provider_realtime(&provider, request, prepared)
+        prepare_provider_realtime(&provider, request, prepared, false)
             .await
             .and_then(MediaPreparedProvider::try_from)
     }
@@ -611,6 +611,7 @@ fn request_from_snapshot(
         return Err("the media host payload limit is too small for PCM16".into());
     }
     Ok(AudioRequest {
+        question: None,
         operation_id,
         kind: "realtime".into(),
         cloud,

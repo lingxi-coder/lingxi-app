@@ -751,12 +751,39 @@ class EngineConversationSource internal constructor(
         promptMode: PromptModeDto?,
     ): Flow<ReplyEvent> = submitForComposer(text, images, turnId, visualizationContext, promptMode, onNotAdmitted = {})
 
+    internal suspend fun nativeVoiceReply(binding: Pair<String, String>, target: NativeReplyTarget, wave: ByteArray): ByteArray {
+        suspend fun current() = recordingBinding() == binding && (target.question == null ||
+            (target.profile == binding.second && modelState.value.active.substringAfterLast('/') == target.model))
+        check(current())
+        return collectVoiceReply(handle, binding.first, target, wave) { current() }.also { check(current()) }
+    }
+
+    internal suspend fun recordingBinding(): Pair<String, String>? {
+        val target = org.json.JSONObject(handle.audioSessionContext())
+        val session = target.optString("sessionId")
+        val profile = target.optString("profileId")
+        if (target.isNull("profileId") || profile.isBlank() || session.isBlank() ||
+            canonicalSessionId(session) != activeSession.value?.sessionId?.let(::canonicalSessionId)) return null
+        return session to profile
+    }
+
     override fun submitForComposer(
         text: String, images: List<ImageRefDto>, turnId: Long,
         visualizationContext: VisualizationRef?, promptMode: PromptModeDto?, onNotAdmitted: () -> Unit,
         tryBeginNative: () -> Boolean,
         bindNativeIdentity: (NativePromptIdentity) -> Boolean,
         onNativeResult: (Result<Unit>) -> Unit,
+    ): Flow<ReplyEvent> =
+        submitWithRecording(text, images, turnId, visualizationContext, promptMode, onNotAdmitted,
+            tryBeginNative, bindNativeIdentity, onNativeResult, null)
+
+    internal fun submitWithRecording(
+        text: String, images: List<ImageRefDto>, turnId: Long,
+        visualizationContext: VisualizationRef?, promptMode: PromptModeDto?, onNotAdmitted: () -> Unit,
+        tryBeginNative: () -> Boolean,
+        bindNativeIdentity: (NativePromptIdentity) -> Boolean,
+        onNativeResult: (Result<Unit>) -> Unit,
+        recording: RecordedPrompt?,
     ): Flow<ReplyEvent> =
         // Subscribe-before-submit: the returned reply stream maps the shared
         // engine flow through `mapReplyStream`, but the `SendPrompt` is fired
@@ -790,10 +817,19 @@ class EngineConversationSource internal constructor(
                             if (!tryBeginNative()) throw kotlinx.coroutines.CancellationException("Turn cancelled before submission")
                             nativeAttempted = true
                             submitWithReceipt(
-                                submit = { handle.submit(ClientCommand.SendPrompt(
-                                    text = text.toClientTextDto(), promptMode = promptMode, images = images,
-                                    turnId = turnId.toULong(), visualizationContext = visualizationContext?.toDto(),
-                                )) },
+                                submit = {
+                                    if (recording != null) {
+                                        check(recordingBinding() == recording.binding)
+                                        handle.submit(ClientCommand.SendAudioPrompt(
+                                            recording.binding.first, recording.binding.second, recording.model,
+                                            turnId.toULong(), recording.question,
+                                            android.util.Base64.encodeToString(recording.wav, android.util.Base64.NO_WRAP),
+                                        ))
+                                    } else handle.submit(ClientCommand.SendPrompt(
+                                        text = text.toClientTextDto(), promptMode = promptMode, images = images,
+                                        turnId = turnId.toULong(), visualizationContext = visualizationContext?.toDto(),
+                                    ))
+                                },
                                 record = onNativeResult,
                             )
                         },

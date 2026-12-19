@@ -27,7 +27,7 @@ import type { AccountService } from './account.js';
 import type { AccountSkillsService } from './accountSkills.js';
 import { CH_ACCOUNT_SKILLS, type AccountSkillsRequest } from '../shared/accountSkills.js';
 import { RealtimeAudioController } from './audio/realtimeAudioController.js';
-import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE } from '../shared/realtimeAudio.js';
+import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, isRecordedTurn, recordingDestination, chatRecordingDestination } from '../shared/realtimeAudio.js';
 import { CH_SCHEDULED } from '../shared/scheduled.js';
 import type { ScheduledTaskService } from './scheduled.js';
 import type { HostNotifier } from './notifications.js';
@@ -883,7 +883,10 @@ export class HostController {
       if (this.realtimeAudioWindow === webContents) void this.realtimeAudioController?.stop().catch((error) => {
         this.diagnostics.add('warn', 'host', `realtime audio teardown failed: ${sanitizeDiagnostic(error)}`);
       });
-      const cancelled = this.nativeAudio?.cancelUiAudioOperations(String(webContents.id), true) ?? Promise.resolve();
+      const cancelled = Promise.all([
+        this.nativeAudio?.cancelUiAudioOperations(String(webContents.id), true),
+        this.nativeAudio?.cancelUiAudioOperations(`settings-${webContents.id}`, true),
+      ]);
       void cancelled.then(() => {
         if (lease) { this.detachedAudioLeases.delete(lease); lease.release(); }
       }).catch((error) => {
@@ -1996,7 +1999,12 @@ export class HostController {
     ) => {
       this.assertSender(event);
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
-      const owner = this.requireAudioFlowAccess(event.sender, flow);
+      const preview = flow === 'settings';
+      if (preview && (!operation || typeof operation !== 'object' ||
+        !['listen', 'speak'].includes(String((operation as { type?: unknown }).type)))) {
+        throw new Error('invalid audio settings operation');
+      }
+      const owner = this.requireAudioFlowAccess(event.sender, preview ? undefined : flow);
       const sessionId = owner?.sessionId ?? this.settings.getPublic().activeSession?.sessionId;
       const runtime = owner?.runtime ?? (sessionId ? this.bridge.get(sessionId) : undefined);
       if (owner && !runtime) throw new Error('audio flow session is unavailable');
@@ -2004,7 +2012,7 @@ export class HostController {
       const release = owner ? this.retainAudioRuntime(owner.runtime) : () => {};
       return this.nativeAudio.executeUiAudioOperation(
         operation,
-        String(event.sender.id),
+        preview ? `settings-${event.sender.id}` : String(event.sender.id),
         configurationRevision as number | undefined,
         configurationOverride,
         { session: session ? { ...session } : undefined },
@@ -2013,7 +2021,8 @@ export class HostController {
     });
     this.ipc.handle(CH_REALTIME_AUDIO_COMMAND, async (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
-      if (command !== 'start' && command !== 'commit' && command !== 'stop') throw new Error('invalid realtime audio command');
+      const recording = isRecordedTurn(command) ? command : undefined;
+      if (!recording && command !== 'start' && command !== 'commit' && command !== 'stop') throw new Error('invalid realtime audio command');
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
       this.realtimeAudioController ??= new RealtimeAudioController({
         audio: this.nativeAudio,
@@ -2026,7 +2035,7 @@ export class HostController {
         },
         publish: (state) => { if (this.realtimeAudioWindow && !this.realtimeAudioWindow.isDestroyed()) this.realtimeAudioWindow.send(CH_REALTIME_AUDIO_STATE, state); },
       });
-      if (command === 'start') {
+      if (command === 'start' || recording) {
         const error = this.settings.getAudioConfigurationError();
         if (error) throw new Error(error);
         if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw new Error('another desktop window owns realtime audio');
@@ -2040,19 +2049,42 @@ export class HostController {
         const configuration = this.settings.getPublic().voice;
         if (!configuration) throw new Error('configure realtime audio before starting');
         const revision = this.settings.getPublic().voiceRevision ?? 0;
+        if (recording && (this.realtimeAudioController.sessionId || this.audioFlowLeases.has(event.sender) ||
+            (!recording.chatVoice && (configuration.conversation.mode !== 'realtime' || recording.revision !== revision)) ||
+            recording.sessionId !== session.sessionId)) {
+          throw new Error('录音目标已改变或设备正忙。');
+        }
         const release = this.retainAudioRuntime(runtime);
         const startToken = {};
         this.realtimeAudioStartToken = startToken;
         this.realtimeAudioStartingSession = session.sessionId;
         this.realtimeAudioWindow = event.sender;
         try {
+        if (recording?.chatVoice) {
+          const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
+          if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
+              destination.accountScope !== recording.accountScope) throw new Error('录音接收方已改变，请重新确认。');
+          await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
+            mode: 'realtime', interaction: 'turn_based', voice: null,
+            cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
+          } }, undefined, runtime, recording);
+          return;
+        }
         const capability = (await this.nativeAudio.request({ type: 'get_snapshot' })).snapshot.realtimeReadiness;
         if (this.realtimeAudioStartToken !== startToken) return;
         if (!capability?.ready) throw new Error(capability?.reason ?? '实时音频尚未就绪，请检查语音设置。');
         const voice = configuration.conversation.voice;
         if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== (configuration.conversation.cloud.modelId ?? capability.defaultModelId ?? null))) throw new Error('实时音色属于其他 profile 或音频模型，请重新选择。');
         const context = runtime.audioSessionContext;
-        await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? { kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId, sessionId: context?.sessionId } : undefined, runtime);
+        const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
+        if (recording && (!target || recording.isolated !== target.isolated ||
+            this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
+            this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
+            target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
+            capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
+          throw new Error('录音接收方已改变，请重新确认。');
+        }
+        await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? { kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId, sessionId: context?.sessionId } : undefined, runtime, recording);
         } finally {
           release();
           this.realtimeAudioStartingSession = undefined;
@@ -2091,13 +2123,13 @@ export class HostController {
     });
     this.ipc.handle(CH_NATIVE_AUDIO_CANCEL, async (event: IpcMainInvokeEvent, flow?: unknown) => {
       this.assertSender(event);
-      this.requireAudioFlowAccess(event.sender, flow);
-      await this.nativeAudio?.cancelUiAudioOperations(String(event.sender.id));
+      if (flow !== 'settings') this.requireAudioFlowAccess(event.sender, flow);
+      await this.nativeAudio?.cancelUiAudioOperations(flow === 'settings' ? `settings-${event.sender.id}` : String(event.sender.id));
     });
     this.ipc.handle(CH_NATIVE_AUDIO_FINISH_LISTEN, async (event: IpcMainInvokeEvent, flow?: unknown) => {
       this.assertSender(event);
-      this.requireAudioFlowAccess(event.sender, flow);
-      await this.nativeAudio?.finishUiAudioListen(String(event.sender.id));
+      if (flow !== 'settings') this.requireAudioFlowAccess(event.sender, flow);
+      await this.nativeAudio?.finishUiAudioListen(flow === 'settings' ? `settings-${event.sender.id}` : String(event.sender.id));
     });
   }
 

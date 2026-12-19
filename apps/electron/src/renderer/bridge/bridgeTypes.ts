@@ -1,3 +1,4 @@
+import type { ChatRecording } from '../../shared/realtimeAudio';
 import type { ProviderAccountsApi } from '../../shared/providerAccounts';
 import type { NativeRealtimeAudioCommand, NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
 import type {
@@ -178,7 +179,7 @@ export interface UseBridge {
     images?: ImageRefDto[],
     imageNames?: string[],
     filePaths?: string[],
-    options?: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string },
+    options?: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording },
   ): { token: DesktopTurnToken; queued: Promise<void> } | null;
   /** A follow-up a widget in the active session drafted, until the composer takes it. */
   readonly visualizationFollowup: VisualizationFollowup | null;
@@ -347,10 +348,10 @@ export interface UseBridge {
   copyText(text: string): Promise<void>;
   exportDiagnostics(): Promise<string | null>;
   audioRequest(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
-  audioExecute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease): Promise<NativeAudioOperationResponse>;
-  audioCancel(flow?: NativeAudioFlowLease): Promise<void>;
+  audioExecute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | 'settings'): Promise<NativeAudioOperationResponse>;
+  audioCancel(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
   audioRetainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
-  audioFinishListen(flow?: NativeAudioFlowLease): Promise<void>;
+  audioFinishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
   refresh(): Promise<void>;
   newSession(projectPath?: string, purpose?: import('../../shared/settings').NewSessionPurpose): Promise<import("../../shared/settings").SessionRef | undefined>;
   resumeSession(sessionId: string): Promise<void>;

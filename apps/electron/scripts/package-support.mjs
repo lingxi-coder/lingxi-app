@@ -51,6 +51,7 @@ export const DEFAULT_SECRET_CANARY = 'LINGXI_SECRET_CANARY_DO_NOT_PACKAGE';
 export const NS_MICROPHONE_USAGE_DESCRIPTION =
   'LingXi Code uses the microphone for voice input, Flow Mode, or a local app you explicitly authorize. '
   + 'Voice input is transcribed on this Mac. A local app controls how it uses audio after you grant access.';
+export const IM_AUTOMATION_USAGE = 'LingXi uses Messages to reply to allowed contacts when you enable the iMessage channel.';
 export const NS_CAMERA_USAGE_DESCRIPTION =
   'LingXi Code uses the camera only for a local app you explicitly authorize. You can revoke its access in Apps.';
 export const NS_SPEECH_RECOGNITION_USAGE_DESCRIPTION =
@@ -490,6 +491,7 @@ export function rewriteInfoPlist(plistPath, version, bundleId = BUNDLE_ID) {
     CFBundleShortVersionString: version,
     CFBundleVersion: version,
     NSMicrophoneUsageDescription: NS_MICROPHONE_USAGE_DESCRIPTION,
+    NSAppleEventsUsageDescription: IM_AUTOMATION_USAGE,
     NSCameraUsageDescription: NS_CAMERA_USAGE_DESCRIPTION,
     NSSpeechRecognitionUsageDescription: NS_SPEECH_RECOGNITION_USAGE_DESCRIPTION,
   };

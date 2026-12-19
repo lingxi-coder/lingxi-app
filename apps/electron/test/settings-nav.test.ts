@@ -6,7 +6,7 @@ import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav
 import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
 
 test('the nav declares available pages across four groups', () => {
-  assert.equal(SETTINGS_NAV.length, FUSION_AVAILABLE ? 22 : 21);
+  assert.equal(SETTINGS_NAV.length, FUSION_AVAILABLE ? 23 : 22);
   assert.deepEqual(
     [...new Set(SETTINGS_NAV.map((p) => p.group))],
     ['个人', '模型与服务', '编码', '高级'],
@@ -118,4 +118,11 @@ test('computer access settings can be found without an engine or a settings laye
   const page = SETTINGS_NAV.find((entry) => entry.id === 'computer-use');
   assert.equal(page?.layered, false);
   assert.equal(page?.needsEngine, false);
+});
+
+test('IM integrations are searchable and usable without a running session', () => {
+  for (const term of ['微信', 'slack', 'discord', 'telegram', 'zulip']) {
+    const page = searchNav(term).find(p => p.id === 'im-channels');
+    assert.ok(page && !page.needsEngine && !page.layered && PAGE_CONTENT[page.id]);
+  }
 });

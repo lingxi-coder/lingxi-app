@@ -34,6 +34,7 @@ const settingsPageLoaders = {
   Diagnostics: () => import('./pages/Diagnostics'),
   General: () => import('./pages/General'),
   Hooks: () => import('./pages/Hooks'),
+  ImConnections: () => import('./pages/ImConnections'),
   McpServers: () => import('./pages/McpServers'),
   Permissions: () => import('./pages/Permissions'),
   ComputerUse: () => import('./pages/ComputerUse'),
@@ -64,6 +65,7 @@ const Fusion = eagerSettingsPages.Fusion ?? bindSettingsPage('Fusion', settingsP
 const Diagnostics = eagerSettingsPages.Diagnostics ?? bindSettingsPage('Diagnostics', settingsPageLoaders.Diagnostics);
 const General = eagerSettingsPages.General ?? bindSettingsPage('General', settingsPageLoaders.General);
 const Hooks = eagerSettingsPages.Hooks ?? bindSettingsPage('Hooks', settingsPageLoaders.Hooks);
+const ImConnections = eagerSettingsPages.ImConnections ?? bindSettingsPage('ImConnections', settingsPageLoaders.ImConnections);
 const McpServers = eagerSettingsPages.McpServers ?? bindSettingsPage('McpServers', settingsPageLoaders.McpServers);
 const Permissions = eagerSettingsPages.Permissions ?? bindSettingsPage('Permissions', settingsPageLoaders.Permissions);
 const ComputerUse = eagerSettingsPages.ComputerUse ?? bindSettingsPage('ComputerUse', settingsPageLoaders.ComputerUse);
@@ -244,6 +246,7 @@ export const PAGE_CONTENT: Partial<Record<string, ComponentType<PageContentProps
   'tools-agent': ToolsAgent,
   ...(FUSION_AVAILABLE && { fusion: Fusion }),
   skills: Skills,
+  'im-channels': ImConnections,
   mcp: McpServers,
   hooks: Hooks,
   plugins: Plugins,

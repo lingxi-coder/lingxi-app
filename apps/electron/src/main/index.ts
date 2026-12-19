@@ -45,6 +45,9 @@ import { CH_APPLICATION_MENU } from '../shared/applicationMenu.js';
 import { installDesktopUpdates } from './desktopUpdates.js';
 import { desktopUpdateManifestUrl } from '../shared/productConfig.js';
 import { seedDefaultPluginMarketplaces } from './defaultPluginMarketplaces.js';
+import { ipcMain } from 'electron';
+import { IM_COMMAND, type ImCommand } from '../shared/imChannels.js';
+import { ImChannels } from './imChannels.js';
 import { CH_BOTS_PROMPT_SENT, CH_BOTS_TASKS_CHANGED, CH_BOTS_WORKSPACE_REQUESTS_CHANGED, type BotPromptSentUi, type BotTasksChangedUi, type BotWorkspaceRequestsChangedUi } from '../shared/bots.js';
 import { join } from 'node:path';
 import { dirname } from 'node:path';
@@ -128,7 +131,8 @@ import { parsePrivatePageUrl, PRIVATE_PAGE_PARTITION, PRIVATE_PAGE_SCHEME } from
 ignoreBrokenPipe(process.stdout);
 ignoreBrokenPipe(process.stderr);
 
-installCrashReporting();
+const imDiagnostic = process.argv.includes('--lingxi-im-offline-smoke');
+if (!imDiagnostic) installCrashReporting();
 
 // Inline visualization guests load `lingxi-viz://visualization/...` only. The
 // scheme must be privileged before `app.ready` so its pages get a real origin
@@ -173,6 +177,7 @@ let remoteGateway: SessionGateway | null = null;
 let remotePush: RemotePush | null = null;
 let remoteUi: RemoteControlUi | null = null;
 /** Desktop Bots; absent until the product paths are known. */
+let imChannels: ImChannels | undefined;
 let bots: BotService | null = null;
 let stopTeams: (() => void) | undefined;
 let teamConnector: TeamConnector | undefined;
@@ -380,6 +385,45 @@ function createWindow(): BrowserWindow | undefined {
   return mainWindow;
 }
 
+function makeImChannels(userData: string, owner: () => string): ImChannels {
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const imBin = join(process.resourcesPath, 'bin');
+  return new ImChannels({
+    root: join(userData, 'im-channels'), vault: safeStorage, account: owner,
+    openLocal: url => shell.openExternal(url),
+    bun: app.isPackaged ? join(imBin, 'bun' + suffix) : 'bun',
+    cli: app.isPackaged ? join(imBin, 'lingxi-cli' + suffix) : process.env.LINGXI_IM_CLI || 'lingxi-cli',
+    entry: app.isPackaged ? join(imBin, 'channels', 'main.mjs') : join(app.getAppPath(), '../cli/channels/main.mjs'),
+  });
+}
+
+// Exercise the signed preload, settings page and bundled worker without starting
+// any account, credential broker, telemetry, scheduler or remote integration.
+async function offlineImWindow(): Promise<void> {
+  if (!app.isPackaged || !process.argv.includes('--lingxi-host-diagnostics') ||
+      !process.argv.some(arg => arg.startsWith('--user-data-dir='))) throw Error('Isolated diagnostic profile required');
+  const channels = makeImChannels(join(app.getPath('userData'), 'offline-smoke'), () => 'fakechat');
+  const window = new BrowserWindow({ show: false, webPreferences: {
+    sandbox: true, contextIsolation: true, nodeIntegration: false,
+    preload: join(moduleDirectory, '../preload/index.cjs'),
+  } });
+  const file = join(moduleDirectory, '../renderer/index.html');
+  const expected = pathToFileURL(file).href + '?im-offline';
+  window.webContents.session.webRequest.onBeforeRequest((details, next) => next({cancel: !details.url.startsWith('file:')}));
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  ipcMain.handle(IM_COMMAND, (event, cmd: ImCommand) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+        event.senderFrame.url !== expected || (cmd.action !== 'list' && cmd.id !== 'fakechat')) throw Error('Simulation only');
+    return channels.execute(cmd);
+  });
+  app.once('before-quit', event => {
+    event.preventDefault();
+    void channels.dispose().then(() => app.exit(0), () => app.exit(1));
+  });
+  window.once('closed', () => app.quit());
+  await window.loadURL(expected);
+}
+
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 
@@ -387,6 +431,7 @@ configureNativeLocale(() => app.getPreferredSystemLanguages());
 const interfaceLocalePath = join(app.getPath('userData'), 'interface-language.json');
 restoreInterfaceLocale(interfaceLocalePath);
 if (hasSingleInstanceLock) void app.whenReady().then(async () => {
+  if (imDiagnostic) return offlineImWindow();
   const refreshApplicationMenu = () => Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(process.platform, (action) => {
     if (action === 'open-link') { deepLinks.openClipboard(); return; }
     const window = getMainWindow() ?? createWindow();
@@ -1107,6 +1152,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     }
     return false;
   } });
+  const channels = makeImChannels(userData, () => account.snapshot().user?.uid ?? 'local');
+  imChannels = channels;
+  account.onChanged(() => channels.accountChanged());
+  host.imApi = command => channels.execute(command);
   host.attachGit(git);
   host.registerIpc();
   // Guest partitions can install their scheme, network and permission rules while
@@ -1486,6 +1535,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     ['provider_accounts', () => providerAccountsStopped],
     ['default_marketplaces', () => marketplaceSeedStopped ?? Promise.resolve()],
     ['session_catalog', () => catalogStopped],
+    ['im_channels', () => imChannels?.dispose() ?? Promise.resolve()],
     ['bot_router', () => currentBotRouter?.dispose() ?? Promise.resolve()],
     ['browser', () => currentBrowser?.close() ?? Promise.resolve()],
     ['local_apps', () => currentLocalApps?.dispose() ?? Promise.resolve()],

@@ -8,6 +8,8 @@ LingXi 的产品仓库，包含命令行与 TUI、Electron 桌面端、iOS、And
 各 SDK 保持独立 checkout、工具链和锁文件。开发方式见
 [多仓开发指南](docs/development/multi-repo-workflow.md)。
 
+通过 `lingxi-cli im --help` 查看内置 IM 渠道。参见 [渠道配置、离线模拟与限制](apps/cli/channels/README.md)。
+
 ## 项目结构
 
 | 目录 | 职责 |

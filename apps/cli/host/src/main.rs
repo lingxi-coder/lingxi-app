@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+mod im;
+
 use cli::run_cli;
 
 fn main() {
@@ -32,6 +34,10 @@ fn main() {
     // entrypoint synchronous and construct that future on a dedicated,
     // explicitly sized stack. This changes no dispatch or exit-code behavior;
     // it only removes a platform-dependent stack limit from every CLI mode.
+    let mut command = std::env::args_os().skip(1);
+    if command.next().as_deref() == Some(std::ffi::OsStr::new("im")) {
+        std::process::exit(im::run(command));
+    }
     let args = std::env::args_os().collect();
     let worker = std::thread::Builder::new()
         .name("lingxi-cli-runtime".into())

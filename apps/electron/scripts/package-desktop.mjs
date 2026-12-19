@@ -49,6 +49,7 @@ import {
   signBinary,
 } from './credential-broker.mjs';
 import { writeProtocolRegistration } from './protocol-registration.mjs';
+import { stageIm, prepareIm } from './stage-im.mjs';
 import { prepareModBun, sealModBun, stageModBun } from './mod-bun.mjs';
 import { prepareMacGStreamerRuntime, signMacGStreamerRuntime, verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
 import { bundlePortableGStreamerRuntime, preflightPortableGStreamerRuntime } from './gstreamer-portable.mjs';
@@ -163,6 +164,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   const packagedSidecar = join(binDir, 'bridge-server');
   cpSync(join(packageRoot, 'browser-extension'), join(resources, 'browser-extension'), { recursive: true });
   copyFileSync(sidecar, packagedSidecar);
+  stageIm(resources);
   chmodSync(packagedSidecar, 0o755);
   prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), paths.arch === 'arm64' ? 'arm64' : 'x86_64');
   const packagedModCompiler = stageModBun(resources, modCompiler);
@@ -181,6 +183,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   assertBinaryArchitecture(packagedSidecar, paths, 'packaged bridge-server sidecar');
   if (!commandAvailable('/usr/bin/codesign')) throw new Error('codesign is required for macOS package tests');
   signBinary(packagedSidecar, '-', BRIDGE_SERVER_IDENTIFIER);
+  signBinary(join(binDir, 'lingxi-cli'), '-', BUNDLE_ID + '.lingxi-cli');
   signMacGStreamerRuntime(join(contents, 'Frameworks'), '-');
   signBinary(packagedModCompiler, '-', `${BUNDLE_ID}.mod-compiler`);
   sealModBun(resources);
@@ -210,6 +213,7 @@ async function assemblePortable(paths, metadata, electronDist, sidecar, modCompi
   const packagedSidecar = join(binDir, sidecarName);
   cpSync(join(packageRoot, 'browser-extension'), join(resources, 'browser-extension'), { recursive: true });
   copyFileSync(sidecar, packagedSidecar);
+  stageIm(resources);
   bundlePortableGStreamerRuntime(gstreamerPlan, resources);
   stageModBun(resources, modCompiler);
   copyFileSync(join(packageRoot, 'INTERNAL_BETA.md'), join(resources, 'INTERNAL_BETA.md'));
@@ -234,6 +238,7 @@ async function main() {
   const metadata = readJson(join(packageRoot, 'package.json'));
   const paths = desktopArtifactPaths(packageRoot, target.platform, target.arch);
   const electronDist = join(packageRoot, 'node_modules', 'electron', 'dist');
+  prepareIm();
   const cargoTargetDir = resolve(repoRoot, process.env['CARGO_TARGET_DIR'] || 'target');
   const sidecar = resolve(
     process.env['LINGXI_BRIDGE_SERVER_BIN']

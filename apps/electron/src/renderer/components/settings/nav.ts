@@ -32,6 +32,7 @@ const settingsPages: NavPage[] = [
   { id: 'voice', label: '语音', group: '个人', icon: 'mic', needsEngine: false, layered: false, searchKeys: ['voice', '语音', 'tts', 'stt', 'rate'], implemented: true },
   { id: 'archived-chats', label: '已归档会话', group: '个人', icon: 'archive', needsEngine: false, layered: false, searchKeys: ['archived', 'chats', '归档', '会话', 'restore', '恢复'], implemented: true },
   { id: 'projects', label: '项目与信任', group: '个人', icon: 'folder', needsEngine: false, layered: false, searchKeys: ['project', '项目', 'trust', '信任', 'pinned'], implemented: true },
+  { id: 'im-channels', label: 'IM 连接', group: '个人', icon: 'plug', needsEngine: false, layered: false, searchKeys: ['im','微信','weixin','telegram','discord','slack','imessage','飞书','feishu','企业微信','wecom','钉钉','dingtalk','whatsapp','messenger','instagram','line','viber','matrix','zulip','lark','fakechat'], implemented: true },
   { id: 'remote-control', label: '远程控制', group: '个人', icon: 'share', needsEngine: false, layered: false, searchKeys: ['remote', 'remote-control', 'rc', '远程', '远程控制', '设备', 'device', '手机', 'phone', '配对', 'pairing'], implemented: true },
 
   // Account credentials are managed by the current Host independently of a session.
@@ -82,6 +83,7 @@ const NAV_LABEL_KEYS: Record<string, string> = {
   skills: 'settings_title_skills', mcp: 'settings_mcp_servers', plugins: 'desktop_plugins', diagnostics: 'desktop_diagnostics', about: 'settings_group_about',
 };
 export function navPageLabel(page: NavPage): string {
+  if (page.id === 'im-channels') return currentLocale().startsWith('zh') ? 'IM 连接' : 'IM connections';
   if (page.id === 'usage') return usageCopy(currentLocale()).title;
   return NAV_LABEL_KEYS[page.id] ? tr(NAV_LABEL_KEYS[page.id]!) : page.label;
 }

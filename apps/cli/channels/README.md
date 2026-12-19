@@ -1,0 +1,71 @@
+# LingXi CLI 内置 IM
+
+入口为 `lingxi-cli im <渠道>`。一次只启动一个渠道、一个机器人。运行时不从市场下载插件。源代码、依赖与修改记录见 [NOTICE](NOTICE.md)。
+
+## 桌面端
+
+在设置 → 个人 → IM 连接中选择渠道。先用 Fakechat 验证本机收发，选择未占用端口，保存并启动，显示运行中后点击「打开本地聊天」即可在系统默认浏览器进入聊天页。桌面主进程会检查 127.0.0.1 上的页面和本次启动的实例标识，打开前再次检查。监听中断时入口会禁用，连续检查失败后停止失效实例，可更换端口重新启动。桌面 Fakechat 固定为模拟回声。其他渠道的真实连接只在点击启动后建立。不同 webhook 或 Fakechat 实例需要不同端口。
+
+设置按桌面账号隔离。密钥通过 Electron safeStorage 加密，界面仅显示是否已保存，留空沿用原值。修改自托管服务器地址必须重新输入该服务的密钥。没有可用的系统加密服务时拒绝保存密钥。停止后才能改配置。移除配置不会删除历史会话或同步游标。切换账号或退出应用会停止渠道，不自动重启。
+
+“进程运行中”只表示适配器启动，“监听中”表示本机回调端口已打开，“已连接”取自平台事件或成功轮询。渠道选择器同时显示所有实例的状态。当前会话列出发信人、来源、回复次数和最近时间。暂停期间新消息丢弃，恢复后沿用上下文，重置会解除本次会话绑定。已发出的请求或回复不能撤回。桌面端按账号、渠道和连接分开保存会话绑定、暂停状态、回复次数及更新时间。停止后再次启动或退出桌面应用后再启动渠道，仍能恢复。远端消息的去重集合只驻留在当前进程。更换机器人身份、重新输入密钥或移除配置会解除旧会话绑定，修改端口不影响恢复。重启时重新检查白名单。历史对话仍由 LingXi 管理。
+
+会话快照位于桌面用户数据目录 im-channels 下的私有目录，文件权限为 0600，内容包括用户与房间 ID 和会话 UUID，不保存正文或渠道凭据。快照损坏时拒绝启动，以免忽略已有的暂停设置。移除并重新添加渠道可清空损坏的绑定。暂停、恢复和重置成功返回前会等待写入确认。
+
+在 apps/electron 运行 `node scripts/smoke-im.mjs` 可重跑隔离的 Electron 窗口测试。它在临时目录按锁文件组装 SDK、使用模拟 CLI 和专用测试 preload，限制窗口只允许操作 Fakechat，结束时清理。该测试不构建或签名整个应用。
+
+在 macOS 使用已就绪的开发签名资产时，可在 apps/electron 为项目打包命令设置 LINGXI_IM_OFFLINE_SMOKE=1，执行 `npm run package:mac:flare -- --no-register --output-root <独立绝对目录>`。此模式保留签名和静态验证，仅将默认会写入测试凭据的运行时测试换成签名应用的 Fakechat 测试。测试使用临时用户目录，加载实际 preload 和设置页面，不启动账号或模型服务。它验证两次启动之间的续接、暂停拦截和重置，不代替真实平台认证或完整产品回归。
+
+## 先在本地模拟
+
+从仓库根进入本目录。已有 Bun 1.4.3 和依赖时直接运行以下命令。普通测试不依赖第三方包。回环测试与 fakechat 需要 MCP SDK 和 zod。若缺依赖，在获准安装后可在本目录执行 `bun install --frozen-lockfile --ignore-scripts`。运行入口禁用自动安装和 .env 自动加载。
+
+```sh
+cd apps/cli/channels
+bun --no-install --no-env-file test
+LOCAL_MCP_TEST=1 bun --no-install --no-env-file test
+bun --no-install --no-env-file main.mjs fakechat --simulate
+```
+
+浏览器打开 http://127.0.0.1:8787，输入任意文字，应收到带「模拟」前缀的回声。Ctrl+C 退出。仅限可信本机，回环服务没有用户鉴权，多个浏览器共享消息。不要将 fakechat 暴露到公网。省略 --simulate 会调用实际模型。mock-cli.sh 只用于 POSIX 测试。
+
+调试版 CLI 可以直接定位源码目录。发布版需将本目录连同所需依赖、vendor、声明文件复制为可执行文件旁的 channels/，主程序需要 PATH 中有 Bun。桌面打包脚本在资源目录中组装 Bun、CLI、渠道代码和锁定依赖。也可直接使用 `bun --no-install --no-env-file main.mjs telegram` 等入口，默认从 PATH 查找 lingxi-cli，可通过 LINGXI_IM_CLI 指定可信绝对路径。运行前在专用空工作目录启动，避免混用项目上下文。请使用已配置的 LingXi 提供商和模型。未提供账号登录或密钥写入功能。
+
+## 渠道清单
+
+每个真实入口必须通过进程环境提供 **大写渠道名_ALLOW**，内容为逗号分隔的确切发信人 ID，缺失、空值或通配符会阻止启动。例如 Telegram 的变量名为 TELEGRAM_ALLOW，不能用昵称。表中其余名称同样加大写渠道前缀，例如 SLACK_APP_TOKEN。仅给进程传递该渠道所需的变量。勿把令牌放在命令行或仓库。
+
+| 入口及协议 | 变量后缀 | 白名单 ID 和适用边界 |
+|---|---|---|
+| [weixin](https://github.com/Tencent/openclaw-weixin/blob/ffc7ae1686e84da944579af37f4fbef522183688/docs/protocol.md) | BOT_TOKEN | iLink 已绑定机器人，from_user_id 私聊，回传 context_token。仅默认主机，无扫码、续期或群聊。不能访问任意个人微信会话 |
+| [telegram](https://core.telegram.org/bots/api) | BOT_TOKEN | 数字 user ID，Bot 长轮询私聊。需独占更新流，不要和已有 webhook 或轮询器混用 |
+| [discord](https://discord.com/developers/docs/events/gateway) | BOT_TOKEN | 数字用户 ID，Gateway 私信，需启用插件所需的 Message Content Intent |
+| imessage | 无 | macOS Messages 的手机号或邮箱 handle，需已有登录、完全磁盘访问及自动化权限。读取 chat.db，AppleScript 回复，默认禁用短信 |
+| [slack](https://docs.slack.dev/apis/events-api/using-socket-mode/) | APP_TOKEN、BOT_TOKEN | 用户 ID。启用 Socket Mode、connections:write、chat:write，按需订阅 message.im（im:history）和 app_mention（app_mentions:read）。提及会在原频道线程公开回复 |
+| [wecom](https://github.com/WecomTeam/aibot-node-sdk) | BOT_ID、SECRET | 企微智能机器人长连接，userid，单聊文本 |
+| [feishu / lark](https://github.com/larksuite/node-sdk) | APP_ID、APP_SECRET | 国内与国际域分别启动，自建应用开通长连接、接收 im.message.receive_v1 与发消息权限，open_id 私聊 |
+| [dingtalk](https://github.com/open-dingtalk/dingtalk-stream-sdk-nodejs) | CLIENT_ID、CLIENT_SECRET | Stream 机器人 senderId，单聊文本，仅接受 oapi.dingtalk.com 的 sendBySession 临时回复地址 |
+| [matrix](https://spec.matrix.org/latest/client-server-api/) | SERVER、USER、ACCESS_TOKEN、ROOMS | HTTPS 主站、机器人完整用户 ID、访问令牌、逗号分隔房间 ID。发信人用完整 MXID。首次同步跳过历史，只处理未加密房间文本，回复对房间可见 |
+| [zulip](https://zulip.com/api/register-queue) | SERVER、EMAIL、API_KEY | HTTPS 主站、机器人邮箱及 API Key，数字用户 ID，双人私信。短轮询，队列重建可能漏消息 |
+| [line](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/) | CHANNEL_SECRET、ACCESS_TOKEN、DESTINATION | 官方账号 userId 为 DESTINATION，白名单填发信人 userId，单聊，replyToken 有时限 |
+| [whatsapp](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/) | APP_SECRET、VERIFY_TOKEN、ACCESS_TOKEN、GRAPH_VERSION、PHONE_ID | Cloud API 商业号码 ID，白名单填 messages.from，仅服务窗口内文本 |
+| [messenger](https://developers.facebook.com/docs/messenger-platform/) | 同上，改用 PAGE_ID 替代 PHONE_ID | Facebook Page，发信人 PSID |
+| [instagram](https://developers.facebook.com/docs/instagram-platform/) | 同上，改用 ACCOUNT_ID 替代 PHONE_ID | Instagram Login 专业账号，发信人 IGSID，需消息权限 |
+| [viber](https://developers.viber.com/docs/api/rest-bot-api/) | BOT_TOKEN | 可用机器人账号，sender.id，单聊文本 |
+
+微信和 Matrix 需另给 LINGXI_IM_STATE 指向仅当前用户可访问的绝对目录，保存按账号区分的同步游标。不要并行启动同一账号。LINE、WhatsApp、Messenger、Instagram、Viber 监听 127.0.0.1:8787/events，每进程通过 LINGXI_IM_PORT 指定不同端口。需自行提供平台可达的 HTTPS 转发，保留原始请求体及验签头。Meta 的 GRAPH_VERSION 格式为 v数字.数字，使用应用支持的版本，订阅 messages 并完成 GET 挑战。验证 POST 签名和目标账号后异步处理。以上操作没有在本次验证中执行。
+
+## 设计和交付边界
+
+[Claude Code Channels](https://code.claude.com/docs/en/channels) 以 MCP 的 claude/channel 能力、notifications/claude/channel 通知和 reply 工具连接当前会话。LingXi 复用三个官方 IM 服务端和 fakechat，启动时写入临时静态白名单，不读取 Claude 配置。其余渠道用 SDK 或 HTTP。桥只接受文本，忽略远端审批和工具选择，不把附件路径或令牌交给模型。上游服务端仍可能暂存媒体。回复目标由入站事件绑定。
+
+CLI 通过 stdin 接收消息，-p --output-format json 取最终文本，--resume 续接同一入口、会话和发信人。--bare、--strict-mcp-config、--tools "" 和 dontAsk 限制工具与自定义扩展。渠道变量不传给模型子进程。消息仍进入 LingXi 会话记录和已选模型服务。无需打开 TUI，不注入正在使用的桌面聊天。桌面设置提供图形管理，不提供后台自启、远程工具审批、主动群发、完整多媒体。单独启动的 CLI 不保存桌面绑定。
+
+每进程串行执行，模型超时 100 秒，输入最多 16000 个 UTF-16 码元，最多排队 32 条。最近 4096 个事件去重，保留 512 个会话映射。过载、进程退出、平台限长、临时令牌过期、模型或回发失败可能丢消息。没有持久发件箱或自动重发保障。微信首次启动可能收到服务端待取消息。仅对可信发信人开放，Slack 和 Matrix 的共享空间需留意回复可见范围。SDK 日志按敏感信息处理。
+
+## 未覆盖
+
+- [QQ 官方机器人](https://github.com/tencent-connect/botpy) 的包元数据写 Tencent，未据此认定可复制。需单独验证回调签名、应用权限和被动回复规则。微信公众平台、企业微信应用回调、个人号自动化与现有两种微信机器人协议不同。
+- [Teams](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/incoming-request-authentication) 和 [Google Chat](https://developers.google.com/workspace/chat/authenticate-authorize) 需要不同的身份验证、租户配置和异步回复流程，未实现。
+- [Signal 的 signal-cli](https://github.com/AsamK/signal-cli) 属非官方 GPL-3.0 客户端，需额外软件及设备绑定，未复制。WhatsApp 个人设备协议也未采用。
+- Mattermost、Rocket.Chat、钉钉群机器人、KakaoTalk、XMPP、IRC、短信和其他地区平台未实现。没有对未纳入的所有第三方插件逐一作许可结论。无双向消息事件的单向 webhook 不计为连接。

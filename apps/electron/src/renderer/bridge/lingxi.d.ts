@@ -189,6 +189,7 @@ export interface LingxiApi {
   computerSettings: import('../../shared/computerSettings').ComputerSettingsApi;
   saveImage(request: import('../../shared/imageSave').ImageSaveRequest): Promise<boolean>;
   applicationIcon: import('../../shared/applicationIcon').ApplicationIconApi;
+  imChannels?: import('../../shared/imChannels').ImApi;
   mcpPrepare?: import('../../shared/mcpPrepare').McpPrepareApi;
   desktopUpdates?: import('../../shared/desktopUpdates').DesktopUpdatesApi;
   localApps?: LocalAppsApi;

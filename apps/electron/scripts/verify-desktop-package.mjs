@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { verifyIm } from './stage-im.mjs';
 import { extractAll } from '@electron/asar';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -56,6 +57,7 @@ export function verifyDesktopPackage(root, platform, arch) {
   requirePath(executable, 'Electron executable');
   requirePath(join(resources, 'icon.png'), 'LingXi application icon');
   if (sha256File(join(resources, 'icon.png')) !== sha256File(join(packageRoot, 'assets', 'icons', 'icon.png'))) throw new Error('Packaged brand icon is stale');
+  verifyIm(resources, platform);
   verifyModBun(resources, platform, arch);
   if (platform === 'darwin') {
     verifyMacGStreamerRuntime(join(paths.payloadRoot, 'Contents', 'Frameworks'), sidecar);

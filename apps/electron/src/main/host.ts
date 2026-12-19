@@ -16,6 +16,7 @@ import { CH_APPLICATION_ICON } from '../shared/applicationIcon.js';
 import { CH_PROJECT_SETTINGS, isProjectSettingsCommand } from '../shared/projectSettings.js';
 import { CH_PLUGIN_INSTALL_COUNTS } from '../shared/pluginInstallCounts.js';
 import { readPluginInstallCounts } from './pluginInstallCounts.js';
+import { IM_COMMAND, type ImApi, type ImCommand } from '../shared/imChannels.js';
 import { CH_MCP_PREPARE, mcpPrepareRequest, type McpPrepareRequest, type McpPrepareStatus } from '../shared/mcpPrepare.js';
 import { MCP_PREPARE_DEADLINE_MS, prepareMcpServer } from './mcpPrepare.js';
 import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
@@ -710,6 +711,8 @@ export class HostController {
   attachComputerSettings(service: ComputerSettingsStore): void { this.computerSettings = service; }
 
   /** The Remote Control settings page's handlers; registered with the rest by `registerIpc`. */
+  imApi?: ImApi;
+
   attachRemoteControl(ui: RemoteControlUi): void {
     this.remoteControlUi = ui;
     if (this.registered) this.registerRemoteControlIpc();
@@ -932,6 +935,13 @@ export class HostController {
       const icon = await applicationIcon(bundleId);
       this.assertSender(event);
       return icon;
+    });
+    this.ipc.handle(IM_COMMAND, async (event: IpcMainInvokeEvent, command: ImCommand) => {
+      this.assertSender(event);
+      if (!this.imApi) throw new Error('IM unavailable');
+      const result = await this.imApi(command);
+      this.assertSender(event);
+      return result;
     });
     this.ipc.handle(CH_MCP_PREPARE, async (event: IpcMainInvokeEvent, value: unknown) => {
       this.assertSender(event);
@@ -4004,6 +4014,7 @@ export class HostController {
     this.offAccount?.();
     this.accountSkills?.dispose();
     this.account?.dispose();
+    this.ipc.removeHandler(IM_COMMAND);
     this.ipc.removeHandler(CH_ACCOUNT);
     this.ipc.removeHandler(CH_SCHEDULED);
     for (const channel of this.remoteControlChannels) this.ipc.removeHandler(channel);

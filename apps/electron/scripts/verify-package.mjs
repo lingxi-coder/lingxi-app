@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { verifyIm } from './stage-im.mjs';
 import { extractAll } from '@electron/asar';
 import { verifyCrashlytics } from './desktop-crashlytics.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -20,7 +21,7 @@ import {
   formatError,
   packageRoot,
   readJson,
-  scanTreeForForbiddenContent,
+  scanTreeForForbiddenContent, IM_AUTOMATION_USAGE,
   sha256File,
   validateZipEntries,
 } from './package-support.mjs';
@@ -107,7 +108,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     join(contents, 'Info.plist'),
     join(contents, 'MacOS', APP_NAME),
     join(resources, 'bin', 'bridge-server'),
-    ...TEAM_BINARIES.map(name => join(resources, 'bin', name)),
+    ...[...TEAM_BINARIES, 'lingxi-cli'].map(name => join(resources, 'bin', name)),
     join(resources, 'bin', DATA_HOST_BINARY),
     join(resources, 'bin', 'bun'),
     join(resources, 'mod-bun.json'),
@@ -144,9 +145,10 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
 
   assertArm64Executable(join(contents, 'MacOS', APP_NAME), `${APP_NAME} executable`);
   assertArm64Executable(join(resources, 'bin', 'bridge-server'), 'packaged bridge-server sidecar');
-  for (const name of TEAM_BINARIES) assertArm64Executable(join(resources, 'bin', name), `packaged ${name} sidecar`);
+  for (const name of [...TEAM_BINARIES, 'lingxi-cli']) assertArm64Executable(join(resources, 'bin', name), `packaged ${name} sidecar`);
   assertArm64Executable(join(resources, 'bin', DATA_HOST_BINARY), 'packaged LingXi Data host');
   assertArm64Executable(join(resources, 'bin', 'bun'), 'packaged Mod compiler');
+  verifyIm(resources);
   verifyModBun(resources, 'darwin', 'arm64');
   verifyMacGStreamerRuntime(join(contents, 'Frameworks'), join(resources, 'bin', 'bridge-server'));
   assertArm64Executable(
@@ -171,6 +173,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     CFBundleShortVersionString: metadata.version,
     CFBundleVersion: metadata.version,
     NSMicrophoneUsageDescription: NS_MICROPHONE_USAGE_DESCRIPTION,
+    NSAppleEventsUsageDescription: IM_AUTOMATION_USAGE,
     NSCameraUsageDescription: NS_CAMERA_USAGE_DESCRIPTION,
     NSSpeechRecognitionUsageDescription: NS_SPEECH_RECOGNITION_USAGE_DESCRIPTION,
   };
@@ -242,7 +245,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
 
   scanTreeForForbiddenContent(paths.appPath);
 
-  const zipEntries = execFileSync('/usr/bin/unzip', ['-Z1', paths.zipPath], { encoding: 'utf8' })
+  const zipEntries = execFileSync('/usr/bin/unzip', ['-Z1', paths.zipPath], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     .split('\n')
     .filter(Boolean);
   validateZipEntries(zipEntries);
@@ -250,9 +253,10 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     `${APP_NAME}.app/Contents/Info.plist`,
     `${APP_NAME}.app/Contents/MacOS/${APP_NAME}`,
     `${APP_NAME}.app/Contents/Resources/bin/bridge-server`,
-    ...TEAM_BINARIES.map(name => `${APP_NAME}.app/Contents/Resources/bin/${name}`),
+    ...[...TEAM_BINARIES, 'lingxi-cli'].map(name => `${APP_NAME}.app/Contents/Resources/bin/${name}`),
     `${APP_NAME}.app/Contents/Resources/bin/${DATA_HOST_BINARY}`,
     `${APP_NAME}.app/Contents/Resources/bin/bun`,
+    ...['main.mjs','sessions.mjs','NOTICE.md','vendor/WEIXIN-LICENSE','vendor/telegram/LICENSE','vendor/discord/LICENSE','vendor/imessage/LICENSE','vendor/fakechat/LICENSE'].map(name => `${APP_NAME}.app/Contents/Resources/bin/channels/${name}`),
     `${APP_NAME}.app/Contents/Resources/mod-bun.json`,
     `${APP_NAME}.app/Contents/Resources/Bun-LICENSE.md`,
     `${APP_NAME}.app/Contents/Resources/${AUDIO_HELPER_APP}/Contents/Info.plist`,
@@ -275,7 +279,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
   if (commandAvailable('/usr/bin/codesign')) {
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', paths.appPath], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', 'bridge-server')], { stdio: 'pipe' });
-    for (const name of TEAM_BINARIES) execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', name)], { stdio: 'pipe' });
+    for (const name of [...TEAM_BINARIES, 'lingxi-cli']) execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', name)], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', DATA_HOST_BINARY)], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', 'bun')], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, AUDIO_HELPER_APP)], { stdio: 'pipe' });
@@ -297,7 +301,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     if (teamId) {
       verifyIdentifier(paths.appPath, identifiers.desktopBundleId, teamId);
       verifyIdentifier(join(resources, 'bin', 'bridge-server'), identifiers.bridgeServerIdentifier, teamId);
-      for (const name of TEAM_BINARIES) verifyIdentifier(join(resources, 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
+      for (const name of [...TEAM_BINARIES, 'lingxi-cli']) verifyIdentifier(join(resources, 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
       verifyIdentifier(join(resources, 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
       verifyIdentifier(join(resources, 'bin', 'bun'), `${identifiers.desktopBundleId}.mod-compiler`, teamId);
       validateProvisioningProfile(
@@ -315,6 +319,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
       verifySignedEntitlements(paths.appPath, teamId, identifiers.desktopBundleId, {
         'com.apple.security.device.audio-input': true,
         'com.apple.security.device.camera': true,
+        'com.apple.security.automation.apple-events': true,
       });
       verifyTeamIdentifier(join(resources, AUDIO_HELPER_APP, 'Contents', 'MacOS', AUDIO_HELPER_EXECUTABLE), teamId);
       for (const path of findMachOFiles(join(contents, 'Frameworks'))) {

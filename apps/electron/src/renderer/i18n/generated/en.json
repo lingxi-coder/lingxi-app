@@ -298,6 +298,7 @@
   "bots_sandbox_switch_hint": "The commands this Bot runs in a shell can only reach its own folders and the ones you gave it, and only the hosts below. The Bot's file tools stay limited to those folders either way.",
   "bots_sandbox_why_no_sandbox_exec": "This Mac has no sandbox-exec, which the sandbox needs.",
   "bots_sandbox_why_no_bwrap": "bubblewrap (bwrap) is not installed on this computer. Install it with your package manager to turn the sandbox on.",
+  "bots_sandbox_why_no_socat": "socat is not installed on this computer. Install it with your package manager to turn the sandbox on.",
   "bots_sandbox_why_wsl1": "This computer runs WSL 1, which cannot run the sandbox. WSL 2 can.",
   "bots_sandbox_why_platform": "This operating system does not support the sandbox.",
   "bots_sandbox_unavailable": "This device can't isolate this Bot.",

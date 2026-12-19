@@ -66,6 +66,7 @@ pub struct TerminalSession {
     bracketed_paste: bool,
     alternate_screen: bool,
     mouse_capture: bool,
+    session_controls: bool,
 }
 
 impl TerminalSession {
@@ -80,6 +81,7 @@ impl TerminalSession {
             bracketed_paste: false,
             alternate_screen: false,
             mouse_capture: false,
+            session_controls: false,
         };
         execute!(io::stdout(), crossterm::event::EnableBracketedPaste)?;
         session.bracketed_paste = true;
@@ -98,6 +100,38 @@ impl TerminalSession {
         Ok(session)
     }
 
+    /// Select a bounded OSC title. A stored label is untrusted terminal input.
+    fn window_title(label: Option<&str>) -> String {
+        label
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty() && s.encode_utf16().count() <= 200 && !s.contains(char::is_control)
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{} Code", branding::PRODUCT_NAME))
+    }
+
+    pub(crate) fn new_titled_fullscreen(label: Option<&str>) -> io::Result<Self> {
+        if !cfg!(unix) {
+            return Self::new_fullscreen();
+        }
+        enable_raw_mode()?;
+        let mut session = Self {
+            bracketed_paste: true,
+            alternate_screen: false,
+            mouse_capture: false,
+            session_controls: true,
+        };
+        let mut out = io::stdout();
+        write!(
+            out,
+            "\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?2004h\x1b[?2031h\x1b[?1004h\x1b]0;{}\x07",
+            Self::window_title(label)
+        )?;
+        session.set_fullscreen(true)?;
+        Ok(session)
+    }
+
     /// Enter or leave the alternate-screen mouse surface at runtime (`/tui`).
     /// Bracketed paste and raw mode stay enabled across the transition.
     pub fn set_fullscreen(&mut self, enabled: bool) -> io::Result<()> {
@@ -108,6 +142,14 @@ impl TerminalSession {
         if enabled {
             execute!(stdout, EnterAlternateScreen)?;
             self.alternate_screen = true;
+            if self.session_controls {
+                self.mouse_capture = true;
+                stdout.write_all(
+                    b"\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?25l",
+                )?;
+                stdout.flush()?;
+                return Ok(());
+            }
             if let Err(error) = execute!(stdout, crossterm::event::EnableMouseCapture) {
                 let _ = execute!(stdout, LeaveAlternateScreen);
                 self.alternate_screen = false;
@@ -136,6 +178,19 @@ impl Drop for TerminalSession {
     fn drop(&mut self) {
         // Best-effort restore; a failing write must not double-panic.
         let mut stdout = io::stdout();
+        if self.session_controls {
+            if self.mouse_capture {
+                let _ = stdout.write_all(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
+            }
+            let _ = stdout.write_all(b"\x1b[?25h\x1b[?1004l");
+            if self.alternate_screen {
+                let _ = execute!(stdout, LeaveAlternateScreen);
+            }
+            let _=stdout.write_all(b"\x1b[?2031l\x1b[?2004l\x1b(B\x0f\x1b[0m\x1b[?1016l\x1b[?7h\x1b[?25h\x1b7\x1b[r\x1b8\x1b]0;\x07");
+            let _ = stdout.flush();
+            let _ = disable_raw_mode();
+            return;
+        }
         if self.mouse_capture {
             let _ = execute!(stdout, crossterm::event::DisableMouseCapture);
         }
@@ -265,6 +320,7 @@ where
     buffers: [Buffer; 2],
     current: usize,
     hidden_cursor: bool,
+    fullscreen_cursor: Option<(Option<Position>, SetCursorStyle)>,
     /// Absolute on-screen rect of the bottom viewport.
     pub viewport_area: Rect,
     /// Last observed terminal size, used to detect resizes.
@@ -326,6 +382,7 @@ where
             buffers: [Buffer::empty(Rect::ZERO), Buffer::empty(Rect::ZERO)],
             current: 0,
             hidden_cursor: false,
+            fullscreen_cursor: None,
             viewport_area: Rect::new(0, cursor_pos.y, 0, 0),
             last_known_screen_size: screen_size,
             last_known_cursor_pos: cursor_pos,
@@ -376,6 +433,9 @@ where
             .find(|c| matches!(c, DrawCommand::Put { .. }))
         {
             self.last_known_cursor_pos = Position { x: *x, y: *y };
+        }
+        if updates.is_empty() {
+            return Ok(());
         }
         draw(&mut self.backend, updates.into_iter())
     }
@@ -646,23 +706,65 @@ where
     where
         F: FnOnce(&mut Frame),
     {
+        self.draw_frame(render_callback, false)
+    }
+
+    pub(crate) fn draw_fullscreen<F: FnOnce(&mut Frame)>(
+        &mut self,
+        render_callback: F,
+    ) -> io::Result<()> {
+        self.draw_frame(render_callback, true)
+    }
+
+    fn draw_frame<F: FnOnce(&mut Frame)>(
+        &mut self,
+        render_callback: F,
+        fullscreen: bool,
+    ) -> io::Result<()> {
         self.autoresize()?;
         let mut frame = self.get_frame();
         render_callback(&mut frame);
         let cursor_position = frame.cursor_position;
         let cursor_style = frame.cursor_style;
-        self.flush()?;
-        match cursor_position {
-            None => self.hide_cursor()?,
-            Some(position) => {
-                self.set_cursor_style(cursor_style)?;
-                self.show_cursor()?;
-                self.set_cursor_position(position)?;
-            }
+        let cursor = (cursor_position, cursor_style);
+        if fullscreen
+            && self.fullscreen_cursor == Some(cursor)
+            && self.previous_buffer() == &self.buffers[self.current]
+            && !self
+                .previous_buffer()
+                .content
+                .iter()
+                .any(|cell| cell.diff_option == CellDiffOption::AlwaysUpdate)
+        {
+            self.swap_buffers();
+            return Ok(());
         }
-        self.swap_buffers();
-        Backend::flush(&mut self.backend)?;
-        Ok(())
+        self.fullscreen_cursor = None;
+        if fullscreen {
+            self.begin_sync_update()?;
+        }
+        let result = (|| -> io::Result<()> {
+            self.flush()?;
+            match cursor_position {
+                None => self.hide_cursor()?,
+                Some(position) => {
+                    self.set_cursor_style(cursor_style)?;
+                    self.show_cursor()?;
+                    self.set_cursor_position(position)?;
+                }
+            }
+            self.swap_buffers();
+            Ok(())
+        })();
+        if fullscreen {
+            let end = self.end_sync_update();
+            result.and(end)?;
+            self.fullscreen_cursor = Some(cursor);
+            Ok(())
+        } else {
+            result?;
+            Backend::flush(&mut self.backend)
+        }
     }
 
     /// Hide the cursor.
@@ -962,7 +1064,15 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
             column += width.max(1);
         }
 
-        if last_nonblank_column + 1 < row.len() {
+        // Only erase a tail whose contents, background or invalidation changed.
+        // Preserve forced repaints on resize and replay, including wide glyphs.
+        let start = last_nonblank_column + 1;
+        if start < row.len()
+            && a.content[row_start + start..row_end]
+                .iter()
+                .zip(&row[start..])
+                .any(|(old, new)| old != new || new.diff_option == CellDiffOption::AlwaysUpdate)
+        {
             let (x, y) = a.pos_of(row_start + last_nonblank_column + 1);
             updates.push(DrawCommand::ClearToEnd { x, y, bg });
         }
@@ -1008,10 +1118,21 @@ where
         let (x, y) = match command {
             DrawCommand::Put { x, y, .. } | DrawCommand::ClearToEnd { x, y, .. } => (x, y),
         };
-        if !matches!(last_pos, Some(p) if x == p.x + 1 && y == p.y) {
-            queue!(writer, MoveTo(x, y))?;
+        match last_pos {
+            Some(p) if y == p.y && x == p.x => {}
+            Some(p) if y == p.y => queue!(writer, crossterm::cursor::MoveToColumn(x))?,
+            Some(p) if x == p.x && y > p.y => queue!(writer, crossterm::cursor::MoveDown(y - p.y))?,
+            _ => queue!(writer, MoveTo(x, y))?,
         }
-        last_pos = Some(Position { x, y });
+        // An erase leaves the cursor in place. Do not infer a one-cell
+        // advance for CJK text, combining marks or hyperlink escapes.
+        last_pos = match &command {
+            DrawCommand::Put { cell, .. } => u16::try_from(display_width(cell.symbol()))
+                .ok()
+                .and_then(|width| x.checked_add(width))
+                .map(|x| Position { x, y }),
+            DrawCommand::ClearToEnd { .. } => Some(Position { x, y }),
+        };
         match command {
             DrawCommand::Put { cell, .. } => {
                 if cell.modifier != modifier {
@@ -1038,7 +1159,10 @@ where
             DrawCommand::ClearToEnd { bg: clear_bg, .. } => {
                 queue!(writer, SetAttribute(crossterm::style::Attribute::Reset))?;
                 modifier = Modifier::empty();
-                queue!(writer, SetBackgroundColor(clear_bg.into_crossterm()))?;
+                fg = Color::Reset;
+                if clear_bg != Color::Reset {
+                    queue!(writer, SetBackgroundColor(clear_bg.into_crossterm()))?;
+                }
                 bg = clear_bg;
                 queue!(writer, CtClear(CtClearType::UntilNewLine))?;
             }
@@ -1343,6 +1467,51 @@ mod tests {
             .unwrap();
         assert!(!terminal.hidden_cursor, "cursor position set → visible");
         assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(3, 2));
+    }
+
+    #[test]
+    fn window_label_is_bounded_and_cannot_inject_terminal_commands() {
+        let fallback = super::TerminalSession::window_title(None);
+        assert_eq!(
+            super::TerminalSession::window_title(Some("  文档  ")),
+            "文档"
+        );
+        for label in ["\x1b]0;other\x07", "bad\u{9c}", &"a".repeat(201)] {
+            assert_eq!(super::TerminalSession::window_title(Some(label)), fallback);
+        }
+    }
+
+    #[test]
+    fn consecutive_cells_advance_by_visible_width() {
+        let mut bytes = Vec::new();
+        let commands = [(0, "─"), (1, "字"), (3, "e\u{301}"), (4, "─")]
+            .into_iter()
+            .map(|(x, text)| {
+                let mut cell = Cell::default();
+                cell.set_symbol(text);
+                DrawCommand::Put { x, y: 2, cell }
+            });
+        draw(&mut bytes, commands).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("─字e\u{301}─"));
+    }
+
+    #[test]
+    fn unchanged_frames_do_not_erase_unmodified_tails() {
+        let mut a = Buffer::empty(Rect::new(0, 0, 32, 6));
+        a[(5, 2)].set_symbol("字");
+        assert!(diff_buffers(&a, &a).is_empty());
+        let b = Buffer::empty(a.area);
+        assert_eq!(
+            diff_buffers(&a, &b)
+                .iter()
+                .filter(|v| matches!(v, DrawCommand::ClearToEnd { y: 2, .. }))
+                .count(),
+            1
+        );
+        assert!(diff_buffers(&a, &b).iter().all(|v| matches!(
+            v,
+            DrawCommand::ClearToEnd { y: 2, .. } | DrawCommand::Put { y: 2, .. }
+        )));
     }
 
     #[test]

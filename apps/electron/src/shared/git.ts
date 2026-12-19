@@ -76,7 +76,7 @@ export interface GitConflict {
     token: string;
 }
 export type GitRequest = {
-    kind: 'status' | 'branches' | 'stashList' | 'init';
+    kind: 'status' | 'stashList' | 'init';
 } | {
     kind: 'diff';
     mode: 'working' | 'staged' | 'branch' | 'commit' | 'stash';
@@ -152,6 +152,7 @@ export type GitRequest = {
 export interface GitResult {
     status?: GitStatus;
     branches?: GitBranch[];
+    branchError?: string;
     diff?: GitDiff;
     commits?: GitCommit[];
     stashes?: GitStash[];

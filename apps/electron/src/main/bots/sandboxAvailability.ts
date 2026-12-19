@@ -4,8 +4,8 @@ import { windowsBotAvailable } from './windowsIsolation.js';
  * when it starts with the sandbox required; making it here first tells the owner before a Bot is made or
  * started, instead of after an engine that would not start. Free of Electron.
  *
- * macOS needs `sandbox-exec`, Linux and WSL2 need `bwrap`; Windows requires a native Bridge probe. A missing `socat` is no reason: it only narrows which hosts
- * the commands may reach.
+ * macOS requires sandbox-exec. Linux and WSL2 require both bwrap and socat.
+ * Windows uses the native Bridge probe. The engine rejects WSL1 and unsupported platforms at startup.
  */
 
 import { accessSync, constants, readFileSync, statSync } from 'node:fs';
@@ -51,6 +51,7 @@ function isWsl1(procVersion: string | undefined): boolean {
 export const SANDBOX_REASON = {
   noSandboxExec: 'bots_sandbox_why_no_sandbox_exec',
   noBwrap: 'bots_sandbox_why_no_bwrap',
+  noSocat: 'bots_sandbox_why_no_socat',
   wsl1: 'bots_sandbox_why_wsl1',
   platform: 'bots_sandbox_why_platform',
 } as const;
@@ -62,7 +63,8 @@ export function sandboxAvailability(platform: NodeJS.Platform = process.platform
   }
   if (platform === 'linux') {
     if (isWsl1(host.procVersion())) return { available: false, reason: SANDBOX_REASON.wsl1 };
-    return host.onPath('bwrap') ? { available: true } : { available: false, reason: SANDBOX_REASON.noBwrap };
+    if (!host.onPath('bwrap')) return { available: false, reason: SANDBOX_REASON.noBwrap };
+    return host.onPath('socat') ? { available: true } : { available: false, reason: SANDBOX_REASON.noSocat };
   }
   return { available: false, reason: SANDBOX_REASON.platform };
 }

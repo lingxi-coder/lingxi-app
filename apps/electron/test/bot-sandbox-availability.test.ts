@@ -19,18 +19,19 @@ test('a Mac can isolate a Bot when sandbox-exec is there and not without it', ()
   assert.deepEqual(sandboxAvailability('darwin', host(['bwrap'])), { available: false, reason: SANDBOX_REASON.noSandboxExec });
 });
 
-test('Linux needs bwrap, and a socat that is missing is no reason to refuse', () => {
-  assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], PLAIN)), { available: true });
+test('Linux requires both bwrap and socat', () => {
+  assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], PLAIN)), { available: false, reason: SANDBOX_REASON.noSocat });
   assert.deepEqual(sandboxAvailability('linux', host(['bwrap', 'socat'], PLAIN)), { available: true });
   assert.deepEqual(sandboxAvailability('linux', host(['socat', 'sandbox-exec'], PLAIN)), { available: false, reason: SANDBOX_REASON.noBwrap });
-  assert.deepEqual(sandboxAvailability('linux', host(['bwrap'])), { available: true }, 'no /proc/version to read is not WSL');
+  assert.deepEqual(sandboxAvailability('linux', host(['bwrap', 'socat'])), { available: true }, 'no /proc/version to read is not WSL');
 });
 
 test('WSL2 is Linux, and WSL1 cannot isolate a Bot whatever is installed', () => {
-  assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], WSL2)), { available: true });
+  assert.deepEqual(sandboxAvailability('linux', host(['bwrap', 'socat'], WSL2)), { available: true });
+  assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], WSL2)), { available: false, reason: SANDBOX_REASON.noSocat });
   assert.deepEqual(sandboxAvailability('linux', host([], WSL2)), { available: false, reason: SANDBOX_REASON.noBwrap });
   assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], WSL1)), { available: false, reason: SANDBOX_REASON.wsl1 });
-  assert.deepEqual(sandboxAvailability('linux', host(['bwrap'], 'Linux version 4.4.0 (WSL2) Microsoft')), { available: true }, 'an explicit WSL2 marker wins over the name Microsoft');
+  assert.deepEqual(sandboxAvailability('linux', host(['bwrap', 'socat'], 'Linux version 4.4.0 (WSL2) Microsoft')), { available: true }, 'an explicit WSL2 marker wins over the name Microsoft');
 });
 
 test('PATH tools do not prove native Windows isolation or support on other platforms', () => {

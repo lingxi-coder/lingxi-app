@@ -649,9 +649,9 @@ fn load_routing(
         .and_then(|eff| eff.settings.routing)
 }
 
-/// Extract MCP entries from CLI rule lists. A comma inside a different
-/// tool's content rule must never become a separate MCP grant.
-fn cli_mcp_permission_rules(
+/// Forward supported CLI rules to the policy gate. A comma inside a
+/// different tool's content rule must never become a separate grant.
+fn cli_tool_permission_rules(
     allowed: Option<&[String]>,
     denied: Option<&[String]>,
 ) -> Vec<permission::PermissionRule> {
@@ -680,18 +680,20 @@ fn cli_mcp_permission_rules(
                 false
             }) {
                 let name = entry.trim();
-                let Some(server) = name.strip_prefix("mcp__") else {
-                    continue;
-                };
-                if server.is_empty()
-                    || !server
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
-                {
+                let parsed = PermissionRuleValue::from_rule_string(name);
+                let read =
+                    parsed.tool_name == "Read" && (name == "Read" || name.starts_with("Read("));
+                let mcp = name.strip_prefix("mcp__").is_some_and(|server| {
+                    !server.is_empty()
+                        && server
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
+                });
+                if !read && !mcp && parsed.tool_name != "Agent" && name != "SendMessage" {
                     continue;
                 }
                 rules.push(PermissionRule {
-                    value: PermissionRuleValue::from_rule_string(name),
+                    value: parsed,
                     behavior,
                     source: PermissionRuleSource::CliArg,
                 });
@@ -703,7 +705,7 @@ fn cli_mcp_permission_rules(
 
 #[test]
 fn mcp_cli_rules_retain_provenance_and_skip_nested_text() {
-    let rules = cli_mcp_permission_rules(
+    let rules = cli_tool_permission_rules(
         Some(&["Bash(echo a,mcp__nested,b), mcp__fixture__echo".into()]),
         Some(&["mcp__fixture__other".into(), "mcp__second__*".into()]),
     );
@@ -712,6 +714,59 @@ fn mcp_cli_rules_retain_provenance_and_skip_nested_text() {
     assert_eq!(rules[0].behavior, permission::PermissionBehavior::Allow);
     assert_eq!(rules[1].behavior, permission::PermissionBehavior::Deny);
     assert_eq!(rules[2].value.tool_name, "mcp__second__*");
+    assert!(rules
+        .iter()
+        .all(|r| r.source == permission::PermissionRuleSource::CliArg));
+}
+
+#[test]
+fn send_message_cli_rules_require_a_direct_entry() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Agent,SendMessage,Bash(a,SendMessage,b),SendMessage(broken".into()]),
+        Some(&["SendMessage".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[0].value.tool_name, "Agent");
+    assert_eq!(rules[1].value.tool_name, "SendMessage");
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[2].value.tool_name, "SendMessage");
+    assert_eq!(rules[2].behavior, permission::PermissionBehavior::Deny);
+    assert!(rules
+        .iter()
+        .all(|rule| rule.source == permission::PermissionRuleSource::CliArg));
+}
+
+#[test]
+fn agent_cli_rules_keep_content_source_and_aliases() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Bash(echo a,Agent,b), Agent(Plan)".into()]),
+        Some(&["Task(Explore),Agent,Agent(broken".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert!(rules.iter().all(|rule| rule.value.tool_name == "Agent"
+        && rule.source == permission::PermissionRuleSource::CliArg));
+    assert_eq!(rules[0].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[0].value.rule_content_text(), Some("Plan"));
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Deny);
+    assert_eq!(rules[1].value.rule_content_text(), Some("Explore"));
+    assert_eq!(rules[2].behavior, permission::PermissionBehavior::Deny);
+    assert!(rules[2].value.rule_content.is_none());
+}
+
+#[test]
+fn cli_read_rules_retain_scope_and_ignore_nested_or_malformed_grants() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Bash(echo x,Read,y), Read(./src/**),Read(unfinished".into()]),
+        Some(&["Read(./private/**),Read".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    assert_eq!(
+        rules[0].value,
+        permission::PermissionRuleValue::from_rule_string("Read(./src/**)")
+    );
+    assert_eq!(rules[0].behavior, permission::PermissionBehavior::Allow);
+    assert_eq!(rules[1].behavior, permission::PermissionBehavior::Deny);
+    assert_eq!(rules[2].value.tool_name, "Read");
     assert!(rules
         .iter()
         .all(|r| r.source == permission::PermissionRuleSource::CliArg));
@@ -1128,7 +1183,7 @@ pub(crate) fn resolve_desktop_config_at(
         // CLI `--mcp-config <configs...>` servers (parsed above), merged over the
         // discovered servers in `build()`.
         __desktop_config.cli_mcp_servers = cli_mcp_servers;
-        __desktop_config.cli_mcp_permission_rules = cli_mcp_permission_rules(
+        __desktop_config.cli_mcp_permission_rules = cli_tool_permission_rules(
             argv.allowed_tools.as_deref(),
             argv.disallowed_tools.as_deref(),
         );
@@ -1366,6 +1421,16 @@ pub(crate) async fn build_cli_runtime_from_config(
 ) -> Result<Runtime, InitError> {
     #[cfg(test)]
     let test_home = isolate_test_runtime_config(&mut cfg)?;
+    if cfg.session_composition()
+        == harness_runtime::desktop::DesktopSessionComposition::InteractiveCli
+    {
+        harness_runtime::headless::host::configure_interactive_request_state(
+            &mut cfg,
+            argv.thinking_display.clone(),
+        );
+        cfg.system_prompt_override = argv.resolve_system_prompt();
+        cfg.append_system_prompt = argv.resolve_append_system_prompt();
+    }
     let forker = cfg.bg_session_forker.as_ref().map(|_| {
         Arc::new(crate::bg_session_forker::CliBgSessionForker::new(
             cfg.lingxi_home.clone(),
@@ -1377,7 +1442,14 @@ pub(crate) async fn build_cli_runtime_from_config(
     if let Some(forker) = &forker {
         cfg.bg_session_forker = Some(forker.clone());
     }
+    let interactive = cfg.session_composition()
+        == harness_runtime::desktop::DesktopSessionComposition::InteractiveCli;
     let mut runtime = build_runtime_from_config(cfg, output).await?;
+    if interactive {
+        runtime
+            .orchestrator
+            .bind_interactive_session_name(argv.name.clone());
+    }
     #[cfg(test)]
     if test_home.is_some() {
         runtime.test_home = test_home;
@@ -1607,6 +1679,9 @@ impl From<session::branch::PublishedBranch> for PublishedBranchSource {
         }
     }
 }
+
+mod cli_import;
+pub(crate) use cli_import::import_selected_cli_file;
 
 /// Retain the physical source and the bytes read at the first selected open.
 /// Callers may pass this receipt through UI selection and process handoff;

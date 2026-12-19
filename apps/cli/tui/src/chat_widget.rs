@@ -874,10 +874,16 @@ impl ChatWidget {
         self.shell_expansion = Some(provider);
     }
 
+    pub(crate) fn configure_session_bar(&mut self, bar: crate::bottom_pane::SessionBar) {
+        self.transcript.set_session_spacing(true);
+        self.bottom_pane.configure_session_bar(bar);
+    }
+
     /// Update the terminal surface used by the read/search collapse classifier.
     /// Seal any open group first so a `/tui` transition cannot mix inline and
     /// fullscreen classification rules in one summary.
     pub fn set_collapse_fullscreen(&mut self, fullscreen: bool) {
+        self.bottom_pane.set_session_screen(fullscreen);
         if self.collapse_fullscreen != fullscreen {
             self.finalize_collapse_group();
             self.collapse_fullscreen = fullscreen;
@@ -2154,6 +2160,14 @@ impl ChatWidget {
                         .is_some_and(CancellationToken::is_cancelled);
                 self.finalize_collapse_group();
                 self.flush_or_discard_active();
+                if !was_cancelled && self.bottom_pane.has_session_bar() {
+                    if let Some(line) = self
+                        .turn_started_at
+                        .and_then(|start| crate::replay::turn_duration_line(start.elapsed(), None))
+                    {
+                        self.transcript.push_message(line);
+                    }
+                }
                 if was_cancelled {
                     self.transcript.push_message(RenderedMessage::UserText {
                         body: crate::history_cell::message::INTERRUPT_MESSAGE.to_string(),
@@ -3386,7 +3400,25 @@ impl ChatWidget {
                 history_area.width,
                 1,
             );
+            // Keep a top margin when a turn scrolls off the screen. The
+            // first line is still accessible when scrolling back up.
+            if row == 0
+                && history_area.height > 3
+                && skip > 0
+                && self.transcript.session_spacing()
+                && skip + usize::from(history_area.height) == history.len()
+            {
+                continue;
+            }
             crate::render::render_line_with_hyperlinks(line, row_area, frame.buffer_mut());
+            if self.transcript.session_spacing() && line.style.bg.is_some() && row_area.width > 0 {
+                // A trailing styled blank must survive the backend's erase-
+                // to-end-of-line optimization, including after a resize.
+                let end = &mut frame.buffer_mut()[(row_area.right() - 1, row_area.y)];
+                if end.symbol() == " " {
+                    end.modifier.insert(ratatui::style::Modifier::DIM);
+                }
+            }
         }
         for (row, line) in status_lines.iter().enumerate() {
             let row_area = Rect::new(
@@ -5955,18 +5987,22 @@ impl ChatWidget {
         }
         let args = args.trim();
         // `/sandbox exclude "<pattern>"`
-        if let Some(rest) = args.strip_prefix("exclude") {
+        if let Some(rest) = args
+            .strip_prefix("exclude")
+            .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+        {
             let rest = rest.trim();
-            if rest.is_empty() {
+            let clean = ['"', '\'']
+                .into_iter()
+                .find_map(|q| rest.strip_prefix(q)?.strip_suffix(q))
+                .unwrap_or(rest);
+            if clean.trim().is_empty() {
                 return self.show_system_text(
                     "Error: Please provide a command pattern to exclude (e.g., /sandbox exclude \"npm run test:*\")",
                     true,
                 );
             }
-            // Strip a single surrounding pair of quotes (claude-code's
-            // /^["']|["']$/g cleanup).
-            let clean = rest.trim_matches(|c| c == '"' || c == '\'').to_string();
-            return ChatOutcome::SandboxAction(SandboxAction::Exclude(clean));
+            return ChatOutcome::SandboxAction(SandboxAction::Exclude(clean.to_owned()));
         }
         // Unknown non-empty subcommand.
         if !args.is_empty() {
@@ -8424,7 +8460,21 @@ mod tests {
         assert!(matches!(a, SandboxAction::Exclude(ref p) if p == "npm run test:*"));
         // Empty exclude + an unknown subcommand render error lines, no effect.
         assert!(matches!(w.cmd_sandbox("exclude"), ChatOutcome::Continue));
-        assert!(matches!(w.cmd_sandbox("bogus"), ChatOutcome::Continue));
+        for input in [
+            "bogus",
+            "excluded",
+            "excludeXYZ",
+            "exclude ''",
+            "exclude \"  \"",
+        ] {
+            assert!(
+                matches!(w.cmd_sandbox(input), ChatOutcome::Continue),
+                "{input}"
+            );
+        }
+        assert!(
+            matches!(w.cmd_sandbox("exclude\t\"'quoted'\""),ChatOutcome::SandboxAction(SandboxAction::Exclude(ref p)) if p=="'quoted'")
+        );
     }
 
     /// `/config key=value`: applies live-settable keys with a confirmation and

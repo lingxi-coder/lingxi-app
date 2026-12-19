@@ -13,19 +13,10 @@ interface Repository {
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const writing = new Set(['init', 'stage', 'unstage', 'discard', 'commit', 'checkout', 'fetch', 'pull', 'push', 'merge', 'mergeContinue', 'mergeAbort', 'stashCreate', 'stashApply', 'stashDrop', 'conflictSave', 'conflictResolve']);
 const rewriting = new Set(['checkout', 'discard', 'pull', 'merge', 'mergeContinue', 'mergeAbort', 'stashCreate', 'stashApply', 'conflictSave', 'conflictResolve']);
-/**
- * Which untracked paths a submitted patch could possibly be talking about.
- *
- * `null` means "cannot tell" — a `diff --git` header with a quoted path (git
- * C-quotes anything non-ASCII or containing a space), where the caller must fall
- * back to previewing every untracked file rather than silently refusing a patch
- * it should accept. Matching on `/<path>` rather than parsing the header keeps
- * this insensitive to the `a/`-vs-`b/` side and to rename headers.
- */
-function patchedUntrackedPaths(patch: string): ((candidate: string) => boolean) | null {
-    const headers = patch.split('\n').filter(line => line.startsWith('diff --git '));
-    if (headers.some(line => line.includes('"'))) return null;
-    return candidate => headers.some(line => line.includes(`/${candidate}`));
+function byPath(files: readonly GitFile[]): Map<string, GitFile> {
+    const result = new Map<string, GitFile>();
+    for (const file of files) if (!result.has(file.path)) result.set(file.path, file);
+    return result;
 }
 export class GitService {
     private events = new EventEmitter();
@@ -114,8 +105,7 @@ export class GitService {
             const renamed = index === 'R' || index === 'C' || working === 'R' || working === 'C';
             files.push({ path: name, oldPath: renamed ? raw[++i] : undefined, index, working, untracked: index === '?', conflict: conflicts.has(index + working), additions: 0, deletions: 0, binary: false });
         }
-        const filesByPath = new Map<string, GitFile>();
-        for (const file of files) if (!filesByPath.has(file.path)) filesByPath.set(file.path, file);
+        const filesByPath = byPath(files);
         const indexEntries = (await this.git(repo.root, ['ls-files', '--stage', '-z'])).stdout.toString().split('\0');
         for (const entry of indexEntries) {
             if (entry.startsWith('160000 ')) {
@@ -254,6 +244,18 @@ export class GitService {
         }
     }
     async resolveRoot(projectPath: string): Promise<string | null> { return (await this.resolve({ projectPath, sessionId: '' }))?.root ?? null; }
+    private async branches(cwd: string, branch: string) {
+        const occupied = new Map<string, string>();
+        let location = '';
+        for (const line of (await this.text(cwd, ['worktree', 'list', '--porcelain'])).split('\n')) {
+            if (line.startsWith('worktree '))
+                location = line.slice(9);
+            if (line.startsWith('branch refs/heads/'))
+                occupied.set(line.slice(18), location);
+        }
+        const lines = (await this.text(cwd, ['for-each-ref', '--format=%(refname)%00%(upstream:short)', 'refs/heads/', 'refs/remotes/'])).split('\n').filter(Boolean);
+        return lines.filter(l => !l.split('\0')[0].endsWith('/HEAD')).map(line => { const [ref, upstream] = line.split('\0'); const remote = ref.startsWith('refs/remotes/'); const name = ref.slice(remote ? 13 : 11); return { name, remote, current: !remote && name === branch, upstream: upstream || undefined, worktree: occupied.get(name) }; });
+    }
     private async perform(repo: Repository, request: GitRequest): Promise<GitResult> {
         this.assertActive();
         const current = await this.status(repo);
@@ -265,19 +267,16 @@ export class GitService {
         const cwd = repo.root;
         const paths = async (values: string[]) => Promise.all(values.map(p => this.checkedPath(repo, p)));
         switch (request.kind) {
-            case 'status':
             case 'init': return { status: current };
-            case 'branches': {
-                const occupied = new Map<string, string>();
-                let location = '';
-                for (const line of (await this.text(cwd, ['worktree', 'list', '--porcelain'])).split('\n')) {
-                    if (line.startsWith('worktree '))
-                        location = line.slice(9);
-                    if (line.startsWith('branch refs/heads/'))
-                        occupied.set(line.slice(18), location);
+            case 'status': {
+                // Branches use the same checked worktree snapshot as the file list.
+                try {
+                    const branches = await this.branches(cwd, current.branch);
+                    return { status: current, branches };
+                } catch (error) {
+                    this.assertActive();
+                    return { status: current, branches: [], branchError: error instanceof Error ? error.message : String(error) };
                 }
-                const lines = (await this.text(cwd, ['for-each-ref', '--format=%(refname)%00%(upstream:short)', 'refs/heads/', 'refs/remotes/'])).split('\n').filter(Boolean);
-                return { branches: lines.filter(l => !l.split('\0')[0].endsWith('/HEAD')).map(line => { const [ref, upstream] = line.split('\0'); const remote = ref.startsWith('refs/remotes/'); const name = ref.slice(remote ? 13 : 11); return { name, remote, current: !remote && name === current.branch, upstream: upstream || undefined, worktree: occupied.get(name) }; }) };
             }
             case 'history': {
                 if (!current.head)
@@ -297,34 +296,21 @@ export class GitService {
                 if (request.patch) {
                     if (request.patch.length > 2 * 1024 * 1024)
                         throw new Error('Patch too large');
-                    const diff = await this.diff(repo, { kind: 'diff', mode: request.kind === 'stage' ? 'working' : 'staged' }, current);
+                    // Rebuild the exact preview scope. An untracked file is only
+                    // displayed by a path-specific diff, never by the aggregate one.
+                    if (request.paths && request.paths.length !== 1)
+                        throw new Error('A hunk must identify a single file');
+                    const diff = await this.diff(repo, { kind: 'diff', mode: request.kind === 'stage' ? 'working' : 'staged', path: request.paths?.[0] }, current);
                     if (diff.truncated)
                         throw new Error('Truncated diffs cannot be staged by hunk');
-                    let full = diff.patch;
-                    if (request.kind === 'stage') {
-                        // Only the untracked paths the submitted patch actually
-                        // names. Previewing EVERY untracked file costs two git
-                        // spawns each, sequentially, before validation even runs
-                        // — measured at 411 spawns / 3.1s for 200 untracked
-                        // files, all of it discarded when the patch then fails
-                        // to match. A freshly `init`ed project with no
-                        // .gitignore yet is a first-class state here (the panel
-                        // offers `init`), so "untracked" is routinely the whole
-                        // node_modules tree.
-                        const named = patchedUntrackedPaths(request.patch);
-                        for (const file of current.files.filter(f => f.untracked && (!named || named(f.path)))) {
-                            const preview = await this.diff(repo, { kind: 'diff', mode: 'working', path: file.path }, current);
-                            if (!preview.truncated)
-                                full += preview.patch;
-                        }
-                    }
-                    await this.validatePatch(repo, request.patch, full);
+                    await this.validatePatch(repo, request.patch, diff.patch);
                     await this.git(cwd, ['apply', '--cached', ...(request.kind === 'unstage' ? ['--reverse'] : []), '--check', '-'], request.patch);
                     await this.git(cwd, ['apply', '--cached', ...(request.kind === 'unstage' ? ['--reverse'] : []), '-'], request.patch);
                 }
                 else {
                     const requested = request.paths ?? current.files.filter(f => !f.conflict).map(f => f.path);
-                    const renamePaths = requested.flatMap(name => { const file = current.files.find(file => file.path === name); return file?.oldPath ? [file.oldPath, name] : [name]; });
+                    const indexed = byPath(current.files);
+                    const renamePaths = requested.flatMap(name => { const file = indexed.get(name); return file?.oldPath ? [file.oldPath, name] : [name]; });
                     const selected = await paths([...new Set(renamePaths)]);
                     if (!selected.length)
                         throw new Error('No files selected');
@@ -342,8 +328,9 @@ export class GitService {
                 this.assertActive();
                 if (!selected.length)
                     throw new Error('No files selected');
+                const indexed = byPath(current.files);
                 for (const p of selected) {
-                    const file = current.files.find(f => f.path === p);
+                    const file = indexed.get(p);
                     if (!file || file.untracked !== request.untracked || file.conflict)
                         throw new Error('The selected discard scope no longer matches');
                 }
@@ -524,10 +511,10 @@ export class GitService {
             await this.checkedPath(repo, request.path);
             args.push('--', request.path);
         }
-        let result = await this.git(repo.root, args, undefined, false, 2 * 1024 * 1024);
-        if (request.mode === 'working' && request.path && current.files.some(f => f.path === request.path && f.untracked)) {
-            result = await this.git(repo.root, ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', request.path], undefined, true, 2 * 1024 * 1024);
-        }
+        const untracked = request.mode === 'working' && request.path && current.files.some(f => f.path === request.path && f.untracked);
+        let result = untracked
+            ? await this.git(repo.root, ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', request.path!], undefined, true, 2 * 1024 * 1024)
+            : await this.git(repo.root, args, undefined, false, 2 * 1024 * 1024);
         const extraArgs = untrackedStash ? ['show', '--format=', '--root', '--no-ext-diff', '--no-textconv', '--no-color', untrackedStash, ...(request.path ? ['--', request.path] : [])] : undefined;
         if (extraArgs) { const extra = await this.git(repo.root, extraArgs, undefined, false, 2 * 1024 * 1024); const combined = Buffer.concat([result.stdout, extra.stdout]); result = { ...result, stdout: combined.subarray(0, 2 * 1024 * 1024), truncated: result.truncated || extra.truncated || combined.length > 2 * 1024 * 1024 }; }
         const patch = result.stdout.toString();

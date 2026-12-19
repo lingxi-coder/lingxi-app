@@ -96,6 +96,8 @@ export class LocalAppRuntime {
   private readonly invocations = new Map<string, Invocation>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly output = new Map<string, LocalAppLog[]>();
+  private readonly logBatches = new Map<Invocation, { text: string; timer: ReturnType<typeof setTimeout> }>();
+  private readonly logWrites = new Set<Promise<void>>();
   private readonly sequence = new Map<string, number>();
   private readonly deleting = new Set<string>();
   private disposed = false;
@@ -137,9 +139,28 @@ export class LocalAppRuntime {
     if (lines.length > 500) lines.splice(0, lines.length - 500);
     this.output.set(id, lines);
     if (this.store instanceof CoreLocalAppStore && run.id !== run.operationId) {
-      void this.store.appendLog(id, run.id, JSON.stringify(lines.at(-1))).catch(error => { run.error = `Could not persist application log: ${String(error)}`; this.changed(); });
+      // Readiness and UI delivery above remain synchronous. Persist consecutive
+      // records together, without changing their byte order or mixing runs.
+      let batch = this.logBatches.get(run);
+      if (!batch) {
+        batch = { text: '', timer: setTimeout(() => this.flushLog(run), 25) };
+        this.logBatches.set(run, batch);
+      }
+      batch.text += JSON.stringify(lines.at(-1));
+      if (batch.text.length >= 64 * 1024) this.flushLog(run);
     }
     this.changed();
+  }
+  private flushLog(run: Invocation): void {
+    const batch = this.logBatches.get(run);
+    if (!batch || !(this.store instanceof CoreLocalAppStore)) return;
+    clearTimeout(batch.timer);
+    this.logBatches.delete(run);
+    const write = this.store.appendLog(run.appId, run.id, batch.text).catch(error => {
+      run.error = `Could not persist application log: ${String(error)}`;
+      this.changed();
+    }).finally(() => this.logWrites.delete(write));
+    this.logWrites.add(write);
   }
   async exclusive<T>(id: string, operation: () => Promise<T>): Promise<T> {
     if (this.disposed || this.deleting.has(id)) throw new Error('Application service is stopping or application is being deleted');
@@ -524,6 +545,8 @@ export class LocalAppRuntime {
     throw new Error(`${spec.name} did not become ready; see its logs`);
   }
   private async syncRun(id: string, run: Invocation): Promise<void> {
+    // The core handles requests in pipe order. Send the log before the phase transition.
+    this.flushLog(run);
     if (this.store instanceof CoreLocalAppStore) await this.store.updateRun(id, run.id, run.phase, [...run.services].map(([name, value]) => ({ name, port: value.port })), run.error);
   }
   private async killChildren(run: Invocation): Promise<void> {
@@ -609,5 +632,7 @@ export class LocalAppRuntime {
     for (const run of this.invocations.values()) run.controller.abort();
     await Promise.allSettled([...this.queues.values()]);
     await Promise.all([...this.invocations.keys()].map(id => this.stopCurrent(id)));
+    for (const run of this.logBatches.keys()) this.flushLog(run);
+    await Promise.all(this.logWrites);
   }
 }

@@ -207,6 +207,13 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "このコンピュータには bubblewrap（bwrap）がインストールされていません。パッケージマネージャでインストールすると、サンドボックスをオンにできます。",
     "ko": "이 컴퓨터에 bubblewrap(bwrap)이 설치되어 있지 않습니다. 패키지 관리자로 설치하면 샌드박스를 켤 수 있습니다."
   },
+  "bots_sandbox_why_no_socat": {
+    "zh-Hans": "这台电脑上没有安装 socat。请用系统的包管理器安装后再开启沙箱。",
+    "zh-Hant": "這台電腦上沒有安裝 socat。請用系統的套件管理工具安裝後再開啟沙箱。",
+    "en": "socat is not installed on this computer. Install it with your package manager to turn the sandbox on.",
+    "ja": "このコンピュータには socatがインストールされていません。パッケージマネージャでインストールすると、サンドボックスをオンにできます。",
+    "ko": "이 컴퓨터에 socat이 설치되어 있지 않습니다. 패키지 관리자로 설치하면 샌드박스를 켤 수 있습니다."
+  },
   "bots_sandbox_why_wsl1": {
     "zh-Hans": "这台电脑运行的是 WSL 1，无法使用沙箱。WSL 2 可以。",
     "zh-Hant": "這台電腦執行的是 WSL 1，無法使用沙箱。WSL 2 可以。",

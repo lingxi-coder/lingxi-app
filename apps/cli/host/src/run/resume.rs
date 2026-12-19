@@ -1,3 +1,4 @@
+mod picker_actions;
 use crate::argv::Argv;
 use crate::exit_codes;
 use harness_runtime::headless::output::OutputSink;
@@ -45,6 +46,30 @@ pub(crate) async fn create_independent_cli_branch_from_source(
     selected_source_path: Option<&std::path::Path>,
     custom_title: Option<&str>,
     captured: Option<&crate::init::PublishedBranchSource>,
+) -> Result<session::branch::PublishedBranch, String> {
+    create_cli_branch_with_prompt(
+        home,
+        target_cwd,
+        source_id,
+        target_id,
+        selected_source_path,
+        custom_title,
+        captured,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_cli_branch_with_prompt(
+    home: &std::path::Path,
+    target_cwd: &str,
+    source_id: uuid::Uuid,
+    target_id: uuid::Uuid,
+    selected_source_path: Option<&std::path::Path>,
+    custom_title: Option<&str>,
+    captured: Option<&crate::init::PublishedBranchSource>,
+    fork_prompt: Option<uuid::Uuid>,
 ) -> Result<session::branch::PublishedBranch, String> {
     let path = match selected_source_path {
         Some(path) => path.to_path_buf(),
@@ -150,21 +175,21 @@ pub(crate) async fn create_independent_cli_branch_from_source(
     .map_err(|error| format!("resume the original conversation first: {error}"))?;
     let source_cwd = session::jsonl::loader::transcript_workspace_path(&path, &loaded)
         .unwrap_or_else(|| target_cwd.to_owned());
-    let published = session::branch::create_branch_from_captured(
-        session::branch::CapturedBranch {
-            lingxi_home: home,
-            source_cwd: &source_cwd,
-            target_cwd,
-            source_session_id: source_id,
-            target_session_id: target_id,
-            source_content: &content,
-            messages: &messages,
-            custom_title,
-            mode: Some(lingxi_core::host::session_context::ConversationMode::Code),
-        },
-        fs,
-    )
-    .await
+    let options = session::branch::CapturedBranch {
+        lingxi_home: home,
+        source_cwd: &source_cwd,
+        target_cwd,
+        source_session_id: source_id,
+        target_session_id: target_id,
+        source_content: &content,
+        messages: &messages,
+        custom_title,
+        mode: Some(lingxi_core::host::session_context::ConversationMode::Code),
+    };
+    let published = match fork_prompt {
+        Some(prompt) => session::branch::create_sdk_fork_from_captured(options, fs, prompt).await,
+        None => session::branch::create_branch_from_captured(options, fs).await,
+    }
     .map_err(|error| error.to_string())?;
     crate::init::validate_exact_tui_resume_path(home, target_id, &published.authority.path())
         .map_err(|error| error.to_string())?;
@@ -222,7 +247,7 @@ async fn initial_resume_target(
         None => uuid::Uuid::new_v4(),
     };
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-    let published = create_independent_cli_branch_from_source(
+    let published = create_cli_branch_with_prompt(
         &lingxi_home_dir(),
         &cwd.to_string_lossy(),
         source_id,
@@ -230,6 +255,7 @@ async fn initial_resume_target(
         Some(&source_path),
         None,
         Some(&captured),
+        Some(uuid::Uuid::new_v4()),
     )
     .await?;
     Ok((
@@ -352,6 +378,41 @@ pub(super) fn parse_pr_value(raw: &str) -> Option<u64> {
 pub(super) async fn run_resume_by_id(argv: &Argv, sink: &dyn OutputSink) -> i32 {
     // `t.resume.trim()` — the oracle trims before deciding id-vs-title.
     let arg = argv.resume.as_deref().unwrap_or("").trim();
+    let file = std::path::Path::new(arg);
+    if file.extension().and_then(|s| s.to_str()) == Some("jsonl") && file.is_file() {
+        let cwd = match std::env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(error) => {
+                sink.error("runtime", &error.to_string()).await;
+                return exit_codes::RUNTIME_ERROR;
+            }
+        };
+        match crate::init::import_selected_cli_file(argv, &lingxi_home_dir(), &cwd).await {
+            Ok(Some(imported)) => {
+                return resume_captured_session(
+                    argv,
+                    sink,
+                    imported.result.new_session_id,
+                    imported.authority.path(),
+                    Some(imported.into()),
+                )
+                .await;
+            }
+            Ok(None) => {
+                if let Some(id) = file
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                {
+                    return resume_resolved_session(argv, sink, id, Some(cwd.join(file))).await;
+                }
+            }
+            Err(error) => {
+                sink.error("runtime", &error).await;
+                return exit_codes::RUNTIME_ERROR;
+            }
+        }
+    }
     let (session_id, selected_path) = match resolve_session_id(arg) {
         Ok(id) => (id, None),
         // Not a UUID: fall back to a session-TITLE lookup before failing.
@@ -564,6 +625,16 @@ pub(super) async fn resume_resolved_session(
                 return exit_codes::RUNTIME_ERROR;
             }
         };
+    resume_captured_session(argv, sink, session_id, source_path, published).await
+}
+
+async fn resume_captured_session(
+    argv: &Argv,
+    sink: &dyn OutputSink,
+    session_id: uuid::Uuid,
+    source_path: PathBuf,
+    published: Option<crate::init::PublishedBranchSource>,
+) -> i32 {
     // SESSION.4 parity: a resume for a session that does NOT exist on disk must
     // NOT report success. TS (claude-code/src/main.tsx:3675-3681) calls
     // `loadConversationForResume(sessionId)` and, when it yields nothing, exits
@@ -827,6 +898,25 @@ pub(super) async fn mount_resumed_tui_inner(
             .await;
         entries
     };
+    if argv.fork_session {
+        if let Some(prompt) = entries.iter().rev().find_map(|row| {
+            (row.message_type == "user"
+                && row.extra.contains_property("forkedFrom")
+                && matches!(row.entrypoint.as_deref(), Some("cli" | "sdk-cli")))
+            .then(|| {
+                row.prompt_id
+                    .as_deref()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            })
+            .flatten()
+        }) {
+            tui_build
+                .runtime
+                .orchestrator
+                .reserve_fork_prompt(prompt)
+                .await;
+        }
+    }
     let deferred_tools = orchestrator::deferred_tool_replays_from_messages(&entries);
     // COST seed on resume: the durable ledger owns this. Every host now has a
     // coordinator, and `SessionStateManager`'s captured opening-balance import
@@ -2206,16 +2296,22 @@ pub(super) async fn run_resume_iocraft(argv: &Argv, sink: &dyn OutputSink) -> i3
 
     // Blocking terminal IO → off the async runtime, like the chat `run_app`.
     let home = lingxi_home_dir();
+    let from_pr = argv.from_pr.clone();
     let picked = tokio::task::spawn_blocking(move || {
-        tui::resume::run_resume_picker(picker_rows, |selection| {
-            crate::init::capture_selected_cli_source(
-                &home,
-                selection.uuid,
-                &selection.transcript_path,
-                Some(lingxi_core::host::session_context::ConversationMode::Code),
-            )
-            .map_err(std::io::Error::other)
-        })
+        let mut catalog = picker_actions::Catalog::new(&home, from_pr)?;
+        tui::resume::run_catalog_picker(
+            picker_rows,
+            |selection| {
+                crate::init::capture_selected_cli_source(
+                    &home,
+                    selection.uuid,
+                    &selection.transcript_path,
+                    Some(lingxi_core::host::session_context::ConversationMode::Code),
+                )
+                .map_err(std::io::Error::other)
+            },
+            Some(&mut catalog),
+        )
     })
     .await;
 
@@ -2314,16 +2410,34 @@ pub(crate) async fn load_resume_rows_from(
     .map(|catalog| catalog.sessions)
 }
 
+fn format_resume_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes}B");
+    }
+    let (divisor, unit) = if bytes >= 1024 * 1024 {
+        (1024 * 1024, "MB")
+    } else {
+        (1024, "KB")
+    };
+    let tenths = (u128::from(bytes) * 10 + divisor / 2) / divisor;
+    format!("{}.{:01}{unit}", tenths / 10, tenths % 10)
+}
+
 /// Map M5-08 loader metadata into the picker's lean [`tui::resume::ResumeRow`]s
-/// (newest-first). The dim metadata line is built with the picker's
-/// `relative_time_ago` so it stays byte-identical to the alt-screen picker:
-/// `<relative time ago> · <N> messages`. Shared by the startup `--resume` picker
+/// (newest-first). The 2.1.348 picker displays the transcript's on-disk
+/// size. Retain the message-count fallback for unavailable paths.
+/// Shared by the startup `--resume` picker
 /// ([`run_resume_iocraft`]) and the in-session `/resume` preload.
 pub(crate) fn map_resume_rows(rows: &[SessionMetadata]) -> Vec<tui::resume::ResumeRow> {
     let now = std::time::SystemTime::now();
     rows.iter()
         .map(|m| {
-            let msgs = if m.message_count == 1 {
+            let detail = if let Some(meta) = std::fs::symlink_metadata(&m.path)
+                .ok()
+                .filter(|meta| meta.is_file())
+            {
+                format_resume_size(meta.len())
+            } else if m.message_count == 1 {
                 "1 message".to_string()
             } else {
                 format!("{} messages", m.message_count)
@@ -2335,7 +2449,7 @@ pub(crate) fn map_resume_rows(rows: &[SessionMetadata]) -> Vec<tui::resume::Resu
                 metadata_label: format!(
                     "{} \u{00b7} {}",
                     tui::resume::relative_time_ago(m.modified, now),
-                    msgs
+                    detail
                 ),
             }
         })

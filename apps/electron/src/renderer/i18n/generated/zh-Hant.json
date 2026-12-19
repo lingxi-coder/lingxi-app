@@ -298,6 +298,7 @@
   "bots_sandbox_switch_hint": "這個 Bot 在 shell 中執行的指令只能存取它自己的資料夾和你授權的資料夾，而且只能連線到下方列出的主機。不論是否開啟，Bot 的檔案工具都只限於這些資料夾。",
   "bots_sandbox_why_no_sandbox_exec": "這台 Mac 上沒有 sandbox-exec，沙箱需要它。",
   "bots_sandbox_why_no_bwrap": "這台電腦上沒有安裝 bubblewrap（bwrap）。請用系統的套件管理工具安裝後再開啟沙箱。",
+  "bots_sandbox_why_no_socat": "這台電腦上沒有安裝 socat。請用系統的套件管理工具安裝後再開啟沙箱。",
   "bots_sandbox_why_wsl1": "這台電腦執行的是 WSL 1，無法使用沙箱。WSL 2 可以。",
   "bots_sandbox_why_platform": "這個作業系統不支援沙箱。",
   "bots_sandbox_unavailable": "這台裝置無法隔離這個 Bot。",

@@ -238,8 +238,12 @@ for line in sys.stdin:
         crate::background_launch::BackgroundLaunchOptions::default(),
         permission::PermissionMode::Default,
     ));
+    let live = Arc::new(std::sync::OnceLock::new());
     let services = Arc::new(CliHeadlessServices {
         background_forker: background_forker.clone(),
+        live: live.clone(),
+        name: None,
+        bypass_available: false,
         auto_connect_ide: false,
     });
     let mut desktop = DesktopConfig::default();
@@ -388,6 +392,12 @@ for line in sys.stdin:
         .await
         .unwrap()
         .unwrap();
+    // Mirror the process host's post-run teardown before waiting for EOF.
+    // The live receive gate retains the orchestrator and its output sink.
+    if let Some(registration) = live.get() {
+        lingxi_core::host::uds_inbox::stop_process_inbox();
+        registration.deregister();
+    }
     assert_eq!(exit.code, 0, "{exit:?}");
     assert_eq!(exit.shutdown, HeadlessShutdownStatus::Complete, "{exit:?}");
     assert_eq!(exit.delivery, HeadlessDeliveryStatus::Complete, "{exit:?}");

@@ -60,6 +60,10 @@ test('real Rust library owns Desktop static, Python and Node fixture lifecycles'
     }
     await runtime.stop(row.id); if (socketClosed) await socketClosed;
     const stopped = await core.request<AppRun[]>({ op: 'runs', appId: row.id }); assert.equal(stopped.find(run => run.runId === owner.runId)?.phase, 'stopped');
+    const log = await core.request<string>({ op: 'logs', appId: row.id, runId: owner.runId });
+    const records = runtime.logs(row.id).filter(line => line.runId === owner.runId);
+    assert.ok(records.length > 0);
+    assert.equal(log, records.map(line => JSON.stringify(line)).join(''), 'stop must persist every record in order');
     await runtime.start(row.id); assert.notEqual(runtime.owner(row.id)!.runId, owner.runId); await runtime.stop(row.id);
     if (name === 'static') {
       const dataPath = store.dataPath(row.id);

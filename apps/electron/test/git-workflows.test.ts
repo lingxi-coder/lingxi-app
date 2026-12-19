@@ -124,7 +124,7 @@ test('occupied worktree branch cannot be checked out', async t => {
   const f = await fixture(t);
   const other = join(f.directory, 'other');
   git(f.root, 'worktree', 'add', '-b', 'occupied', other);
-  const branches = (await f.request({ kind: 'branches' })).branches!;
+  const branches = (await f.request({ kind: 'status' })).branches!;
   assert.equal(branches.find(b => b.name === 'occupied')?.worktree, await realpath(other));
   await assert.rejects(f.request({ kind: 'checkout', branch: 'occupied', token: (await f.status()).token }));
   assert.equal((await f.status()).branch, 'main');

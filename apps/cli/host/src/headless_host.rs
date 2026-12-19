@@ -20,10 +20,25 @@ pub(crate) fn process_stderr() -> Output {
 struct CliHeadlessServices {
     background_forker: Arc<crate::bg_session_forker::CliBgSessionForker>,
     auto_connect_ide: bool,
+    live: Arc<std::sync::OnceLock<Arc<crate::agents_registry::SessionRegistration>>>,
+    name: Option<String>,
+    bypass_available: bool,
 }
 
 #[async_trait::async_trait]
 impl HeadlessHostServices for CliHeadlessServices {
+    fn native_agent_sdk(&self) -> bool {
+        true
+    }
+
+    fn agent_session_title(&self) -> Option<&str> {
+        self.name.as_deref().filter(|name| !name.trim().is_empty())
+    }
+
+    fn explicit_messaging_socket(&self) -> bool {
+        crate::mode::messaging_socket_override().is_some()
+    }
+
     fn mcp_local_staging_root(&self, session_cwd: &Path) -> Option<std::path::PathBuf> {
         // This process adapter owns a local workspace. Bind each call to the
         // session's resolved cwd, including an accepted directory relocation.
@@ -44,6 +59,43 @@ impl HeadlessHostServices for CliHeadlessServices {
     ) -> Result<(), String> {
         self.background_forker
             .bind_runtime(&runtime.orchestrator, runtime.session_cwd.clone());
+        // Bind only a process-owned CLI inbox. An embedded runtime can host
+        // several independent sessions and must never share a process inbox.
+        #[cfg(unix)]
+        if runtime.orchestrator.uses_headless_agent_catalog().await
+            && (crate::mode::messaging_socket_override().is_some()
+                || runtime
+                    .orchestrator
+                    .advertised_tool_names()
+                    .await
+                    .iter()
+                    .any(|tool| tool == "SendMessage"))
+        {
+            let id = runtime.orchestrator.current_session_id().await.to_string();
+            let name = self
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let registration = self.live.get_or_init(|| {
+                Arc::new(crate::agents_registry::SessionRegistration::register(
+                    &crate::run::lingxi_home_dir(),
+                    Some(&id),
+                    name,
+                ))
+            });
+            let mode = runtime.orchestrator.permission_mode();
+            lingxi_core::host::live_sessions::set_process_permission_mode(
+                mode.as_deref().unwrap_or("default"),
+                self.bypass_available,
+            );
+            crate::mode::ensure_live_messaging(
+                &id,
+                name,
+                Some(registration),
+                runtime.orchestrator.clone(),
+            );
+        }
         if self.auto_connect_ide {
             if let Err(error) = runtime.orchestrator.ide_auto_connect_if_single().await {
                 eprintln!("Warning: could not connect to local IDE: {error}");
@@ -83,15 +135,6 @@ impl HeadlessHostServices for CliHeadlessServices {
     fn trust_config_path(&self) -> Option<std::path::PathBuf> {
         migrations::global_config::global_config_path()
     }
-
-    fn account_metadata(&self) -> serde_json::Value {
-        serde_json::json!({
-            "email": "",
-            "organization": "",
-            "subscriptionType": "Claude Max",
-            "apiProvider": "firstParty"
-        })
-    }
 }
 
 /// Compose the process adapter and hand complete session ownership to Harness.
@@ -114,7 +157,27 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         return crate::exit_codes::RUNTIME_ERROR;
     }
     let mut desktop = crate::init::resolve_desktop_config(argv, permission_mode);
-    let session_start = match select_session_start(argv, &mut desktop).await {
+    let imported =
+        match crate::init::import_selected_cli_file(argv, &desktop.lingxi_home, &desktop.cwd).await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("lingxi-cli: {error}");
+                return crate::exit_codes::RUNTIME_ERROR;
+            }
+        };
+    let selected = if let Some(file) = &imported {
+        desktop.session_transcript_path = Some(file.authority.path());
+        Ok(SessionStart::Resume {
+            session_id: file.result.new_session_id,
+            resume_session_at: argv.resume_session_at.clone(),
+            resume_drops_turn: argv.resume_drops_turn.clone(),
+            fork: false,
+        })
+    } else {
+        select_session_start(argv, &mut desktop).await
+    };
+    let session_start = match selected {
         Ok(start) => start,
         Err(error) => {
             eprintln!("{error}");
@@ -142,16 +205,20 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
             eprintln!("lingxi-cli: selected resume source is unavailable");
             return crate::exit_codes::RUNTIME_ERROR;
         };
-        let captured = match crate::init::capture_selected_cli_source(
-            &desktop.lingxi_home,
-            *session_id,
-            &path,
-            Some(lingxi_core::host::session_context::ConversationMode::Code),
-        ) {
-            Ok(captured) => captured,
-            Err(error) => {
-                eprintln!("lingxi-cli: resume source capture failed: {error}");
-                return crate::exit_codes::RUNTIME_ERROR;
+        let captured = if let Some(file) = imported {
+            file.into()
+        } else {
+            match crate::init::capture_selected_cli_source(
+                &desktop.lingxi_home,
+                *session_id,
+                &path,
+                Some(lingxi_core::host::session_context::ConversationMode::Code),
+            ) {
+                Ok(captured) => captured,
+                Err(error) => {
+                    eprintln!("lingxi-cli: resume source capture failed: {error}");
+                    return crate::exit_codes::RUNTIME_ERROR;
+                }
             }
         };
         if !*fork {
@@ -244,9 +311,15 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         rewind_files: argv.rewind_files.clone(),
         ..HeadlessOptions::default()
     };
+    let live = Arc::new(std::sync::OnceLock::new());
     let services = Arc::new(CliHeadlessServices {
         background_forker,
         auto_connect_ide: argv.ide,
+        live: live.clone(),
+        name: argv.name.clone(),
+        bypass_available: !argv.restricted_enabled()
+            && (argv.allow_dangerously_skip_permissions
+                || permission_mode == permission::PermissionMode::BypassPermissions),
     });
     #[cfg(unix)]
     let io = match crate::headless_process_io::open() {
@@ -308,6 +381,10 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         HeadlessSignals::new(signal_rx),
     )
     .await;
+    if let Some(registration) = live.get() {
+        lingxi_core::host::uds_inbox::stop_process_inbox();
+        registration.deregister();
+    }
     signal_listener.abort();
     let _ = signal_listener.await;
     result.code
@@ -353,13 +430,24 @@ async fn session_selection_error_frame(session_id: &str, error: &str) -> serde_j
         "permission_denials",
         "uuid",
         "errors",
-        "result_index",
     ] {
         frame.insert(
             key.to_string(),
             source.remove(key).expect("shared result field exists"),
         );
     }
+    // 2.1.348 classifies an absent UUID only. Missing and ambiguous
+    // titles, storage failures and invalid paths have no startup reason.
+    if error == format!("No conversation found with session ID: {session_id}") {
+        frame.insert(
+            "startup_failure_reason".into(),
+            "resume_target_not_found".into(),
+        );
+    }
+    frame.insert(
+        "result_index".into(),
+        source.remove("result_index").expect("shared result index"),
+    );
     serde_json::Value::Object(frame)
 }
 
@@ -393,7 +481,8 @@ async fn select_session_start(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.to_string()),
         }
-        match crate::run::load_resume_rows_from(&desktop.lingxi_home, &desktop.cwd).await {
+        let catalog = crate::run::load_resume_rows_from(&desktop.lingxi_home, &desktop.cwd);
+        match session::jsonl::loader::with_sdk_discovery(catalog).await {
             Ok(rows) => Ok(rows),
             Err(LoaderError::EmptyDirectory) => Ok(Vec::new()),
             Err(error) => Err(error.to_string()),
@@ -491,11 +580,11 @@ mod tests {
     use clap::Parser;
 
     #[tokio::test]
-    async fn selection_error_result_matches_native_321_bytes_except_generated_uuid() {
+    async fn selection_error_result_matches_native_348_bytes_except_generated_uuid() {
         let session_id = "77777777-7777-4777-8777-777777777777";
         let error = format!("No conversation found with session ID: {session_id}");
         let frame = session_selection_error_frame(session_id, &error).await;
-        let captured = include_str!("../tests/fixtures/session-321-missing-uuid-result.jsonl");
+        let captured = include_str!("../tests/fixtures/session-348-missing-uuid-result.jsonl");
         let native: serde_json::Value = serde_json::from_str(captured).unwrap();
         let expected = captured.replace(
             native["uuid"].as_str().unwrap(),
@@ -505,6 +594,20 @@ mod tests {
             harness_runtime::headless::stream_json::serialize_ndjson_line(&frame),
             expected
         );
+    }
+
+    #[tokio::test]
+    async fn title_and_storage_errors_do_not_report_a_missing_uuid() {
+        for error in [
+            "ambiguous session title",
+            "invalid store",
+            "No conversation found to resume",
+        ] {
+            let frame =
+                session_selection_error_frame("77777777-7777-4777-8777-777777777777", error).await;
+            assert!(frame.get("startup_failure_reason").is_none());
+            assert_eq!(frame["result_index"], 0);
+        }
     }
 
     #[tokio::test]
@@ -602,6 +705,19 @@ mod tests {
             "2026-11-09T00:00:00Z",
             "code",
         );
+        // A print session is hidden in the interactive picker, but must
+        // remain visible to --continue and --resume by title.
+        let rows = std::fs::read_to_string(&path).unwrap();
+        let mut sdk = String::new();
+        for line in rows.lines() {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            if row["type"] == "user" {
+                row["entrypoint"] = "sdk-cli".into();
+            }
+            sdk.push_str(&row.to_string());
+            sdk.push('\n');
+        }
+        std::fs::write(&path, sdk).unwrap();
         use std::io::Write;
         writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(),
             "{}", serde_json::json!({"type":"custom-title", "sessionId":id, "customTitle":"Owned source title"})

@@ -11,6 +11,9 @@
 //! this crate does not depend on the `session` loader; callers build the dim
 //! metadata line with [`relative_time_ago`].
 
+mod catalog;
+pub use catalog::ResumeCatalog;
+use catalog::{CatalogState, Dialog};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -324,7 +327,7 @@ pub fn resume_lines(state: &ResumeState, theme: &Theme) -> Vec<Line<'static>> {
 
     if state.is_empty() {
         return vec![
-            Line::from("No conversations found in this project."),
+            Line::from("No sessions in this project yet"),
             Line::from(Span::styled("Esc to cancel", dim_style)),
         ];
     }
@@ -386,6 +389,80 @@ pub fn resume_lines(state: &ResumeState, theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
+/// The standalone picker shows the project while browsing and collapses the
+/// project label during search. Only advertise actions handled by this host.
+fn startup_lines(
+    state: &ResumeState,
+    theme: &Theme,
+    project: &str,
+    width: u16,
+    scope: &CatalogState,
+) -> (Vec<Line<'static>>, usize) {
+    let dim = Style::default().fg(crate::style_adapter::to_ratatui(theme.dim));
+    let label = if state.query.is_empty() {
+        "type to search"
+    } else {
+        &state.query
+    };
+    let mut lines = vec![
+        Line::default(),
+        Line::styled("─".repeat(usize::from(width)), dim),
+        Line::styled(
+            "  Resume session",
+            Style::default()
+                .fg(crate::style_adapter::to_ratatui(theme.suggestion))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Line::default(),
+        Line::styled(format!("  ⌕ {label}"), dim),
+    ];
+    if !state.in_search_mode && !scope.all_projects {
+        let branch = scope
+            .branch
+            .as_ref()
+            .map(|v| format!(" · {v}"))
+            .unwrap_or_default();
+        lines.push(Line::styled(format!("    {project}{branch}"), dim));
+    } else if scope.all_projects {
+        lines.push(Line::default());
+    }
+    lines.push(Line::default());
+    let selected = lines.len() + 3 * state.selected;
+    if scope.no_sessions(state) {
+        lines.push(Line::from("  No sessions in this project yet"));
+        lines.push(Line::default());
+    } else {
+        for (i, row) in state.filtered().into_iter().enumerate() {
+            let marker = if state.selected == i { "❯" } else { " " };
+            lines.push(Line::from(format!("  {marker} {}", row.title)));
+            lines.push(Line::styled(format!("    {}", row.metadata_label), dim));
+            lines.push(Line::default());
+        }
+    }
+    if let Some(notice) = &scope.notice {
+        lines.push(Line::styled(format!("  {notice}"), dim));
+    }
+    if scope.enabled && !state.in_search_mode && !scope.no_sessions(state) {
+        lines.extend(scope.help_lines(state, width, dim));
+        return (lines, selected);
+    }
+    let help = if state.in_search_mode {
+        if state.query.is_empty() {
+            "↓ to navigate · esc to go back"
+        } else {
+            "↓ to navigate · esc to clear"
+        }
+    } else if scope.enabled && scope.no_sessions(state) {
+        "ctrl+a to show all projects · ctrl+b to only show current branch · esc to close"
+    } else if state.is_empty() {
+        "esc to close"
+    } else {
+        "enter to resume · esc to close"
+    };
+    lines.push(Line::styled(format!("  {help}"), dim));
+    (lines, selected)
+}
+
 /// Run the interactive resume picker on the alternate screen. Returns the
 /// selected session, exact displayed path, and its capture made at Enter; or
 /// `None` on cancel/empty-state. Blocking terminal IO — callers on an async
@@ -396,9 +473,20 @@ pub fn resume_lines(state: &ResumeState, theme: &Theme) -> Vec<Line<'static>> {
 /// restored before returning on the happy path).
 pub fn run_resume_picker<T>(
     rows: Vec<ResumeRow>,
+    capture: impl FnMut(&ResumeSelection) -> std::io::Result<T>,
+) -> std::io::Result<Option<(ResumeSelection, T)>> {
+    run_catalog_picker(rows, capture, None)
+}
+
+/// Enable optional product actions only when the host can validate their source.
+pub fn run_catalog_picker<T>(
+    rows: Vec<ResumeRow>,
     mut capture: impl FnMut(&ResumeSelection) -> std::io::Result<T>,
+    mut host: Option<&mut dyn ResumeCatalog<T>>,
 ) -> std::io::Result<Option<(ResumeSelection, T)>> {
     use crossterm::event::{Event, KeyEventKind};
+    let mut scope = CatalogState::new(host.is_some());
+    let mut dialog = Dialog::Browse;
 
     // Resolve the active theme the same way the chat app does (OSC-11 detection
     // + persisted preference), so the picker's accent/dim colors match.
@@ -408,19 +496,24 @@ pub fn run_resume_picker<T>(
     let theme = theme_for(setting.resolve());
 
     let mut state = ResumeState::new(rows);
+    let project = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            cwd.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
     let mut terminal = crate::setup_terminal()?;
     let outcome = (|| -> std::io::Result<Option<(ResumeSelection, T)>> {
         loop {
             terminal.draw(|f| {
-                let area = ratatui::layout::Rect {
-                    x: f.area().x + 1,
-                    y: f.area().y + 1,
-                    width: f.area().width.saturating_sub(2),
-                    height: f.area().height.saturating_sub(2),
-                };
-                let lines = resume_lines(&state, &theme);
+                let area = f.area();
+                if dialog.render(f, &theme) {
+                    return;
+                }
+                let (lines, index) = startup_lines(&state, &theme, &project, area.width, &scope);
                 let total = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-                let selected = u16::try_from(selected_title_line_index(&state)).unwrap_or(0);
+                let selected = u16::try_from(index).unwrap_or(u16::MAX);
                 let scroll = if area.height == 0 || total <= area.height {
                     0
                 } else {
@@ -434,6 +527,20 @@ pub fn run_resume_picker<T>(
             })?;
             match crossterm::event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if let Some(host) = host.as_deref_mut() {
+                        match dialog.handle(&mut state, &mut scope, host, &mut capture, key) {
+                            Ok(catalog::Action::Handled) => continue,
+                            Ok(catalog::Action::Mount(selection, receipt)) => {
+                                return Ok(Some((selection, receipt)))
+                            }
+                            Ok(catalog::Action::Browse) => {}
+                            Err(error) => {
+                                scope.notice = Some(error.to_string());
+                                dialog = Dialog::Browse;
+                                continue;
+                            }
+                        }
+                    }
                     match handle_resume_key(&mut state, key) {
                         ResumeOutcome::Stay => {}
                         ResumeOutcome::Resume(selection) => {
@@ -455,6 +562,26 @@ pub fn run_resume_picker<T>(
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+
+    #[test]
+    fn empty_project_still_offers_catalog_filters_only_if_supported() {
+        let state = ResumeState::new(Vec::new());
+        for enabled in [true, false] {
+            let (lines, _) = startup_lines(
+                &state,
+                &Theme::dark(),
+                "work",
+                100,
+                &CatalogState::new(enabled),
+            );
+            let help = lines.last().unwrap().to_string();
+            assert_eq!(help.contains("ctrl+a to show all projects"), enabled);
+            assert_eq!(help.contains("ctrl+b to only show current branch"), enabled);
+            assert!(help.ends_with("esc to close"));
+            assert!(!help.contains("rename"));
+            assert!(!help.contains("preview"));
+        }
+    }
 
     fn row(title: &str) -> ResumeRow {
         ResumeRow {
@@ -676,7 +803,7 @@ mod tests {
             .iter()
             .map(|l| l.spans.iter().map(|sp| sp.content.as_ref()).collect())
             .collect();
-        assert_eq!(text[0], "No conversations found in this project.");
+        assert_eq!(text[0], "No sessions in this project yet");
         assert_eq!(text[1], "Esc to cancel");
     }
 

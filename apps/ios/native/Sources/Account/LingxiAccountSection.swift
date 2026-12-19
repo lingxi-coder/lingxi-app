@@ -5,6 +5,7 @@ import SwiftUI
 struct LingxiAccountSection: View {
     @State private var account = FirebaseAccount.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Group {
@@ -20,50 +21,33 @@ struct LingxiAccountSection: View {
     private func profile(_ user: LingxiAccountProfile) -> some View {
         Form {
             Section {
-                VStack(spacing: 12) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 56)).foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text("account_title").font(.title2.bold())
-                        .accessibilityIdentifier("account.heading")
-                    Text(user.displayName ?? user.email ?? String(localized: "account_signed_in"))
-                        .font(.headline).textSelection(.enabled)
-                        .accessibilityIdentifier("account.profile")
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            Section {
-                if let email = user.email {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("account_email").font(.subheadline).foregroundStyle(.secondary)
-                        Text(email).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("account.email.value")
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Label(user.isEmailVerified ? "account_email_verified" : "account_email_unverified",
-                      systemImage: user.isEmailVerified ? "checkmark.seal.fill" : "exclamationmark.circle")
-                    .foregroundStyle(user.isEmailVerified ? Color.green : Color.secondary)
+                profileIdentity(user)
                 if !user.isEmailVerified && user.email != nil {
-                    Button("account_send_verification", action: account.verifyEmail)
+                    Button(action: account.verifyEmail) {
+                        Label("account_send_verification", systemImage: "envelope")
+                    }
                 }
                 Button(action: account.reload) {
                     Label("account_refresh", systemImage: "arrow.clockwise")
                 }
                 .accessibilityIdentifier("account.refresh")
+            } footer: {
+                AccountFeedback(account: account)
             }
+            .disabled(account.busy)
+
             Section {
-                Button("account_sign_out", role: .destructive, action: account.signOut)
-                    .accessibilityIdentifier("account.signout")
-            }
-            if account.busy || account.message != nil {
-                Section { AccountFeedback(account: account) }
+                Button(role: .destructive, action: account.signOut) {
+                    Label {
+                        Text("account_sign_out")
+                    } icon: {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .foregroundStyle(.red)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityIdentifier("account.signout")
+                .disabled(account.busy)
             }
             Section {
                 Link(destination: Self.privacyURL) {
@@ -74,7 +58,47 @@ struct LingxiAccountSection: View {
             }
         }
         .formStyle(.grouped)
-        .disabled(account.busy)
+    }
+
+    private func profileIdentity(_ user: LingxiAccountProfile) -> some View {
+        let name = user.displayName ?? user.email ?? String(localized: "account_signed_in")
+        return HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "person.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 48, height: 48)
+                    .background(Color.accentColor.opacity(0.1), in: Circle())
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name)
+                    .font(.title3.weight(.semibold))
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("account.profile")
+                if let email = user.email {
+                    if email != name {
+                        Text(email)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("account.email.value")
+                    }
+                    Label {
+                        Text(user.isEmailVerified ? "account_email_verified" : "account_email_unverified")
+                    } icon: {
+                        Image(systemName: user.isEmailVerified ? "checkmark.seal" : "clock")
+                            .foregroundStyle(user.isEmailVerified ? Color.accentColor : Color.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 8)
     }
 
     fileprivate static let privacyURL = URL(string: "https://lingxios.net/privacy")!
@@ -237,7 +261,7 @@ private struct AccountSignInView: View {
             .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color(uiColor: .systemGray)) }
             .contentShape(.rect(cornerRadius: 14))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AccountProviderButtonStyle())
         .disabled(account.busy || presenter == nil)
         .accessibilityIdentifier("account.google")
     }
@@ -246,6 +270,15 @@ private struct AccountSignInView: View {
         guard canSubmit else { return }
         focus = nil
         account.emailSignIn(email: email, password: password, register: register)
+    }
+}
+
+private struct AccountProviderButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.48)
     }
 }
 

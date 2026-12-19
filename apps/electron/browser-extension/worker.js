@@ -1,5 +1,8 @@
 import { originOf, permitsNavigation, permittedCdpMethod, keyDescription } from './policy.js';
 import { browserIdentity } from './browserIdentity.js';
+import { pageAction } from './pageActions.js';
+import { computerAction } from './computer.js';
+import { diagnosticAction, diagnosticEvent } from './diagnostics.js';
 
 const PROTOCOL = 'lingxi-browser/1';
 const HOST = 'com.lingxi.browser';
@@ -17,7 +20,7 @@ let revision;
 
 function send(message) { port?.postMessage({ ...message,protocol:PROTOCOL,extensionId:chrome.runtime.id,peerId,browserId }); }
 function session(id) {
-  if (!sessions.has(id)) sessions.set(id,{ tabs:new Set(),activeTab:undefined,groupId:undefined,policy:undefined,generation:0,downloads:new Set() });
+  if (!sessions.has(id)) sessions.set(id,{ tabs:new Set(),tabData:new Map(),activeTab:undefined,groupId:undefined,policy:undefined,generation:0,downloads:new Set() });
   return sessions.get(id);
 }
 async function detach(tabId) { attached.delete(tabId); try { await chrome.debugger.detach({ tabId }); } catch { /* Target closed or already detached. */ } }
@@ -27,6 +30,7 @@ async function revoke(id) {
   for (const [sessionId,state] of sessions) if (id === undefined || id === sessionId) {
     state.generation++;
     state.policy = undefined;
+    state.tabData.clear();
     for (const tabId of state.tabs) {
       attached.delete(tabId);
       const previous = detaching.get(tabId);
@@ -56,7 +60,43 @@ function assertLive(state,stamp,generation,expectedRevision) {
 async function ownedTab(state,tabId) {
   const id = tabId ?? state.activeTab;
   if (!Number.isSafeInteger(id) || !state.tabs.has(id)) throw new Error('No session-owned tab is available. Navigate to an approved site first.');
-  return chrome.tabs.get(id);
+  const tab = await chrome.tabs.get(id);
+  if (tab.groupId !== undefined && tab.groupId !== state.groupId) throw new Error('Tab is no longer in the session group');
+  return tab;
+}
+async function createTab(state,sessionId,check) {
+  check();
+  const tab = await chrome.tabs.create({ url:'about:blank',active:false });
+  if (!Number.isSafeInteger(tab.id)) throw new Error('The browser did not create a tab');
+  try {
+    check();
+    const groupId = await chrome.tabs.group({ tabIds:[tab.id],...(state.groupId !== undefined ? { groupId:state.groupId } : {}) });
+    check();
+    await chrome.tabGroups.update(groupId,{ title:`LingXi · ${sessionId.slice(0,8)}`,color:'blue' });
+    check();
+    state.groupId = groupId;
+    state.tabs.add(tab.id);
+    state.activeTab = tab.id;
+    tabSessions.set(tab.id,sessionId);
+    return tab;
+  } catch (error) {
+    // A late creation can race cancellation. Clean up only an untouched blank.
+    const current = await chrome.tabs.get(tab.id).catch(() => undefined);
+    if (current?.url === 'about:blank' && !current.pendingUrl && !current.active && !current.pinned) {
+      await chrome.tabs.remove(tab.id).catch(() => undefined);
+    }
+    throw error;
+  }
+}
+function forgetTab(tabId) {
+  attached.delete(tabId);
+  const state = sessions.get(tabSessions.get(tabId));
+  tabSessions.delete(tabId);
+  if (!state) return;
+  state.tabs.delete(tabId);
+  state.tabData.delete(tabId);
+  if (state.activeTab === tabId) state.activeTab = [...state.tabs][0];
+  if (!state.tabs.size) state.groupId = undefined;
 }
 async function ensureAttached(tabId,check) {
   check();
@@ -85,6 +125,7 @@ async function evaluate(tabId,expression,contextId) {
 }
 async function verifyTarget(state,tabId,expectedOrigin) {
   const tab = await ownedTab(state,tabId);
+  if (tab.pendingUrl) throw new Error('The tab is navigating. Wait for the page to load before continuing.');
   if (originOf(tab.url) !== expectedOrigin || !permitsNavigation(state.policy,tab.url)) throw new Error('The tab changed to a site that is not approved. Request access again.');
   if (attached.has(tab.id)) {
     const frame = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.getFrameTree');
@@ -107,11 +148,31 @@ async function execute(message) {
   const stamp = epoch; const generation = state.generation;
   const check = () => assertLive(state,stamp,generation,message.revision);
   if (input.action === 'tabs') {
-    const tabs = await Promise.all([...state.tabs].map(id => chrome.tabs.get(id).catch(() => undefined)));
+    const tabs = await Promise.all([...state.tabs].map(id => ownedTab(state,id).catch(() => undefined)));
     check(); return { tabs:tabs.filter(Boolean).map(tab => ({ id:tab.id,url:tab.url,title:tab.title })) };
+  }
+  if (input.action === 'tabs_create_mcp') {
+    const tab = await createTab(state,input.sessionId,check);
+    return { tabId:tab.id,url:'about:blank' };
   }
   if (input.action === 'inspect') {
     const tab = await ownedTab(state,input.tabId); check(); return { id:tab.id,url:tab.url };
+  }
+  if (input.action === 'tabs_close_mcp') {
+    if (!Number.isSafeInteger(input.tabId)) throw new Error('Tab ID is required');
+    const tab = await ownedTab(state,input.tabId);
+    if (input.expectedOrigin === 'about:blank') {
+      if (tab.url !== 'about:blank' || (tab.pendingUrl && tab.pendingUrl !== 'about:blank')) throw new Error('The tab is no longer empty');
+    } else {
+      if (input.policy?.revision !== message.revision) throw new Error('Browser policy is missing');
+      state.policy = input.policy;
+      await verifyTarget(state,tab.id,input.expectedOrigin);
+    }
+    check();
+    await chrome.tabs.remove(tab.id);
+    forgetTab(tab.id);
+    check();
+    return { tabId:tab.id };
   }
   if (input.policy?.revision !== message.revision) throw new Error('Browser policy is missing');
   state.policy = input.policy;
@@ -153,22 +214,36 @@ async function execute(message) {
     const downloadId = await chrome.downloads.download({ url:data,saveAs:true }); check(); return { downloadId };
   }
   if (input.action === 'navigate') {
-    if (originOf(input.url) !== input.expectedOrigin || !permitsNavigation(state.policy,input.url)) throw new Error('Navigation is not approved');
-    let tab;
-    state.lastViewport = undefined;
-    if (input.tabId === undefined && state.activeTab === undefined) {
-      check(); tab = await chrome.tabs.create({ url:'about:blank',active:false });
-      if (!Number.isSafeInteger(tab.id)) throw new Error('The browser did not create a tab');
-      state.tabs.add(tab.id); state.activeTab = tab.id; tabSessions.set(tab.id,input.sessionId);
-      check(); const groupId = await chrome.tabs.group({ tabIds:[tab.id],...(state.groupId !== undefined ? { groupId:state.groupId } : {}) });
-      state.groupId = groupId; await chrome.tabGroups.update(groupId,{ title:`LingXi · ${input.sessionId.slice(0,8)}`,color:'blue' });
-    } else tab = await ownedTab(state,input.tabId);
+    const history = input.url === 'back' || input.url === 'forward';
+    if (input.force === true) throw new Error('Forced navigation cannot discard unsaved changes in this browser');
+    if (history && !Number.isSafeInteger(input.tabId)) throw new Error('Tab ID is required for back or forward');
+    if (!history && (originOf(input.url) !== input.expectedOrigin || !permitsNavigation(state.policy,input.url))) throw new Error('Navigation is not approved');
+    const tab = input.tabId === undefined && state.activeTab === undefined
+      ? await createTab(state,input.sessionId,check) : await ownedTab(state,input.tabId);
     check(); await ensureAttached(tab.id,check); check();
-    const result = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.navigate',{ url:input.url });
-    check(); if (result.errorText) throw new Error(result.errorText);
+    await ownedTab(state,tab.id); check();
+    state.tabData.delete(tab.id);
+    let destination = input.expectedOrigin;
+    let historyUrl;
+    if (history) {
+      await verifyTarget(state,tab.id,input.expectedOrigin); check();
+      const { entries,currentIndex } = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.getNavigationHistory');
+      const entry = entries[currentIndex + (input.url === 'back' ? -1 : 1)];
+      if (!entry || !permitsNavigation(state.policy,entry.url)) throw new Error('No approved history entry in that direction');
+      destination = originOf(entry.url);
+      historyUrl = entry.url;
+      check();
+      await chrome.debugger.sendCommand({ tabId:tab.id },'Page.navigateToHistoryEntry',{ entryId:entry.id });
+    } else {
+      const result = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.navigate',{ url:input.url });
+      check(); if (result.errorText) throw new Error(result.errorText);
+    }
+    const requestedUrl = history ? historyUrl : new URL(input.url).href;
     for (let attempt = 0; attempt < 100; attempt++) {
       check(); const current = await chrome.tabs.get(tab.id);
-      if (current.status === 'complete') { await verifyTarget(state,tab.id,input.expectedOrigin); check(); return { tabId:tab.id,url:current.url }; }
+      if (current.status === 'complete' && !current.pendingUrl && (current.url !== tab.url || current.url === requestedUrl || current.url === input.url)) {
+        const result = await verifyTarget(state,tab.id,destination); check(); return { tabId:tab.id,url:result.url };
+      }
       await new Promise(resolve => setTimeout(resolve,100));
     }
     throw new Error('Browser navigation is still loading. Inspect the tab before continuing.');
@@ -176,18 +251,36 @@ async function execute(message) {
   const tab = await verifyTarget(state,input.tabId,input.expectedOrigin); check();
   await ensureAttached(tab.id,check); check();
   // Resolve focus changes and external navigation immediately before each input.
-  await verifyTarget(state,tab.id,input.expectedOrigin); check();
+  const verify = async () => { check(); await verifyTarget(state,tab.id,input.expectedOrigin); check(); };
+  await verify();
+  if (!state.tabData.has(tab.id)) state.tabData.set(tab.id,{});
+  const tabData = state.tabData.get(tab.id);
+  const sendCommand = (method,params) => {
+    check();
+    return chrome.debugger.sendCommand({ tabId:tab.id },method,params);
+  };
+  const page = () => pageAction(input,tabData,sendCommand,verify);
   let result;
-  if (input.action === 'screenshot') {
+  if (['read_console_messages','read_network_requests','resize_window'].includes(input.action)) {
+    if (!state.policy.fullCdp) throw new Error('Full CDP access is disabled in Browser settings');
+    result = await diagnosticAction(input,tabData,sendCommand,verify);
+  } else if (['read_page','get_page_text','find','form_input'].includes(input.action)) {
+    result = await page();
+  } else if (input.action === 'computer') {
+    result = await computerAction(input,tabData,{
+      sendCommand,verify,page,keyDescription,viewport:() => viewport(tab.id),sameViewport,
+      release:(method,params) => chrome.debugger.sendCommand({ tabId:tab.id },method,params),
+    });
+  } else if (input.action === 'screenshot') {
     const capturedViewport = await viewport(tab.id); check();
     const image = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.captureScreenshot',{ format:'png',captureBeyondViewport:false,clip:{ x:capturedViewport.pageX,y:capturedViewport.pageY,width:capturedViewport.width,height:capturedViewport.height,scale:1 } });
     check(); if (!sameViewport(capturedViewport,await viewport(tab.id))) throw new Error('Browser viewport changed during capture. Take a fresh screenshot.');
-    state.lastViewport = capturedViewport;
+    tabData.lastViewport = capturedViewport;
     result = { image:{ data:image.data,mimeType:'image/png' },viewport:capturedViewport,tabId:tab.id };
   } else if (input.action === 'click') {
     const { x,y } = input;
     if (![x,y].every(value => Number.isFinite(value) && value >= 0 && value <= 32768)) throw new Error('Click coordinates must be finite CSS pixel positions');
-    if (state.lastViewport && !sameViewport(state.lastViewport,await viewport(tab.id))) throw new Error('Browser viewport changed. Take a fresh screenshot before clicking.');
+    if (tabData.lastViewport && !sameViewport(tabData.lastViewport,await viewport(tab.id))) throw new Error('Browser viewport changed. Take a fresh screenshot before clicking.');
     check();
     await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mouseMoved',x,y }); check();
     await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mousePressed',x,y,button:'left',clickCount:1 });
@@ -216,6 +309,8 @@ async function execute(message) {
 chrome.debugger.onEvent.addListener((source,method,params) => {
   const sessionId = tabSessions.get(source.tabId);
   const state = sessions.get(sessionId);
+  const tabData = state?.tabData.get(source.tabId);
+  if (tabData && state.policy?.fullCdp && !source.sessionId) diagnosticEvent(source,method,params,tabData);
   if (method === 'Fetch.requestPaused') {
     const responseStage = params.responseStatusCode !== undefined || params.responseErrorReason !== undefined;
     const headers = params.responseHeaders ?? [];
@@ -241,8 +336,20 @@ chrome.debugger.onEvent.addListener((source,method,params) => {
     })().catch(() => chrome.debugger.sendCommand({ tabId:source.tabId },'Target.closeTarget',{ targetId:params.targetInfo.targetId }).catch(() => undefined));
   }
 });
-chrome.debugger.onDetach.addListener(source => { attached.delete(source.tabId); });
-chrome.tabs.onRemoved.addListener(tabId => { attached.delete(tabId); const id = tabSessions.get(tabId); tabSessions.delete(tabId); const state = sessions.get(id); state?.tabs.delete(tabId); if (state?.activeTab === tabId) state.activeTab = [...state.tabs][0]; });
+chrome.debugger.onDetach.addListener(source => {
+  attached.delete(source.tabId);
+  sessions.get(tabSessions.get(source.tabId))?.tabData.delete(source.tabId);
+});
+chrome.tabs.onRemoved.addListener(forgetTab);
+chrome.tabs.onUpdated.addListener(async (tabId,_changes,tab) => {
+  const state = sessions.get(tabSessions.get(tabId));
+  if (!state || tab.groupId === state.groupId) return;
+  const current = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (!current || current.groupId === state.groupId || !state.tabs.has(tabId)) return;
+  // A user moving a tab out of the group ends this session's control.
+  forgetTab(tabId);
+  void detach(tabId);
+});
 
 function connect() {
   if (port || !browserId) return;

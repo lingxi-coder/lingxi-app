@@ -264,6 +264,7 @@
   "bots_sandbox_switch_hint": "この Bot がシェルで実行するコマンドは、Bot 自身のフォルダと許可したフォルダにしかアクセスできず、下に挙げたホストにしか接続できません。オンでもオフでも、Bot のファイルツールはそれらのフォルダに限られます。",
   "bots_sandbox_why_no_sandbox_exec": "この Mac には、サンドボックスに必要な sandbox-exec がありません。",
   "bots_sandbox_why_no_bwrap": "このコンピュータには bubblewrap（bwrap）がインストールされていません。パッケージマネージャでインストールすると、サンドボックスをオンにできます。",
+  "bots_sandbox_why_no_socat": "このコンピュータには socatがインストールされていません。パッケージマネージャでインストールすると、サンドボックスをオンにできます。",
   "bots_sandbox_why_wsl1": "このコンピュータは WSL 1 で動作しており、サンドボックスを実行できません。WSL 2 なら実行できます。",
   "bots_sandbox_why_platform": "このオペレーティングシステムはサンドボックスに対応していません。",
   "bots_sandbox_unavailable": "このデバイスではこの Bot を隔離できません。",

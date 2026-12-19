@@ -121,6 +121,24 @@ pub fn rebuild_from_jsonl_with_request_ids(
     rebuild_from_jsonl_impl(messages, true)
 }
 
+pub(crate) fn turn_duration_line(
+    elapsed: std::time::Duration,
+    timestamp: Option<&str>,
+) -> Option<RenderedMessage> {
+    let end = session::jsonl::schema::cli_turn_time(timestamp)?;
+    let seconds = elapsed.as_secs();
+    let duration = if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    };
+    Some(RenderedMessage::SystemText {
+        body: format!("✻ Worked for {duration} · done {end}"),
+        timestamp: 0,
+        is_error: false,
+    })
+}
+
 fn rebuild_from_jsonl_impl(
     messages: &[session::jsonl::JsonlMessage],
     with_request_ids: bool,
@@ -167,6 +185,20 @@ fn rebuild_from_jsonl_impl(
                     .map(|count| count as u32)
                     .unwrap_or_default();
                 acc.push_compact_boundary(messages_before);
+            }
+            "system"
+                if with_request_ids && m.extra.string_at("/subtype") == Some("turn_duration") =>
+            {
+                if let Some(ms) = m.extra.number_at("/durationMs").filter(|v| {
+                    v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= u32::MAX as f64
+                }) {
+                    if let Some(line) = turn_duration_line(
+                        std::time::Duration::from_millis(ms as u64),
+                        Some(&m.timestamp),
+                    ) {
+                        acc.out.push(line);
+                    }
+                }
             }
             // ordinary system / attachment / summary / sidechain — not replayed.
             _ => {}
@@ -347,14 +379,14 @@ fn push_user_block(
                 .map_or((None, None, None), |input| {
                     tui_core::active_turn::diff_inputs_for(&tool, input)
                 });
-            // The live path stores the raw JSON result payload; the persisted
-            // transcript stores the stringified `content`. Re-wrap it as a JSON
-            // string so the UserToolResult renderer (which expects a
-            // `serde_json::Value`) treats it identically to a live result.
-            let result = serde_json::Value::String(
-                content.string_at("").unwrap_or_default().to_owned(),
-            );
-            let _ = is_error; // is_error is not carried on RenderedMessage::UserToolResult
+            // The live renderer recognizes failures by their error field.
+            // Use the persisted boolean, never words in a successful payload.
+            let text = content.string_at("").unwrap_or_default();
+            let result = if *is_error == Some(true) {
+                serde_json::json!({"error":text})
+            } else {
+                serde_json::Value::String(text.to_owned())
+            };
             out.push(RenderedMessage::UserToolResult {
                 id: tool_use_id.clone(),
                 tool,
@@ -663,6 +695,40 @@ mod tests {
                 assert!(old_string.is_none() && new_string.is_none() && file_path.is_none());
             }
             other => panic!("expected UserToolResult, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn denied_read_keeps_its_failure_after_resume_and_verbose_expansion() {
+        let id = uuid::Uuid::new_v4();
+        for denied in [true, false] {
+            let input = format!(
+                "{}\n{}\n",
+                serde_json::json!({"type":"assistant","uuid":"a","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Read","input":{"file_path":"document.txt"}}]}}),
+                serde_json::json!({"type":"user","uuid":"b","sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"is_error":denied,"content":"access denied"}]}})
+            );
+            let rows = session::jsonl::route_lines(&input);
+            let messages = rebuild_from_jsonl_with_request_ids(&rows.messages_in_order);
+            let mut transcript = crate::transcript::Transcript::from_messages(messages);
+            transcript.set_session_spacing(true);
+            let theme = tui_core::theme::Theme::dark();
+            let text = transcript
+                .visible_fullscreen_lines(90, &theme)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<String>();
+            assert!(text.contains("Read 1 file"), "{text}");
+            assert_eq!(text.contains("1 failed"), denied, "{text}");
+            transcript.set_render_mode(crate::history_cell::RenderMode {
+                verbose: true,
+                raw: false,
+            });
+            let details = transcript
+                .visible_fullscreen_lines(90, &theme)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<String>();
+            assert!(details.contains("document.txt"), "{details}");
         }
     }
 

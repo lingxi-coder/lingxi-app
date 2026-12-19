@@ -48,6 +48,27 @@ not exposed. HTTP and HTTPS origins match exactly, including scheme and port;
 subdomains need their own setting. Navigation redirects to an unapproved origin
 are blocked and require a new explicit request for that origin.
 
+### Browser tools
+
+The Desktop adapter supports creating and closing session tabs, navigating to
+approved pages, reading the top document, finding elements and editing forms.
+Moving a tab out of its group ends session control. Back and forward operate
+only on approved entries in that tab. The extension cannot force a navigation
+that would discard unsaved edits.
+
+`read_page` and `find` use the top frame’s accessibility tree. Search matches
+words in element names and roles. Use the returned references for form input,
+clicks and scrolling. Refresh the references after navigation. File and password
+fields require user input. Mouse coordinates use the full CSS viewport, even
+when a screenshot is scaled or cropped. Modifier clicks, system and clipboard
+shortcuts, and saving screenshots to local files are unavailable.
+
+Console and network diagnostics require full CDP access and the site's browsing
+grant. Call the read tool once to begin collecting events, perform the action,
+then read again. The per-tab log is bounded and resets on navigation or
+revocation. Resizing changes the tab's emulated viewport and requires full CDP
+access. Other browser windows retain their size.
+
 Downloads currently require a previously approved, same-origin session tab,
 are limited to 8 MiB, and reject redirects. LingXi fetches the approved content
 without following redirects, then asks the browser to save a materialized data URL.

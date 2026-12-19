@@ -298,6 +298,7 @@
   "bots_sandbox_switch_hint": "这个 Bot 在 shell 里运行的命令只能访问它自己的文件夹和你授予的文件夹，并且只能连接下面列出的主机。无论是否开启，Bot 的文件工具都只限于这些文件夹。",
   "bots_sandbox_why_no_sandbox_exec": "这台 Mac 上没有 sandbox-exec，沙箱需要它。",
   "bots_sandbox_why_no_bwrap": "这台电脑上没有安装 bubblewrap（bwrap）。请用系统的包管理器安装后再开启沙箱。",
+  "bots_sandbox_why_no_socat": "这台电脑上没有安装 socat。请用系统的包管理器安装后再开启沙箱。",
   "bots_sandbox_why_wsl1": "这台电脑运行的是 WSL 1，无法使用沙箱。WSL 2 可以。",
   "bots_sandbox_why_platform": "这个操作系统不支持沙箱。",
   "bots_sandbox_unavailable": "这台设备无法隔离这个 Bot。",

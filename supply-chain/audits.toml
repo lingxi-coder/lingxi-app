@@ -55,6 +55,12 @@ criteria = "safe-to-deploy"
 version = "1.0.5"
 notes = "AI-assisted full exact-version source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-04/round5/colorchoice/review.md (SHA-256 015d08561055117ad139ec707c26679193096e75e2561464d7259421e87d468b); cross-review: supply-chain/reviews/2026-11-04/round5/colorchoice/root-cross-review.md (SHA-256 0e7379df52b8ea81764d61ef81ec5283def107431ab40e9a8acd788260e8553d). Shared atomic state and consumer, compiler, atomic implementation and platform boundaries are recorded."
 
+[[audits.compression-core]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.33"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/compression-core.md (SHA-256 99c95a9116355ef7bb12b341f9c65ff3dc38198e9abe2e4ad5237fd154220d39). Buffer abstractions only. Unsafe callers must honor byte initialization contracts."
+
 [[audits.crunchy]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"

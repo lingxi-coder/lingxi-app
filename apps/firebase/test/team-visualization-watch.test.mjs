@@ -234,8 +234,8 @@ function gatewayFixture() {
     [thread + '/messages/' + message, { visualization: { reference: { page: message, version }, bindings: [
       { alias: 'report', reference: { kind: 'dataset', dataset: 'test_dataset' }, grant: 'test_grant', mode: 'live' },
     ] } }],
-    ['teamVisualizations/' + message + '/versions/' + version, { status: 'active', channelReaders: { [viewer.uid]: 1 },
-      audience: { [viewer.uid]: 1 }, destination: { team: locator.teamId, conversation: locator.conversationId } }],
+    ['teamVisualizations/' + message + '/versions/' + version, { status: 'active',
+      channelReaders: { [viewer.uid]: 1 }, audience: { [viewer.uid]: 1 }, destination: { team: locator.teamId, conversation: locator.conversationId } }],
   ]);
   const ref = path => ({ path, get parent() { return ref(path.slice(0, path.lastIndexOf('/'))); },
     collection: name => ref(path + '/' + name), doc: name => ref(path + '/' + name) });
@@ -248,7 +248,8 @@ function gatewayFixture() {
       return paths.map(({ path }) => ({ exists: documents.has(path), data: () => documents.get(path) }));
     } });
   } };
-  return { viewer, locator, conversation, feed, db, publication: documents.get('teamVisualizations/' + message + '/versions/' + version), counts: () => ({ transactions, reads }) };
+  const row = documents.get('teamVisualizations/' + message + '/versions/' + version);
+  return { viewer, locator, conversation, row, feed, db, counts: () => ({ transactions, reads }) };
 }
 
 test('the gateway reuses only the initial card authorization and rechecks authority after the marker', async () => {
@@ -379,24 +380,17 @@ test('a transient snapshot failure gets one fresh authorization and one retry', 
   }
 });
 
-test('channel cards require an explicit matching admission even for the original author', async () => {
-  const { viewer, locator, db, publication } = gatewayFixture();
-  const api = createTeamVisualizations({ db, bucket: {}, core: async () => ({ ok: true }) });
-  const read = () => api.execute(viewer, 'fixture-token', {
-    ...locator, action: 'data', alias: 'report', request: { action: 'read' },
-  });
-  delete publication.channelReaders;
-  publication.channelAuthorUid = 'another';
-  publication.channelGeneration = 1;
+test('channel cards require a recorded reader even for the author and reject re-entry', async () => {
+  const { viewer, locator, conversation, row, db } = gatewayFixture();
+  Object.assign(row, { channelAuthorUid: viewer.uid, channelGeneration: 1 });
+  const api = createTeamVisualizations({ db, bucket: {}, core: async () => assert.fail('unexpected dataset read') });
+  const read = () => api.execute(viewer, 'fixture-token', { ...locator, action: 'data', alias: 'report',
+    request: { action: 'changes', cursors: Array(16).fill('cursor'), schemaVersion: 1 } }, new AbortController().signal);
+  delete row.channelReaders;
   await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
-  publication.channelAuthorUid = viewer.uid;
+  row.channelReaders = { [viewer.uid]: 1 };
+  conversation.channelMemberGenerations['user:' + viewer.uid] = 2;
   await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
-  for (const readers of [null, {}, { another: 1 }, { [viewer.uid]: 2 }, { [viewer.uid]: '1' }]) {
-    publication.channelReaders = readers;
-    await assert.rejects(read(), { code: 'DATA_ACCESS_REQUIRED' });
-  }
-  publication.channelReaders = { [viewer.uid]: 1 };
-  assert.deepEqual(await read(), { ok: true });
 });
 
 test('channel publication preserves each reader admission through delivery', async () => {

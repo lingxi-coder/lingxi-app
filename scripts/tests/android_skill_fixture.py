@@ -34,14 +34,9 @@ def observe(body):
         "structuredOutputToolPresent": bool(outputs),
         "status": None,
     }
-    if not row["marker"] or user or len(tokens) != 1 or len(outputs) != 1:
+    if not row["marker"] or user or len(tokens) != 1 or outputs:
         return row, None
-    props = outputs[0]["parameters"]["properties"]
-    args = {"answer": tokens[0]}
-    if set(props) != {"answer"}:
-        return row, None
-    return row, {"id": "call_skill", "type": "function",
-                 "function": {"name": "StructuredOutput", "arguments": json.dumps(args)}}
+    return row, tokens[0]
 
 
 class SkillHandler(BaseHTTPRequestHandler):

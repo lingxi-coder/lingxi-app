@@ -55,6 +55,12 @@ criteria = "safe-to-deploy"
 version = "1.0.5"
 notes = "AI-assisted full exact-version source review and independent cross-review. Evidence: supply-chain/reviews/2026-11-04/round5/colorchoice/review.md (SHA-256 015d08561055117ad139ec707c26679193096e75e2561464d7259421e87d468b); cross-review: supply-chain/reviews/2026-11-04/round5/colorchoice/root-cross-review.md (SHA-256 0e7379df52b8ea81764d61ef81ec5283def107431ab40e9a8acd788260e8553d). Shared atomic state and consumer, compiler, atomic implementation and platform boundaries are recorded."
 
+[[audits.compression-core]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.33"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/compression-core.md (SHA-256 99c95a9116355ef7bb12b341f9c65ff3dc38198e9abe2e4ad5237fd154220d39). Buffer abstractions only. Unsafe callers must honor byte initialization contracts."
+
 [[audits.crunchy]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -84,6 +90,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.5.4"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/event-listener-strategy.md (SHA-256 7daf3e6f4c72e05d3ff1721ec1ee396962afb5a22701e13c0877b9bfc105f059). Package scope only. Dependency code excluded."
+
+[[audits.form_urlencoded]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.2.3"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/form_urlencoded.md (SHA-256 fff515561a304c23951901b1f859cc3ad5f568077199a96462b2831c32df0dbf). Codec only. Duplicate keys and lossy decoding require caller validation. Dependencies excluded."
 
 [[audits.futures-core]]
 who = "Codex AI-assisted"
@@ -205,6 +217,12 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/openssl-probe.md (SHA-256 31ee06c48992946c77b16552a068770e9e5937bc43effe3fd3f16c31e2f8d394). Package scope only. Dependency code excluded."
 
+[[audits.opentelemetry-http]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.31.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/opentelemetry-http.md (SHA-256 f6af010ff31b83d28e59860f447e345c3536e88071b7b8fda66d38c471717344). HTTP adapters only. Bound response sizes and configure transport policy separately."
+
 [[audits.phf]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -247,6 +265,12 @@ criteria = "safe-to-deploy"
 version = "0.10.3"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
 
+[[audits.serde_repr]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.20"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/serde_repr.md (SHA-256 68251f3e75d687653091e80a98b9648499f55f03b5c9ffa6e316970a875ba613). Unit enum derives only. Verify application default handling separately."
+
 [[audits.serde_spanned]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -276,6 +300,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "1.4.5"
 notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 bbdb0c80d2326e53701e5d27762b8dc99663817ce95be2623437fc39931b192c). See package-specific limits in the report."
+
+[[audits.tonic-prost]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.14.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/tonic-prost.md (SHA-256 a11336b7728307731993e4d6130baa0c327a63403b6bd00864e0650ad1f0537d). Adapter only. Require bounded frames and conforming Message implementations."
 
 [[audits.tower-service]]
 who = "Codex AI-assisted"

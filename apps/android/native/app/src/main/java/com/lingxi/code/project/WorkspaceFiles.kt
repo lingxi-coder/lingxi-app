@@ -23,8 +23,31 @@ internal data class WorkspaceFileEntry(val path: String, val name: String, val d
 }
 internal data class FileProgress(val completed: Int, val total: Int, val name: String)
 internal data class FileFailure(val path: String, val message: String, val messageResource: Int? = null)
-internal data class FileSnapshot(val directory: File, val file: File) : AutoCloseable {
-    override fun close() { directory.deleteRecursively() }
+internal class FileSnapshot(val directory: File, val file: File) : AutoCloseable {
+    private var closed = false
+    private var readers = 0
+
+    /** Retain backing files while a background preview operation still owns them. */
+    @Synchronized fun retain(): AutoCloseable {
+        check(!closed) { "Snapshot is closed" }
+        readers += 1
+        var released = false
+        return AutoCloseable {
+            synchronized(this) {
+                if (!released) {
+                    released = true
+                    readers -= 1
+                    if (closed && readers == 0) directory.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    @Synchronized override fun close() {
+        if (closed) return
+        closed = true
+        if (readers == 0) directory.deleteRecursively()
+    }
 }
 
 internal fun naturalFileCompare(a: String, b: String): Int {
@@ -49,18 +72,20 @@ internal fun sortedFiles(rows: List<WorkspaceFileEntry>, sort: FileSort): List<W
         FileSort.Size -> b.bytes.compareTo(a.bytes)
         FileSort.Type -> a.extension.compareTo(b.extension)
     }
-    if (result != 0) result else naturalFileCompare(a.name, b.name)
+    if (result != 0) result else naturalFileCompare(a.name, b.name).takeIf { it != 0 } ?: a.path.compareTo(b.path)
 }
 internal suspend fun WorkspaceDirectoryRepository.files(path: String, hidden: Boolean, query: String, recursive: Boolean): List<WorkspaceFileEntry> {
     val result = mutableListOf<WorkspaceFileEntry>()
     val pending = ArrayDeque<String>().apply { add(path) }
     while (pending.isNotEmpty()) {
         currentCoroutineContext().ensureActive()
-        entries(pending.removeLast(), hidden).forEach { file ->
+        unsortedEntries(pending.removeLast(), hidden).forEach { file ->
             currentCoroutineContext().ensureActive()
-            val link = Files.isSymbolicLink(file.toPath())
             val attrs = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-            val row = WorkspaceFileEntry(guest(file), file.name, file.isDirectory, link, if (attrs.isRegularFile) attrs.size() else 0L, attrs.lastModifiedTime().toMillis())
+            val link = attrs.isSymbolicLink
+            // Directory shortcuts retain their followed classification; all other metadata is no-follow.
+            val directory = if (link) file.isDirectory else attrs.isDirectory
+            val row = WorkspaceFileEntry(guest(file), file.name, directory, link, if (attrs.isRegularFile) attrs.size() else 0L, attrs.lastModifiedTime().toMillis())
             if (query.isBlank() || file.name.contains(query, ignoreCase = true)) result += row
             if (recursive && query.isNotBlank() && row.directory && !link) pending.add(row.path)
         }

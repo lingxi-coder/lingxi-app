@@ -49,6 +49,42 @@ final class WorkspaceFilesTests: XCTestCase {
         XCTAssertFalse(entries.contains { $0.name == ".hidden" })
         XCTAssertEqual(entries.first { $0.name == "file2.txt" }?.byteCount, 3)
     }
+    func testUnsortedEnumerationPreservesMetadataAndPresentationSorts() async throws {
+        _ = try await repo.createDirectory(in: paths.guestHome, name: "sub")
+        _ = try await repo.createDirectory(in: paths.guestHome, name: ".hidden")
+        try write("sub/file2.txt", "inside"); try write("file10.txt", "longer"); try write("file2.txt", "two")
+        try write(".hidden/file2.txt", "hidden")
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("files-outside-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try Data("outside".utf8).write(to: outside.appendingPathComponent("file2.txt"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("shortcut"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("linked-file"), withDestinationURL: root.appendingPathComponent("file2.txt"))
+        let expected = try await repo.entries(at: paths.guestHome, includingHidden: false)
+        for sort in WorkspaceFileSort.allCases {
+            let actual = try await repo.files(at: paths.guestHome, hidden: false, query: "", recursive: false, sort: sort)
+            XCTAssertEqual(actual, WorkspaceDirectoryEntry.sorted(expected, by: sort))
+        }
+        XCTAssertTrue(try XCTUnwrap(expected.first { $0.name == "shortcut" }).isSymbolicLink)
+        XCTAssertTrue(try XCTUnwrap(expected.first { $0.name == "linked-file" }).isSymbolicLink)
+        let search = try await repo.files(at: paths.guestHome, hidden: false, query: "file2", recursive: true)
+        XCTAssertEqual(search.map(\.path), [paths.guestHome + "/file2.txt", paths.guestHome + "/sub/file2.txt"])
+    }
+    func testEqualPresentationKeysHaveDeterministicNameAndPathTies() {
+        let rows = ["/home/brand/z/same.txt", "/home/brand/a/same.txt", "/home/brand/same.txt"].map {
+            WorkspaceDirectoryEntry(path: $0, name: "same.txt", isDirectory: false, isSymbolicLink: false, byteCount: 5)
+        }
+        for sort in WorkspaceFileSort.allCases {
+            let expected = rows.map(\.path).sorted()
+            XCTAssertEqual(WorkspaceDirectoryEntry.sorted(rows, by: sort).map(\.path), expected)
+            XCTAssertEqual(WorkspaceDirectoryEntry.sorted(Array(rows.reversed()), by: sort).map(\.path), expected)
+        }
+        let sameCollation = ["note.txt", "NOTE.txt"].map {
+            WorkspaceDirectoryEntry(path: "/home/brand/" + $0, name: $0, isDirectory: false, isSymbolicLink: false, byteCount: 0)
+        }
+        XCTAssertEqual(WorkspaceDirectoryEntry.sorted(sameCollation, by: .name),
+                       WorkspaceDirectoryEntry.sorted(Array(sameCollation.reversed()), by: .name))
+    }
     func testFileRenameMoveAndSavedDirectoryIdentity() async throws {
         let folder = try await repo.createDirectory(in: paths.guestHome, name: "source")
         let target = try await repo.createDirectory(in: paths.guestHome, name: "target")

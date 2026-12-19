@@ -1,5 +1,6 @@
-import { lstat, readdir, realpath } from 'node:fs/promises';
+import { lstat, opendir, realpath } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { alphabeticalDirectoryPrefix, BoundedStableSelection } from './file-search-selection';
 
 export const MAX_WORKSPACE_FILES = 50_000;
 export const MAX_WORKSPACE_DIRECTORIES = 20_000;
@@ -124,11 +125,15 @@ async function buildWorkspaceFileIndex(workspace: string): Promise<WorkspaceFile
     const current = directories[directoryCursor++]!;
     let entries;
     try {
-      entries = await readdir(current.absolute, { withFileTypes: true });
+      // Keep one sentinel beyond the remaining budget to preserve exact-boundary
+      // truncation, without retaining or sorting the entire directory.
+      entries = await alphabeticalDirectoryPrefix(
+        await opendir(current.absolute),
+        MAX_WORKSPACE_ENTRIES - visitedEntries + 1,
+      );
     } catch {
       continue;
     }
-    entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
       visitedEntries += 1;
       if (files.length >= MAX_WORKSPACE_FILES || visitedEntries > MAX_WORKSPACE_ENTRIES) {
@@ -201,19 +206,24 @@ export class WorkspaceFileSearch {
       this.index = index;
     }
 
-    const matches = index.files
-      .map((path) => ({ path, score: scorePath(path, normalizedQuery) }))
-      .filter((entry): entry is { path: string; score: number } => entry.score !== undefined)
-      .sort((left, right) => left.score - right.score || left.path.localeCompare(right.path));
-    const directoryMatches = index.directories
-      .map((path) => ({ path, score: scorePath(path, normalizedQuery.replace(/\/$/, '')) }))
-      .filter((entry): entry is { path: string; score: number } => entry.score !== undefined)
-      .sort((left, right) => left.score - right.score || left.path.localeCompare(right.path));
+    const select = (paths: string[], query: string) => {
+      const matches = new BoundedStableSelection<{ path: string; score: number }>(
+        boundedLimit,
+        (left, right) => left.score - right.score || left.path.localeCompare(right.path),
+      );
+      for (const path of paths) {
+        const score = scorePath(path, query);
+        if (score !== undefined) matches.add({ path, score });
+      }
+      return { paths: matches.sorted().map((entry) => entry.path), truncated: matches.total > boundedLimit };
+    };
+    const matches = select(index.files, normalizedQuery);
+    const directoryMatches = select(index.directories, normalizedQuery.replace(/\/$/, ''));
 
     return {
-      files: matches.slice(0, boundedLimit).map((entry) => entry.path),
-      directories: directoryMatches.slice(0, boundedLimit).map((entry) => entry.path),
-      truncated: index.truncated || matches.length > boundedLimit || directoryMatches.length > boundedLimit,
+      files: matches.paths,
+      directories: directoryMatches.paths,
+      truncated: index.truncated || matches.truncated || directoryMatches.truncated,
     };
   }
 }

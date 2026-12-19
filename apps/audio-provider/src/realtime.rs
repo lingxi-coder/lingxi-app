@@ -1455,30 +1455,33 @@ mod tests {
     }
     #[tokio::test]
     async fn chat_recording_uses_only_the_confirmed_audio_and_question() {
-        let transport=Arc::new(crate::tests::NativeWireCapture::default());
-        let host=AudioProviderHost::test_with_transport(transport.clone(),Some("fixture"));
-        let mut context=prepared();
-        context.session_profile_name="openai".into();
-        context.profile_name=Some("openai".into());
-        context.instructions="PRIVATE_PROJECT".into();
+        let transport = Arc::new(crate::tests::NativeWireCapture::default());
+        let host = AudioProviderHost::test_with_transport(transport.clone(), Some("fixture"));
+        let mut context = prepared();
+        context.session_profile_name = "openai".into();
+        context.profile_name = Some("openai".into());
+        context.instructions = "PRIVATE_PROJECT".into();
         let req=host.parse(&json!({"operationId":"one","kind":"realtime","interaction":"chat_voice",
             "question":"describe","cloud":{"binding":"explicit_profile","profileId":"openai","modelId":"gpt-audio-1.5"}}).to_string()).unwrap();
-        let (lane,mut events)=chat_reply::start(&host,req,context,()).await.unwrap();
-        let ready:Value=serde_json::from_str(&events.recv().await.unwrap()).unwrap();
-        assert_eq!(ready["type"],"session_ready");
-        lane.send_audio(vec![0;3200]).unwrap();
+        let (lane, mut events) = chat_reply::start(&host, req, context, ()).await.unwrap();
+        let ready: Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+        assert_eq!(ready["type"], "session_ready");
+        lane.send_audio(vec![0; 3200]).unwrap();
         lane.commit_input().unwrap();
-        let next=tokio::time::timeout(Duration::from_secs(3),events.recv()).await.unwrap().unwrap();
-        let delta:Value=serde_json::from_str(&next).unwrap();
-        assert_eq!(delta["audioBase64"],"AQI=","{delta}");
+        let next = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let delta: Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(delta["audioBase64"], "AQI=", "{delta}");
         lane.close().await.unwrap();
-        let sent=transport.sent.lock().unwrap();
-        assert_eq!(sent.len(),1);
+        let sent = transport.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
         assert!(sent[0].0.ends_with("/chat/completions"));
-        let body:Value=serde_json::from_slice(&sent[0].1).unwrap();
+        let body: Value = serde_json::from_slice(&sent[0].1).unwrap();
         assert!(!body.to_string().contains("PRIVATE_PROJECT"));
-        assert_eq!(body["messages"][0]["content"][1]["text"],"describe");
-        assert_eq!(body["audio"]["format"],"pcm16");
+        assert_eq!(body["messages"][0]["content"][1]["text"], "describe");
+        assert_eq!(body["audio"]["format"], "pcm16");
     }
     fn prepared() -> orchestrator::RealtimeAgentContext {
         orchestrator::RealtimeAgentContext {

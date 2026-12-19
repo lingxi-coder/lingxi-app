@@ -15,13 +15,13 @@ use tokio_util::sync::CancellationToken;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_AUDIO_BYTES: usize = 12 * 1024 * 1024;
 
+mod duplex;
 pub mod media_attachment;
 pub mod media_cloud;
 pub mod media_configuration;
 pub mod media_host;
 pub mod media_native;
 pub mod media_store;
-mod duplex;
 pub mod realtime;
 
 pub use media_attachment::{AppMediaConversationAttachment, AudioConfigurationSnapshot};
@@ -250,19 +250,23 @@ impl AudioProviderHost {
                 "audio operation requires identity, deadline and bounded payload",
             ));
         }
-        if request
-            .interaction
-            .as_deref()
-            .is_some_and(|mode| !matches!(mode, "turn_based" | "interruptible" | "isolated" | "chat_voice"))
-        {
+        if request.interaction.as_deref().is_some_and(|mode| {
+            !matches!(
+                mode,
+                "turn_based" | "interruptible" | "isolated" | "chat_voice"
+            )
+        }) {
             return Err(failure(
                 "invalid_request",
                 "unknown realtime interaction mode",
             ));
         }
-        if request.question.as_ref().is_some_and(|q| q.len()>16384 || request.interaction.as_deref()!=Some("chat_voice")) ||
-          (request.interaction.as_deref()==Some("chat_voice") && request.kind!="realtime"){
-            return Err(failure("invalid_request","invalid recording question"));
+        if request.question.as_ref().is_some_and(|q| {
+            q.len() > 16384 || request.interaction.as_deref() != Some("chat_voice")
+        }) || (request.interaction.as_deref() == Some("chat_voice")
+            && request.kind != "realtime")
+        {
+            return Err(failure("invalid_request", "invalid recording question"));
         }
         Ok(request)
     }
@@ -314,7 +318,11 @@ impl AudioProviderHost {
             .bound_services
             .resolve_audio_account(
                 &route.profile_name,
-                if request.interaction.as_deref()==Some("chat_voice"){audio::AudioOperation::ChatReply}else{operation(&request.kind)?},
+                if request.interaction.as_deref() == Some("chat_voice") {
+                    audio::AudioOperation::ChatReply
+                } else {
+                    operation(&request.kind)?
+                },
                 request.cloud.model_id.as_deref(),
                 (request.cloud.binding == "follow_session"
                     && route.account_scope
@@ -742,7 +750,7 @@ mod tests {
             body: Vec<u8>,
         ) -> Result<sdk::StreamResponse, sdk::protocol::LlmError> {
             use futures::StreamExt;
-            let chat=url.ends_with("/chat/completions");
+            let chat = url.ends_with("/chat/completions");
             let transcription = url.ends_with("/audio/transcriptions");
             self.sent.lock().unwrap().push((url, body));
             let response = if chat {
@@ -756,7 +764,9 @@ mod tests {
                 status: 200,
                 headers: vec![(
                     "content-type".into(),
-                    if chat { "text/event-stream" } else if transcription {
+                    if chat {
+                        "text/event-stream"
+                    } else if transcription {
                         "application/json"
                     } else {
                         "audio/pcm"

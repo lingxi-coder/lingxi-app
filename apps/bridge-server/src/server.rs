@@ -4234,14 +4234,17 @@ impl BridgeConnection {
                     && bound.0 == current
                     && bound.1.as_ref() == Some(&profile_id)
                 {
-                    llm_runtime::recorded_prompt::stage(session_id, profile_id, model, text, wav_base64)
-                        .ok()
+                    llm_runtime::recorded_prompt::stage(
+                        session_id, profile_id, model, text, wav_base64,
+                    )
+                    .ok()
                 } else {
                     None
                 };
                 let Some(caption) = caption else {
                     let sink = self.unscoped_event_sink();
-                    let message: ClientTextDto = "Invalid recording or stale audio destination.".into();
+                    let message: ClientTextDto =
+                        "Invalid recording or stale audio destination.".into();
                     sink.emit(ClientEvent::Error {
                         kind: ErrorKindDto::Rejected,
                         message: message.clone(),

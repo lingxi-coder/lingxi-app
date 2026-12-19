@@ -418,7 +418,13 @@ else
 fi
 
 log 'building private Team host and worker from the authoritative Harness pin'
-node "${SCRIPT_DIR}/team-runtime.mjs"
+if [[ -n "${LINGXI_VALIDATED_NATIVE_REUSE_RECEIPT:-}" ]]; then
+  # Local recovery of this isolated build; signing and both verification stages
+  # remain mandatory. The receipt checks current source and exact binary bytes.
+  node "${REPO_ROOT}/../verify-native-reuse.mjs" "$LINGXI_VALIDATED_NATIVE_REUSE_RECEIPT"
+else
+  node "${SCRIPT_DIR}/team-runtime.mjs"
+fi
 
 log 'packaging and signing the Electron app'
 (

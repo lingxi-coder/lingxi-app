@@ -501,15 +501,12 @@ class LocalAppAgentAcceptanceTest {
         val terminal = events.getJSONObject(events.length() - 1)
         assertEquals("A browser reload must recover the existing run without a second start", 1, startedEvents.size)
         assertEquals(input.runId, startedEvents.single().getString("runId"))
-        val startedInput = startedEvents.single().getJSONObject("input")
-        val submittedOptions = startedInput.getJSONObject("forwardedProps").getJSONObject("com.lingxi.localApp")
-        assertEquals(input.skillId, submittedOptions.getJSONArray("skills").getString(0))
-        assertEquals(1, submittedOptions.getJSONArray("skills").length())
-        assertFalse("The submitted AG-UI user input must not reveal the Skill nonce",
-            startedInput.toString().contains(input.skillNonce))
+        val start = startedEvents.single()
+        assertEquals(task.getString("threadId"), start.getString("threadId"))
+        assertFalse("RUN_STARTED must not expose the request payload", start.has("input"))
+        assertFalse(start.toString().contains(input.skillNonce))
         assertEquals("RUN_FINISHED", terminal.getString("type"))
         assertEquals(input.runId, terminal.getString("runId"))
-        assertFalse(submittedOptions.has("outputSchema"))
         val result = assertPlainChatReply(events, input.runId, task.getString("threadId"), input.skillNonce)
         assertEquals("The browser-side read-only recovery marker correlates this public run",
             "agui:p:${input.reportKey}:${input.runId}", browserMarker.getString("title"))
@@ -523,8 +520,13 @@ class LocalAppAgentAcceptanceTest {
         val history = agentCall(input.launch, "agent.chats.history",
             JSONObject().put("chatId", chat.getString("chatId")).put("limit", 50)) as JSONObject
         val historyMessages = history.getJSONArray("messages")
-        val reply = (0 until historyMessages.length()).map { historyMessages.getJSONObject(it) }
-            .single { it.optString("role") == "assistant" }
+        assertEquals(2, historyMessages.length())
+        val submitted = historyMessages.getJSONObject(0)
+        assertEquals("user", submitted.getString("role"))
+        assertFalse(submitted.toString().contains(input.skillNonce))
+        assertTrue(submitted.get("content").toString().contains(input.prompt))
+        val reply = historyMessages.getJSONObject(1)
+        assertEquals("assistant", reply.getString("role"))
         assertEquals(result.getString("id"), reply.getString("id"))
         assertEquals(input.skillNonce, reply.getString("content"))
 
@@ -994,6 +996,11 @@ class LocalAppAgentAcceptanceTest {
                     }}
                   };
                   phase='R';
+                  const options=input.forwardedProps['com.lingxi.localApp'];
+                  if(options.skills.length!==1||options.skills[0]!==skillId||'outputSchema' in options||
+                     JSON.stringify(input.messages).includes('SKILL_NONCE_')){
+                    throw new Error('Invalid Skill request before submission.');
+                  }
                   const sent=await chat.send(input);
                   if(sent.newMessages?.length!==1||sent.newMessages[0].role!=='assistant'||!sent.newMessages[0].content){
                     throw new Error('Persistent Host/Harness Chat did not return a Skill answer.');

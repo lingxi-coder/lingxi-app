@@ -458,7 +458,7 @@ class UnifiedLocalAppsAcceptanceTest {
                     43 -> "npm"
                     else -> "shell"
                 }
-                assertEquals("guest-probe=$probe " + tools.stderr, 0, tools.exitCode)
+                assertEquals("guest-probe=$probe", 0, tools.exitCode)
                 assertTrue("guest-probe=uid-value", tools.stdout.startsWith("1000\n"))
                 assertTrue("guest-probe=home-value", tools.stdout.startsWith("1000\n${directories.guestHome}\n"))
 

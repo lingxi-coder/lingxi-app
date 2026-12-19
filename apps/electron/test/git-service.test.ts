@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import type { watch as fsWatch } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, mkdir, symlink } from 'node:fs/promises';
@@ -104,4 +106,31 @@ test('external replacement merge is not owned by the application', async t => {
  f.run('switch','main');await writeFile(path.join(f.root,'a'),'main\n');f.run('commit','-am','main');
  await assert.rejects(f.service.request(f.scope,{kind:'merge',branch:'first',token:await f.token()}));f.run('merge','--abort');assert.throws(()=>f.run('merge','--no-edit','second'));
  const status=(await f.service.request(f.scope,{kind:'status'})).status!;assert.equal(status.merging,true);assert.equal(status.mergeOwned,false);await assert.rejects(f.service.request(f.scope,{kind:'mergeAbort',token:status.token}),/not started/);
+});
+
+test('an asynchronous Git watcher failure degrades once and releases shared handles', async t => {
+  const f = await fixture(t);
+  const watchers: EventEmitter[] = [];
+  let closed = 0;
+  const watchDirectory = () => {
+    const watcher = Object.assign(new EventEmitter(), { close: () => { closed++; } });
+    watchers.push(watcher);
+    return watcher;
+  };
+  const service = new GitService({ watchDirectory: watchDirectory as unknown as typeof fsWatch });
+  t.after(() => service.dispose());
+  const first = await service.watch(f.scope);
+  const count = watchers.length;
+  const second = await service.watch(f.scope);
+  assert.equal(watchers.length, count);
+  let changes = 0;
+  service.onChanged(() => { changes++; });
+  for (const watcher of watchers) watcher.emit('error', new Error('EMFILE'));
+  first();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(changes, 1);
+  second();
+  assert.equal(closed, count);
+  for (const watcher of watchers) watcher.emit('error', new Error('late event'));
+  assert.equal(closed, count);
 });

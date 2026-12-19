@@ -36,6 +36,7 @@ export class GitService {
     }>();
     constructor(private options: {
         isBusy?: (root: string) => boolean | Promise<boolean>;
+        watchDirectory?: typeof fsWatch;
     } = {}) { }
     onChanged(callback: (event: GitEvent) => void): () => void { this.events.on('change', callback); return () => { this.events.off('change', callback); }; }
     async resolve(scope: GitScope): Promise<Repository | null> {
@@ -70,20 +71,51 @@ export class GitService {
             } };
         }
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const handles: FSWatcher[] = [];
-        const invalidate = () => { clearTimeout(timer); timer = setTimeout(() => this.events.emit('change', { root: repo.root }), 180); timer.unref(); };
+        const handles = new Set<FSWatcher>();
+        let fallback: ReturnType<typeof setInterval> | undefined;
+        let closed = false;
+        const invalidate = () => {
+            if (closed) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => this.events.emit('change', { root: repo.root }), 180);
+            timer.unref();
+        };
+        // FSEvents can report exhaustion asynchronously after watch() succeeded.
+        // Share one fallback timer across all affected paths and subscribers.
+        const degraded = () => {
+            if (closed || fallback) return;
+            invalidate();
+            fallback = setInterval(invalidate, 5000);
+            fallback.unref();
+        };
+        const watch = this.options.watchDirectory ?? fsWatch;
         for (const dir of new Set([repo.root, repo.gitDir, repo.commonDir])) {
+            let handle: FSWatcher;
             try {
-                handles.push(fsWatch(dir, { recursive: true }, invalidate));
-            }
-            catch {
+                handle = watch(dir, { recursive: true }, invalidate);
+            } catch {
                 try {
-                    handles.push(fsWatch(dir, invalidate));
+                    handle = watch(dir, invalidate);
+                } catch {
+                    degraded();
+                    continue;
                 }
-                catch { }
             }
+            handles.add(handle);
+            handle.on('error', () => {
+                if (!handles.delete(handle)) return;
+                handle.close();
+                degraded();
+            });
         }
-        const close = () => { clearTimeout(timer); handles.forEach(h => h.close()); this.watchers.delete(close); };
+        const close = () => {
+            closed = true;
+            clearTimeout(timer);
+            clearInterval(fallback);
+            handles.forEach(h => h.close());
+            handles.clear();
+            this.watchers.delete(close);
+        };
         this.watchers.add(close);
         this.sharedWatches.set(repo.root, { references: 1, close });
         let released = false;

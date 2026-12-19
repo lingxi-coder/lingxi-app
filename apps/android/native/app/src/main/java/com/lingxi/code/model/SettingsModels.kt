@@ -108,6 +108,8 @@ data class GenericProvider(
     /** Setup facts captured from the official directory when this entry is added. */
     val catalogBaseUrl: String? = null,
     val catalogProtocol: String? = null,
+    /** Explicit token limits keyed by the exact request model, including namespace. */
+    val contextWindows: Map<String, Int> = emptyMap(),
 )
 
 data class Skill(

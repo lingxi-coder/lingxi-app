@@ -12,6 +12,24 @@ import org.junit.Test
 
 class ProviderProfileMappingTest {
     @Test
+    fun customContextWindowIsScopedToExactRequestModel() {
+        val profile = provider(preset = "custom", url = "http://127.0.0.1:8790/v1").copy(
+            model = "test/model",
+            contextWindows = mapOf("test/model" to 128_000),
+        )
+        val saved = ProviderSettingsRepository.encodeProvidersJson(listOf(profile))
+        val restored = ProviderSettingsRepository.decodeProvidersJson(saved).single()
+        fun model(row: GenericProvider): org.json.JSONObject {
+            val config = ProviderSettingsRepository.buildEngineLaunchConfig(listOf(row))
+            return org.json.JSONObject(config.providerProfilesJson).getJSONObject(row.id)
+                .getJSONArray("models").getJSONObject(0)
+        }
+        assertEquals(128_000, model(restored).getJSONObject("metadata").getInt("contextWindowTokens"))
+        assertFalse(model(restored.copy(model = "other/model")).has("metadata"))
+        assertFalse(model(restored.copy(contextWindows = mapOf("test/model" to 0))).has("metadata"))
+    }
+
+    @Test
     fun catalogEndpoint_usesStableBuiltInExecutionBinding() {
         val provider = provider(
             preset = "openai",

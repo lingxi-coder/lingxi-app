@@ -224,13 +224,19 @@ class ProviderSettingsRepository(context: Context) {
             if (baseUrl.isEmpty()) return null
             val models = listOf(provider.model.trim()).filter { it.isNotBlank() }
             if (models.isEmpty()) return null
+            fun modelProfile(id: String) = JSONObject().apply {
+                put("id", id)
+                provider.contextWindows[id]?.takeIf { it > 0 }?.let { tokens ->
+                    put("metadata", JSONObject().put("contextWindowTokens", tokens))
+                }
+            }
             return JSONObject().apply {
                 put("type", type)
                 put("baseUrl", baseUrl)
                 put(
                     "models",
                     JSONArray().apply {
-                        models.forEach { model -> put(JSONObject().put("id", model)) }
+                        models.forEach { put(modelProfile(it)) }
                     },
                 )
                 // A single connection would rename the engine profile to
@@ -251,7 +257,7 @@ class ProviderSettingsRepository(context: Context) {
                                             put(
                                                 "models",
                                                 JSONArray().apply {
-                                                    restricted.forEach { put(JSONObject().put("id", it)) }
+                                                    restricted.forEach { put(modelProfile(it)) }
                                                 },
                                             )
                                         }
@@ -299,6 +305,13 @@ class ProviderSettingsRepository(context: Context) {
                 showInModelPicker = obj.optBoolean("showInModelPicker", true),
                 visibleModelIds = distinctModelIds(obj.optJSONArray("visibleModelIds")),
                 connections = readConnections(obj.optJSONArray("connections")),
+                contextWindows = buildMap {
+                    val limits = obj.optJSONObject("contextWindows") ?: return@buildMap
+                    limits.keys().forEach { id ->
+                        val tokens = limits.opt(id) as? Int
+                        if (id.isNotBlank() && tokens != null && tokens > 0) put(id, tokens)
+                    }
+                },
             )
 
         /** `null` for an absent array, so "inherits everything" stays distinct from "serves nothing". */
@@ -337,6 +350,9 @@ class ProviderSettingsRepository(context: Context) {
                 put("name", provider.name)
                 put("url", provider.url)
                 put("model", provider.model)
+                if (provider.contextWindows.isNotEmpty()) {
+                    put("contextWindows", JSONObject(provider.contextWindows))
+                }
                 put("cx", provider.cx)
                 put("isDefault", provider.isDefault)
                 put("enabled", provider.enabled)

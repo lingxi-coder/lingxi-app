@@ -2790,14 +2790,6 @@ pub(crate) async fn run_ratatui_with_initial_state(
         .filter(|name| !name.is_empty())
         .map(|name| format!(" · {name}"))
         .unwrap_or_default();
-    let fusion_notice =
-        if lingxi_core::host::fusion_setup::startup_notice(&fusion_settings.lock().unwrap().roles)
-            .is_some()
-        {
-            "\n  Fusion has no models configured · /fusion setup"
-        } else {
-            ""
-        };
     let auto_notice = if fresh_launch
         && initial_permission_mode == permission::PermissionMode::Auto
         && migrations::global_config::global_config_path()
@@ -2818,7 +2810,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
         0,
         tui::RenderedMessage::SystemText {
             body: format!(
-                "✻ {} Code ({})\n  {current_model}{provider}\n  {directory}{fusion_notice}{auto_notice}",
+                "✻ {} Code ({})\n  {current_model}{provider}\n  {directory}{auto_notice}",
                 branding::PRODUCT_NAME,
                 session.doctor.cli_version,
             ),

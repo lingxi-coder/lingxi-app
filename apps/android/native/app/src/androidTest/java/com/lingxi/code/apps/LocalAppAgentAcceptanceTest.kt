@@ -1493,7 +1493,13 @@ class LocalAppAgentAcceptanceTest {
         val model = (0 until models.length()).map { models.getJSONObject(it) }.firstOrNull {
             it.getString("modelId") == requestedModel && (requestedProvider == null || it.getString("providerId") == requestedProvider) &&
                 it.optBoolean("canSelect") && (!photo || (it.optBoolean("supportsImages") && it.optBoolean("supportsStructuredOutput")))
-        } ?: error("Configure a vision/tool-capable model or select it explicitly with agentProvider/agentModel")
+        } ?: run {
+            val rows = (0 until models.length()).map { models.getJSONObject(it) }
+            val profileRows = rows.filter { it.optString("providerId") == requestedProvider }
+            val matches = profileRows.filter { it.optString("modelId") == requestedModel }
+            error("Model selection failed (catalog=${rows.size}, profile=${profileRows.size}, " +
+                "matched=${matches.size}, selectable=${matches.count { it.optBoolean("canSelect") }}, photo=$photo)")
+        }
         val capabilityFields = JSONObject()
         model.keys().forEach { key ->
             if (key in setOf("providerId", "modelId", "canSelect", "tools") ||

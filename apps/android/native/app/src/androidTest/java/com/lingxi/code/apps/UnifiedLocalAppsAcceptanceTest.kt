@@ -38,6 +38,31 @@ class UnifiedLocalAppsAcceptanceTest {
         return null
     }
 
+    private suspend fun tap(tile: android.view.accessibility.AccessibilityNodeInfo) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        check(tile.isVisibleToUser)
+        val bounds = android.graphics.Rect().also(tile::getBoundsInScreen)
+        check(!bounds.isEmpty)
+        val finger = android.view.MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+        }
+        val point = android.view.MotionEvent.PointerCoords().apply {
+            x = bounds.exactCenterX()
+            y = bounds.exactCenterY()
+            size = 1f
+        }
+        val down = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            if (action == android.view.MotionEvent.ACTION_UP) delay(65)
+            point.pressure = if (action == android.view.MotionEvent.ACTION_DOWN) 1f else 0f
+            val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                action, 1, arrayOf(finger), arrayOf(point), 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+        }
+    }
+
     @Test
     fun externalBrowserPhotoPickerReturnsBrowserFile() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -47,14 +72,17 @@ class UnifiedLocalAppsAcceptanceTest {
         check(File(localAppFixtures(context), "static").copyRecursively(source))
         File(source, "dist/index.html").writeText("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-            <button id="pick">Choose acceptance photo</button><pre id="result">Waiting</pre>
+            <button id="pick" hidden>Choose acceptance photo</button><pre id="result">Waiting</pre>
             <script type="module">
             import "/__local_app_sdk.js";
             document.getElementById('pick').addEventListener('click',async()=>{
               try { const [file]=await localApp.files.pick({multiple:false});
                 document.getElementById('result').textContent=file ? `${'$'}{file.name}|${'$'}{file.size}|${'$'}{file.type}` : 'cancelled';
               } catch(error) { document.getElementById('result').textContent=String(error); }
-            });</script>
+            });
+            // Expose the button only after module loading and handler registration.
+            document.getElementById('pick').hidden=false;
+            </script>
         """.trimIndent())
         val published = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
         val record = published.getJSONObject("record").appRecord()
@@ -95,17 +123,18 @@ class UnifiedLocalAppsAcceptanceTest {
                 withTimeout(20_000) {
                     while (find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo") == null) delay(250)
                 }
-                var button = find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo")
-                while (button != null && !button.isClickable) button = button.parent
-                assertTrue("Browser page should expose its photo picker", button?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
+                // Chrome requires a user gesture for the browser file chooser.
+                val button = requireNotNull(find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo"))
+                check(button.packageName?.toString() in browserPackages)
+                tap(button)
                 withTimeout(25_000) {
                     while (true) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         // A browser can ask for camera access before showing DocumentsUI.
                         // The fixture only needs a single file selected by its exact name.
-                        if (root?.packageName == "com.google.android.permissioncontroller" &&
-                            find(root, "Allow Chrome to take pictures and record video?") != null) {
-                            find(root, "Deny")?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        if (root?.packageName == "com.google.android.permissioncontroller") {
+                            val deny = find(root, "Don’t allow")
+                            if (deny != null && deny.isVisibleToUser) tap(deny)
                             delay(250)
                             continue
                         }
@@ -122,26 +151,7 @@ class UnifiedLocalAppsAcceptanceTest {
                             val tile = generateSequence(item) { it.parent }.firstOrNull {
                                 it.collectionItemInfo != null || it.viewIdResourceName == "com.google.android.documentsui:id/item_root"
                             } ?: error("The selected photo is not in the DocumentsUI file grid")
-                            val bounds = android.graphics.Rect().also(tile::getBoundsInScreen)
-                            check(!bounds.isEmpty)
-                            val finger = android.view.MotionEvent.PointerProperties().apply {
-                                id = 0
-                                toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
-                            }
-                            val point = android.view.MotionEvent.PointerCoords().apply {
-                                x = bounds.exactCenterX()
-                                y = bounds.exactCenterY()
-                                size = 1f
-                            }
-                            val down = android.os.SystemClock.uptimeMillis()
-                            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-                                if (action == android.view.MotionEvent.ACTION_UP) delay(65)
-                                point.pressure = if (action == android.view.MotionEvent.ACTION_DOWN) 1f else 0f
-                                val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
-                                    action, 1, arrayOf(finger), arrayOf(point), 0, 0, 1f, 1f, 0, 0,
-                                    android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
-                                try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
-                            }
+                            tap(tile)
                             delay(500)
                             if (instrumentation.uiAutomation.rootInActiveWindow?.packageName != item.packageName) break
                         }

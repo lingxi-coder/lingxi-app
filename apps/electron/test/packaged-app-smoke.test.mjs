@@ -9,6 +9,7 @@ import vm from 'node:vm';
 
 import {
   APP_USER_DATA_SUBPATH,
+  observeColdHandshake,
   assertPackagedAnonymousAccount,
   assertPackagedIpcHandlers,
   assertTemporaryBrokerLaunchdIdentity,
@@ -639,4 +640,71 @@ test('temporary Broker guard rejects foreign and replaced launchd identities', {
   ), /service label must match/);
   const invalidPid = output(target, plistPath, programPath).replace('pid = 4242', 'pid = not-a-pid');
   assert.throws(() => assertTemporaryBrokerLaunchdIdentity(invalidPid, paths), /PID must be valid/);
+});
+
+function coldFixture() {
+  const bus = new EventEmitter();
+  const commands = [];
+  const subscribe = channel => callback => {
+    bus.on(channel, callback);
+    return () => bus.off(channel, callback);
+  };
+  const api = {
+    onEvent: subscribe('event'),
+    onConnectionStateChanged: subscribe('state'),
+    async openSession(project, sessionId) { return { activeSession: { sessionId } }; },
+    async command(id, { type }) { commands.push([id, type]); },
+    remoteControl: { async status() { return { enabled: false }; }, async sessions() { return { sessions: [] }; } },
+  };
+  const connect = (sessionId = 'cold') => bus.emit('state', { sessionId, event: { status: 'connected' } });
+  const resume = (sessionId = 'cold') => {
+    bus.emit('event', { sessionId, event: { type: 'session_resumed', session_id: sessionId, messages: [{}] } });
+    bus.emit('event', { sessionId, event: { type: 'model_changed' } });
+  };
+  return { api, commands, connect, resume, bus };
+}
+
+for (const order of ['connected-first', 'reply-first', 'replay-last']) {
+  test(`cold handshake waits for the target session and requests metadata once (${order})`, async () => {
+    const { api, commands, connect, resume, bus } = coldFixture();
+    const pending = observeColdHandshake(api, '/project', 'cold');
+    connect('other');
+    resume('other');
+    assert.deepEqual(commands, []);
+    if (order === 'reply-first') {
+      resume();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    connect();
+    connect();
+    assert.deepEqual(commands, ['list_models', 'get_conversation_controls', 'task_list', 'list_session_agents']
+      .map(type => ['cold', type]));
+    if (order === 'replay-last') await new Promise(resolve => setImmediate(resolve));
+    if (order !== 'reply-first') resume();
+    const result = await pending;
+    assert.equal(result.connectedAtReply, order !== 'reply-first');
+    assert.equal(result.commands.length, 4);
+    assert.deepEqual(bus.eventNames(), []);
+  });
+}
+
+test('cold handshake rejects missing or unrelated notifications and releases both subscriptions', async () => {
+  for (const missing of ['connected', 'resumed', 'model']) {
+    const { api, connect, resume, bus } = coldFixture();
+    const pending = observeColdHandshake(api, '/project', 'cold', 10);
+    connect('other');
+    resume('other');
+    if (missing !== 'connected') connect();
+    if (missing !== 'model') bus.emit('event', { sessionId: 'cold', event: { type: 'model_changed' } });
+    if (missing !== 'resumed') bus.emit('event', { sessionId: 'cold', event: { type: 'session_resumed', session_id: 'cold', messages: [{}] } });
+    await assert.rejects(pending, new RegExp(missing + '=false'));
+    assert.deepEqual(bus.eventNames(), []);
+  }
+});
+
+test('cold handshake propagates open failure without leaving listeners', async () => {
+  const { api, bus } = coldFixture();
+  api.openSession = async () => { throw new Error('open failed'); };
+  await assert.rejects(observeColdHandshake(api, '/project', 'cold'), /open failed/);
+  assert.deepEqual(bus.eventNames(), []);
 });

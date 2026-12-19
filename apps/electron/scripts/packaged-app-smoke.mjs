@@ -1473,6 +1473,70 @@ async function createPackagedLocalAppSourceSession(page, creatorSessionId, confi
   return sourceSession;
 }
 
+// Serialized into the renderer. IPC invoke replies, state notifications and
+// replayed events can arrive independently. Never infer a handshake from a
+// successful open or bootstrap, and dispatch metadata in the callback itself.
+export async function observeColdHandshake(api, project, id, timeoutMs = 20_000) {
+  const commands = [];
+  const states = [];
+  let connected = false;
+  let resumed = false;
+  let model = false;
+  let notify;
+  const ready = new Promise(resolve => { notify = resolve; });
+  const check = () => { if (connected && resumed && model) notify(); };
+  const offEvent = api.onEvent(({ sessionId, event }) => {
+    if (sessionId !== id) return;
+    if (event.type === 'session_resumed' && event.session_id === id && event.messages.length) resumed = true;
+    if (event.type === 'model_changed') model = true;
+    check();
+  });
+  let offState;
+  let timer;
+  try {
+    offState = api.onConnectionStateChanged(({ sessionId, event }) => {
+      if (sessionId !== id) return;
+      states.push(event.status);
+      if (connected || event.status !== 'connected') return;
+      connected = true;
+      for (const type of ['list_models', 'get_conversation_controls', 'task_list', 'list_session_agents']) {
+        commands.push(api.command(id, { type }).then(() => ({ type }), error => ({ type, error: String(error) })));
+      }
+      check();
+    });
+    const opened = await api.openSession(project, id);
+    const connectedAtReply = connected;
+    await Promise.race([ready, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(
+        `cold session notifications timed out (states=${states.join(',')}, connected=${connected}, resumed=${resumed}, model=${model})`
+      )), timeoutMs);
+    })]);
+    clearTimeout(timer);
+    return { connected, connectedAtReply, resumed, model, commands: await Promise.all(commands),
+      active: opened.activeSession?.sessionId, remoteStatus: await api.remoteControl.status(),
+      remoteSessions: await api.remoteControl.sessions() };
+  } finally {
+    clearTimeout(timer);
+    offEvent();
+    offState?.();
+  }
+}
+
+async function checkColdHandshake(page, project, sessionId) {
+  const result = await evaluate(page,
+    `(${observeColdHandshake.toString()})(window.lingxi, ${JSON.stringify(project)}, ${JSON.stringify(sessionId)})`);
+  log(`cold handshake connected ${result.connectedAtReply ? 'before' : 'after'} open reply`);
+  assert.equal(result.connected, true, 'the cold runtime must publish connected');
+  assert.equal(result.active, sessionId);
+  assert.equal(result.commands.length, 4, 'metadata must be requested from the connected callback');
+  assert.deepEqual(result.commands.filter(command => command.error), [], 'connected-time metadata must wait instead of reporting a resume error');
+  assert(result.resumed,
+    'the exact saved session must restore its persisted transcript');
+  assert(result.model, 'the saved model must be restored');
+  assert.equal(typeof result.remoteStatus.enabled, 'boolean', 'the packaged Remote Control status IPC must remain available');
+  assert(Array.isArray(result.remoteSessions.sessions), 'the packaged Remote Control sessions IPC must remain available');
+}
+
 async function assertColdSessionOpen(page, sessionId, activateWindow) {
   const cycles = Number(process.env.LINGXI_COLD_RELOAD_CYCLES ?? 10);
   assert(Number.isSafeInteger(cycles) && cycles >= 10 && cycles <= 100, 'cold reload cycles must be an integer from 10 to 100');
@@ -1506,35 +1570,7 @@ async function assertColdSessionOpen(page, sessionId, activateWindow) {
   const before = await evaluate(page, 'window.lingxi.bootstrap()');
   assert.equal(before.runtimes.some(runtime => runtime.sessionId === sessionId), false,
     'the saved session must have no live runtime before its first open');
-  const result = await evaluate(page, `(async () => {
-    const id = ${JSON.stringify(sessionId)};
-    const events = [], commands = [];
-    let connected = false;
-    const offEvent = window.lingxi.onEvent(envelope => {
-      if (envelope.sessionId === id) events.push(envelope.event);
-    });
-    const offState = window.lingxi.onConnectionStateChanged(envelope => {
-      if (connected || envelope.sessionId !== id || envelope.event.status !== 'connected') return;
-      connected = true;
-      for (const type of ['list_models', 'get_conversation_controls', 'task_list', 'list_session_agents']) {
-        commands.push(window.lingxi.command(id, {type}).then(() => ({type}), error => ({type, error: String(error)})));
-      }
-    });
-    try {
-      const opened = await window.lingxi.openSession(${JSON.stringify(before.workspace.path)}, id);
-      return {connected, events, commands: await Promise.all(commands), active: opened.activeSession?.sessionId,
-        remoteStatus: await window.lingxi.remoteControl.status(), remoteSessions: await window.lingxi.remoteControl.sessions()};
-    } finally { offEvent(); offState(); }
-  })()`);
-  assert.equal(result.connected, true, 'the cold runtime must publish connected');
-  assert.equal(result.active, sessionId);
-  assert.equal(result.commands.length, 4, 'metadata must be requested at the handshake, before owned resume completes');
-  assert.deepEqual(result.commands.filter(command => command.error), [], 'connected-time metadata must wait instead of reporting a resume error');
-  assert(result.events.some(event => event.type === 'session_resumed' && event.session_id === sessionId && event.messages.length > 0),
-    'the exact saved session must restore its persisted transcript');
-  assert(result.events.some(event => event.type === 'model_changed'), 'the saved model must be restored');
-  assert.equal(typeof result.remoteStatus.enabled, 'boolean', 'the packaged Remote Control status IPC must remain available');
-  assert(Array.isArray(result.remoteSessions.sessions), 'the packaged Remote Control sessions IPC must remain available');
+  await checkColdHandshake(page, before.workspace.path, sessionId);
   // Opening a native session intentionally retains the Teams workspace. Select
   // Projects explicitly before checking the ordinary Code transcript on reload.
   await waitFor(() => evaluate(page, `Boolean(document.querySelector('.desktop-nav-rail .desktop-rail-projects')) && !document.querySelector('.desktop-nav-rail .desktop-rail-projects').disabled && document.querySelector('.desktop-nav-rail')?.getAttribute('aria-disabled') !== 'true'`), { label: 'cold-open renderer session admission before Projects navigation' });
@@ -1556,7 +1592,7 @@ async function assertColdSessionOpen(page, sessionId, activateWindow) {
         await evaluate(page, `window.lingxi.clearSession(${JSON.stringify(sessionId)})`);
         const closed = await evaluate(page, 'window.lingxi.bootstrap()');
         assert(!closed.runtimes.some(runtime => runtime.sessionId === sessionId), 'cold cycle must dispose the previous runtime');
-        await evaluate(page, `window.lingxi.openSession(${JSON.stringify(before.workspace.path)}, ${JSON.stringify(sessionId)})`);
+        await checkColdHandshake(page, before.workspace.path, sessionId);
       } else {
         await restartPackagedBridgeWhenIdle(page, sessionId);
       }

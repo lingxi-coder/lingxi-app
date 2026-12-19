@@ -26,4 +26,4 @@ serde_json.workspace = true
 tokio.workspace = true
 time = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 url = { version = "2", optional = true }
-lingxi-provider-reports = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af", optional = true }
+lingxi-provider-reports = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "618f11dc6f3fa41855ec76e197a89b35baf005fe", optional = true }

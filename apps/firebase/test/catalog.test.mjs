@@ -13,7 +13,17 @@ const admin = async () => ({ uid: 'admin', model_catalog_admin: true, email_veri
 const request = (path, init) => new Request(`https://api.test${path}${path.includes('schemaVersion=') ? capabilitiesQuery : ''}`, init);
 
 test('SDK seed preserves all provider/model identities and fits bounded payload size', () => {
-  const c = validateCatalog(seed); assert.equal(c.providers.length, 12); assert.equal(c.models.length, 26);
+  const c = validateCatalog(seed); assert.equal(c.providers.length, 12); assert.equal(c.models.length, 36);
+  for (const [provider, id, context, output] of [
+    ['openai', 'gpt-6.3-astra', 1050000, 128000],
+    ['gemini', 'gemini-4-neon', 1048576, 65536],
+    ['gemini', 'gemini-helium', 1048576, 65536],
+  ]) {
+    const model = c.models.find(m => m.providerId === provider && m.id === id);
+    assert.equal(model.contextWindow, context);
+    assert.equal(model.maxOutputTokens, output);
+    assert.ok(model.capabilities.tools && model.capabilities.reasoning);
+  }
   for (const p of c.providers) {
     assert.equal(p.executionDefinition.format, 'llm-client-preset-toml');
     assert.equal(createHash('sha256').update(p.executionDefinition.source, 'utf8').digest('hex'), p.executionDefinition.sha256);

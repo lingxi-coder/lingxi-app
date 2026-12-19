@@ -75,7 +75,16 @@ revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD
 dirty = bool(subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain', '--', 'data/providers'], text=True))
 provenance = json.dumps(dict(source='llm-client/data/providers', revision=revision, workingTreeChanges=dirty,
     sourceSha256=digest.hexdigest(), seedSha256=hashlib.sha256(content.encode()).hexdigest(), providers=len(providers), models=len(models)), indent=2) + '\n'
-for name, value in [('seed.json', content), ('seed-provenance.json', provenance)]:
+# Keep the vault's curated provider allowlist, hosts and auth settings intact.
+# Desktop and Web both read this projection independently of the full catalog.
+vault = json.loads((output / 'llm-presets.json').read_text())
+for preset in vault['presets']:
+    provider = next(p for p in providers if p['id'] == preset['id'])
+    preset['defaultModel'] = provider['defaultModelId']
+    preset['models'] = [dict(id=m['id'], name=m['name']) for m in models
+                        if m['providerId'] == preset['id'] and m['status'] == 'active']
+presets = json.dumps(vault, ensure_ascii=False, indent=2) + '\n'
+for name, value in [('seed.json', content), ('seed-provenance.json', provenance), ('llm-presets.json', presets)]:
     path = output / name
     if args.check:
         if not path.exists() or path.read_text() != value:

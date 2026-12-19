@@ -1,11 +1,15 @@
 {
   "anthropic": [
     "claude-sonnet-5",
+    "claude-fable-5-2",
     "claude-opus-5-5",
     "claude-haiku-5-5"
   ],
   "openai": [
     "gpt-6.1-sol",
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
     "gpt-6.1-terra",
     "gpt-6-astra",
     "gpt-6-luna",
@@ -17,6 +21,11 @@
   ],
   "gemini": [
     "gemini-3.8-flash",
+    "gemini-helium",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-4-argon",
     "gemini-3.1-pro-preview"
   ],
   "kimi": [
@@ -38,6 +47,7 @@
   ],
   "qwen": [
     "qwen3.8-max",
+    "qwen4-max",
     "qwen3.8-flash"
   ],
   "minimax": [

@@ -16,6 +16,10 @@
           "name": "Claude Sonnet 5"
         },
         {
+          "id": "claude-fable-5-2",
+          "name": "Claude Fable 5.2"
+        },
+        {
           "id": "claude-opus-5-5",
           "name": "Claude Opus 5.5"
         },
@@ -42,6 +46,18 @@
         {
           "id": "gpt-6.1-sol",
           "name": "GPT-6.1 Sol"
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra"
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "name": "GPT-6.2 Astra"
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2 Sol"
         },
         {
           "id": "gpt-6.1-terra",
@@ -104,6 +120,26 @@
         {
           "id": "gemini-3.8-flash",
           "name": "Gemini 3.8 Flash"
+        },
+        {
+          "id": "gemini-helium",
+          "name": "Gemini Helium"
+        },
+        {
+          "id": "gemini-4-neon",
+          "name": "Gemini Neon"
+        },
+        {
+          "id": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen"
+        },
+        {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon"
+        },
+        {
+          "id": "gemini-4-argon",
+          "name": "Gemini 4 Argon"
         },
         {
           "id": "gemini-3.1-pro-preview",
@@ -229,6 +265,10 @@
         {
           "id": "qwen3.8-max",
           "name": "Qwen3.8 Max"
+        },
+        {
+          "id": "qwen4-max",
+          "name": "Qwen4 Max"
         },
         {
           "id": "qwen3.8-flash",

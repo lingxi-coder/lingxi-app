@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage only changed device resources. The inventory stays outside the signed app."""
+"""Stage only changed iOS resources. The inventory stays outside the signed app."""
 import json
 import os
 from pathlib import Path

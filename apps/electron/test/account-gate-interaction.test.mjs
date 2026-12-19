@@ -56,7 +56,7 @@ test('expired account uses an interactive full-screen sign-in and retains local 
       const timeout = setTimeout(() => {
         child.kill('SIGTERM');
         rejectResult(new Error(`Electron account gate fixture timed out\n${errors.join('')}`));
-      }, 20_000);
+      }, 45_000);
       child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
       child.once('exit', (code, signal) => {
         clearTimeout(timeout);

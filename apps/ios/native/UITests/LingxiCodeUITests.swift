@@ -134,11 +134,15 @@ final class LingxiCodeUITests: XCTestCase {
     }
 
     func testScheduledTaskCenterShowsStatusesAndPreservesDraft() {
+        app.terminate()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(chatSurface.waitForExistence(timeout: 12), app.debugDescription)
         openDrawer()
         app.buttons["drawer.entry.cron"].tap()
         let create = app.buttons["cron.add"]
         XCTAssertTrue(create.waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertEqual(app.navigationBars.matching(identifier: "Scheduled").count, 1, app.debugDescription)
+        XCTAssertEqual(app.navigationBars.matching(identifier: "Scheduled Tasks").count, 1, app.debugDescription)
         XCTAssertTrue(app.buttons["All"].exists, app.debugDescription)
         XCTAssertTrue(app.buttons["Active"].exists, app.debugDescription)
         XCTAssertTrue(app.buttons["Paused"].exists, app.debugDescription)
@@ -185,11 +189,12 @@ final class LingxiCodeUITests: XCTestCase {
             NSPredicate(format: "identifier BEGINSWITH %@", "conversation.timeline.thought.")
         ).firstMatch
         XCTAssertFalse(thought.exists, app.debugDescription)
-        XCTAssertFalse(app.buttons["conversation.timeline.tool-batch.timeline-tools:ui-shell"].exists)
+        let batches = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.timeline.tool-batch."))
+        XCTAssertEqual(batches.count, 0, app.debugDescription)
         app.buttons["conversation.summary-menu"].tap()
         app.buttons["conversation.summary.category.tools"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["conversation.summary-sheet.tools"].firstMatch.waitForExistence(timeout: 5))
-        let toolBatch = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.timeline.tool-batch.")).firstMatch
+        let toolBatch = batches.firstMatch
         XCTAssertTrue(toolBatch.waitForExistence(timeout: 5), app.debugDescription)
         toolBatch.tap()
         let tool = app.descendants(matching: .any)["conversation.tool-call.ui-shell"]
@@ -227,15 +232,8 @@ final class LingxiCodeUITests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(en)"]
         app.launchEnvironment["LINGXI_UI_TEST_LOCAL_APP_REQUIRES_CODE"] = "1"
         app.launch()
-        let summary = app.buttons["conversation.summary-menu"]
-        XCTAssertTrue(summary.waitForExistence(timeout: 10), app.debugDescription)
-        summary.tap()
-        app.buttons["conversation.summary.category.tools"].tap()
-        let sheet = app.otherElements["conversation.summary-sheet.tools"]
-        let batch = sheet.buttons["conversation.timeline.tool-batch.timeline-tools:ui-local-app-requires-code"]
-        XCTAssertTrue(batch.waitForExistence(timeout: 5), app.debugDescription)
-        batch.tap()
-        let result = sheet.buttons["conversation.tool-call.ui-local-app-requires-code.toggle"]
+        // A single failed Local App call appears directly in the transcript.
+        let result = app.buttons["conversation.tool-call.ui-local-app-requires-code.toggle"]
         XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(result.label.contains("Chat mode does not support Local App development. Switch to Code mode to continue."),
                       result.label)
@@ -398,7 +396,7 @@ final class LingxiCodeUITests: XCTestCase {
         let effort = app.descendants(matching: .any)["composer.reasoning.slider"].firstMatch
         XCTAssertTrue(effort.waitForExistence(timeout: 3), app.debugDescription)
         effort.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        XCTAssertTrue(String(describing: effort.value).contains("High"), app.debugDescription)
+        XCTAssertTrue(String(describing: effort.value).contains("高"), app.debugDescription)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let modelShot = XCTAttachment(screenshot: app.screenshot())
         modelShot.name = "Model effort and Fast sheet"
@@ -406,8 +404,8 @@ final class LingxiCodeUITests: XCTestCase {
         add(modelShot)
         app.buttons["composer.model.close"].tap()
         let model = app.buttons["composer.model"]
-        XCTAssertTrue(String(describing: model.value).contains("High"), app.debugDescription)
-        XCTAssertTrue(String(describing: model.value).contains("Fast Mode On"), app.debugDescription)
+        XCTAssertTrue(String(describing: model.value).contains("高"), app.debugDescription)
+        XCTAssertTrue(String(describing: model.value).contains("快速模式已开启"), app.debugDescription)
         openModelPicker()
         app.buttons["composer.model.options"].tap()
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
@@ -418,7 +416,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertFalse(app.switches["composer.model.fast-mode"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["composer.reasoning.slider"].exists)
         app.buttons["composer.model.close"].tap()
-        XCTAssertFalse(String(describing: model.value).contains("Fast Mode"))
+        XCTAssertFalse(String(describing: model.value).contains("快速模式"))
     }
 
     func testKeyboardPreservesComposerLayout() {
@@ -470,7 +468,11 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 1), app.debugDescription)
         XCTAssertEqual(stop.frame.width, stop.frame.height, accuracy: 1)
         XCTAssertFalse(app.descendants(matching: .any)["conversation.llm-status"].exists, app.debugDescription)
-        let thinkingRows = app.descendants(matching: .any).matching(identifier: "conversation.timeline.thinking")
+        let thinkingRows = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@",
+            "conversation.timeline.tool-batch.", "思考"
+        ))
+        XCTAssertTrue(thinkingRows.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(thinkingRows.count, 1, app.debugDescription)
 
         let stopScreenshot = XCTAttachment(screenshot: app.screenshot())
@@ -621,7 +623,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(submit.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(submit.isHittable, app.debugDescription)
         XCTAssertTrue(submit.isEnabled, app.debugDescription)
-        XCTAssertTrue(app.staticTexts["4 of 4 answered"].exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["已回答 4/4 个问题"].exists, app.debugDescription)
 
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "提问表单-满配选项"
@@ -710,7 +712,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(inlineChild.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(
             inlineChild.label,
-            "UI Child · Running · Child agent checking workspace",
+            "UI Child · 开始工作 · Child agent checking workspace",
             app.debugDescription
         )
         XCTAssertFalse(app.descendants(matching: .any)["conversation.llm-status"].exists, app.debugDescription)
@@ -1054,11 +1056,10 @@ final class LingxiCodeUITests: XCTestCase {
         app.terminate()
         let title = "修复 iOS 导航栏与会话标题同步"
         app.launchEnvironment["LINGXI_UI_TEST_SESSION_TITLE"] = title
-        app.launchArguments += ["-conversation.spaces.global.code.active-session", "ui-named-session"]
         app.launch()
         let header = app.buttons["conversation.project-context"]
         XCTAssertTrue(header.waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertEqual(header.label, title)
+        XCTAssertTrue(header.wait(for: \.label, toEqual: title, timeout: 8), app.debugDescription)
         XCTAssertTrue(app.buttons["conversation.new-chat"].isHittable)
         XCTAssertTrue(app.buttons["conversation.summary-menu"].isHittable)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -1321,7 +1322,7 @@ final class LingxiCodeUITests: XCTestCase {
 
     private func allowSystemPermission(in alert: XCUIElement) -> Bool {
         for label in ["允许", "Allow", "好", "OK"] {
-            let button = alert.buttons[label]
+            let button = alert.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
             if button.exists {
                 button.tap()
                 return true

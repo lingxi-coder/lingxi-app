@@ -199,7 +199,6 @@ impl<T: PartialEq> PartialEq for Constrained<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pretty_assertions::assert_eq;
 
     fn invalid_value(candidate: impl Into<String>, allowed: impl Into<String>) -> ConstraintError {
         ConstraintError::InvalidValue {

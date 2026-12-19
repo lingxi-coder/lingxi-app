@@ -2153,7 +2153,14 @@ export class TeamConnector implements LocalTeamHost {
   /** A running attempt whose worker is gone and left no result. The durable checkpoint decides: report the question it stopped at, continue it in a new worker, or end it. */
   private async recover(c: TeamAccountContext, b: SharedBotBinding, record: SavedExecution, environment: HostEnvironment, revision: number, assert: () => void) {
     const key = serialKey(b,record.scope.conversationId); if (this.active.has(key)) return;
-    if (record.scheduledOccurrence && this.heartbeats.get(scopeKey(b))?.chatSchedules !== true) return;
+    if (record.scheduledOccurrence) {
+      // An acknowledgement can be lost after this pass probed the previous
+      // binary. Recheck the actual recovery worker before running a schedule.
+      if (this.heartbeats.get(scopeKey(b))?.chatSchedules !== true) return;
+      const supported = await (this.options.supportsChatSchedules ?? supportsChatSchedules)(environment.bins);
+      assert();
+      if (supported !== true || this.active.has(key)) return;
+    }
     const snapshot = await this.options.privateStore.snapshot(c.uid,b.snapshot); assert();
     const checkpoint = await this.checkpoint(record,snapshot,environment,assert);
     if (checkpoint.phase === 'result_recorded') return; // The next result probe reads it.

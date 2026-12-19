@@ -131,7 +131,7 @@ orchestrator = { workspace = true, features = ["test-support"] }
 # Pinned: assert_cmd 2.0.x is the last MSRV-1.82-compatible series.
 # 2.2.0+ requires edition2024 (Rust 1.85+).
 assert_cmd = "=2.0.16"
-predicates = "3"
+predicates = { version = "3", default-features = false, features = ["regex"] }
 tempfile = "3"
 # Deterministic mtime staggering for the resume-loader fixture test.
 filetime = "0.2"

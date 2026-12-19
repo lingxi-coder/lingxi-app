@@ -479,7 +479,13 @@ async function main() {
         return s.value === ${prefix} && s.rapidPostOrdinal === 1;
       })()`, 'native input reaches the held host post');
     }
-    sendText(rapidTarget.slice(2));
+    // Observe each native edit before the next one. Host replies stay held
+    // throughout the burst, so the entire queue still builds up before ACK.
+    for (let i = 2; i < rapidTarget.length; i++) {
+      sendText(rapidTarget[i]);
+      const prefix = JSON.stringify(rapidTarget.slice(0, i + 1));
+      await wait(`window.__modUiClientFixture.rapidInputSnapshot().value === ${prefix}`, 'native edit reaches rapid input');
+    }
     await wait(`document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === '${rapidTarget}' && window.__modUiClientFixture.rapidInputSnapshot().rapidPostOrdinal === 1`, 'rapid local edits while first Host post is delayed');
     await run(`(() => {
       window.__rapidEnterDelivered = false;

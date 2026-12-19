@@ -29,9 +29,11 @@ async function main() {
     await wait('window.terminalFixture.state().acks.some(item => item.sequence === 2)'); result.resetAcknowledged = true;
     await run('document.querySelector(".xterm-helper-textarea").focus()');
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A' }); window.webContents.sendInputEvent({ type: 'char', keyCode: 'a' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A' });
-    await wait('window.terminalFixture.state().inputs.length > 0'); result.inputWorks = true;
+    await wait("window.terminalFixture.state().inputs.some(item => item.data === 'a')");
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    result.inputWorks = true;
     await run(`(() => { const textarea = document.querySelector('.xterm-helper-textarea'); textarea.value = ''; textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); textarea.value = '你好'; textarea.dispatchEvent(new CompositionEvent('compositionupdate', { data: '你好', bubbles: true })); textarea.dispatchEvent(new CompositionEvent('compositionend', { data: '你好', bubbles: true })); })()`);
-    await delay(50);
+    await wait("window.terminalFixture.state().inputs.map(item => item.data).join('').includes('你好')");
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'C', modifiers: ['control'] });
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'C', modifiers: ['control'] });
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
@@ -87,7 +89,7 @@ async function main() {
     await delay(80);
     result.migrationPreservesShell = (await state()).selected === remaining && (await state()).open && await run('document.activeElement.id === "composer"');
     trace(`result: ${JSON.stringify(result)}`);
-    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+    console.log(JSON.stringify(result));
   } finally { trace('destroying window'); window.destroy(); }
 }
-main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+main().then(() => app.quit()).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });

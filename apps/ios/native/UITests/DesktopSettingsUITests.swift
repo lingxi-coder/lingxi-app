@@ -83,6 +83,9 @@ final class DesktopSettingsUITests: XCTestCase {
             XCTAssertFalse(app.textFields["provider.account.api-key"].exists)
             app.buttons["provider.account.cancel"].tap()
             app.navigationBars["账号"].buttons["DeepSeek"].tap()
+            let connections = app.buttons["provider.connections"]
+            XCTAssertTrue(connections.waitForExistence(timeout: 5), app.debugDescription)
+            connections.tap()
             let model = app.buttons["provider.model"]
             for _ in 0..<8 {
                 if model.isHittable { break }
@@ -103,7 +106,10 @@ final class DesktopSettingsUITests: XCTestCase {
             visible.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             XCTAssertEqual(visible.value as? String, "0")
             app.navigationBars["显示的模型"].buttons.firstMatch.tap()
+            XCTAssertTrue(visible.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(modelVisibility.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
             modelVisibility.tap()
+            XCTAssertTrue(visible.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertEqual(visible.value as? String, "0", "Visibility edits must survive navigation")
             visible.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             app.navigationBars["显示的模型"].buttons.firstMatch.tap()

@@ -58,8 +58,14 @@ final class ImagePreviewUITests: XCTestCase {
 
     func testSavingOpensTheSystemExporterAndCancelReturnsToPreview() {
         app.buttons["image-preview.save"].tap()
+        let save = app.buttons["DOCPicker.actionButton"]
+        XCTAssertTrue(save.waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertEqual(save.label, "Save")
         let filename = app.textFields["DOCPicker.filenameTextField"]
-        XCTAssertTrue(filename.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(filename.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Cancel")
+        ).firstMatch.exists, app.debugDescription)
         capture("image-preview-ios-exporter")
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.09))
         start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))

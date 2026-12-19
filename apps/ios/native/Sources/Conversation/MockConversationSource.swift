@@ -14,7 +14,7 @@ import harness_runtimeFFI
 /// user message, show streaming dots, then append a fixed assistant reply.
 @MainActor
 final class MockConversationSource: ConversationSource {
-    let model = ConversationModel(messages: MockData.messagesDefault)
+    let model: ConversationModel
     var sessionMode: SessionMode { model.sessionMode }
     private var cannedReplyDelay: TimeInterval = 1.1
     #if canImport(harness_runtimeFFI)
@@ -29,7 +29,8 @@ final class MockConversationSource: ConversationSource {
     private var activeTurnToken: ConversationTurnToken?
     private var turnSpeechSequence: UInt64 = 0
 
-    init(sessionMode: SessionMode = .code) {
+    init(sessionMode: SessionMode = .code, persistDisclosures: Bool = true) {
+        model = ConversationModel(messages: MockData.messagesDefault, persistDisclosures: persistDisclosures)
         model.sessionMode = sessionMode
     }
 
@@ -37,12 +38,17 @@ final class MockConversationSource: ConversationSource {
         // Like the engine, publish the loaded identity during prepare(), after
         // the scheduler has reconciled its receipts and admission is ready.
         private var pendingFixtureSessionID: String?
+        private var pendingChildTranscript: ConversationAgentTranscript?
 
         func prepare() async throws {
             guard let id = pendingFixtureSessionID else { return }
             pendingFixtureSessionID = nil
             guard model.activeSessionId.isEmpty else { return }
             model.activeSessionId = id
+            if let pendingChildTranscript {
+                model.setAgentTranscript("ui-child", transcript: pendingChildTranscript, sessionID: id)
+                self.pendingChildTranscript = nil
+            }
             prepareUIOwnerProbeWorkspace()
         }
 
@@ -75,7 +81,8 @@ final class MockConversationSource: ConversationSource {
             holdTurn: Bool = false,
             askQuestion: Bool = false
         ) -> MockConversationSource {
-            let source = MockConversationSource(sessionMode: sessionMode)
+            // Canned launches share a deep-link UUID but own independent disclosure state.
+            let source = MockConversationSource(sessionMode: sessionMode, persistDisclosures: false)
             // Admission and deep links use the same canonical session identity.
             let fixtureID = "04b3c51e-26af-4b0d-b70f-ec6b01ae80bc"
             if let message = ProcessInfo.processInfo.environment["LINGXI_UI_TEST_RUNTIME_ERROR"] {
@@ -116,10 +123,10 @@ final class MockConversationSource: ConversationSource {
             if let title = ProcessInfo.processInfo.environment["LINGXI_UI_TEST_SESSION_TITLE"] {
                 source.model.messages = []
                 source.model.items = []
-                source.model.activeSessionId = "ui-named-session"
+                source.pendingFixtureSessionID = fixtureID
                 source.model.isNew = true
                 source.model.engineSessions = [EngineSession(
-                    id: "ui-named-session", title: title, mode: sessionMode,
+                    id: fixtureID, title: title, mode: sessionMode,
                     messageCount: 0, modifiedAt: Date(), relativeTime: ""
                 )]
                 source.model.engineSessionsLoaded = true
@@ -260,8 +267,6 @@ final class MockConversationSource: ConversationSource {
             source.model.messageDetails = [:]
             source.model.isNew = false
             source.pendingFixtureSessionID = fixtureID
-            // Fixture launches start closed; persistence has isolated model tests.
-            source.model.expandedToolCalls = []
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_SKILL_INSTRUCTIONS"] == "1" {
                 let body = "# LingXi API guide\n\nSupporting instructions for the current task."
                 let prompt = Message(role: .user, text: "Base directory for this skill: /skills/lingxi-api\nResolve relative references and assets from this directory; use their exact paths instead of searching the application home directory. Use read-only file tools for skill assets; keep project writes in the project directory.\n\n" + body)
@@ -315,14 +320,10 @@ final class MockConversationSource: ConversationSource {
                         updatedAtMs: 2
                     ),
                 ])
-                source.model.setAgentTranscript(
-                    "ui-child",
-                    transcript: ConversationAgentTranscript(
-                        messages: [childPrompt, childMessage],
-                        items: [.message(childPrompt), .message(childMessage)],
-                        loaded: true
-                    ),
-                    sessionID: fixtureID
+                source.pendingChildTranscript = ConversationAgentTranscript(
+                    messages: [childPrompt, childMessage],
+                    items: [.message(childPrompt), .message(childMessage)],
+                    loaded: true
                 )
             }
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_ANSWERED_QUESTION"] == "1" {
@@ -494,7 +495,32 @@ final class MockConversationSource: ConversationSource {
         #if DEBUG
         func providerAccountsSnapshot() async throws -> String {
             guard ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1" else { throw ProviderAccountError.unavailable }
-            let snapshot = ProviderAccountSnapshot(storeScope: "ui-test", configRevision: 1, accounts: [], health: [])
+            var accounts: [ProviderAccount] = []
+            var availability: [ProviderAccountModelAvailability] = []
+            if model.providerConfigured {
+                for reference in model.availableModels {
+                    let parts = reference.split(separator: "/", maxSplits: 1).map(String.init)
+                    guard parts.count == 2 else { continue }
+                    let binding = parts[0]
+                    let provider = binding == "openai-chatgpt" ? "openai" : binding
+                    let account = "ui-test-\(binding)"
+                    if !accounts.contains(where: { $0.accountId == account }) {
+                        accounts.append(ProviderAccount(
+                            accountId: account, providerId: provider, displayName: "Fixture \(binding)",
+                            authKind: binding == "openai-chatgpt" ? "chatgpt_oauth" : "api_key",
+                            executionBindingId: binding, enabled: true, userPriority: 0,
+                            configRevision: 1, identityGeneration: 1
+                        ))
+                    }
+                    availability.append(ProviderAccountModelAvailability(
+                        providerId: provider, executionBindingId: binding, modelId: parts[1],
+                        eligibleAccountIds: [account], confirmedAccountIds: [account],
+                        unverifiedAccountIds: [], forbiddenAccountIds: []
+                    ))
+                }
+            }
+            let snapshot = ProviderAccountSnapshot(storeScope: "ui-test", configRevision: 1,
+                                                   accounts: accounts, health: [], modelAvailability: availability)
             return String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
         }
         #endif
@@ -507,6 +533,7 @@ final class MockConversationSource: ConversationSource {
     func startNewConversation() {
         #if DEBUG
         pendingFixtureSessionID = nil
+        pendingChildTranscript = nil
         #endif
         turnToken &+= 1
         sessionEpoch &+= 1

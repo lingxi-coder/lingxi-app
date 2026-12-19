@@ -253,6 +253,7 @@ struct ToolDetailPanel<Content: View>: View {
         .background(t.surfaceHover, in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.5) }
         .padding(.top, 6).padding(.bottom, 8)
+        .contentShape(.accessibility, Rectangle())
         .accessibilityElement(children: .contain)
     }
 

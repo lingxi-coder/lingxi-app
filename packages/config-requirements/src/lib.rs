@@ -175,7 +175,6 @@ impl ComputerUseRequirementsToml {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use pretty_assertions::assert_eq;
     use toml::from_str;
 
     /// Mirrors codex's `deserialize_computer_use_requirements`, narrowed to the

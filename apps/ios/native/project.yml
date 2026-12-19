@@ -240,9 +240,7 @@ targets:
         outputFiles:
           - $(DERIVED_FILE_DIR)/alpine-rootfs-inventory.json
         script: |
-          if [ "${PLATFORM_NAME}" != "iphoneos" ]; then
-            exit 0
-          fi
+          # Simulator and device engines both validate the bundled Mobile Linux manifest.
           python3 "${SRCROOT}/scripts/stage-rootfs.py" "${SCRIPT_OUTPUT_FILE_0}"
 
     postBuildScripts:

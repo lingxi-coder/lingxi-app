@@ -1,6 +1,7 @@
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { recordingDestination } from '../../../../shared/realtimeAudio';
 import type { AudioOperationDto } from '@lingxi/bridge-client';
 
 import {
@@ -210,10 +211,19 @@ export async function saveVoiceDraftIfUnchanged(
   return currentEditRevision() === editRevisionAtSave;
 }
 
+const AUDIO_DEFAULTS = audioConfigurationDefaults();
+
 export function Voice({ bridge }: PageContentProps) {
   const { locale } = useI18n();
   const t = useT();
-  const saved = bridge.bootstrap?.settings?.voice ?? audioConfigurationDefaults();
+  const saved = bridge.bootstrap?.settings?.voice ?? AUDIO_DEFAULTS;
+  const revision = bridge.bootstrap?.settings?.voiceRevision ?? 0;
+  const baseRevision = useRef(revision);
+  const [adjustingRate, setAdjustingRate] = useState(false);
+  const [groupEdit, setGroupEdit] = useState(false);
+  const [trial, setTrial] = useState<'listen' | 'speak' | null>(null);
+  const [transcript, setTranscript] = useState('');
+  const activeTrial = useRef<AbortController | null>(null);
   const snapshotFromBridge = bridge.audioSnapshot ?? EMPTY_NATIVE_AUDIO_SNAPSHOT;
   const [snapshot, setSnapshot] = useState(snapshotFromBridge);
   const [draft, setDraft] = useState<AudioConfigurationV4>(saved);
@@ -228,8 +238,31 @@ export function Voice({ bridge }: PageContentProps) {
 
   useEffect(() => setSnapshot(snapshotFromBridge), [snapshotFromBridge]);
   useEffect(() => {
-    if (!dirty) setDraft(saved);
-  }, [saved, dirty]);
+    if (!dirty) {
+      baseRevision.current = revision;
+      setDraft(saved);
+      setGroupEdit(false);
+    }
+  }, [saved, dirty, revision]);
+  const recordingTarget = recordingDestination(snapshot, saved, bridge.bootstrap?.activeSession?.sessionId, revision);
+  const conflict = dirty && !saving && revision !== baseRevision.current;
+  const stopTrial = () => {
+    activeTrial.current?.abort();
+    activeTrial.current = null;
+    setTrial(null);
+    setTranscript('');
+  };
+  useEffect(() => {
+    const hide = () => { if (document.hidden) stopTrial(); };
+    document.addEventListener('visibilitychange', hide);
+    setTranscript('');
+    setTrial(null);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      activeTrial.current?.abort();
+      activeTrial.current = null;
+    };
+  }, [bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.accountScope, snapshotFromBridge.sessionContext?.profileId, revision]);
   useEffect(() => {
     let cancelled = false;
     let sequence = 0;
@@ -248,12 +281,21 @@ export function Voice({ bridge }: PageContentProps) {
   }, [bridge.audioRequest, bridge.bootstrap?.activeSession?.sessionId, draft]);
 
   const updateDraft = (change: (previous: AudioConfigurationV4) => AudioConfigurationV4) => {
+    stopTrial();
     draftEditRevision.current += 1;
-    setDraft((previous) => change(previous));
+    setOperationError(null);
+    const next = change(draft);
+    const linked = (['recognition', 'speech', 'conversation'] as const).some((kind) => {
+      const part = next[kind];
+      return part !== draft[kind] && ('mode' in part ? part.mode === 'realtime' : part.source === 'provider');
+    });
+    if (linked || (next.language !== draft.language && !languageOptions.includes(next.language))) setGroupEdit(true);
+    setDraft(next);
     setDirty(true);
     setSaveError(null);
   };
   const save = async () => {
+    if (saving || conflict || trial) return;
     const saveEditRevision = draftEditRevision.current;
     setSaving(true);
     setSaveError(null);
@@ -262,7 +304,7 @@ export function Voice({ bridge }: PageContentProps) {
         displayDraft,
         saveEditRevision,
         () => draftEditRevision.current,
-        (configuration) => bridge.setVoicePreferences(configuration, bridge.bootstrap?.settings?.voiceRevision ?? 0),
+        (configuration) => bridge.setVoicePreferences(configuration, baseRevision.current),
       );
       if (unchanged) setDirty(false);
     } catch (cause) {
@@ -271,35 +313,82 @@ export function Voice({ bridge }: PageContentProps) {
       setSaving(false);
     }
   };
-  const perform = async (
-    operation: Parameters<NonNullable<typeof bridge.audioExecute>>[0],
-    configurationOverride?: AudioConfigurationV4,
-  ) => {
+  useEffect(() => {
+    if (!dirty || groupEdit || saving || saveError || conflict || trial || adjustingRate) return;
+    void save();
+  }, [draft, dirty, groupEdit, saving, saveError, conflict, adjustingRate, trial]);
+
+  const perform = async (operation: AudioOperationDto, configurationOverride: AudioConfigurationV4) => {
+    if (activeTrial.current || (operation.type !== 'listen' && operation.type !== 'speak')) return;
+    const controller = new AbortController();
+    activeTrial.current = controller;
+    setTrial(operation.type);
+    setTranscript('');
     setOperationError(null);
-    if (typeof bridge.audioExecute !== 'function') {
-      setOperationError(tr("desktop_voice_service_unavailable"));
-      return;
-    }
+    const cancel = () => void bridge.audioCancel('settings').catch(() => {});
+    controller.signal.addEventListener('abort', cancel, { once: true });
+    // Bound a device that never reports capture readiness or completion.
+    const timer = window.setTimeout(() => {
+      if (!controller.signal.aborted) cancel();
+    }, 30_000);
     try {
-      const response = await bridge.audioExecute(operation, undefined, configurationOverride);
+      const response = await bridge.audioExecute(operation, undefined, configurationOverride, 'settings');
+      if (controller.signal.aborted) return;
       setSnapshot(response.snapshot);
-      if (response.result.type === 'failed' || response.result.type === 'failed_without_resource') setOperationError(`${response.result.error.kind}: ${response.result.error.message}`);
-    } catch (cause) {
-      setOperationError(cause instanceof Error ? cause.message : tr("desktop_voice_operation_failed"));
+      const result = response.result;
+      if (result.type === 'transcript') setTranscript(result.text.trim() || tr('voice_no_speech_recognized'));
+      if (result.type === 'failed' || result.type === 'failed_without_resource') setOperationError(result.error.kind);
+    } catch {
+      if (!controller.signal.aborted) setOperationError('unavailable');
+    } finally {
+      window.clearTimeout(timer);
+      controller.signal.removeEventListener('abort', cancel);
+      if (activeTrial.current === controller) {
+        activeTrial.current = null;
+        setTrial(null);
+      }
     }
   };
+  const capturing = snapshot.activity === 'listening' || snapshot.activeRecordingCount > 0;
+  useEffect(() => {
+    if (trial !== 'listen' || !capturing) return;
+    const timer = window.setTimeout(() => {
+      void bridge.audioFinishListen('settings').catch(() => stopTrial());
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [trial, capturing, bridge.audioFinishListen]);
+
   const previewVoice = () => {
     const request = voicePreviewRequest(displayDraft, snapshot.localeTag);
     void perform(request.operation, request.configuration);
   };
-  const requestPermissions = () => {
+  const cloudSpeech = displayDraft.speech.source === 'provider';
+  const cloudInput = displayDraft.recognition.source === 'provider';
+  const previewButton = <button type="button" disabled={trial === 'listen'} onClick={trial === 'speak' ? stopTrial : previewVoice}
+    style={ghostButtonStyle(t)}>{trial === 'speak' ? tr('composer_stop') : cloudSpeech ? tr('audio_preview_cloud') : tr('voice_preview')}</button>;
+  const requestPermissions = (permission: 'microphone' | 'speech') => {
     if (typeof bridge.audioRequest !== 'function') return;
-    void bridge.audioRequest({ type: 'request_authorization', permissions: ['microphone', 'speech'] })
+    setOperationError(null);
+    void bridge.audioRequest({ type: 'request_authorization', permissions: [permission] })
       .then((response) => setSnapshot(response.snapshot))
-      .catch((cause) => setOperationError(cause instanceof Error ? cause.message : tr("desktop_voice_permission_failed")));
+      .catch(() => setOperationError('permission_denied'));
+  };
+  const tryInput = () => {
+    if (trial === 'listen') { stopTrial(); return; }
+    if (model.microphonePermission === 'prompt') { requestPermissions('microphone'); return; }
+    if (model.microphonePermission === 'denied') { void bridge.openSystemSettings('microphone'); return; }
+    if (model.recognitionRoute.status === 'permissionRequired' && model.speechPermission === 'not_determined') {
+      requestPermissions('speech');
+      return;
+    }
+    void perform({ type: 'listen', language: resolveAudioLanguage(displayDraft.language, snapshot.localeTag ?? 'en-US') }, structuredClone(displayDraft));
   };
   const changeModel = (entry: VoicePageModel['models'][number]) => {
     if (typeof bridge.audioRequest !== 'function') return;
+    if (entry.state.type === 'ready') {
+      if (snapshot.activeModelReferenceCount > 0 || trial) { setOperationError('busy'); return; }
+      if (!window.confirm(entry.displayName + '\n' + tr('audio_remove_notice'))) return;
+    }
     const busy = ['queued', 'downloading', 'verifying', 'extracting'].includes(entry.state.type);
     const command = entry.state.type === 'ready'
       ? { type: 'remove_model', modelId: entry.modelId } as const
@@ -308,7 +397,7 @@ export function Voice({ bridge }: PageContentProps) {
     setOperationError(null);
     void bridge.audioRequest(command).then((response) => {
       setSnapshot(response.snapshot);
-      if (response.type === 'error') setOperationError(response.error.message);
+      if (response.type === 'error') setOperationError('model');
     }).catch((cause) => setOperationError(cause instanceof Error ? cause.message : tr("desktop_voice_model_failed")));
   };
 
@@ -332,10 +421,13 @@ export function Voice({ bridge }: PageContentProps) {
     }} style={inputStyle(t)}><option value="">{tr("desktop_voice_provider_voice")}</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label ?? voice.id}</option>)}{voiceId && !voices.some((voice) => voice.id === voiceId) && <option value={voiceId}>{voiceId}{tr("desktop_voice_check_suffix")}</option>}</select>;
     return <>
       <Row title={tr("desktop_voice_account_selection")} desc={cloud.binding === 'follow_session' ? `${tr('audio_follow_session')} · ${resolvedProfile ?? tr("desktop_voice_no_account")}` : tr("desktop_voice_explicit_account_hint")} align="center">
-        <select aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.binding} onChange={(event) => changeCloud({ binding: event.target.value })} style={inputStyle(t)}><option value="follow_session">{tr('audio_follow_session')}</option><option value="explicit_profile">{tr("desktop_voice_explicit_account")}</option></select>
+        <select aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.binding} onChange={(event) => changeCloud({ binding: event.target.value, workspaceId: undefined })} style={inputStyle(t)}><option value="follow_session">{tr('audio_follow_session')}</option><option value="explicit_profile">{tr("desktop_voice_explicit_account")}</option></select>
       </Row>
+      {kind === 'conversation' && effectiveModel?.startsWith('qwen') && <Row title={tr('audio_qwen_workspace')} align="center">
+        <input aria-label={tr('audio_qwen_workspace')} style={inputStyle(t)} value={cloud.workspaceId ?? ''} onChange={event => changeCloud({ workspaceId: event.target.value.trim() || undefined })} />
+      </Row>}
       {cloud.binding === 'explicit_profile' && <Row title={tr('audio_settings_account')} align="center">
-        <select aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.profileId ?? ''} onChange={(event) => changeCloud({ profileId: event.target.value || null, modelId: null })} style={inputStyle(t)}>
+        <select aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.profileId ?? ''} onChange={(event) => changeCloud({ workspaceId: undefined, profileId: event.target.value || null, modelId: null })} style={inputStyle(t)}>
           <option value="">{tr('audio_settings_select_account')}</option>
           {[...new Set([...(bridge.bootstrap?.providerAccountSnapshot?.accounts.filter(entry => entry.enabled).map(entry => entry.executionBindingId) ?? []), ...(snapshot.providerCatalog?.map((entry) => entry.profileId) ?? []), ...(cloud.profileId ? [cloud.profileId] : [])])].map((id) => <option key={id} value={id}>{({ openai: 'OpenAI', 'openai-chatgpt': 'Codex Auth', deepseek: 'DeepSeek', kimi: 'Kimi', openrouter: 'OpenRouter', zai: 'Z.ai' } as Record<string, string>)[id] ?? id}</option>)}
         </select>
@@ -348,7 +440,7 @@ export function Voice({ bridge }: PageContentProps) {
         </select>
       </Row>
       {kind === 'conversation' && <Row title={tr("desktop_voice_realtime_voice")} desc={tr("desktop_voice_realtime_voice_hint")} align="center">{voiceSelect}</Row>}
-      {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} desc="" align="center"><div style={{ display: 'flex', gap: 10 }}>{voiceSelect}<button type="button" onClick={previewVoice} style={ghostButtonStyle(t)}>{tr("desktop_voice_preview")}</button></div></Row>}
+      {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} desc={tr("audio_cloud_output_notice")} align="center"><div style={{ display: 'flex', gap: 10 }}>{voiceSelect}{previewButton}</div></Row>}
     </>;
   };
 
@@ -376,6 +468,7 @@ export function Voice({ bridge }: PageContentProps) {
 
   return (
     <>
+      <fieldset disabled={saving} style={{ padding: 0, border: 0, margin: 0, minWidth: 0 }}>
       <Card title={tr('settings_section_voice_input')}>
         <Row title={tr('settings_language_title')} desc={tr("audio_language_hint")} align="center">
           <select aria-label={tr("settings_language_title")} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value }))} style={inputStyle(t)}>
@@ -399,17 +492,25 @@ export function Voice({ bridge }: PageContentProps) {
         </Row>
         )}
         {displayDraft.recognition.source === 'provider' && cloudFields('recognition', displayDraft.recognition.cloud)}
+        <Row title={tr('audio_try_input')} desc={cloudInput ? tr('audio_cloud_input_notice') : displayDraft.recognition.source === 'offline' ? tr('audio_test_local') : tr('audio_system_notice')} align="center">
+          <button type="button" style={ghostButtonStyle(t)} disabled={trial === 'speak' || dirty || saving}
+            onClick={tryInput}>
+            {trial === 'listen' ? tr('common_cancel') : cloudInput ? tr('audio_try_cloud') : tr('audio_try_input')}
+          </button>
+        </Row>
+        <Row title={tr('audio_send_chat')} desc={tr('audio_chat_guide')}>{null}</Row>
+        {transcript && <div role="status" style={{ padding: 12, overflowWrap: 'anywhere', userSelect: 'text' }}>{transcript}</div>}
       </Card>
       <Card title={tr('settings_section_voice_output')}>
         <Row title={tr("desktop_voice_speech_source")} desc={sourceDescription(model.speechRoute, tr("audio_settings_output"))} align="center">
-          <select aria-label={tr("desktop_voice_speech_source")} value={displayDraft.speech.source} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, source: event.target.value, ...(event.target.value === 'automatic' ? { voice: null } : {}) } }))} style={inputStyle(t)}>
+          <select aria-label={tr("desktop_voice_speech_source")} value={displayDraft.speech.source} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, source: event.target.value, voice: current.speech.voice?.source === event.target.value ? current.speech.voice : null } }))} style={inputStyle(t)}>
             {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.speech.source) && <option value={displayDraft.speech.source}>{tr("desktop_voice_unknown_source")}</option>}
           </select>
         </Row>
         {displayDraft.speech.source === 'offline' && (
         <Row title={tr('audio_offline_speech_models')} desc={tr("desktop_voice_offline_speech_hint")} align="center">
-          <select aria-label={tr('audio_offline_speech_models')} value={speechModelValue} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, offlineModelId: event.target.value === 'language-default' ? null : event.target.value } }))} style={inputStyle(t)}>
+          <select aria-label={tr('audio_offline_speech_models')} value={speechModelValue} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, offlineModelId: event.target.value === 'language-default' ? null : event.target.value, voice: null } }))} style={inputStyle(t)}>
             <option value="language-default">{tr('audio_language_default_model')}</option>
             {model.models.filter((entry) => entry.kind === 'tts').map((entry) => <option key={entry.modelId} value={entry.modelId}>{entry.displayName} · {entry.state.type === 'ready' ? tr('apps_installed') : entry.state.type === 'not-installed' ? tr('settings_linux_not_installed') : tr("desktop_voice_model_pending")}</option>)}
             {displayDraft.speech.offlineModelId && !model.models.some((entry) => entry.modelId === displayDraft.speech.offlineModelId) && <option value={displayDraft.speech.offlineModelId}>{tr("desktop_voice_unknown_model")}</option>}
@@ -430,7 +531,7 @@ export function Voice({ bridge }: PageContentProps) {
               {systemVoices.map((voice) => <option key={voice.id} value={`system:${voice.id.replace(/^system:/, '')}`}>{voice.label}</option>)}
               {offlineVoices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label}{tr("desktop_voice_offline_suffix")}</option>)}
             </select>
-            <button type="button" onClick={previewVoice} style={ghostButtonStyle(t)} aria-label={tr("desktop_voice_preview")}>{tr('voice_preview')}</button>
+            {previewButton}
           </div>
         </Row>
         )}
@@ -442,21 +543,46 @@ export function Voice({ bridge }: PageContentProps) {
             </div>
           </Row>
         ) : (
-          <Row title={tr('voice_speech_rate')} desc="0.5× – 2.0×" align="center"><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><input type="range" min={0.5} max={2} step={0.05} value={displayDraft.rate} onChange={(event) => updateDraft((current) => ({ ...current, rate: Number(event.target.value) }))} aria-label={tr("desktop_voice_speech_rate")} /><span style={{ fontSize: 12.5, color: t.text3, minWidth: 40 }}>{displayDraft.rate.toFixed(2)}×</span></div></Row>
+          <Row title={tr('voice_speech_rate')} desc="0.5× – 2.0×" align="center"><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><input type="range" onPointerDown={() => setAdjustingRate(true)} onLostPointerCapture={() => setAdjustingRate(false)} onPointerUp={() => setAdjustingRate(false)} onPointerCancel={() => setAdjustingRate(false)} onBlur={() => setAdjustingRate(false)} min={0.5} max={2} step={0.05} value={displayDraft.rate} onChange={(event) => updateDraft((current) => ({ ...current, rate: Number(event.target.value) }))} aria-label={tr("desktop_voice_speech_rate")} /><span style={{ fontSize: 12.5, color: t.text3, minWidth: 40 }}>{displayDraft.rate.toFixed(2)}×</span></div></Row>
         )}
         <Row title={tr("desktop_voice_autoplay")} desc={tr("desktop_voice_autoplay_hint")} align="center"><label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: t.text2 }}><input type="checkbox" checked={displayDraft.autoPlayReplies} onChange={(event) => updateDraft((current) => ({ ...current, autoPlayReplies: event.target.checked }))} aria-label={tr("desktop_voice_autoplay")} />{displayDraft.autoPlayReplies ? tr("settings_status_on") : tr("settings_status_off")}</label></Row>
       </Card>
 
       {(audioConfigurationError || saveError || operationError || model.notices.length > 0) && <div role="status" aria-live="polite" style={{ padding: '0 0 16px', color: t.danger, fontSize: 12.5, lineHeight: 1.5 }}>
-        {audioConfigurationError || saveError || (operationError?.includes('429') ? tr("desktop_voice_quota") : operationError ? tr("desktop_voice_failed_hint") : tr("desktop_voice_unavailable_hint"))}
+        {audioConfigurationError || saveError || (operationError === 'model' ? tr('desktop_voice_model_failed') : operationError === 'no_speech' ? tr('voice_no_speech_recognized') : operationError === 'permission_denied' ? tr('voice_needs_permission_setup') : operationError === 'busy' ? tr('voice_session_busy_retry') : operationError ? tr('audio_test_error') : tr("desktop_voice_unavailable_hint"))}
       </div>}
-      <Card>        <Row title={tr("desktop_voice_save")} desc={dirty ? tr("desktop_voice_unsaved") : tr("desktop_voice_saved_locally")} align="center"><button type="button" disabled={!dirty || saving} onClick={() => void save()} style={ghostButtonStyle(t, !dirty || saving)}>{saving ? tr('audio_settings_saving') : tr('settings_save')}</button></Row>
+      <Card title={tr("audio_conversation_section")}>
+        <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">
+          <select aria-label={tr("desktop_voice_voice_mode")} value={displayDraft.conversation.mode} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, mode: event.target.value } }))} style={inputStyle(t)}>
+            <option value="agent">{tr("audio_agent_conversation")}</option>
+            <option value="realtime">{tr("audio_realtime_conversation")}{snapshot.realtimeReadiness?.ready ? '' : tr("desktop_voice_realtime_suffix")}</option>
+          </select>
+        </Row>
+        {displayDraft.conversation.mode === 'realtime' && <><Row title={tr('audio_independent')} desc={tr('audio_independent_guide')}>{null}</Row><Row title={tr("desktop_voice_interaction")} desc={tr(displayDraft.conversation.interaction === "interruptible" ? "audio_duplex_hint" : "desktop_voice_turn_hint")} align="center"><select aria-label={tr("desktop_voice_realtime_interaction")} value={displayDraft.conversation.interaction} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, interaction: event.target.value } }))} style={inputStyle(t)}><option value="turn_based">{tr("audio_realtime_turn_based")}</option><option value="interruptible">{tr("audio_realtime_interruptible")}</option></select></Row>{cloudFields('conversation', displayDraft.conversation.cloud)}</>}
+        {recordingTarget && !dirty && <Row title={tr('audio_send_recording')} desc={tr('audio_recording_disclosure')}>
+          <span style={{ color: t.text2 }}>{recordingTarget.model}</span>
+        </Row>}
       </Card>
+      </fieldset>
+      {(dirty || saving) && <Card>
+        <Row title={tr('desktop_voice_save')} desc={conflict ? tr('audio_settings_changed') : saving ? tr('audio_settings_saving') : tr('desktop_voice_unsaved')} align="center">
+          {!saving && <div style={{ display: 'flex', gap: 10 }}>
+            <button type="button" style={ghostButtonStyle(t)} onClick={() => { stopTrial(); setDirty(false); setSaveError(null); }}>
+              {conflict ? tr('audio_reload') : tr('common_cancel')}
+            </button>
+            {!conflict && <button type="button" disabled={!!trial} onClick={() => void save()} style={ghostButtonStyle(t)}>{tr('audio_apply_selection')}</button>}
+          </div>}
+        </Row>
+      </Card>}
       <VoiceSettingsDisclosure title={tr('audio_settings_offline_models')} detail={tr('desktop_voice_installed_count', model.models.filter((entry) => entry.state.type === 'ready').length)} initiallyOpen={displayDraft.recognition.source === 'offline' || displayDraft.speech.source === 'offline' || model.models.some((entry) => ['downloading', 'failed'].includes(entry.state.type))}>
       <Card>
         <div style={{ padding: "12px 18px", color: t.text3, fontSize: 12 }}>{tr("audio_offline_models_hint")}</div>
         {model.models.map((entry) => {
-          const busy = ['queued', 'downloading', 'verifying', 'extracting'].includes(entry.state.type);
+          if (entry.state.type === 'ready') {
+      if (snapshot.activeModelReferenceCount > 0 || trial) { setOperationError('busy'); return; }
+      if (!window.confirm(entry.displayName + '\n' + tr('audio_remove_notice'))) return;
+    }
+    const busy = ['queued', 'downloading', 'verifying', 'extracting'].includes(entry.state.type);
           const action = entry.state.type === 'ready' ? tr("common_delete") : busy ? tr("common_cancel") : entry.state.type === 'failed' ? tr("common_retry") : tr("voice_offline_download");
           return <Row key={entry.modelId} title={entry.displayName} desc={`${entry.kind === 'stt' ? tr("desktop_voice_recognition") : tr("audio_settings_output")} · ${formatBytes(entry.approxSizeBytes)}${entry.state.type === 'failed' ? ` · ${entry.state.message}` : ''}`} align="center"><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><span style={{ fontSize: 12, color: entry.state.type === 'failed' ? t.danger : t.text3 }}>{tr(MODEL_STATE_LABELS[entry.state.type])}{modelProgress(entry) ? ` ${modelProgress(entry)}` : ''}</span><button type="button" onClick={() => changeModel(entry)} style={ghostButtonStyle(t, false, entry.state.type === 'ready')}>{action}</button></div></Row>;
         })}
@@ -464,18 +590,9 @@ export function Voice({ bridge }: PageContentProps) {
 
       </VoiceSettingsDisclosure>
       <VoiceSettingsDisclosure title={tr('audio_settings_advanced')} initiallyOpen={snapshot.permissions.microphone !== 'granted'}>
-      <Card title={tr("audio_conversation_section")}>
-        <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable") : tr("desktop_voice_agent_conversation_hint")} align="center">
-          <select aria-label={tr("desktop_voice_voice_mode")} value={displayDraft.conversation.mode} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, mode: event.target.value } }))} style={inputStyle(t)}>
-            <option value="agent">{tr("audio_agent_conversation")}</option>
-            <option value="realtime">{tr("audio_realtime_conversation")}{snapshot.realtimeReadiness?.ready ? '' : tr("desktop_voice_realtime_suffix")}</option>
-          </select>
-        </Row>
-        {displayDraft.conversation.mode === 'realtime' && <><Row title={tr("desktop_voice_interaction")} desc={tr("desktop_voice_turn_hint")} align="center"><select aria-label={tr("desktop_voice_realtime_interaction")} value={displayDraft.conversation.interaction} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, interaction: event.target.value } }))} style={inputStyle(t)}><option value="turn_based">{tr("audio_realtime_turn_based")}</option>{displayDraft.conversation.interaction !== 'turn_based' && <option value={displayDraft.conversation.interaction}>{tr("desktop_voice_interrupt_unavailable")}</option>}</select></Row>{cloudFields('conversation', displayDraft.conversation.cloud)}</>}
-      </Card>
       <Card title={tr('settings_parity_permissions')}>
-        <Row title={tr('voice_microphone')} desc={tr('desktop_voice_status', permissionLabel(model.microphonePermission))} align="center">{model.microphonePermission === 'denied' ? <button type="button" onClick={() => void bridge.openSystemSettings('microphone')} style={ghostButtonStyle(t)}>{tr("desktop_voice_open_settings")}</button> : model.microphonePermission === 'prompt' ? <button type="button" onClick={requestPermissions} style={ghostButtonStyle(t)}>{tr("desktop_voice_request_permission")}</button> : <span style={{ color: t.text3, fontSize: 12.5 }}>{permissionLabel(model.microphonePermission)}</span>}</Row>
-        <Row title={tr("desktop_voice_system_speech")} desc={tr('desktop_voice_status', permissionLabel(model.speechPermission))} align="center">{model.speechPermission === 'denied' || model.speechPermission === 'restricted' ? <button type="button" onClick={() => void bridge.openSystemSettings('speech_recognition')} style={ghostButtonStyle(t)}>{tr("desktop_voice_open_settings")}</button> : model.speechPermission === 'not_determined' ? <button type="button" onClick={requestPermissions} style={ghostButtonStyle(t)}>{tr("desktop_voice_request_permission")}</button> : <span style={{ color: t.text3, fontSize: 12.5 }}>{permissionLabel(model.speechPermission)}</span>}</Row>
+        <Row title={tr('voice_microphone')} desc={tr('desktop_voice_status', permissionLabel(model.microphonePermission))} align="center">{model.microphonePermission === 'denied' ? <button type="button" onClick={() => void bridge.openSystemSettings('microphone')} style={ghostButtonStyle(t)}>{tr("desktop_voice_open_settings")}</button> : model.microphonePermission === 'prompt' ? <button type="button" onClick={() => requestPermissions('microphone')} style={ghostButtonStyle(t)}>{tr("desktop_voice_request_permission")}</button> : <span style={{ color: t.text3, fontSize: 12.5 }}>{permissionLabel(model.microphonePermission)}</span>}</Row>
+        {['system', 'automatic'].includes(displayDraft.recognition.source) && <Row title={tr("desktop_voice_system_speech")} desc={tr('desktop_voice_status', permissionLabel(model.speechPermission))} align="center">{model.speechPermission === 'denied' || model.speechPermission === 'restricted' ? <button type="button" onClick={() => void bridge.openSystemSettings('speech_recognition')} style={ghostButtonStyle(t)}>{tr("desktop_voice_open_settings")}</button> : model.speechPermission === 'not_determined' ? <button type="button" onClick={() => requestPermissions('speech')} style={ghostButtonStyle(t)}>{tr("desktop_voice_request_permission")}</button> : <span style={{ color: t.text3, fontSize: 12.5 }}>{permissionLabel(model.speechPermission)}</span>}</Row>}
         <Row title={tr("desktop_voice_native_service")} desc={snapshot.helper.message ?? tr("desktop_voice_local_processing")} align="center"><span style={{ color: t.text3, fontSize: 12.5 }}>{snapshot.helper.state === "running" ? tr('settings_status_available') : tr("desktop_voice_check")}</span></Row>
       </Card>
         <Card title={tr("desktop_voice_actual")}>

@@ -309,6 +309,38 @@ class FlowVoiceControllerTest {
     }
 
     @Test
+    fun localReplySpeaksOnlyStablePrefixAndUnspokenSuffix() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 11L))
+        val controller = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler))
+        controller.listen({}) {}
+        runCurrent()
+        val first = "这是第一句话。"
+        controller.updateReply(first + "第二", true)
+        runCurrent()
+        fun spoken() = service.operations.filterIsInstance<DeviceAudioOperation.Speak>().map { it.text }
+        assertEquals(listOf(first), spoken())
+        controller.updateReply(first + "第二句话", true)
+        controller.updateReply(first + "第二句话", false)
+        runCurrent()
+        assertEquals(listOf(first, "第二句话"), spoken())
+        controller.listen({}) {}
+        runCurrent()
+        controller.updateReply(first, true)
+        controller.updateReply("完全重写的答案", false)
+        runCurrent()
+        assertEquals(listOf(first, "第二句话", first), spoken())
+        controller.dispose()
+    }
+
+    @Test
+    fun holdsUnfinishedMarkdownAndDoesNotReadCodeOrUrls() {
+        assertEquals(null, firstStableSentence("这是一个链接 [静音。"))
+        assertEquals(null, firstStableSentence("The value is 3.14"))
+        assertEquals("中文问答的第一句。", firstStableSentence("中文问答的第一句。下一句"))
+        assertEquals("文档", plainSpeechText("[文档](https://example.org) ```hidden```"))
+    }
+
+    @Test
     fun interactionPinsListenConfigurationThroughReplyAndRefreshesNextListen() = runTest {
         val first = VersionedAudioConfiguration(
             configuration = AudioConfigurationV4(language = "en-US", rate = 0.8, autoPlayReplies = false),
@@ -335,6 +367,9 @@ class FlowVoiceControllerTest {
 
         service.snapshot = second
         controller.updateReply("reply", streaming = true)
+        assertEquals(OrbPhase.Thinking, controller.state.value.phase)
+        assertEquals("reply", controller.state.value.assistantCaption)
+        assertTrue(service.operations.none { it is DeviceAudioOperation.Speak })
         controller.updateReply("reply", streaming = false)
         runCurrent()
 

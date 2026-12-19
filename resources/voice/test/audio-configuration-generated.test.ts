@@ -26,3 +26,10 @@ test('generated TypeScript requested/effective routes match the shared fixture',
     assert.deepEqual(resolveAudioRoute(item.input), item.expected, item.name);
   }
 });
+
+test('Qwen workspace persists on a realtime binding with automatic interruption', () => {
+  const config = audioConfigurationDefaults();
+  config.conversation = { mode: 'realtime', interaction: 'interruptible', voice: null,
+    cloud: { binding: 'explicit_profile', profileId: 'qwen', modelId: 'qwen3.5-omni-flash-realtime', workspaceId: 'ws-example' } };
+  assert.deepEqual(normalizeAudioConfiguration(JSON.parse(JSON.stringify(config))).conversation, config.conversation);
+});

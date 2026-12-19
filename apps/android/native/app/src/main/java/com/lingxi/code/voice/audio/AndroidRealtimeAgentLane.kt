@@ -34,13 +34,16 @@ internal class AndroidRealtimeAgentLane(
     private val isLive: () -> Boolean,
     private val callbacks: RealtimeAgentCallbacks,
 ) {
+    private val duplex = configuration.conversation.interaction == "interruptible"
+    private val interruptions = java.util.concurrent.atomic.AtomicLong()
+    private var consumedInterruptions = 0L
     private val events = Channel<String>(32)
     private val queuedEventBytes = java.util.concurrent.atomic.AtomicLong(0)
     private var providerSession: ProviderRealtimeSession? = null
     private var captureJob: Job? = null
-    private var playbackLease: AudioLease? = null
+    @Volatile private var playbackLease: AudioLease? = null
     private var chunks: Channel<ByteArray>? = null
-    private var playbackJob: kotlinx.coroutines.Deferred<Unit>? = null
+    @Volatile private var playbackJob: kotlinx.coroutines.Deferred<Unit>? = null
     private val playedItems = LinkedHashSet<String?>()
     private data class ItemRange(val itemId: String?, val startFrame: Long, var endFrame: Long)
     private val itemRanges = mutableListOf<ItemRange>()
@@ -68,6 +71,7 @@ internal class AndroidRealtimeAgentLane(
     }
 
     fun commitInput() {
+        if (duplex) return
         synchronized(lifecycleGate) {
             if (closeCommitted || navigationRequested) return
             pendingCommits++
@@ -104,7 +108,12 @@ internal class AndroidRealtimeAgentLane(
                     runCatching { AndroidAudioUsageJournal.record(request.identity.id, "realtime", JSONObject(event)) }
                 }
                 if (!isLive()) return@openRealtime
-                if (type == "interrupted") {
+                if (type == "interrupted" && duplex) {
+                    interruptions.incrementAndGet()
+                    val interruptedLease = playbackLease
+                    playbackJob?.cancel()
+                    if (interruptedLease != null) scope.launch { driver.stop(interruptedLease) }
+                } else if (type == "interrupted") {
                     // No AEC is available: abort the turn-based lane immediately, including a pending playback drain.
                     scope.coroutineContext[Job]?.cancel(CancellationException("Realtime response was interrupted"))
                     return@openRealtime
@@ -155,7 +164,12 @@ internal class AndroidRealtimeAgentLane(
                         }
                         callbacks.onReady()
                     }
+                    "interrupted" -> {
+                        finishPlayback(acknowledge = false)
+                        consumedInterruptions++
+                    }
                     "audio_delta" -> {
+                        if (interruptions.get() != consumedInterruptions) continue
                         val format = event.toPcmFormat()
                         if (format != outputFormat) throw AudioOperationException(DeviceAudioErrorKind.Unsupported, "Realtime output format changed during playback.")
                         val encoded = event.getString("audioBase64")
@@ -175,8 +189,7 @@ internal class AndroidRealtimeAgentLane(
                         else itemRanges.add(ItemRange(itemId, startFrame, outputBytes / 2))
                         if (playedItems.size > 128 || itemRanges.size > 512) throw AudioOperationException(DeviceAudioErrorKind.MediaTooLarge, "Realtime audio item count exceeds its bound.")
                         if (chunks == null) {
-                            // This device lane has no verified AEC: mute input while native output plays.
-                            synchronized(lifecycleGate) {
+                            if (!duplex) synchronized(lifecycleGate) {
                                 driver.pauseStreamCapture(captureLease, true)
                             }
                             val lease = acquirePlayback()
@@ -185,11 +198,21 @@ internal class AndroidRealtimeAgentLane(
                             val inputChunks = checkNotNull(chunks)
                             playbackJob = scope.async {
                                 try { driver.streamPlayback(lease, format, inputChunks) }
-                                catch (error: Throwable) { inputChunks.close(error); events.close(error); throw error }
+                                catch (cancelled: CancellationException) { inputChunks.close(); throw cancelled }
+                                catch (error: Throwable) {
+                                    if (interruptions.get() != consumedInterruptions) {
+                                        inputChunks.close()
+                                        throw CancellationException("Playback interrupted")
+                                    }
+                                    inputChunks.close(error); events.close(error); throw error
+                                }
                             }
                             callbacks.onPlayback(true)
                         }
-                        checkNotNull(chunks).send(pcm)
+                        try { checkNotNull(chunks).send(pcm) }
+                        catch (e: kotlinx.coroutines.channels.ClosedSendChannelException) {
+                            if (interruptions.get() == consumedInterruptions) throw e
+                        }
                     }
                     "turn_completed" -> {
                         // This is a provider response boundary, not the Agent turn boundary:
@@ -272,7 +295,7 @@ internal class AndroidRealtimeAgentLane(
             job?.await()
             if (acknowledge && isLive()) playedItems.forEach { providerSession?.playbackCompleted(it) }
         } catch (cancelled: CancellationException) {
-            if (acknowledge) throw cancelled
+            if (acknowledge && interruptions.get() == consumedInterruptions) throw cancelled
         } finally {
             lease?.let { releasePlayback(it) }
             playbackLease = null; playbackJob = null; chunks = null; outputBytes = 0

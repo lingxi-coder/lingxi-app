@@ -1075,13 +1075,26 @@ internal class AndroidAudioServiceCore(
 
     fun configurationSnapshot(): VersionedAudioConfiguration = runtime.configurationSnapshot()
 
+    /** OfflineRender excludes capture, playback and fallback references to this model. */
+    suspend fun removeIdleModel(identity: AudioOperationIdentity, modelId: String, remove: () -> Boolean): Boolean {
+        val decision = admission.acquire(identity, AudioOwnerKey.ui("settings-model"), AudioResource.OfflineRender, modelId)
+        if (decision !is AudioLeaseDecision.Granted) return false
+        return try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { remove() }
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                admission.releaseAlreadyStopped(decision.lease)
+            }
+        }
+    }
+
     suspend fun openRealtimeAgent(
         request: DeviceAudioRequest, configuration: AudioConfigurationV4, callbacks: RealtimeAgentCallbacks,
     ): RealtimeSpeechSession {
         if (!request.identity.isValid() || request.maxPayloadBytes !in 1..maxPayloadBytes) {
             throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Realtime audio identity or payload limit is invalid.")
         }
-        if (configuration.conversation.interaction != "turn_based") {
+        if (configuration.conversation.interaction !in setOf("turn_based", "interruptible")) {
             throw AudioOperationException(DeviceAudioErrorKind.Unsupported, "This device has no verified acoustic echo cancellation. Choose turn based realtime conversation.")
         }
         val scope = CoroutineScope(serviceOperationScope.coroutineContext + SupervisorJob(serviceOperationScope.coroutineContext[Job]))

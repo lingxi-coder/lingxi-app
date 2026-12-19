@@ -31,6 +31,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import com.lingxi.code.voice.audio.AudioSource
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -114,6 +116,8 @@ internal class FlowVoiceController(
         mutableState.value.phase != OrbPhase.Idle
 
     private var operation: Job? = null
+    private var replyStream: Channel<ReplySnapshot>? = null
+    private data class ReplySnapshot(val text: String, val final: Boolean)
     private var listenSession: RealtimeSpeechSession? = null
     private var listenSessionGeneration: Long? = null
     private var stopRequestedGeneration: Long? = null
@@ -138,6 +142,8 @@ internal class FlowVoiceController(
         navigationRequested = false
         realtimeAgentActive.set(false)
         cancelListenSession()
+        replyStream?.cancel()
+        replyStream = null
         operation?.cancel()
         operation = null
         stopRequestedGeneration = null
@@ -342,46 +348,71 @@ internal class FlowVoiceController(
         if (pinnedConfiguration?.configuration?.conversation?.mode == "realtime") return
         val current = mutableState.value
         if (current.phase != OrbPhase.Thinking && current.phase != OrbPhase.Speaking) return
-        if (streaming) {
-            if (text.isNotEmpty() && current.phase == OrbPhase.Thinking) {
-                mutableState.value = current.copy(phase = OrbPhase.Speaking)
-            }
-            return
-        }
-
-        val pinned = pinnedConfiguration
-        val token = generation.get()
-        operation?.cancel()
-        if (text.isBlank() || pinned == null) {
+        val pinned = pinnedConfiguration ?: return
+        if (streaming && text.isEmpty()) return
+        if (!streaming && text.isBlank()) {
+            replyStream?.cancel()
+            operation?.cancel()
             mutableState.value = current.copy(phase = OrbPhase.Idle)
             return
         }
-        mutableState.value = current.copy(phase = OrbPhase.Speaking)
-        operation = scope.launch {
-            suspend fun speak() = audioService.perform(
-                owner,
-                DeviceAudioOperation.Speak(
-                    text = text,
-                    language = null,
-                    rate = null,
-                    voice = null,
-                    configuration = pinned.configuration,
-                    configurationRevision = pinned.revision,
-                ),
-            )
-            val result = if (audioAdmission == null) speak() else audioAdmission.withLock { speak() }
-            when (result) {
-                is DeviceAudioResult.Failed -> if (isCurrent(token)) {
-                    mutableState.value = mutableState.value.copy(phase = OrbPhase.Idle, error = result.error)
+        mutableState.value = current.copy(assistantCaption = text)
+        // Never split a provider request into several paid requests.
+        if (streaming && pinned.configuration.speech.source == AudioSource.PROVIDER) return
+        val stream = replyStream ?: Channel<ReplySnapshot>(Channel.CONFLATED).also {
+            replyStream = it
+            val token = generation.get()
+            operation = scope.launch { playReply(it, pinned, token) }
+        }
+        stream.trySend(ReplySnapshot(text, !streaming))
+        if (!streaming) stream.close()
+    }
+
+    /** A snapshot replaces pending text, never audio already admitted to the device. */
+    private suspend fun playReply(
+        stream: Channel<ReplySnapshot>, pinned: VersionedAudioConfiguration, token: Long,
+    ) {
+        var spoken = ""
+        try {
+            for (snapshot in stream) {
+                if (!isCurrent(token)) return
+                // A terminal rewrite cannot safely be concatenated to an audible prefix.
+                if (!snapshot.text.startsWith(spoken)) break
+                val pending = snapshot.text.substring(spoken.length)
+                val segment = if (snapshot.final) pending else firstStableSentence(pending) ?: continue
+                if (segment.isBlank()) continue
+                val text = if (pinned.configuration.speech.source == AudioSource.PROVIDER) segment
+                    else plainSpeechText(segment)
+                spoken += segment
+                if (text.isBlank()) continue
+                suspend fun speak(): DeviceAudioResult {
+                    if (!isCurrent(token)) throw CancellationException("superseded reply")
+                    mutableState.value = mutableState.value.copy(phase = OrbPhase.Speaking)
+                    return audioService.perform(owner, DeviceAudioOperation.Speak(
+                        text = text, language = null, rate = null, voice = null,
+                        configuration = pinned.configuration, configurationRevision = pinned.revision,
+                    ))
                 }
-                else -> if (isCurrent(token)) {
-                    mutableState.value = mutableState.value.copy(phase = OrbPhase.Idle)
+                val result = if (audioAdmission == null) speak() else audioAdmission.withLock { speak() }
+                if (!isCurrent(token)) return
+                if (result is DeviceAudioResult.Failed) {
+                    mutableState.value = mutableState.value.copy(error = result.error)
+                    break
                 }
+                mutableState.value = mutableState.value.copy(phase = OrbPhase.Thinking)
+            }
+        } finally {
+            stream.cancel()
+            if (isCurrent(token) && stream === replyStream) {
+                mutableState.value = mutableState.value.copy(phase = OrbPhase.Idle)
             }
         }
     }
 
     fun stopListening() {
+        // Duplex input is segmented by the native detector, with no pending manual commit.
+        val conversation = pinnedConfiguration?.configuration?.conversation
+        if (conversation?.mode == "realtime" && conversation.interaction == "interruptible") return
         val current = mutableState.value
         if (current.phase != OrbPhase.Listening || current.isFinalizing) return
         mutableState.value = current.copy(isFinalizing = true)
@@ -428,6 +459,8 @@ internal class FlowVoiceController(
         generation.incrementAndGet()
         realtimeAgentActive.set(false)
         cancelListenSession()
+        replyStream?.cancel()
+        replyStream = null
         operation?.cancel()
         operation = null
         stopRequestedGeneration = null

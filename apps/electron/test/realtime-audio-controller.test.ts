@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { NativeAudioEvent } from '../src/shared/nativeAudio';
-import type { NativeRealtimeAudioState } from '../src/shared/realtimeAudio';
+import { voiceReplyWave, chatRecordingDestination, chatAudioModel, checkedClip, isRecordedTurn, recordingDestination, type RecordedTurn, type NativeRealtimeAudioState } from '../src/shared/realtimeAudio';
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; }
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 function setup(options: {
@@ -91,9 +91,18 @@ test('a timed-out capture close retains its runtime until the exact device close
   assert.equal(released, 1);
 });
 
-test('interruptible mode requires actual native echo cancellation and fails before provider start', async () => {
+test('interruptible playback drops pending audio and never commits or restarts the microphone', async () => {
   const f = setup(); const config = audioConfigurationDefaults(); config.conversation.interaction = 'interruptible';
-  await assert.rejects(() => f.controller.start(config), /回声消除/); assert.deepEqual(f.starts, []);
+  await f.controller.start(config); f.send(ready); await tick();
+  f.send(delta); f.send(delta); f.capture(chunk); await f.controller.commit();
+  assert.deepEqual(f.inputs.map(input => input.type), ['audio']);
+  f.send({ type: 'interrupted' });
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 3 }); await tick();
+  assert.deepEqual(f.played, ['AAA=']);
+  assert.equal(f.captures(), 1); assert.equal(f.stops(), 0);
+  f.send({ ...delta, audioBase64: 'AQI=' }); await tick();
+  assert.deepEqual(f.played, ['AAA=', 'AQI=']);
+  await f.controller.stop();
 });
 
 test('ordered device input stays on the authenticated runtime lane and sequence gaps stop the session', async () => {
@@ -231,4 +240,192 @@ test('stopping playback without an active capture still requests owner teardown'
   const f = setup(); await f.controller.start(audioConfigurationDefaults()); f.send(delta); await tick();
   assert.equal(f.captures(), 0); assert.deepEqual(f.played, ['AAA=']);
   await f.controller.stop(); assert.equal(f.stops(), 1);
+});
+
+
+function recordedTurn(): RecordedTurn {
+  const wav = Buffer.alloc(44 + 24_000 * 2 + 20);
+  wav.write('RIFF');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(24_000, 24);
+  wav.writeUInt32LE(48_000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  wav[44] = 23;
+  return { type: 'recorded_turn', sessionId: 's', profileId: 'p', revision: 2, accountScope: 'a', model: 'gpt-realtime-2.1', wav };
+}
+
+test('recording validation checks the container, duration, PCM alignment and routing identity', () => {
+  const turn = recordedTurn();
+  assert.ok(isRecordedTurn(structuredClone(turn)));
+  assert.deepEqual(checkedClip(turn.wav), { rate: 24000, frames: 24010 });
+  for (const offset of [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40]) {
+    const wav = turn.wav.slice();
+    wav[offset] ^= 1;
+    assert.equal(isRecordedTurn({ ...turn, wav }), false);
+    wav[offset] ^= 1;
+  }
+  assert.equal(isRecordedTurn({ ...turn, wav: turn.wav.slice(0, -1) }), false);
+  assert.equal(isRecordedTurn({ ...turn, accountScope: '' }), false);
+  assert.equal(isRecordedTurn({ ...turn, wav: new Uint8Array(1_000_000) }), false);
+});
+
+test('a confirmed clip sends exactly its PCM, commits once and never starts live capture after playback', async () => {
+  const f = setup();
+  const turn = recordedTurn();
+  await f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, turn);
+  assert.equal(f.inputs.length, 0);
+  f.send({ ...ready, model: turn.model, accountScope: turn.accountScope, profileId: turn.profileId });
+  assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
+  assert.deepEqual(Buffer.concat(f.inputs.slice(0, 2).map(i => Buffer.from(i.audioBase64, 'base64'))), turn.wav.subarray(44));
+  f.send(delta);
+  f.send({ ...delta, sampleRateHz: 16000, audioBase64: Buffer.alloc(3200).toString('base64') });
+  assert.deepEqual(f.controller.pendingPlayback, { bytes: 3200, durationMs: 100, chunks: 1 });
+  f.send({ type: 'turn_completed' });
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 10 });
+  await tick();
+  assert.equal(f.inputs.at(-1).type, 'playback_completed');
+  assert.equal(f.controller.pendingPlayback.bytes, 0);
+  assert.equal(f.captures(), 0);
+  assert.equal(f.states.at(-1)?.phase, 'paused');
+  await f.controller.stop();
+});
+
+test('a changed account, model, profile or PCM rate fails before sending the recording', async () => {
+  for (const mismatch of [{ accountScope: 'other' }, { profileId: 'other' }, { model: 'other' },
+    { inputFormat: { ...ready.inputFormat, sampleRateHz: 16000 } }]) {
+    const f = setup();
+    const turn = recordedTurn();
+    await f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, turn);
+    f.send({ ...ready, model: turn.model, accountScope: turn.accountScope, profileId: turn.profileId, ...mismatch });
+    await tick();
+    assert.equal(f.inputs.length, 0);
+    assert.equal(f.captures(), 0);
+    assert.equal(f.states.at(-1)?.phase, 'failed');
+  }
+});
+
+test('recording destination never borrows an unrelated profile or an unverified model', () => {
+  const config = audioConfigurationDefaults();
+  const sessionContext = { sessionId: 's', profileId: 'p', accountScope: 'a' };
+  const realtimeReadiness = { supported: true, ready: true, providerId: 'openai', profileId: 'p', defaultModelId: 'gpt-realtime-2.1' };
+  const target = () => recordingDestination({ sessionContext, realtimeReadiness }, config, 's', 2);
+  assert.equal(target(), undefined);
+  config.conversation.mode = 'realtime';
+  assert.equal(target()?.model, 'gpt-realtime-2.1');
+  config.conversation.cloud.binding = 'explicit_profile';
+  assert.equal(target(), undefined);
+  config.conversation.cloud.binding = 'follow_session';
+  realtimeReadiness.profileId = 'other';
+  assert.equal(target(), undefined);
+  realtimeReadiness.profileId = 'p';
+  realtimeReadiness.providerId = 'google';
+  assert.equal(target(), undefined);
+  realtimeReadiness.defaultModelId = 'gemini-3.8-live';
+  assert.equal(target()?.model, 'gemini-3.8-live');
+  sessionContext.accountScope = '';
+  assert.equal(target(), undefined);
+});
+
+test('ordinary recording accepts audio input models only for the active session', () => {
+  const sessionContext = { sessionId: 's', profileId: 'p', accountScope: 'a' };
+  for (const model of ['glm-4-voice', 'qwen3.5-omni-flash', 'qwen3.5-omni-plus', 'gpt-audio', 'gemini-2.5-pro']) {
+    assert.equal(chatRecordingDestination({ sessionContext }, 'p/' + model, 's')?.model, model);
+    assert.equal(chatRecordingDestination({ sessionContext }, model, 'other'), undefined);
+    assert.equal(chatRecordingDestination({ sessionContext: { ...sessionContext, accountScope: '' } }, model, 's'), undefined);
+  }
+  for (const id of ['deepseek-chat', 'kimi-k2', 'glm-4', 'qwen3-asr', 'gpt-realtime', 'custom']) {
+    assert.equal(chatAudioModel(id), undefined);
+  }
+});
+
+test('separate native voice recording pins the selected profile without changing the chat', () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.conversation.mode = 'realtime';
+  configuration.conversation.cloud = { binding: 'explicit_profile', profileId: 'voice', modelId: null };
+  const sessionContext = { sessionId: 's', profileId: 'chat', accountScope: 'chat-account' };
+  for (const [providerId, defaultModelId] of [['zhipu','glm-realtime'],['qwen','qwen3.8-omni-flash-realtime'],['qwen','qwen3.5-omni-plus-realtime']]) {
+    const realtimeReadiness = { supported: true, ready: true, providerId, profileId:'voice', defaultModelId };
+    const target = recordingDestination({ sessionContext, realtimeReadiness }, configuration, 's', 8);
+    assert.equal(target?.isolated, true);
+    assert.equal(target?.profileId, 'voice');
+    assert.equal(sessionContext.profileId, 'chat');
+    realtimeReadiness.profileId = 'changed';
+    assert.equal(recordingDestination({ sessionContext, realtimeReadiness }, configuration, 's', 8), undefined);
+  }
+});
+
+test('isolated GLM and Qwen native replies require explicit isolation and never reopen the mic', async () => {
+  for (const model of ['glm-realtime', 'qwen3.8-omni-flash-realtime']) {
+    for (const isolated of [false, true]) {
+      const f = setup();
+      const turn = { ...recordedTurn(), isolated: true, model };
+      const data = new DataView(turn.wav.buffer, turn.wav.byteOffset, turn.wav.byteLength);
+      data.setUint32(24, 16_000, true);
+      data.setUint32(28, 32_000, true);
+      const config = audioConfigurationDefaults();
+      config.conversation.mode = 'realtime';
+      config.conversation.cloud = { binding: 'explicit_profile', profileId: turn.profileId, modelId: model };
+      await f.controller.start(config, undefined, f.runtime, turn);
+      f.send({ ...ready, isolated, model, requestedProfileId: turn.profileId, profileId: 'account.fixture',
+        accountScope: 'account.voice', inputFormat: { ...ready.inputFormat, sampleRateHz: 16_000 } });
+      if (isolated) {
+        assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
+        f.send(delta);
+        f.send({ type: 'turn_completed' });
+        await tick();
+        assert.deepEqual(f.played, [delta.audioBase64]);
+        f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+        await tick(); await tick();
+        assert.equal(f.inputs.at(-1)?.type, 'playback_completed');
+        assert.equal(f.controller.sessionId, undefined);
+      } else {
+        await tick();
+        assert.deepEqual(f.inputs, []);
+      }
+      assert.equal(f.captures(), 0);
+      await f.controller.stop();
+    }
+  }
+});
+
+test('changing the voice recipient preserves the reviewed clip and negotiates PCM geometry', () => {
+  const original = new Uint8Array(recordedTurn().wav);
+  const before = original.slice();
+  const down = voiceReplyWave(original, 'glm-realtime');
+  assert.deepEqual(checkedClip(down), { rate: 16000, frames: 16006 });
+  assert.deepEqual(checkedClip(voiceReplyWave(down, 'gpt-realtime-2.1')), { rate: 24000, frames: 24009 });
+  assert.equal(voiceReplyWave(down, 'qwen3.8-omni-flash-realtime'), down);
+  assert.deepEqual(original, before);
+  assert.throws(() => voiceReplyWave(original.slice(1), 'glm-realtime'));
+});
+
+test('ordinary Chat voice binds the reviewed question without starting a microphone', async () => {
+  for (const model of ['gpt-audio-1.5', 'glm-4-voice', 'qwen3.5-omni-plus']) {
+    const f = setup();
+    const turn = { ...recordedTurn(), isolated: true, chatVoice: true, model, question: 'describe',
+      wav: voiceReplyWave(new Uint8Array(recordedTurn().wav), model) };
+    const config = audioConfigurationDefaults();
+    config.conversation.cloud = { binding: 'explicit_profile', profileId: turn.profileId, modelId: model };
+    assert.ok(isRecordedTurn(turn));
+    assert.ok(!isRecordedTurn({ ...turn, model: 'deepseek-chat' }));
+    await f.controller.start(config, undefined, f.runtime, turn);
+    assert.equal(f.starts[0].interaction, 'chat_voice');
+    assert.equal(f.starts[0].question, 'describe');
+    f.send({ ...ready, model, isolated: true, requestedProfileId: turn.profileId, accountScope: 'selected',
+      inputFormat: { ...ready.inputFormat, sampleRateHz: 16000 } });
+    assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
+    f.send(delta); f.send({type: 'turn_completed'});
+    f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+    await tick(); await tick();
+    assert.equal(f.captures(), 0);
+    assert.deepEqual(f.played, ['AAA=']);
+    await f.controller.stop();
+  }
 });

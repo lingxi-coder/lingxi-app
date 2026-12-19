@@ -69,14 +69,18 @@ function footerLabel(phase: VoiceFlowPhase): string {
 
 export function VoiceFlowPanel({
   state,
+  duplex = false,
   realtimeTurnBased = false,
+  recordedTurn = false,
   onOrb,
   onRetry,
   onOpenSettings,
   onClose,
 }: {
   state: VoiceFlowState;
+  duplex?: boolean;
   realtimeTurnBased?: boolean;
+  recordedTurn?: boolean;
   onOrb(): void;
   onRetry(): void;
   onOpenSettings(): void;
@@ -120,7 +124,7 @@ export function VoiceFlowPanel({
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {retryVisible && (
+          {retryVisible && !recordedTurn && (
             <button
               type="button"
               onClick={onRetry}
@@ -150,9 +154,9 @@ export function VoiceFlowPanel({
         <button
           type="button"
           onClick={onOrb}
-          aria-label={realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking') ? tr('desktop_flow_turn_based_processing') : orbLabel(state.phase)}
-          disabled={realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking')}
-          title={orbLabel(state.phase)}
+          aria-label={duplex ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking') ? tr('desktop_flow_turn_based_processing') : orbLabel(state.phase)}
+          disabled={recordedTurn || duplex || realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking')}
+          title={duplex ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : orbLabel(state.phase)}
           style={{
             width: 138,
             height: 138,
@@ -184,7 +188,7 @@ export function VoiceFlowPanel({
         </div>
       </div>
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 14, textAlign: 'center', color: t.text4, fontSize: 11 }}>
-        {realtimeTurnBased ? tr('desktop_flow_turn_based_hint') : footerLabel(state.phase)}
+        {recordedTurn ? tr('audio_send_recording') : duplex ? tr('audio_duplex_hint') : realtimeTurnBased ? tr('desktop_flow_turn_based_hint') : footerLabel(state.phase)}
       </div>
     </section>
   );

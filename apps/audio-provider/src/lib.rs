@@ -21,6 +21,7 @@ pub mod media_configuration;
 pub mod media_host;
 pub mod media_native;
 pub mod media_store;
+mod duplex;
 pub mod realtime;
 
 pub use media_attachment::{AppMediaConversationAttachment, AudioConfigurationSnapshot};
@@ -41,6 +42,8 @@ pub struct SessionContext {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 /// Cloud route selection carried by an audio request.
 pub struct CloudSelection {
+    /// Optional Qwen Realtime workspace, validated by the SDK before dialing.
+    pub workspace_id: Option<String>,
     /// Route binding: `follow_session` uses `session`; `explicit_profile` uses `profile_id`.
     pub binding: String,
     /// Exact provider profile for `explicit_profile`; ignored for `follow_session`.
@@ -69,6 +72,8 @@ pub struct AudioRequest {
     pub rate: Option<f32>,
     /// Realtime interaction mode, when present: `turn_based` or `interruptible`.
     pub interaction: Option<String>,
+    /// Optional text submitted with the reviewed Chat recording.
+    pub question: Option<String>,
     /// Operation deadline in milliseconds; defaults to 30 seconds and is capped at 30 minutes.
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
@@ -248,12 +253,16 @@ impl AudioProviderHost {
         if request
             .interaction
             .as_deref()
-            .is_some_and(|mode| !matches!(mode, "turn_based" | "interruptible"))
+            .is_some_and(|mode| !matches!(mode, "turn_based" | "interruptible" | "isolated" | "chat_voice"))
         {
             return Err(failure(
                 "invalid_request",
                 "unknown realtime interaction mode",
             ));
+        }
+        if request.question.as_ref().is_some_and(|q| q.len()>16384 || request.interaction.as_deref()!=Some("chat_voice")) ||
+          (request.interaction.as_deref()==Some("chat_voice") && request.kind!="realtime"){
+            return Err(failure("invalid_request","invalid recording question"));
         }
         Ok(request)
     }
@@ -305,7 +314,7 @@ impl AudioProviderHost {
             .bound_services
             .resolve_audio_account(
                 &route.profile_name,
-                operation(&request.kind)?,
+                if request.interaction.as_deref()==Some("chat_voice"){audio::AudioOperation::ChatReply}else{operation(&request.kind)?},
                 request.cloud.model_id.as_deref(),
                 (request.cloud.binding == "follow_session"
                     && route.account_scope
@@ -371,14 +380,23 @@ impl AudioProviderHost {
                 (caps, if present { None } else { Some(credential_error.unwrap_or_else(|| failure("needs_configuration", "configure an eligible audio account credential"))) })
             };
             let descriptor = caps.operation(operation);
-            let adapter_supported = if operation == audio::AudioOperation::NativeRealtime { caps.agent_conversation } else { caps.supports(operation) };
+            let adapter_supported = if operation == audio::AudioOperation::NativeRealtime { caps.native_realtime_contract.is_some() } else { caps.supports(operation) };
             let model = caps.model(operation, request.cloud.model_id.as_deref());
             let voice_supported = request.voice.as_ref().is_none_or(|voice| model.as_ref().is_ok_and(|model| model.voices.is_empty() || model.voices.iter().any(|entry| &entry.id == voice)));
             let format_supported = operation != audio::AudioOperation::Synthesis || model.as_ref().is_ok_and(|model| model.formats.contains(&audio::AudioFormat::Pcm16Le));
             let rate_supported = request.rate.is_none_or(|rate| rate.is_finite() && (rate - 1.0).abs() <= f32::EPSILON);
-            let interaction_supported = request.interaction.as_deref() != Some("interruptible") || caps.native_realtime_contract.as_ref().is_some_and(|contract| contract.audio_truncation);
+            let interaction_supported = request.interaction.as_deref() != Some("interruptible") || caps.native_realtime_contract.is_some() && caps.provider_id != "google";
             let supported = adapter_supported;
-            let configuration_reason = if model.is_err() { Some("select a supported audio model") }
+            let workspace_invalid = if operation == audio::AudioOperation::NativeRealtime && caps.provider_id == "qwen" {
+                use sdk::providers::qwen::realtime::{QwenRealtimeRegion,QwenRealtimeRoute};
+                let snapshot=self.client.snapshot();
+                let workspace=request.cloud.workspace_id.as_deref().map(str::trim).filter(|id|!id.is_empty())
+                    .or_else(||snapshot.profile(&caps.profile_name)?.extra.get("workspace_id")?.as_str());
+                let region=if caps.service_region=="beijing"{QwenRealtimeRegion::Beijing}else{QwenRealtimeRegion::Singapore};
+                workspace.is_none_or(|id| QwenRealtimeRoute::new(region,id).is_err())
+            } else { false };
+            let configuration_reason = if workspace_invalid {Some("Enter a valid Qwen workspace ID")}
+                else if model.is_err() { Some("select a supported audio model") }
                 else if !voice_supported { Some("select a supported audio voice") }
                 else if !format_supported { Some("select a model that returns playable PCM audio") }
                 else if !rate_supported { Some("this provider requires normal speech speed") }
@@ -398,7 +416,7 @@ impl AudioProviderHost {
                 "reason":reason,
                 "credentialId":self.credential_ids.get(&route.profile_name),
                 "profileId":route.profile_name,"providerId":caps.provider_id,"modelId":model_id,
-                "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.agent_conversation,"capabilities":caps.native_realtime_contract}))
+                "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":caps.agent_conversation,"capabilities":caps.native_realtime_contract}))
         }.await;
         result.unwrap_or_else(|error| error).to_string()
     }
@@ -694,8 +712,8 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct NativeWireCapture {
-        sent: Mutex<Vec<(String, Vec<u8>)>>,
+    pub(crate) struct NativeWireCapture {
+        pub(crate) sent: Mutex<Vec<(String, Vec<u8>)>>,
     }
     #[async_trait::async_trait]
     impl sdk::Transport for NativeWireCapture {
@@ -724,9 +742,12 @@ mod tests {
             body: Vec<u8>,
         ) -> Result<sdk::StreamResponse, sdk::protocol::LlmError> {
             use futures::StreamExt;
+            let chat=url.ends_with("/chat/completions");
             let transcription = url.ends_with("/audio/transcriptions");
             self.sent.lock().unwrap().push((url, body));
-            let response = if transcription {
+            let response = if chat {
+                bytes::Bytes::from_static(b"data: {\"id\":\"a\",\"model\":\"gpt-audio-1.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"audio\":{\"data\":\"AQI=\"}},\"finish_reason\":null}]}\n\ndata: {\"id\":\"a\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            } else if transcription {
                 bytes::Bytes::from_static(br#"{"text":"audio contract verified"}"#)
             } else {
                 bytes::Bytes::from_static(&[0, 0, 1, 0])
@@ -735,7 +756,7 @@ mod tests {
                 status: 200,
                 headers: vec![(
                     "content-type".into(),
-                    if transcription {
+                    if chat { "text/event-stream" } else if transcription {
                         "application/json"
                     } else {
                         "audio/pcm"

@@ -56,6 +56,7 @@ export interface AudioVoiceSelection {
 }
 
 export interface AudioCloudBinding {
+  workspaceId?: string;
   binding: 'follow_session' | 'explicit_profile' | string;
   profileId: string | null;
   modelId: string | null;
@@ -171,7 +172,7 @@ function normalizeVoice(value: unknown): AudioVoiceSelection | null {
 
 export function normalizeCloudBinding(value: unknown): AudioCloudBinding {
   const raw = asObject(value);
-  return { binding: typeof raw.binding === 'string' ? raw.binding : 'follow_session', profileId: normalizeModelId(raw.profileId), modelId: normalizeModelId(raw.modelId) };
+  return { ...(normalizeModelId(raw.workspaceId) ? { workspaceId: String(raw.workspaceId) } : {}), binding: typeof raw.binding === 'string' ? raw.binding : 'follow_session', profileId: normalizeModelId(raw.profileId), modelId: normalizeModelId(raw.modelId) };
 }
 
 function normalizePreference(value: unknown, kind: AudioProviderKind): AudioRecognitionPreference | AudioSpeechPreference {

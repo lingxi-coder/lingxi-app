@@ -134,6 +134,7 @@ fun Composer(
     onMicClick: () -> Unit = {},
     onMicHoldStart: () -> Unit = {},
     onMicHoldRelease: () -> Unit = {},
+    recordingAction: (@Composable () -> Unit)? = null,
     onFlowModeClick: () -> Unit = {},
     flowModeActive: Boolean = false,
     voiceInputSupported: Boolean = true,
@@ -397,6 +398,7 @@ fun Composer(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (enabled && !flowModeActive) recordingAction?.invoke()
                             if (voiceConversationSupported) Box(
                                 modifier = Modifier
                                     .size(48.dp)

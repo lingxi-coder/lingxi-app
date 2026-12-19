@@ -263,6 +263,7 @@ class ChatViewModel(
     private val _turnCompletions = MutableSharedFlow<ConversationTurnCompletion>(extraBufferCapacity = 8)
     val turnCompletions = _turnCompletions.asSharedFlow()
     private var currentTurnOrigin: ConversationTurnOrigin = ConversationTurnOrigin.Ordinary
+    internal val isFlowTurn: Boolean get() = currentTurnOrigin == ConversationTurnOrigin.Flow
     private var lastTurnCompletionToken: Long = Long.MIN_VALUE
 
     /**
@@ -3170,6 +3171,23 @@ class ChatViewModel(
         images: List<ImageRefDto> = emptyList(),
         origin: ConversationTurnOrigin = ConversationTurnOrigin.Ordinary,
         onNotAdmitted: (() -> Unit)? = null,
+    ) = sendInternal(text, images, origin, onNotAdmitted, null)
+
+    internal fun sendRecording(recording: RecordedPrompt, label: String) {
+        if (source !is EngineConversationSource || _state.value.streaming || _state.value.visualizationChip != null ||
+            _state.value.model.id.substringAfterLast('/') != recording.model ||
+            canonicalSessionId(_state.value.session.id) != canonicalSessionId(recording.binding.first)) {
+            reportHostError(strings.resolve(R.string.audio_clip_error, "无法发送录音"))
+            return
+        }
+        sendInternal(label, emptyList(), ConversationTurnOrigin.Ordinary, {
+            reportHostError(strings.resolve(R.string.audio_clip_error, "无法发送录音"))
+        }, recording)
+    }
+
+    private fun sendInternal(
+        text: String, images: List<ImageRefDto>, origin: ConversationTurnOrigin,
+        onNotAdmitted: (() -> Unit)?, recording: RecordedPrompt?,
     ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || unavailableFusionCommand(trimmed)) { onNotAdmitted?.invoke(); return }
@@ -3429,6 +3447,17 @@ class ChatViewModel(
                     if (!admission.enter()) throw CancellationException("Turn cancelled before submission")
                     slashCommandSource!!.submitSlashCommand(text.toClientTextDto(), images, submittedTurnId)
                 }
+                recording != null && turnSource is EngineConversationSource ->
+                    turnSource.submitWithRecording(
+                        submittedText, images, submittedTurnId, visualizationChip?.reference, promptMode,
+                        rejected, admission::enter,
+                        bindNativeIdentity = { identity ->
+                            source === turnSource && turnToken == token && durableTurnId == submittedTurnId &&
+                                (identity.sideId != null || canonicalSessionId(_state.value.session.id) == canonicalSessionId(identity.sessionId)) &&
+                                nativePrompt?.bindIdentity(turnSource, identity, submittedTurnId) == true
+                        },
+                        onNativeResult = { nativePrompt?.record(it) }, recording = recording,
+                    )
                 turnSource is NativePromptReceiptSource ->
                     turnSource.submitForComposer(
                         submittedText, images, submittedTurnId, visualizationChip?.reference, promptMode,

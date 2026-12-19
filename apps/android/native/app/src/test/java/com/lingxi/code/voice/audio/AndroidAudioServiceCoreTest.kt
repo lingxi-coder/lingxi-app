@@ -1167,6 +1167,29 @@ class AndroidAudioServiceCoreTest {
         return (field.get(service) as Map<*, *>).size
     }
 
+    @Test
+    fun modelDeletionExcludesConflictingWorkAndReleasesOnFailure() = runTest {
+        val service = AndroidAudioServiceCore(FakeRuntime(), FakeDriver(), 64, epoch)
+        val acquired = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val deletion = async(Dispatchers.Default) {
+            service.removeIdleModel(identity("delete"), "model") {
+                acquired.complete(Unit)
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        try {
+            withContext(Dispatchers.Default) { withTimeout(5_000) { acquired.await() } }
+            assertFalse(service.removeIdleModel(identity("competing"), "model") { error("busy") })
+            assertTrue(service.removeIdleModel(identity("independent"), "other") { true })
+        } finally {
+            release.countDown()
+        }
+        assertTrue(deletion.await())
+        assertFalse(service.removeIdleModel(identity("failed"), "model") { false })
+        assertTrue(service.removeIdleModel(identity("retry"), "model") { true })
+    }
+
     private fun request(
         id: String,
         operation: DeviceAudioOperation,

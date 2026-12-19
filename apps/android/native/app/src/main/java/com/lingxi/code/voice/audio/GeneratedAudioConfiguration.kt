@@ -30,7 +30,7 @@ data class AudioVoiceSelection(
     val profileId: String? = null,
 )
 
-data class AudioCloudBinding(val binding: String = "follow_session", val profileId: String? = null, val modelId: String? = null)
+data class AudioCloudBinding(val binding: String = "follow_session", val profileId: String? = null, val modelId: String? = null, val workspaceId: String? = null)
 data class AudioConversationPreference(val mode: String = "agent", val cloud: AudioCloudBinding = AudioCloudBinding(), val voice: AudioVoiceSelection? = null, val interaction: String = "turn_based")
 data class AudioProviderContext(val profileId: String)
 data class AudioProviderCapability(val profileId: String, val providerId: String, val kind: AudioProviderKind, val supported: Boolean, val readiness: String, val defaultModelId: String?, val modelIds: List<String?>)
@@ -135,7 +135,7 @@ object AudioConfigurationNormalizer {
         )
     }
 
-    private fun cloud(value: Any?): AudioCloudBinding = value.asStringMap().let { AudioCloudBinding(it["binding"] as? String ?: "follow_session", modelId(it["profileId"]), modelId(it["modelId"])) }
+    private fun cloud(value: Any?): AudioCloudBinding = value.asStringMap().let { AudioCloudBinding(it["binding"] as? String ?: "follow_session", modelId(it["profileId"]), modelId(it["modelId"]), modelId(it["workspaceId"])) }
     private fun source(value: Any?): AudioSource {
         val text = (value as? String)?.trim().orEmpty()
         return AudioSource(text.ifEmpty { "automatic" })

@@ -19,6 +19,8 @@ import { ImagePreview } from './ImagePreview';
 import { localAppAuthoringPrompt, localAppDraftDisposition, type LocalAppDraft } from '../bridge/localAppChat';
 import { NeedsInputBadge, sessionNeedsInput } from './NeedsInputBadge';
 import { audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { RecordedTurnButton } from './RecordedTurnButton';
+import { chatRecordingDestination, recordingDestination, type RecordedTurn } from '../../shared/realtimeAudio';
 import { DictationRecorderBar } from './DictationRecorderBar';
 export { DictationRecorderBar } from './DictationRecorderBar';
 import { AudioSetupGuide } from './AudioSetupGuide';
@@ -1944,6 +1946,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   const voicePrefs = bridge.bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const inputAudioGate = audioFeatureGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot(), 'listen');
   const canDictate = canStartAudio(inputAudioGate);
+  const chatTarget = chatRecordingDestination(bridge.audioSnapshot, bridge.desktop.currentModel, activeSessionId);
+  const recordingTarget = recordingDestination(bridge.audioSnapshot, voicePrefs, activeSessionId, bridge.bootstrap?.settings.voiceRevision ?? 0);
+  const [recordedTurn, setRecordedTurn] = useState(false);
   const conversationAudioGate = audioConversationGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot());
   const voicePrefsRef = useRef({ configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 });
   voicePrefsRef.current = { configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 };
@@ -2685,7 +2690,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     }
   }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow]);
 
-  const startFlowMode = useCallback(async () => {
+  const startFlowMode = useCallback(async (recording?: RecordedTurn) => {
     const sessionId = activeAudioSessionId.current;
     if (!sessionId) return;
     if (flowOwnerSessionId.current || standardListeningRef.current || dictationLease.current || autoplayOwner.current) {
@@ -2693,15 +2698,17 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       return;
     }
     const generation = ++flowStartGeneration.current;
-    const realtime = voicePrefsRef.current.configuration.conversation.mode === 'realtime';
+    const realtime = !!recording?.chatVoice || voicePrefsRef.current.configuration.conversation.mode === 'realtime';
+    if (recording && (!realtime || recording.sessionId !== sessionId)) return;
     const leaseId = crypto.randomUUID();
     let retained = false;
     flowOwnerSessionId.current = sessionId;
     flowOwnerMode.current = realtime ? 'realtime' : 'standard';
     flowLeaseId.current = realtime ? null : leaseId;
+    setRecordedTurn(!!recording);
     setFlowMode(true);
     try {
-      if (realtime) await bridge.audioRealtimeCommand('start');
+      if (realtime) await bridge.audioRealtimeCommand(recording ?? 'start');
       else {
         await bridge.audioRetainFlow(sessionId, leaseId, true);
         retained = true;
@@ -3698,10 +3705,12 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
         onOpenSettings={() => onOpenSettingsPage('voice')} onDismiss={() => setAudioGuidance(null)} />}
       {flowMode && (
         <VoiceFlowPanel
-          state={voicePrefs.conversation.mode === 'realtime' ? bridge.audioRealtimeState : flowState}
-          realtimeTurnBased={voicePrefs.conversation.mode === 'realtime'}
+          state={flowOwnerMode.current === 'realtime' ? bridge.audioRealtimeState : flowState}
+          duplex={!recordedTurn && flowOwnerMode.current === 'realtime' && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible'}
+          realtimeTurnBased={flowOwnerMode.current === 'realtime'}
+          recordedTurn={recordedTurn}
           onOrb={() => {
-            if (voicePrefs.conversation.mode === 'realtime') {
+            if (flowOwnerMode.current === 'realtime') {
               const phase = bridge.audioRealtimeState.phase;
               if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
               else if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void bridge.audioRealtimeCommand('start').catch(() => undefined);
@@ -4244,6 +4253,19 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
           {(inputAudioGate.visible || (voicePrefs.recognition.source === 'provider' && bridge.audioSnapshot?.capabilities?.supported_operations.includes('record'))) && (
           <button type="button" disabled={!ready || flowMode} className="composer-icon-action" aria-label={voiceState === 'listening' && !flowMode ? tr('desktop_chat_stop_recording') : tr('desktop_chat_start_recording')} title={voiceState === 'unsupported' ? tr('desktop_chat_voice_unavailable') : voiceState === 'denied' ? tr('desktop_chat_microphone_denied') : tr('composer_record')} onClick={toggleStandardVoice} style={{ ...composerPrimaryActionStyle(t, ready && !flowMode), color: voiceState === 'listening' && !flowMode ? t.accent : voiceState === 'denied' ? t.danger : t.text }}><Icon name="mic" size={18} color="currentColor" stroke={voiceState === 'listening' && !flowMode ? 2.1 : 1.8} /></button>
           )}
+          {audio && chatTarget && ready && !flowMode && !canStop && !hasPrompt && voiceState !== 'listening' &&
+            <RecordedTurnButton audio={audio} chat key={JSON.stringify([chatTarget, recordingTarget])} target={chatTarget}
+              alternate={recordingTarget?.isolated ? recordingTarget : undefined}
+              onSend={(turn, question) => {
+                if (turn.isolated) { void startFlowMode(turn); return; }
+                const label = [tr('audio_recorded_message'), question].filter(Boolean).join(' · ');
+                const tracked = bridge.sendTrackedPrompt(label, [], [], [], { recording: { ...turn, question } });
+                if (!tracked) { setAudioGuidance(audioSetupGuidance('unavailable')); return; }
+                void tracked.queued.catch(() => setAudioGuidance(audioSetupGuidance('unavailable')));
+              }} />}
+          {audio && recordingTarget && !(chatTarget && recordingTarget.isolated) && ready && !flowMode && !canStop && !hasPrompt && voiceState !== 'listening' &&
+            <RecordedTurnButton audio={audio} key={JSON.stringify(recordingTarget)}
+              target={recordingTarget} onSend={turn => void startFlowMode(turn)} />}
           {(conversationAudioGate.visible || bridge.audioSnapshot?.capabilities?.supported_operations.includes('record')) && !canStop && !hasPrompt && <button
             type="button"
             disabled={!ready}

@@ -406,6 +406,7 @@ struct ChatView: View {
                          onMicTap: toggleVoiceCapture,
                          onFlowModeTap: enterFlowMode,
                          showsFlowMode: !source.isTemporaryConversation,
+                         recordingEngine: source.isTemporaryConversation ? nil : source as? EngineConversationSource,
                          voiceCapturePhase: voiceInteraction.capturePhase,
                          voiceInteractionMode: voiceInteraction.mode,
                          modelOpen: $modelPickerOpen,

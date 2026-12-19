@@ -3266,6 +3266,74 @@
         }
       }
     },
+    "audio_agent_explanation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束收音后会将问题提交给当前 Agent，回复使用朗读设置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結束收音後會將問題提交給目前的 Agent，回覆使用朗讀設定。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finishing a turn sends the question to the current Agent. Replies use your read-aloud settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "録音を終了すると現在のエージェントに質問を送信し、読み上げ設定で回答を再生します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "녹음을 마치면 현재 에이전트에 질문을 전송하고 읽어주기 설정으로 답변을 재생합니다."
+          }
+        }
+      }
+    },
+    "audio_apply_selection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用选择"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套用選擇"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply selection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択を適用"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택 적용"
+          }
+        }
+      }
+    },
     "audio_availability": {
       "localizations": {
         "zh-Hans": {
@@ -3334,6 +3402,108 @@
         }
       }
     },
+    "audio_chat_disclosure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将完整录音和本条文字发送给当前模型，可能计费。聊天记录不保留原音。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將完整錄音和文字傳送給目前的模型，可能計費。聊天記錄不保留原音。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send the entire recording and your question to this model. Charges may apply. Chat history does not retain the recording."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "録音全体と質問を現在のモデルに送信します。料金が発生する場合があります。履歴に音声は保存されません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 모델로 전체 녹음과 질문을 보냅니다. 요금이 부과될 수 있습니다. 대화 기록에는 원본 녹음을 저장하지 않습니다."
+          }
+        }
+      }
+    },
+    "audio_chat_guide": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在支持录音的聊天中，可试听并确认发送最长 20 秒的原音。接收方是当前聊天模型，与听写设置无关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在支援錄音的聊天中，可試聽並確認傳送最長 20 秒的原音。接收方是目前的聊天模型，與聽寫設定無關。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In a supported chat, preview up to 20 seconds of audio and confirm before sending it to the chat model. Dictation settings do not apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対応するチャットでは最長20秒の録音を試聴し、確認後に現在のモデルに送信できます。音声入力の設定は適用されません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지원되는 채팅에서 최대 20초의 녹음을 미리 듣고 확인한 후 현재 모델로 보냅니다. 받아쓰기 설정은 적용되지 않습니다."
+          }
+        }
+      }
+    },
+    "audio_chat_no_tools": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GLM-4-Voice 本轮不调用工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GLM-4-Voice 本輪不呼叫工具。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GLM-4-Voice replies without tools."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GLM-4-Voice はツールを使わずに応答します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GLM-4-Voice는 도구 없이 응답합니다."
+          }
+        }
+      }
+    },
     "audio_choose_profile": {
       "localizations": {
         "zh-Hans": {
@@ -3368,6 +3538,40 @@
         }
       }
     },
+    "audio_clip_error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法准备录音，请检查麦克风权限、文件格式和时长。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法準備錄音，請檢查麥克風權限、檔案格式與長度。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check microphone access, file format and recording length."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マイクの権限、ファイル形式、録音時間を確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마이크 권한, 파일 형식과 녹음 길이를 확인하세요."
+          }
+        }
+      }
+    },
     "audio_cloud_input_detail": {
       "localizations": {
         "zh-Hans": {
@@ -3398,6 +3602,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 기기에서 녹음하고 선택한 제공업체로 인식합니다."
+          }
+        }
+      }
+    },
+    "audio_cloud_input_notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音将发给所选服务，可能计费。结果只在本页显示。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "錄音將傳給所選服務，可能計費。結果只在此頁顯示。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends audio to the selected service. Charges may apply. Results stay on this page."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "録音は選択したサービスに送信され、料金が発生する場合があります。結果はこの画面だけに表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 서비스로 녹음이 전송되며 요금이 부과될 수 있습니다. 결과는 이 화면에만 표시됩니다."
+          }
+        }
+      }
+    },
+    "audio_cloud_output_notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将发送示例文本给所选服务，可能计费。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將傳送範例文字給所選服務，可能計費。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends sample text to the selected service. Charges may apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したサービスにサンプル文を送信します。料金が発生する場合があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 서비스로 예시 문구를 보내며 요금이 부과될 수 있습니다."
           }
         }
       }
@@ -3568,6 +3840,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "대화"
+          }
+        }
+      }
+    },
+    "audio_duplex_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立对话。请佩戴耳机以避免回声误触发。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "獨立對話。請佩戴耳機以避免回聲誤觸發。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent conversation. Use headphones to prevent echo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立した会話です。エコーを防ぐためイヤホンを使用してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "독립 대화입니다. 에코를 방지하려면 이어폰을 사용하세요."
           }
         }
       }
@@ -3980,6 +4286,74 @@
         }
       }
     },
+    "audio_independent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立语音会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "獨立語音對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent voice chat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立した音声チャット"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "독립 음성 대화"
+          }
+        }
+      }
+    },
+    "audio_independent_guide": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定服务或使用 GLM、Qwen 实时模型时，将开启独立会话。只发送本次语音，不带原聊天、项目或工具。模型直接回复语音，可能计费。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定服務或使用 GLM、Qwen 即時模型時，將開啟獨立對話。只傳送本次語音，不含原對話、專案或工具。模型直接語音回覆，可能收費。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choosing a specific profile or using GLM or Qwen realtime starts a separate voice chat. No chat history, project or tools are shared. The model replies in audio. Charges may apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サービスを指定するか GLM または Qwen のリアルタイムモデルを使うと、独立した会話を開始します。履歴、プロジェクト、ツールは共有しません。モデルが音声で応答し、料金が発生する場合があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서비스를 지정하거나 GLM 또는 Qwen 실시간 모델을 사용하면 별도 대화를 시작합니다. 기록, 프로젝트, 도구는 공유하지 않습니다. 모델이 음성으로 응답하며 요금이 부과될 수 있습니다."
+          }
+        }
+      }
+    },
     "audio_independent_model": {
       "localizations": {
         "zh-Hans": {
@@ -4010,6 +4384,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "채팅 모델과 별개입니다."
+          }
+        }
+      }
+    },
+    "audio_independent_notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次录音将发送给上方模型。新会话不带聊天历史、项目或工具，可能计费。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次錄音將傳給上方模型。新對話不含聊天記錄、專案或工具，可能收費。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this recording goes to the model above. The new session has no chat history, project or tools. Charges may apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上記のモデルに今回の録音のみ送信します。履歴、プロジェクト、ツールを含みません。料金が発生する場合があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "위 모델에 이 녹음만 전송합니다. 대화 기록, 프로젝트, 도구는 공유하지 않습니다. 요금이 부과될 수 있습니다."
           }
         }
       }
@@ -4320,6 +4728,40 @@
         }
       }
     },
+    "audio_native_reply": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送录音并听取模型原声"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送錄音並聆聽模型原聲"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send recording for a voice reply"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "録音を送って音声で回答を受け取る"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "녹음 보내고 음성 답변 듣기"
+          }
+        }
+      }
+    },
     "audio_offline_models_hint": {
       "localizations": {
         "zh-Hans": {
@@ -4524,6 +4966,40 @@
         }
       }
     },
+    "audio_optional_question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选，补充一个问题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選填，補充問題"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a question (optional)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "質問を追加（任意）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문 추가 (선택 사항)"
+          }
+        }
+      }
+    },
     "audio_output_status": {
       "localizations": {
         "zh-Hans": {
@@ -4554,6 +5030,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "출력 경로"
+          }
+        }
+      }
+    },
+    "audio_preview_cloud": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端试听"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雲端試聽"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview in cloud"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウドで試聴"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 미리 듣기"
           }
         }
       }
@@ -4622,6 +5132,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "제공업체 프로필"
+          }
+        }
+      }
+    },
+    "audio_qwen_workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qwen 业务空间 ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qwen 業務空間 ID"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qwen Workspace ID"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qwen ワークスペース ID"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qwen 워크스페이스 ID"
           }
         }
       }
@@ -4864,6 +5408,278 @@
         }
       }
     },
+    "audio_recorded_message": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "錄音訊息"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声メッセージ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 메시지"
+          }
+        }
+      }
+    },
+    "audio_recording_disclosure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送后，实时服务将收到整段录音和当前会话上下文，可调用工具并播放语音回复，可能计费。原音不会保存在聊天中。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送後，即時服務會收到整段錄音和目前的對話內容，可使用工具並播放語音回覆，可能計費。聊天不保留原音。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends the full recording and current conversation context to this live service. It may call tools and play a spoken reply. Charges may apply. Chat does not retain the recording."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "録音全体と現在の会話を送信します。ツールの使用と音声応答が可能で、料金が発生する場合があります。録音はチャットに保存されません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전체 녹음과 현재 대화 맥락을 전송합니다. 도구 호출 및 음성 응답이 가능하며 요금이 부과될 수 있습니다. 채팅에 원본 녹음은 보관되지 않습니다."
+          }
+        }
+      }
+    },
+    "audio_reload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新载入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新載入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再読み込み"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 불러오기"
+          }
+        }
+      }
+    },
+    "audio_remove_notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将删除本机模型。已指定此模型的功能需重新下载或改选模型。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將刪除本機模型。已指定此模型的功能需重新下載或改選模型。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove this model from this device? Features pinned to it will need a new download or a different model."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末から削除します。このモデルを指定した機能を使うには再ダウンロードか別のモデルの選択が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기에서 모델을 삭제합니다. 이 모델로 설정된 기능은 다시 다운로드하거나 다른 모델을 선택해야 합니다."
+          }
+        }
+      }
+    },
+    "audio_reply_failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立语音会话失败，请检查实时模型、凭据和业务空间。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "獨立語音對話失敗，請檢查即時模型、憑證和工作空間。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice chat failed. Check the realtime model, credentials and workspace."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声チャットに失敗しました。モデル、認証情報、ワークスペースを確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 대화에 실패했습니다. 실시간 모델, 인증 정보 및 워크스페이스를 확인하세요."
+          }
+        }
+      }
+    },
+    "audio_reply_waiting": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待模型语音回复…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待模型語音回覆…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for a voice reply…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声の回答を待っています…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 답변을 기다리는 중…"
+          }
+        }
+      }
+    },
+    "audio_send_chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发录音给当前模型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送錄音給目前模型"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send audio to current model"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のモデルに録音を送信"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 모델에 녹음 보내기"
+          }
+        }
+      }
+    },
+    "audio_send_recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发录音给实时模型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送錄音給即時模型"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send recording to live model"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "録音をリアルタイムモデルに送信"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실시간 모델에 녹음 보내기"
+          }
+        }
+      }
+    },
     "audio_session_required": {
       "localizations": {
         "zh-Hans": {
@@ -4937,31 +5753,65 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "高级设置与权限"
+            "value": "设备与权限"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "進階設定與權限"
+            "value": "裝置與權限"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Advanced settings and permissions"
+            "value": "Device and permissions"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "詳細設定とアクセス許可"
+            "value": "デバイスと権限"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "고급 설정 및 권한"
+            "value": "기기 및 권한"
+          }
+        }
+      }
+    },
+    "audio_settings_changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置已在别处修改，请重新载入后再编辑。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定已在別處修改，請重新載入再編輯。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings changed elsewhere. Reload before editing."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定が別の場所で変更されました。再読み込みしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 곳에서 설정을 변경했습니다. 다시 불러오세요."
           }
         }
       }
@@ -5544,6 +6394,40 @@
         }
       }
     },
+    "audio_system_notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统语音服务可能联网。试说结果不会发送到聊天。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統語音服務可能連網。試說結果不會傳送到聊天。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System speech may use the network. Test results stay out of chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムの音声認識は通信する場合があります。テスト結果はチャットに送信されません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 음성 서비스가 네트워크를 사용할 수 있습니다. 테스트 결과는 채팅으로 전송되지 않습니다."
+          }
+        }
+      }
+    },
     "audio_system_source": {
       "localizations": {
         "zh-Hans": {
@@ -5574,6 +6458,142 @@
           "stringUnit": {
             "state": "translated",
             "value": "시스템 오디오"
+          }
+        }
+      }
+    },
+    "audio_test_error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试测失败，请检查音频来源和权限。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "測試失敗，請檢查音訊來源和權限。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test failed. Check the audio source and permissions."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テストに失敗しました。音声の設定と権限を確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테스트에 실패했습니다. 오디오 소스 및 권한을 확인하세요."
+          }
+        }
+      }
+    },
+    "audio_test_local": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机识别，结果不会发送到聊天。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機辨識，結果不會傳送到聊天。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recognized on this device. Nothing is sent to chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この端末で認識します。チャットには送信されません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기에서 인식하며 채팅으로 전송하지 않습니다."
+          }
+        }
+      }
+    },
+    "audio_try_cloud": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端试说"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雲端試說"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test cloud dictation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウドで音声入力を試す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 받아쓰기 테스트"
+          }
+        }
+      }
+    },
+    "audio_try_input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试说"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試說"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test dictation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声入力を試す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "받아쓰기 테스트"
           }
         }
       }
@@ -78967,31 +79987,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "语音"
+            "value": "语音与音频"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "語音"
+            "value": "語音與音訊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Voice"
+            "value": "Voice & audio"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "音声"
+            "value": "音声とオーディオ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "음성"
+            "value": "음성 및 오디오"
           }
         }
       }
@@ -91547,31 +92567,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "语音"
+            "value": "语音与音频"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "語音"
+            "value": "語音與音訊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Voice"
+            "value": "Voice & audio"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "音声"
+            "value": "音声とオーディオ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "음성"
+            "value": "음성 및 오디오"
           }
         }
       }

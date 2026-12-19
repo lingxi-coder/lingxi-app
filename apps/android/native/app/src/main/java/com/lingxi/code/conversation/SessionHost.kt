@@ -136,8 +136,9 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
                     observedSessionId = id
                     SessionAdmissionGate.runtimeSourceChanged(entry)
                 }
-                if (state.streaming) entry.flowController?.let { controller ->
-                    val row = state.streamingMessage ?: state.messages.lastOrNull()
+                if (state.streaming && vm.isFlowTurn) entry.flowController?.let { controller ->
+                    // Never speak an earlier turn while waiting for the first current delta.
+                    val row = state.streamingMessage
                     controller.updateReply(row?.takeIf { it.role == com.lingxi.code.model.Role.Ai }?.text.orEmpty(), true)
                 }
             }

@@ -265,7 +265,8 @@ export interface PromptSource {
 
 /** Recheck remote prompt ownership and attachment admission before the bridge send. */
 export interface PromptAdmission {
-  requireIdleFor?: 'images' | 'files';
+  requireIdleFor?: 'images' | 'files' | 'audio';
+  recording?: import('../shared/realtimeAudio').ChatRecording;
   authorize?: () => void;
 }
 

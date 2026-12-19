@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum VoiceHoldGesturePolicy {
     static let upwardCancelThreshold: CGFloat = -72
@@ -111,6 +112,7 @@ struct Composer: View {
     var onMicTap: () -> Void = {}
     var onFlowModeTap: () -> Void = {}
     var showsFlowMode = true
+    var recordingEngine: EngineConversationSource?
     var voiceCapturePhase: VoiceCapturePhase = .idle
     var voiceInteractionMode: VoiceInteractionMode? = nil
 
@@ -187,6 +189,7 @@ struct Composer: View {
         onMicTap: @escaping () -> Void = {},
         onFlowModeTap: @escaping () -> Void = {},
         showsFlowMode: Bool = true,
+        recordingEngine: EngineConversationSource? = nil,
         voiceCapturePhase: VoiceCapturePhase = .idle,
         voiceInteractionMode: VoiceInteractionMode? = nil,
         modelOpen: Binding<Bool>,
@@ -255,6 +258,7 @@ struct Composer: View {
         self.onMicTap = onMicTap
         self.onFlowModeTap = onFlowModeTap
         self.showsFlowMode = showsFlowMode
+        self.recordingEngine = recordingEngine
         self.voiceCapturePhase = voiceCapturePhase
         self.voiceInteractionMode = voiceInteractionMode
         self._modelOpen = modelOpen
@@ -632,6 +636,12 @@ struct Composer: View {
                 .accessibilityIdentifier(showDiscardRecovery ? "composer.discard-recovery" : "composer.stop")
                 .disabled(showDiscardRecovery && !sendEnabled)
             } else if showsFlowMode {
+                if let engine = recordingEngine, !engine.isSideChat, draft.isEmpty,
+                   attachment == nil, visualizationChip == nil, sendEnabled,
+                   AudioPromptDraft.supports(activeModelId) || NativeVoiceTarget.current != nil {
+                    AudioPromptButton(engine: engine, reference: activeModelId)
+                        .id(historySessionKey + "/" + activeModelId)
+                }
                 flowModeButton
             }
         }
@@ -1097,5 +1107,214 @@ extension Composer {
         var copy = self
         copy.clearsDraftOnSend = false
         return copy
+    }
+}
+
+struct AudioPromptBinding: Decodable, Equatable {
+    let sessionId: String
+    let profileId: String
+}
+
+struct AudioPromptDraft {
+    let binding: AudioPromptBinding
+    let reference: String
+    let question: String
+    let wave: Data
+
+    static func supports(_ reference: String) -> Bool {
+        let id = String(reference.split(separator: "/").last ?? "")
+        return ["gpt-audio", "gpt-audio-1.5", "glm-4-voice", "qwen3.5-omni-plus", "qwen3.5-omni-flash"].contains(id)
+            || id.range(of: #"^gemini-(2[.]5-(flash(-lite)?|pro)|3-flash-preview|3[.]1-(flash-lite|pro-preview)|3[.][5-8]-flash(-lite)?|4-(argon|carbon|hydrogen)|flash(-lite)?-latest)$"#, options: .regularExpression) != nil
+    }
+
+    @MainActor static func valid(_ data: Data) -> Bool {
+        guard (46...640044).contains(data.count),
+              let canonical = try? IOSPcmPlayback.wave(pcm: Data(data.dropFirst(44)), sampleRateHz: 16000, maximumBytes: 640000)
+        else { return false }
+        return canonical == data
+    }
+}
+
+private struct AudioPromptButton: View {
+    let engine: EngineConversationSource
+    let reference: String
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: { Image(systemName: "waveform.badge.plus") }
+            .buttonStyle(ComposerActionButtonStyle())
+            .accessibilityLabel(Text(AudioPromptDraft.supports(reference) ? LocalizedStringKey("audio_send_chat") : LocalizedStringKey("audio_native_reply")))
+            .sheet(isPresented: $open) { AudioPromptSheet(engine: engine, reference: reference) }
+    }
+}
+
+private struct AudioPromptSheet: View {
+    let engine: EngineConversationSource
+    let reference: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    @State private var chatVoice = false
+    private var chatModel: String { String(reference.split(separator: "/").last ?? "") }
+    @State private var native: NativeVoiceTarget?
+    @State private var spoken = false
+    @State private var waiting = false
+    @State private var replyFailed = false
+    @State private var target: AudioPromptBinding?
+    @State private var question = ""
+    @State private var clip: Data?
+    @State private var player = IOSPcmPlayback(coordinator: .shared)
+    @State private var busy = false
+    @State private var failed = false
+    @State private var importing = false
+    @State private var operation: Task<Void, Never>?
+
+    private func select(_ data: Data) {
+        clip = AudioPromptDraft.valid(data) ? data : nil
+        failed = clip == nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if native != nil && AudioPromptDraft.supports(reference) {
+                        Toggle("audio_independent", isOn: $spoken).disabled(busy || !question.isEmpty || chatVoice)
+                    }
+                    if !spoken && ["gpt-audio", "gpt-audio-1.5", "glm-4-voice", "qwen3.5-omni-plus", "qwen3.5-omni-flash"].contains(chatModel) {
+                        Toggle(isOn: $chatVoice) { Text("audio_native_reply"); Text(verbatim: chatModel) }.disabled(busy)
+                    }
+                    if spoken, let native {
+                        Text(verbatim: native.profile + " · " + native.model)
+                        Text("audio_independent_notice").font(.footnote)
+                    } else {
+                        Text([target?.profileId, reference].compactMap { $0 }.joined(separator: " · "))
+                        Text(chatVoice ? LocalizedStringKey("audio_independent_notice") : LocalizedStringKey("audio_chat_disclosure")).font(.footnote)
+                        if reference.split(separator: "/").last == "glm-4-voice" {
+                            Text("audio_chat_no_tools").font(.footnote)
+                        }
+                        TextField("audio_optional_question", text: $question, axis: .vertical)
+                            .onChange(of: question) { _, value in question = String(value.prefix(4096)) }
+                    }
+                    Text(verbatim: "WAV · PCM16 · 16 kHz · ≤ 20 s").font(.footnote)
+                }
+                Section {
+                    TeamVoiceButton(disabled: target == nil || busy, limitSeconds: 20,
+                                    onBusy: { busy = $0 }, onFile: { select($0.data) })
+                    Button("WAV") { importing = true }.disabled(busy)
+                    if let clip {
+                        Button {
+                            busy = true
+                            operation = Task {
+                                defer { busy = false }
+                                do {
+                                    _ = try await player.play(pcm: Data(clip.dropFirst(44)), sampleRateHz: 16000, maximumBytes: 640000)
+                                } catch { failed = true }
+                            }
+                        } label: {
+                            HStack {
+                                Text("voice_preview")
+                                Text(verbatim: String(format: "%.1f s", Double(clip.count - 44) / 32000))
+                            }
+                        }.disabled(busy)
+                    }
+                    if waiting { ProgressView("audio_reply_waiting") }
+                    if replyFailed { Text("audio_reply_failed").foregroundStyle(.red) }
+                    if failed { Text("audio_clip_error").foregroundStyle(.red) }
+                }
+                Button(spoken || chatVoice ? LocalizedStringKey("audio_native_reply") : LocalizedStringKey("audio_send_chat")) {
+                    guard let clip, let target else { return }
+                    busy = true
+                    if spoken || chatVoice {
+                        guard let native = chatVoice ? NativeVoiceTarget(profile: target.profileId, model: chatModel, voice: nil, revision: AudioConfigurationStore.shared.revision, question: question) : native else { busy = false; return }
+                        waiting = true
+                        replyFailed = false
+                        operation = Task {
+                            defer { busy = false; waiting = false }
+                            do {
+                                let pcm = try await engine.nativeVoiceReply(binding: target, target: native, wave: clip)
+                                try Task.checkCancellation()
+                                guard await engine.recordingBinding() == target, native.question != nil || NativeVoiceTarget.current == native
+                                else { throw AudioServiceFailure.unavailable }
+                                waiting = false
+                                _ = try await player.play(pcm: pcm, sampleRateHz: 24000, maximumBytes: 8388608)
+                                dismiss()
+                            } catch { replyFailed = true }
+                        }
+                        return
+                    }
+                    let draft = AudioPromptDraft(binding: target, reference: reference,
+                        question: question.trimmingCharacters(in: .whitespacesAndNewlines), wave: clip)
+                    operation = Task {
+                        defer { busy = false }
+                        if await engine.sendRecording(draft) { dismiss() } else { failed = true }
+                    }
+                }.disabled(busy || target == nil || clip == nil || question.utf16.count > 4096)
+            }
+            .navigationTitle(spoken ? LocalizedStringKey("audio_independent") : LocalizedStringKey("audio_send_chat"))
+            .toolbar { Button("common_cancel") { dismiss() } }
+        }
+        .task {
+            native = NativeVoiceTarget.current
+            spoken = !AudioPromptDraft.supports(reference)
+            target = await engine.recordingBinding()
+            failed = target == nil
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.wav]) { result in
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                select(try file.read(upToCount: 640045) ?? Data())
+            } catch { clip = nil; failed = true }
+        }
+        .onChange(of: scene) { _, phase in if phase == .background { dismiss() } }
+        .onDisappear { operation?.cancel(); player.stop(); clip = nil }
+    }
+}
+
+struct NativeVoiceTarget: Equatable {
+    let profile: String
+    let model: String
+    let voice: String?
+    let revision: UInt64
+    var workspaceId: String? = nil
+    var question: String? = nil
+
+    @MainActor static var current: NativeVoiceTarget? {
+        let store = AudioConfigurationStore.shared
+        let pref = store.configuration.conversation
+        let service = IOSAudioProviderService.shared
+        guard pref.mode == "realtime", ["turn_based", "interruptible"].contains(pref.interaction),
+              let cap = service.realtimeCapability, cap.supported, cap.readiness == "ready",
+              let profile = service.profileID(for: pref.cloud),
+              let model = pref.cloud.modelId ?? cap.modelID,
+              cap.models.contains(model),
+              pref.voice.map({ $0.modelId == model && $0.profileId == profile }) ?? true
+        else { return nil }
+        return Self(profile: profile, model: model, voice: pref.voice?.id, revision: store.revision, workspaceId: pref.cloud.workspaceId)
+    }
+
+    static func input(_ wave: Data, rate: Int) throws -> Data {
+        guard rate == 16000 || rate == 24000, wave.count > 44, wave.count <= 640044, wave.count.isMultiple(of: 2)
+        else { throw AudioServiceFailure.invalidRequest }
+        let pcm = Data(wave.dropFirst(44))
+        if rate == 16000 { return pcm }
+        let samples = pcm.count / 2
+        var result = Data(capacity: samples * 3)
+        pcm.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            func sample(_ pos: Int) -> Int {
+                Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: pos * 2, as: Int16.self)))
+            }
+            for index in 0..<(samples * 3 / 2) {
+                let pos = index * 2 / 3
+                let weight = index * 2 % 3
+                let value = (sample(pos) * (3 - weight) + sample(min(samples - 1, pos + 1)) * weight) / 3
+                var output = Int16(value).littleEndian
+                withUnsafeBytes(of: &output) { result.append(contentsOf: $0) }
+            }
+        }
+        return result
     }
 }

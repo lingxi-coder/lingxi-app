@@ -324,7 +324,9 @@ export class GitService {
                 }
                 else {
                     const requested = request.paths ?? current.files.filter(f => !f.conflict).map(f => f.path);
-                    const renamePaths = requested.flatMap(name => { const file = current.files.find(file => file.path === name); return file?.oldPath ? [file.oldPath, name] : [name]; });
+                    const filesByPath = new Map<string, GitFile>();
+                    for (const file of current.files) if (!filesByPath.has(file.path)) filesByPath.set(file.path, file);
+                    const renamePaths = requested.flatMap(name => { const file = filesByPath.get(name); return file?.oldPath ? [file.oldPath, name] : [name]; });
                     const selected = await paths([...new Set(renamePaths)]);
                     if (!selected.length)
                         throw new Error('No files selected');

@@ -104,7 +104,7 @@ import java.util.UUID
                             }
                         }
                         "media" -> WorkspaceMediaPreview(snapshot.file, Modifier.weight(1f))
-                        "pdf" -> WorkspacePdfPreview(snapshot.file, Modifier.weight(1f)) { error = it }
+                        "pdf" -> WorkspacePdfPreview(snapshot, Modifier.weight(1f)) { error = it }
                         else -> { Text(stringResource(R.string.files_unsupported), Modifier.padding(16.dp)); Text(entry.name, Modifier.padding(16.dp)) }
                     }
                     TextButton(onClick = { openExternal(false) }, enabled = !sharing) { Text(stringResource(R.string.files_open_with)) }
@@ -124,28 +124,53 @@ import java.util.UUID
     }
     AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = modifier.fillMaxWidth())
 }
-@Composable private fun WorkspacePdfPreview(file: File, modifier: Modifier, onError: (String) -> Unit) {
-    var count by remember(file) { mutableIntStateOf(0) }
-    LaunchedEffect(file) {
-        try { count = withContext(Dispatchers.IO) { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor -> PdfRenderer(descriptor).use { it.pageCount } } } }
+private fun openWorkspacePdf(snapshot: FileSnapshot): WorkspacePdfDocument<Bitmap> {
+    val lease = snapshot.retain()
+    try {
+        val descriptor = ParcelFileDescriptor.open(snapshot.file, ParcelFileDescriptor.MODE_READ_ONLY)
+        // A successfully constructed renderer owns its descriptor. Construction failure
+        // still leaves the caller responsible for closing it.
+        val renderer = try { PdfRenderer(descriptor) }
+        catch (cause: Throwable) { descriptor.close(); throw cause }
+        return object : WorkspacePdfDocument<Bitmap> {
+            override val pageCount get() = renderer.pageCount
+            override fun openPage(index: Int): WorkspacePdfPage<Bitmap> {
+                val page = renderer.openPage(index)
+                return object : WorkspacePdfPage<Bitmap> {
+                    override fun render(): Bitmap {
+                        val scale = minOf(1.5f, 1600f / maxOf(page.width, page.height))
+                        val bitmap = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
+                        try {
+                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            return bitmap
+                        } catch (cause: Throwable) { bitmap.recycle(); throw cause }
+                    }
+                    override fun close() = page.close()
+                }
+            }
+            override fun close() {
+                try { renderer.close() } finally { lease.close() }
+            }
+        }
+    } catch (cause: Throwable) { lease.close(); throw cause }
+}
+
+@Composable private fun WorkspacePdfPreview(snapshot: FileSnapshot, modifier: Modifier, onError: (String) -> Unit) {
+    val session = remember(snapshot) { WorkspacePdfSession({ openWorkspacePdf(snapshot) }, { it.allocationByteCount.toLong() }) }
+    var count by remember(session) { mutableIntStateOf(0) }
+    DisposableEffect(session) { onDispose { session.close() } }
+    LaunchedEffect(session) {
+        try { count = session.pageCount() }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { onError(error.message.orEmpty()) }
     }
     LazyColumn(modifier.fillMaxWidth()) {
-        items((0 until count).toList(), key = { it }) { index ->
-            var bitmap by remember(file, index) { mutableStateOf<Bitmap?>(null) }
-            LaunchedEffect(file, index) {
+        items(count, key = { it }) { index ->
+            var bitmap by remember(session, index) { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(session, index) {
                 try {
-                    bitmap = withContext(Dispatchers.IO) {
-                        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                            PdfRenderer(descriptor).use { renderer -> renderer.openPage(index).use { page ->
-                                val scale = minOf(1.5f, 1600f / maxOf(page.width, page.height))
-                                Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888).also {
-                                    it.eraseColor(android.graphics.Color.WHITE); page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                }
-                            } }
-                        }
-                    }
+                    bitmap = session.renderPage(index)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { onError(error.message.orEmpty()) }
             }

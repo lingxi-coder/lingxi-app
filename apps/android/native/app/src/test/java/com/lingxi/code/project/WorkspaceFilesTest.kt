@@ -23,6 +23,37 @@ class WorkspaceFilesTest {
         assertEquals(3L, sorted.first { it.name == "file2.txt" }.bytes)
         assertFalse(sorted.any { it.name == ".hidden" })
     }
+    @Test fun unsortedListingPreservesPickerMetadataAndPresentationSorts() = runBlocking {
+        val repo = repo()
+        write("sub/file2.txt", "inside"); write("file10.txt", "longer"); write("file2.txt", "two")
+        write(".hidden/file2.txt", "hidden")
+        val outside = Files.createTempDirectory("workspace-files-outside").toFile()
+        try {
+            File(outside, "file2.txt").writeText("outside")
+            Files.createSymbolicLink(File(temporary.root, "shortcut").toPath(), outside.toPath())
+            Files.createSymbolicLink(File(temporary.root, "linked-file").toPath(), File(temporary.root, "file2.txt").toPath())
+            val expected = repo.entries("/home/brand", false).map { file ->
+                val attrs = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                WorkspaceFileEntry(repo.guest(file), file.name, file.isDirectory, attrs.isSymbolicLink,
+                    if (attrs.isRegularFile) attrs.size() else 0L, attrs.lastModifiedTime().toMillis())
+            }
+            val actual = repo.files("/home/brand", false, "", false)
+            FileSort.entries.forEach { sort -> assertEquals(sortedFiles(expected, sort), sortedFiles(actual, sort)) }
+            assertTrue(actual.single { it.name == "shortcut" }.let { it.directory && it.symbolicLink && it.bytes == 0L })
+            assertTrue(actual.single { it.name == "linked-file" }.let { !it.directory && it.symbolicLink && it.bytes == 0L })
+            assertEquals(listOf("/home/brand/file2.txt", "/home/brand/sub/file2.txt"),
+                sortedFiles(repo.files("/home/brand", false, "file2", true), FileSort.Name).map { it.path })
+        } finally { outside.deleteRecursively() }
+    }
+    @Test fun equalNamesSortByPathRegardlessOfEnumerationOrder() {
+        val rows = listOf("/home/brand/z/same.txt", "/home/brand/a/same.txt", "/home/brand/same.txt")
+            .map { WorkspaceFileEntry(it, "same.txt", false, false, 5, 10) }
+        FileSort.entries.forEach { sort ->
+            val expected = rows.map { it.path }.sorted()
+            assertEquals(expected, sortedFiles(rows, sort).map { it.path })
+            assertEquals(expected, sortedFiles(rows.reversed(), sort).map { it.path })
+        }
+    }
     @Test fun conflictsPartialFailuresAndSelfDestination() = runBlocking {
         val repo = repo()
         write("note.txt", "source"); write("target/note.txt", "keep")
@@ -57,6 +88,18 @@ class WorkspaceFilesTest {
             try { large.textPreview(); fail("Expected explicit limit") }
             catch (error: WorkspaceDirectoryException) { assertEquals(R.string.files_large_text, error.messageResource) }
         }
+    }
+    @Test fun snapshotRetainsBackingFilesUntilEveryReaderHasFinished() = runBlocking {
+        write("note.txt", "original")
+        val snapshot = repo().snapshot("/home/brand/note.txt", File(temporary.root, "preview-cache"))
+        val first = snapshot.retain(); val second = snapshot.retain()
+        snapshot.close(); snapshot.close()
+        assertTrue(snapshot.file.exists())
+        first.close(); first.close()
+        assertTrue(snapshot.file.exists())
+        assertThrows(IllegalStateException::class.java) { snapshot.retain() }
+        second.close()
+        assertFalse(snapshot.directory.exists())
     }
     @Test fun cancelAndSymlinkFailureLeaveNoStagingArtifacts() = runBlocking {
         val repo = repo()

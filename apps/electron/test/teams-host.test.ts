@@ -772,6 +772,8 @@ test('scheduling stamps survive a partial queue read and retire after the last t
  const f = fixture(t);
  await f.connector.publishLocalBot('owner', f.input);
  (f.connector as any).options.maxConcurrent = 0;
+ // Finish the empty queue read triggered by publication before seeding the stamp.
+ await f.connector.idle();
  const binding = JSON.stringify([teamId, sharedBotId]), key = JSON.stringify([teamId, sharedBotId, conversationId]);
  const scheduled = (f.connector as any).scheduled as Map<string, { binding: string; at: number }>;
  const task = { ...queued(), optional: true };

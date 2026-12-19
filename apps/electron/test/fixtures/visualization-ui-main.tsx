@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TeamReportVisualization } from './team-report-visualization';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { VisualizationGuestEvent, VisualizationMount } from '../../src/shared/visualization';
@@ -45,8 +46,10 @@ function Fixture() {
   const [cardKey, setCardKey] = useState(0);
   const [startExpanded, setStartExpanded] = useState(false);
   const [poolSize, setPoolSize] = useState(0);
+  const [report, setReport] = useState<'editor' | 'reader'>();
   const palette = tokens(dark);
   Object.assign(window, { visualizationFixture: {
+    report(role: 'editor' | 'reader') { flushSync(() => setReport(role)); },
     theme(next: boolean) { flushSync(() => setDark(next)); },
     mode(next: Mode) { mode = next; },
     reset(next: Mode = 'ready', expanded = false) {
@@ -57,6 +60,7 @@ function Fixture() {
     pool(size: number) { flushSync(() => setPoolSize(size)); },
     state() { return { mode, mounts }; },
   } });
+  if (report) return <TeamReportVisualization key={report} readOnly={report === 'reader'} />;
   return <Theme.Provider value={palette}>
     <main style={{ height: '100vh', overflow: 'auto', background: palette.transcriptBg, color: palette.text, padding: '48px 24px' }}>
       <section style={{ maxWidth: 760, margin: '0 auto', display: 'grid', gap: 22, minWidth: 0 }}>

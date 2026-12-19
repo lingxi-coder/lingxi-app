@@ -83,7 +83,14 @@ async function main() {
     await run(`${confirm}.click()`);
     await wait(`!${dialog}`);
     result.metadata = (await state()).metadata;
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  } finally { window.destroy(); app.quit(); }
+    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+  } finally {
+    if (window.webContents.debugger.isAttached()) window.webContents.debugger.detach();
+    // Drain the Vite connection before Chromium tears down the isolated profile.
+    await window.loadURL('about:blank');
+    await window.webContents.session.closeAllConnections();
+    window.destroy();
+  }
+  app.exit(0);
 }
 main().catch((error) => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });

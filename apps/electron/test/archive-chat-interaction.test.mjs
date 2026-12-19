@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import electronBinary from 'electron';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,6 @@ import { createServer } from 'vite';
 
 const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixtureRoot = join(electronRoot, 'test', 'fixtures');
-const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const electronDriver = join(fixtureRoot, 'archive-chat-electron.mjs');
 
 test('archive chat dialog guards pending work, confirms once, and restores keyboard focus', async () => {
@@ -26,7 +26,7 @@ test('archive chat dialog guards pending work, confirms once, and restores keybo
     plugins: [react()],
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'qrcode-generator'],
     },
   });
   let child;
@@ -38,7 +38,7 @@ test('archive chat dialog guards pending work, confirms once, and restores keybo
     const fixtureUrl = `http://127.0.0.1:${address.port}/archive-chat-fixture.html`;
     const output = [];
     const errors = [];
-    child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
+    child = spawn(electronBinary, ['--disable-gpu', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: {
         ...process.env,
@@ -54,7 +54,7 @@ test('archive chat dialog guards pending work, confirms once, and restores keybo
     const result = await new Promise((resolveResult, rejectResult) => {
       const timeout = setTimeout(() => {
         child.kill('SIGTERM');
-        rejectResult(new Error(`Electron archive chat fixture timed out\n${errors.join('')}`));
+        rejectResult(new Error(`Electron archive chat fixture timed out (stdout chunks: ${output.length})\n${errors.join('')}`));
       }, 20_000);
       child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
       child.once('exit', (code, signal) => {

@@ -99,6 +99,7 @@ export function Icon({ name, size = 16, color = 'currentColor', stroke = 1.6, st
     case 'fileSearch': return <svg {...p}><path d="M11 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h8l5 5v3M13 3v6h6" /><circle cx="16" cy="17" r="4" /><path d="m19 20 3 3" /></svg>;
     case 'sliders': return <svg {...p}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>;
     case 'clock': return <svg {...p}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></svg>;
+    case 'plan': return <svg {...p} aria-hidden="true"><path d="M9 18h6m-6 3h6M8 13a6 6 0 1 1 8 0c-1 1-1 2-1 3H9c0-1 0-2-1-3ZM12 1v2M3 5l2 2m14-2-2 2M1 11h3m16 0h3"/></svg>;
     case 'bulb': return <svg {...p}><path d="M9 18h6M10 22h4" /><path d="M8.3 15.2A7 7 0 1 1 15.7 15.2C14.7 16 14 16.8 14 18h-4c0-1.2-.7-2-1.7-2.8Z" /></svg>;
     case 'brain': return <svg {...p}><path d="M9.5 4.5A3 3 0 0 0 4 6.2a3 3 0 0 0 .4 5.6A3.5 3.5 0 0 0 9.5 18v-13.5ZM14.5 4.5A3 3 0 0 1 20 6.2a3 3 0 0 1-.4 5.6A3.5 3.5 0 0 1 14.5 18v-13.5Z" /><path d="M7 9.5h2.5M17 9.5h-2.5M7.5 15h2M16.5 15h-2" /></svg>;
     case 'refresh': return <svg {...p}><path d="M20 7v5h-5" /><path d="M4 17v-5h5" /><path d="M6.1 9a7 7 0 0 1 11.5-2.6L20 9M4 15l2.4 2.6A7 7 0 0 0 17.9 15" /></svg>;

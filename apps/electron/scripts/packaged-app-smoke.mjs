@@ -1332,13 +1332,16 @@ async function verifySideRestart(page, probe, { sessionId, id, marker, file }) {
   })()`), { label: 'restored Side Chat prompt and answer' });
   const followup = 'Continue ' + randomUUID();
   const start = probe.requests.length;
-  await evaluate(page, `(() => {
-    const input = document.querySelector('.side-chat-panel textarea');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '${followup}');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  await waitFor(() => evaluate(page, `document.querySelector('.side-chat-send')?.disabled === false`), { label: 'enabled child composer' });
-  await evaluate(page, `document.querySelector('.side-chat-send').click()`);
+  await waitFor(() => evaluate(page, `(() => {
+    const input = document.querySelector('.side-chat-composer .beta-rich-prompt[contenteditable="true"]');
+    if (!input) return false;
+    input.focus();
+    return document.activeElement === input;
+  })()`), { label: 'focused child composer' });
+  await page.send('Input.insertText', { text: followup });
+  const send = '.side-chat-composer [aria-label="Send Side Chat message"]';
+  await waitFor(() => evaluate(page, `document.querySelector('${send}')?.disabled === false`), { label: 'enabled child composer' });
+  await evaluate(page, `document.querySelector('${send}').click()`);
   const request = await waitFor(() => probe.requests.slice(start).find(r => r.body.includes(followup)),
     { label: 'second child model request' });
   assert.ok(request.authenticated && request.body.includes(marker) && request.body.includes('Custom provider verified.'),

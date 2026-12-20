@@ -1,3 +1,4 @@
+import type { NarrationRunItem } from '../model/runItem';
 import type { AskUserQuestionRequestDto, ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge-client';
 import type { ImageAttachment } from './imageInput';
 import { promptWithFileMentions } from '../../shared/fileMentions';
@@ -9,6 +10,8 @@ export interface SideChatState {
   hostId: string;
   conversation: ConversationState;
   desktop: DesktopState;
+  queued: NarrationRunItem[];
+  awaitingStart?: boolean;
   draft: string;
   images: ImageAttachment[];
   draftRevision: number;
@@ -20,8 +23,30 @@ export interface SideChatState {
   error?: string;
 }
 export function newSideChat(id: string, hostId: string): SideChatState {
-  return { id, hostId, conversation: { ...emptyConversation(), sessionKey: `side:${id}` }, desktop: emptyDesktopState(), draft: '', images: [], draftRevision: 0, permissions: [], questions: [], closing: false, ending: false };
+  return { id, hostId, conversation: { ...emptyConversation(), sessionKey: `side:${id}` }, desktop: emptyDesktopState(), queued: [], draft: '', images: [], draftRevision: 0, permissions: [], questions: [], closing: false, ending: false };
 }
+// Keep waiting rows outside the live stream so deltas and turn_started
+// cannot append to them or mark later messages as delivered.
+export function queueSidePrompt(side: SideChatState, sentAt: number): SideChatState {
+  const text = side.draft.trim();
+  if (!text || text.startsWith('/') || side.images.length || side.closing || side.restoring) return side;
+  const row: NarrationRunItem = { type: 'narration', role: 'user', strong: true, text, sentAt,
+    id: `waiting-${side.draftRevision}`, delivery: 'pending' };
+  return { ...side, draft: '', draftRevision: side.draftRevision + 1, queued: [...side.queued, row], error: undefined };
+}
+
+export function restoreQueuedDrafts(side: SideChatState): SideChatState {
+  if (!side.queued.length) return side;
+  const draft = [...side.queued.map(row => row.text), side.draft].filter(Boolean).join('\n\n');
+  return { ...side, queued: [], draft, draftRevision: side.draftRevision + 1 };
+}
+
+export function admitQueuedPrompt(side: SideChatState, row: NarrationRunItem): SideChatState {
+  if (side.queued[0] !== row) return side;
+  const conversation = appendUserPrompt(side.conversation, row.text, [], row.sentAt);
+  return { ...side, queued: side.queued.slice(1), awaitingStart: true, error: undefined, conversation: { ...conversation, running: true } };
+}
+
 export function reduceSideChat(side: SideChatState, event: ClientEvent): SideChatState {
   // Parent history must never become visible in the side transcript.
   if (event.type === 'session_resumed') return side;
@@ -45,6 +70,15 @@ export function reduceSideChat(side: SideChatState, event: ClientEvent): SideCha
   if (event.type === 'permission_request_resolved') next.permissions = side.permissions.filter((entry) => entry.request_id !== event.request_id);
   if (event.type === 'ask_user_question') next.questions = [...side.questions.filter((entry) => entry.request_id !== event.request.request_id), event.request];
   if (event.type === 'ask_user_question_resolved') next.questions = side.questions.filter((entry) => entry.request_id !== event.request_id);
+  if (event.type === 'turn_started' || event.type === 'turn_ended') next.awaitingStart = false;
+  if (event.type === 'error' && side.awaitingStart) {
+    next.awaitingStart = false;
+    next.conversation = { ...next.conversation, running: false };
+    return restoreQueuedDrafts(next);
+  }
+  if (event.type === 'turn_ended' && event.outcome.type === 'cancelled') {
+    return restoreQueuedDrafts(next);
+  }
   return next;
 }
 export function acknowledgeSidePrompt(side: SideChatState, text: string, images: readonly ImageRefDto[] = []): SideChatState {
@@ -70,6 +104,6 @@ export function sideCreationInput(text: string, files: string[] = []): string | 
 
 /** Preserve drafts and visible history while releasing dead process interactions. */
 export function disconnectSideChat(side: SideChatState): SideChatState {
-  return { ...side, restoring: true, ending: false, permissions: [], questions: [],
+  return { ...restoreQueuedDrafts(side), restoring: true, ending: false, permissions: [], questions: [],
     conversation: { ...side.conversation, running: false } };
 }

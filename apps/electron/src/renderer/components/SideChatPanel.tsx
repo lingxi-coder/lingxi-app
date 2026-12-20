@@ -43,7 +43,8 @@ export function SideChatPanel({ controller, bridge, onOpenProviderSettings }: { 
     input.current?.focus();
   };
   const sending = controller.busy;
-  const empty = side.conversation.items.length === 0 && !side.conversation.running;
+  const pending = side.conversation.running || side.queued.length > 0;
+  const empty = side.conversation.items.length === 0 && !pending;
   const act = (operation: Promise<unknown>) => { void operation.catch((error: Error) => setNotice(error.message)); };
   const attach = async (files: File[]) => {
     if (side.images.length + files.length > MAX_IMAGE_ATTACHMENTS) { setNotice(tr('desktop_chat_image_limit', MAX_IMAGE_ATTACHMENTS)); return; }
@@ -51,7 +52,9 @@ export function SideChatPanel({ controller, bridge, onOpenProviderSettings }: { 
     catch (error) { setNotice(String(error)); }
   };
   const send = async () => {
-    if (!side.draft.trim() || sending || side.restoring || side.closing || side.conversation.running) return;
+    if (!side.draft.trim() || sending || side.restoring || side.closing) return;
+    if (pending && side.draft.trimStart().startsWith('/')) return setNotice(tr('desktop_chat_slash_wait'));
+    if (pending && side.images.length) return setNotice(tr('desktop_chat_pending_images'));
     setNotice(undefined);
     try {
       const local = /^\/(model|effort|permissions|allowed-tools)(?:\s+([\s\S]+))?$/.exec(side.draft.trim());
@@ -90,7 +93,7 @@ export function SideChatPanel({ controller, bridge, onOpenProviderSettings }: { 
         <Icon name="chatPlus" size={32} stroke={1.65} />
         <h2>{tr('desktop_navigation_side_chat')}</h2>
         <p>{tr('desktop_navigation_side_temporary')}</p>
-      </div> : <Stage liveItems={side.conversation.items} running={side.conversation.running} apiRetry={side.desktop.apiRetry} sessionKey={`side:${side.id}`} emptyMessage={tr('desktop_navigation_side_empty')} />}
+      </div> : <Stage liveItems={side.queued.length ? [...side.conversation.items, ...side.queued] : side.conversation.items} running={side.conversation.running} apiRetry={side.desktop.apiRetry} sessionKey={`side:${side.id}`} emptyMessage={tr('desktop_navigation_side_empty')} />}
       <div className="side-chat-interactions">
         <PermissionPrompt allowPersistentRules={false} request={side.permissions[0] ?? null} onApprove={(request_id, response) => act(controller.submit(side, { type: 'approve_permission', request_id, response }))} onDeny={(request_id) => act(controller.submit(side, { type: 'deny_permission', request_id }))} />
         {side.questions[0] ? <AskUserQuestionPrompt request={side.questions[0]} onSubmit={(request_id, answers) => act(controller.submit(side, { type: 'answer_ask_user_question', request_id, answers }))} onCancel={(request_id) => act(controller.submit(side, { type: 'cancel_ask_user_question', request_id }))} /> : null}
@@ -140,7 +143,7 @@ export function SideChatPanel({ controller, bridge, onOpenProviderSettings }: { 
         <div className="side-chat-controls composer-toolbar">
           <button title={tr('desktop_navigation_attach_image')} aria-label={tr('desktop_navigation_attach_side_image')} disabled={side.closing || side.restoring} onClick={() => imageInput.current?.click()}><Icon name="plus" size={20} /></button>
           <SidePickers busy={sending} menus={menus} key={side.id} side={side} bridge={bridge} submit={controller.submit} onOpenProviderSettings={onOpenProviderSettings} />
-          {side.conversation.running ? <button className="side-chat-send" aria-label={tr('desktop_navigation_stop_side')} title={tr('desktop_navigation_stop_side')} disabled={side.closing || side.restoring} onClick={() => act(controller.submit(side, { type: 'cancel' }))}><Icon name="stop" size={16} /></button> : <button className="side-chat-send" aria-label={tr('desktop_navigation_send_side')} title={tr('composer_send')} disabled={sending || side.restoring || side.closing || !side.draft.trim()} onClick={() => void send()}><Icon name="arrowU" size={18} /></button>}
+          {side.conversation.running && !side.draft.trim() ? <button className="side-chat-send" aria-label={tr('desktop_navigation_stop_side')} title={tr('desktop_navigation_stop_side')} disabled={side.closing || side.restoring} onClick={() => act(controller.submit(side, { type: 'cancel' }))}><Icon name="stop" size={16} /></button> : <button className="side-chat-send" aria-label={pending ? tr('desktop_send_pending') : tr('desktop_navigation_send_side')} title={pending ? tr('desktop_send_as_pending') : tr('composer_send')} disabled={sending || side.restoring || side.closing || !side.draft.trim()} onClick={() => void send()}><Icon name="arrowU" size={18} /></button>}
         </div>
       </div>
     </div>

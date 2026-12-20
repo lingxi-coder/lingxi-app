@@ -3,11 +3,12 @@ import type { ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge
 import type { AllowedClientCommand } from '../../shared/clientCommands';
 import { appendUserPrompt } from './conversation';
 import type { ImageAttachment } from './imageInput';
-import { acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, restoreQueuedDrafts, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
 import { acknowledgeSideSlashPrompt, isSideSlashTerminalError, restoreSideSlashPromptAfterError, type SideSlashSubmissionSnapshot } from './sideSlashDraftRecovery.js';
 
 type SideEnvelope = { type: string; side_id?: string; side_ids?: string[]; request_id?: string; events_json?: string[]; request?: PermissionRequest; event_json?: string; message?: string };
-type Pending = { hostId: string; sideId?: string; text?: string; images?: ImageAttachment[]; slash?: SideSlashSubmissionSnapshot; resolve(value: string): void; reject(error: Error): void };
+type SideSubmission = { text?: string; images?: ImageAttachment[]; slash?: SideSlashSubmissionSnapshot; queued?: SideChatState['queued'][number] };
+type Pending = SideSubmission & { hostId: string; sideId?: string; resolve(value: string): void; reject(error: Error): void };
 export function useSideChats(hostId?: string) {
   const [sides, setSides] = useState<Record<string, SideChatState>>({});
   const [selectedId, setSelectedId] = useState<string>();
@@ -37,11 +38,12 @@ export function useSideChats(hostId?: string) {
     if (!host) return Promise.reject(new Error('Host is unavailable'));
     return host.command(sessionId, command as AllowedClientCommand);
   }, []);
-  const request = useCallback((sessionId: string, command: object, sideId?: string, text?: string, images?: ImageAttachment[], slash?: SideSlashSubmissionSnapshot) => {
+  const request = useCallback((sessionId: string, command: object, sideId?: string, submission: SideSubmission = {}) => {
+    const { slash } = submission;
     const requestId = crypto.randomUUID();
     return new Promise<string>((resolve, reject) => {
       if (slash) pendingSlash.current.set(`${sessionId}:${slash.sideId}:${slash.turnId}`, slash);
-      pending.current.set(requestId, { hostId: sessionId, sideId, text, images, slash, resolve, reject });
+      pending.current.set(requestId, { hostId: sessionId, sideId, ...submission, resolve, reject });
       void send(sessionId, { ...command, request_id: requestId }).catch((error: Error) => {
         pending.current.delete(requestId);
         if (slash) pendingSlash.current.delete(`${sessionId}:${slash.sideId}:${slash.turnId}`);
@@ -92,7 +94,7 @@ export function useSideChats(hostId?: string) {
             const previous = current[id];
             let side = newSideChat(id, sessionId);
             for (const inner of events) side = reduceSideChat(side, inner);
-            return { ...current, [id]: { ...side, draft: previous?.draft ?? '', images: previous?.images ?? [], draftRevision: previous?.draftRevision ?? side.draftRevision, closing: previous?.closing ?? false, ending: previous?.ending ?? false, error: previous?.restoring ? undefined : previous?.error } };
+            return { ...current, [id]: { ...side, queued: previous?.queued ?? [], draft: previous?.draft ?? '', images: previous?.images ?? [], draftRevision: previous?.draftRevision ?? side.draftRevision, closing: previous?.closing ?? false, ending: previous?.ending ?? false, error: previous?.restoring ? undefined : previous?.error } };
           });
           reportHydration(sessionId, id);
         } catch { /* A malformed snapshot cannot alter the existing draft. */ }
@@ -134,9 +136,10 @@ export function useSideChats(hostId?: string) {
           return { ...current, [id]: { ...side, permissions: [...side.permissions.filter((entry) => entry.request_id !== permission.request_id), permission] } };
         });
       } else if (event.type === 'side_chat_submitted' && id) {
-        if (request?.text) setSides((current) => {
+        if (request?.queued || request?.text) setSides((current) => {
           const side = current[id];
           if (!side) return current;
+          if (request.queued) return { ...current, [id]: admitQueuedPrompt(side, request.queued) };
           const next = request.slash
             ? acknowledgeSideSlashPrompt(side, request.slash)
             : { ...acknowledgeSidePrompt(side, request.text!, request.images), images: side.images.filter((image) => !request.images?.some((submitted) => submitted.id === image.id)) };
@@ -170,7 +173,7 @@ export function useSideChats(hostId?: string) {
         // cleanup, but release its admission latch so End can be retried.
         const endFailed = id && !event.request_id;
         if (endFailed) ending.current.delete(`${sessionId}:${id}`);
-        if (id) setSides((current) => current[id] ? { ...current, [id]: { ...current[id], ...(endFailed ? { ending: false } : {}), error: error.message } } : current);
+        if (id && !request?.queued) setSides((current) => current[id] ? { ...current, [id]: { ...current[id], ...(endFailed ? { ending: false } : {}), error: error.message } } : current);
         request?.reject(error);
       }
       if (request && event.request_id && ['side_chat_created', 'side_chat_submitted', 'side_chat_error'].includes(event.type)) pending.current.delete(event.request_id);
@@ -197,16 +200,17 @@ export function useSideChats(hostId?: string) {
     if (!hostId) throw new Error('Select a session first');
     if (submitting.current.has(hostId)) throw new Error('Side Chat is opening');
     submitting.current.add(hostId);
-    try { return await request(hostId, { type: 'side_chat_create', ...(text ? { initial_input: text } : {}) }, undefined, text); }
+    try { return await request(hostId, { type: 'side_chat_create', ...(text ? { initial_input: text } : {}) }, undefined, { text }); }
     finally { submitting.current.delete(hostId); }
   }, [hostId, request]);
-  const submit = useCallback(async (side: SideChatState, command: object, text?: string, images?: ImageAttachment[]) => {
+  const retried = useRef(new WeakSet<object>());
+  const submit = useCallback(async (side: SideChatState, command: object, text?: string, images?: ImageAttachment[], queued?: SideSubmission['queued']) => {
     if (side.restoring) throw new Error('This Side Chat is being restored.');
     if (side.closing) throw new Error('Side Chat is closing');
     const isPrompt = text !== undefined;
     // Keep permission changes (including native confirmation) and prompt
     // admission mutually exclusive. Cancellation and approvals must stay live.
-    const exclusive = isPrompt || ('type' in command && command.type === 'set_permission_mode');
+    const exclusive = !!queued || isPrompt || ('type' in command && command.type === 'set_permission_mode');
     if (exclusive) {
       if (submitting.current.has(side.id)) throw new Error('Side Chat is processing another request.');
       submitting.current.add(side.id);
@@ -224,12 +228,26 @@ export function useSideChats(hostId?: string) {
       const slash: SideSlashSubmissionSnapshot | undefined = turnId === undefined || text === undefined
         ? undefined
         : { hostId: side.hostId, sideId: side.id, turnId, text, images: [...(images ?? [])], draftRevision: side.draftRevision, acknowledged: false, terminalError: false };
-      await request(side.hostId, { type: 'side_chat_submit', side_id: side.id, command_json: JSON.stringify(submittedCommand) }, side.id, text, images, slash);
+      await request(side.hostId, { type: 'side_chat_submit', side_id: side.id, command_json: JSON.stringify(submittedCommand) }, side.id, { text, images, slash, queued });
       if ('type' in command && (command.type === 'set_model' || command.type === 'set_permission_mode')) {
         await request(side.hostId, { type: 'side_chat_submit', side_id: side.id, command_json: JSON.stringify({ type: 'get_conversation_controls' }) }, side.id);
       }
     }
-    catch (error) { setSides((current) => current[side.id] ? { ...current, [side.id]: { ...current[side.id], error: String(error) } } : current); throw error; }
+    catch (error) {
+      // Native publishes turn_ended just before releasing its running slot.
+      // Retry only an explicit rejection, never an ambiguous transport error.
+      if (queued && error instanceof Error && error.message === 'side chat is busy' && !retried.current.has(queued)) {
+        retried.current.add(queued);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return;
+      }
+      setSides(current => {
+        const latest = current[side.id];
+        if (!latest || (queued && latest.queued[0] !== queued)) return current;
+        return { ...current, [side.id]: { ...(queued ? restoreQueuedDrafts(latest) : latest), error: String(error) } };
+      });
+      if (!queued) throw error;
+    }
     finally {
       if (exclusive) {
         submitting.current.delete(side.id);
@@ -237,6 +255,15 @@ export function useSideChats(hostId?: string) {
       }
     }
   }, [request]);
+  // Native side sessions accept one turn at a time. Drain every child,
+  // including hidden tabs, only after the preceding turn has finished.
+  useEffect(() => {
+    for (const side of Object.values(sides)) {
+      const row = side.queued[0];
+      if (!row || side.conversation.running || side.restoring || side.closing || submitting.current.has(side.id)) continue;
+      void submit(side, sideCommandInput(row.text), undefined, undefined, row);
+    }
+  }, [sides, busyIds, submit]);
   const visibleSides = Object.values(sides).filter((side) => side.hostId === hostId);
   const selected = visibleSides.find((side) => side.id === selectedId) ?? visibleSides.at(-1);
   useEffect(() => {
@@ -260,6 +287,12 @@ export function useSideChats(hostId?: string) {
       return { ...current, [id]: { ...side, images, draftRevision: side.draftRevision + 1 } };
     }); },
     sendPrompt(side: SideChatState) {
+      if (side.conversation.running || side.queued.length) {
+        const now = Date.now();
+        setSides(current => current[side.id]?.draftRevision === side.draftRevision
+          ? { ...current, [side.id]: queueSidePrompt(current[side.id], now) } : current);
+        return Promise.resolve();
+      }
       const images = side.images.map(({ media_type, base64 }): ImageRefDto => ({ media_type, base64 }));
       const plan = sidePlanPrompt(side.draft);
       if (plan !== undefined) {

@@ -2282,6 +2282,11 @@ export function useBridge(): UseBridge {
     try { patchBootstrap({ settings: await host.updateSettings({ collapseThoughtsByDefault }) }); } catch (cause) { capture(cause); }
   }, [capture, host, patchBootstrap]);
 
+  const setAudioDurationSeconds = useCallback(async (audioDurationSeconds: number) => {
+    if (!host) return;
+    try { patchBootstrap({ settings: await host.updateSettings({ audioDurationSeconds }) }); } catch (cause) { capture(cause); }
+  }, [capture, host, patchBootstrap]);
+
   const setBotsKeepAwake = useCallback(async (botsKeepAwake: boolean) => {
     if (!host) return;
     try { patchBootstrap({ settings: await host.updateSettings({ botsKeepAwake }) }); } catch (cause) { capture(cause); }
@@ -3170,6 +3175,7 @@ export function useBridge(): UseBridge {
     cleanupPluginSecretsAfterUninstall,
     setThemePreference,
     setCollapseThoughtsByDefault,
+    setAudioDurationSeconds,
     setBotsKeepAwake,
     setApiBaseUrl,
     setVoicePreferences,

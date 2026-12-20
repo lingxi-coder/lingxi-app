@@ -1143,6 +1143,38 @@ test('engine cancellation arriving before its request prevents helper startup', 
   }
 });
 
+for (const seconds of [undefined, 30]) {
+  test(`UI dictation finalizes at ${seconds ?? 600} seconds and returns the transcript`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const helper = new FakeHelperProcess();
+    const manager = new NativeAudioManager({
+      isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
+      helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(),
+      getAudioDurationSeconds: () => seconds, spawnHelper: () => helper as any,
+    });
+    const reply = (id: string, result: object) => helper.stdout.write(JSON.stringify({
+      id, type: 'response', result: { snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES }), ...result },
+    }) + '\n');
+    try {
+      const pending = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'dictation');
+      reply((await envelopeAt(helper, 0)).id, { type: 'snapshot' });
+      const listen = await envelopeAt(helper, 1);
+      assert.equal(JSON.parse(helper.writes[1]).dictation, true);
+      t.mock.timers.tick((seconds ?? 600) * 1000 - 1);
+      assert.equal(helper.writes.length, 2);
+      t.mock.timers.tick(1);
+      const finish = await envelopeAt(helper, 2);
+      assert.equal(finish.command?.type, 'finish_listening');
+      reply(finish.id, { type: 'listening_finished' });
+      reply(listen.id, { type: 'engine_result', result: { type: 'transcript', text: 'done', language: 'en-US' } });
+      assert.equal((await pending).result.type, 'transcript');
+    } finally {
+      t.mock.timers.reset();
+      await manager.dispose();
+    }
+  });
+}
+
 test('finish requested during capability startup is latched and sent after listen admission', async () => {
   const helper = new FakeHelperProcess();
   const manager = new NativeAudioManager({

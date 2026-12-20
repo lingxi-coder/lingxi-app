@@ -1974,6 +1974,8 @@
   "audio_realtime_interaction": "会話方式",
   "audio_realtime_turn_based": "交互に会話",
   "audio_qwen_workspace": "Qwen ワークスペース ID",
+  "desktop_audio_duration": "音声入力の制限時間",
+  "desktop_audio_duration_hint": "次の録音から適用されます。システム認識とオフライン認識では、無音が続くと早く終了する場合があります。",
   "audio_duplex_hint": "独立した会話です。エコーを防ぐためイヤホンを使用してください。",
   "audio_realtime_interruptible": "割り込み可能",
   "audio_realtime_turn_based_detail": "交互の会話では再生中に入力を停止します。割り込みには音声履歴の切り詰めが必要です。",

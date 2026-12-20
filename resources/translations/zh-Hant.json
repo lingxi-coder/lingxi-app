@@ -1974,6 +1974,8 @@
   "audio_realtime_interaction": "對話方式",
   "audio_realtime_turn_based": "輪流對話",
   "audio_qwen_workspace": "Qwen 業務空間 ID",
+  "desktop_audio_duration": "單次語音輸入上限",
+  "desktop_audio_duration_hint": "下次錄音生效。系統和離線辨識偵測到停頓時可能提前結束。",
   "audio_duplex_hint": "獨立對話。請佩戴耳機以避免回聲誤觸發。",
   "audio_realtime_interruptible": "隨時打斷",
   "audio_realtime_turn_based_detail": "輪流對話會在回覆播放期間暫停輸入；隨時打斷要求提供商支援音訊歷史截斷。",

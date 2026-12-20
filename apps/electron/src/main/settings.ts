@@ -1,3 +1,4 @@
+import { isAudioDuration } from '../shared/audioDuration.js';
 import { mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { copyFile, rm } from 'node:fs/promises';
@@ -500,6 +501,7 @@ export class SettingsStore {
     theme?: 'dark' | 'light' | 'system';
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
+    audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
     voice?: unknown;
@@ -512,6 +514,15 @@ export class SettingsStore {
       if (typeof patch.telemetryEnabled !== 'boolean' || Object.keys(patch).length !== 1) throw new Error('diagnostics consent must be saved separately as a boolean');
       const previous = this.settings;
       this.settings = { ...previous, telemetryEnabled: patch.telemetryEnabled };
+      try { this.persist(); } catch (error) { this.settings = previous; throw error; }
+      return this.getPublic();
+    }
+    if ('audioDurationSeconds' in patch) {
+      if (Object.keys(patch).length !== 1 || !isAudioDuration(patch.audioDurationSeconds)) {
+        throw new Error('invalid audio duration');
+      }
+      const previous = this.settings;
+      this.settings = { ...previous, audioDurationSeconds: patch.audioDurationSeconds };
       try { this.persist(); } catch (error) { this.settings = previous; throw error; }
       return this.getPublic();
     }

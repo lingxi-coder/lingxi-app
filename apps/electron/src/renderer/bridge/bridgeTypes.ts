@@ -251,6 +251,7 @@ export interface UseBridge {
   setThemePreference(theme: 'dark' | 'light' | 'system'): Promise<void>;
   setCollapseThoughtsByDefault(collapseThoughtsByDefault: boolean): Promise<void>;
   /** Keep this computer awake while Bots work; the host holds the preference and acts on it. */
+  setAudioDurationSeconds(seconds: number): Promise<void>;
   setBotsKeepAwake(botsKeepAwake: boolean): Promise<void>;
   /**
    * Writes the WHOLE notification-preferences object at once, like

@@ -44,11 +44,13 @@ import {
   type NativeAudioResponse,
   type NativeAudioSnapshot,
 } from '../../shared/nativeAudio.js';
+import { defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../shared/audioDuration.js';
 import { nativeMediaOwnerKey, validateMediaDeviceRequest, validateMediaDeviceResponse } from '../../shared/nativeMedia.js';
 
 const AUDIO_HELPER_APP = 'LingXiAudioHelper.app';
 const AUDIO_HELPER_BIN = 'LingXiAudioHelper';
 const AUDIO_HELPER_ENV = 'LINGXI_AUDIO_HELPER_BIN';
+const UI_LISTEN_TIMEOUT_MS = defaultAudioDurationSeconds * 1000 + listenCompletionAllowanceMs;
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
 const SPEAK_TIMEOUT_MS = 20 * 60_000;
 // Reserve room for stop/end/status commands even when uncertain work is retained.
@@ -209,6 +211,7 @@ export interface NativeAudioManagerOptions {
   requestMicrophoneAccess?: RequestMicrophoneAccess;
   helperPath?: string;
   getAudioConfiguration?: () => AudioConfigurationV4;
+  getAudioDurationSeconds?: () => number | undefined;
   getAudioConfigurationRevision?: () => number;
   isForeground?: () => boolean;
   suspendTeardownTimeoutMs?: number;
@@ -565,7 +568,7 @@ export class NativeAudioManager {
         ...(session ? { sessionId: session.sessionId } : {}), accountScope: route.accountScope }, usage);
     };
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, request.timeout_budget_ms ?? REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, request.timeout_budget_ms ?? (uiParent ? UI_LISTEN_TIMEOUT_MS : REQUEST_TIMEOUT_MS));
     const device = async (operation: AudioOperationDto) => {
       if (controller.signal.aborted || (shouldContinue && !shouldContinue())) return failedAudio('cancelled', 'the audio operation was cancelled');
       const identity = { ...request.identity, id: randomUUID(), service_epoch: this.getCapabilities().service_epoch };
@@ -595,7 +598,8 @@ export class NativeAudioManager {
         const stopped = new Promise<void>((resolve) => { finish = resolve; });
         if (this.captureFinishes.has(ownerKey)) { await device({ type: 'stop_recording', handle: started.handle }); return failedAudio('busy', 'another capture is active for this audio owner'); }
         this.captureFinishes.set(ownerKey, finish);
-        durationTimer = setTimeout(finish, 15_000);
+        // UI dictation has its own admission timer. Keep external capture requests bounded separately.
+        if (!uiParent) durationTimer = setTimeout(finish, 15_000);
         controller.signal.addEventListener('abort', finish, { once: true });
         if (controller.signal.aborted) finish();
         try { await onAdmission?.(); await stopped; }
@@ -1284,13 +1288,18 @@ export class NativeAudioManager {
             resource_incarnation: randomUUID(), flight_id: randomUUID() };
           this.audioCloseBindings.set(key, { request, helper: inFlight.helper!, context: inFlight.closeContext, inFlight, verified: false, onExactClose });
         }
-        const responseTimeoutMs = request.operation.type === 'speak' ? SPEAK_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+        const uiListen = !!uiIdentities && request.operation.type === 'listen';
+        const responseTimeoutMs = uiListen ? UI_LISTEN_TIMEOUT_MS
+          : request.operation.type === 'speak' ? SPEAK_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
         const responsePromise = this.sendHelperEnvelope({
           id,
           kind: 'engine_request',
           request: helperBudget === undefined ? request : { ...request, timeout_budget_ms: helperBudget },
           configuration: operationConfiguration,
           configurationRevision: operationConfigurationRevision,
+          ...(uiListen || (uiIdentities && request.operation.type === 'start_recording' &&
+            [...this.uiHostedAudioParents.values()].some(parent => parent.identities === uiIdentities))
+            ? { dictation: true } : {}),
           ...(request.operation.type === 'start_recording' && this.streamCaptureOwners.has(audioOwnerKey(request.owner)) ? { streamPcm: true } : {}),
           ...(inFlight.closeContext ? { closeContext: inFlight.closeContext } : {}),
         }, null, helperBudget === undefined ? responseTimeoutMs : Math.min(helperBudget, responseTimeoutMs));
@@ -1452,6 +1461,7 @@ export class NativeAudioManager {
       this.uiOperationsByInstance.set(instanceId, uiOperations);
     }
     uiOperations.add(cancellation);
+    let durationTimer: NodeJS.Timeout | undefined;
     const listenOperation: UiListenOperation | undefined = operation.type === 'listen'
       ? { finishRequested: false, finishAcknowledged: false, admitted: false }
       : undefined;
@@ -1546,6 +1556,13 @@ export class NativeAudioManager {
         max_payload_bytes: capabilities.max_payload_bytes,
         operation,
       }, configurationSnapshot, listenOperation ? () => {
+        const duration = this.opts.getAudioDurationSeconds?.() ?? defaultAudioDurationSeconds;
+        durationTimer = setTimeout(() => {
+          if (listenOperation.finishAcknowledged || cancellation.cancelled) return;
+          void this.sendUiListenFinish(instanceId, listenOperation).catch((error: unknown) => {
+            this.opts.diagnostics.add('warn', 'host', `UI listen auto-finish failed: ${String(error)}`);
+          });
+        }, duration * 1000);
         listenOperation.admitted = true;
         if (listenOperation.finishRequested) {
           void this.sendUiListenFinish(instanceId, listenOperation).catch((error: unknown) => {
@@ -1555,6 +1572,7 @@ export class NativeAudioManager {
       } : undefined, () => !cancellation.cancelled, undefined, undefined, undefined, undefined, capturedSession, identities);
       return { snapshot: this.getSnapshot(), result };
     } finally {
+      clearTimeout(durationTimer);
       if (listenOperation) {
         const listenOperations = this.uiListenOperations.get(instanceId);
         if (listenOperations) {

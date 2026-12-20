@@ -226,6 +226,18 @@ struct AudioHelperEncodingTests {
     }
 
     @Test
+    func dictationFitsTenMinutesWithoutExpandingTheBridgeFrame() throws {
+        let limit = (16 * 1024 * 1024 - 65536) * 3 / 4
+        for (seconds, rate) in [(15, 16_000), (600, 8_000)] {
+            let wave = try dictationWave(samples: [Float](repeating: 0.1, count: seconds * 16_000), maximumPayloadBytes: limit)
+            let data = try #require(Data(base64Encoded: wave.audioBase64))
+            #expect(data.count == 44 + seconds * rate * 2)
+            #expect(data.count <= limit)
+            #expect(data.withUnsafeBytes { $0.load(fromByteOffset: 24, as: UInt32.self) }.littleEndian == UInt32(rate))
+        }
+    }
+
+    @Test
     func recordingPayloadHonorsWaveAndM4aFormats() throws {
         let samples = [Float](repeating: 0, count: 1_600)
         let wave = try recordingPayload(samples: samples, sampleRate: 16_000, format: "wav", maximumPayloadBytes: 64_000)

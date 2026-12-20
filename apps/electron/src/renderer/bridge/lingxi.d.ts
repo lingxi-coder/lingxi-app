@@ -216,6 +216,7 @@ export interface LingxiApi {
     theme?: 'dark' | 'light' | 'system';
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
+    audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
     voice?: unknown;

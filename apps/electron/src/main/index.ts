@@ -548,6 +548,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           if (error) throw new Error(error);
           return settings.getPublic().voice ?? audioConfigurationDefaults();
         },
+        getAudioDurationSeconds: () => settings.getPublic().audioDurationSeconds,
         getAudioConfigurationRevision: () => settings.getPublic().voiceRevision ?? 0,
         isForeground: () => windowFocused,
       })

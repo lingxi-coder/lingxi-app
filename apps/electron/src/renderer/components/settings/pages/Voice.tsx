@@ -1,6 +1,7 @@
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { audioDurationOptions, defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../../../shared/audioDuration';
 import { recordingDestination } from '../../../../shared/realtimeAudio';
 import type { AudioOperationDto } from '@lingxi/bridge-client';
 
@@ -217,6 +218,7 @@ export function Voice({ bridge }: PageContentProps) {
   const { locale } = useI18n();
   const t = useT();
   const saved = bridge.bootstrap?.settings?.voice ?? AUDIO_DEFAULTS;
+  const durationSeconds = bridge.bootstrap?.settings?.audioDurationSeconds ?? defaultAudioDurationSeconds;
   const revision = bridge.bootstrap?.settings?.voiceRevision ?? 0;
   const baseRevision = useRef(revision);
   const [adjustingRate, setAdjustingRate] = useState(false);
@@ -330,7 +332,7 @@ export function Voice({ bridge }: PageContentProps) {
     // Bound a device that never reports capture readiness or completion.
     const timer = window.setTimeout(() => {
       if (!controller.signal.aborted) cancel();
-    }, 30_000);
+    }, operation.type === 'listen' ? durationSeconds * 1000 + listenCompletionAllowanceMs : 30_000);
     try {
       const response = await bridge.audioExecute(operation, undefined, configurationOverride, 'settings');
       if (controller.signal.aborted) return;
@@ -476,6 +478,14 @@ export function Voice({ bridge }: PageContentProps) {
           </select>
         </Row>
 
+        <Row title={tr('desktop_audio_duration')} desc={tr('desktop_audio_duration_hint')} align="center">
+          <select aria-label={tr('desktop_audio_duration')} value={durationSeconds} disabled={!!trial}
+            onChange={event => void bridge.setAudioDurationSeconds(Number(event.currentTarget.value))} style={inputStyle(t)}>
+            {audioDurationOptions.map(seconds => <option key={seconds} value={seconds}>
+              {new Intl.NumberFormat(locale, { style: 'unit', unit: seconds < 60 ? 'second' : 'minute', unitDisplay: 'long' }).format(seconds < 60 ? seconds : seconds / 60)}
+            </option>)}
+          </select>
+        </Row>
         <Row title={tr("desktop_voice_recognition_source")} desc={sourceDescription(model.recognitionRoute, tr("desktop_voice_recognition"))} align="center">
           <select aria-label={tr("desktop_voice_recognition_source")} value={displayDraft.recognition.source} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, source: event.target.value } }))} style={inputStyle(t)}>
             {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}

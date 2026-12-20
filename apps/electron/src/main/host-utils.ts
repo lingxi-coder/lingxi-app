@@ -1,3 +1,4 @@
+import { isAudioDuration } from '../shared/audioDuration.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import type { RuntimeProviderAccountCredential } from './provider-accounts.js';
 import { createHash } from 'node:crypto';
@@ -121,6 +122,7 @@ export interface PersistedSettings {
   collapseThoughtsByDefault?: boolean;
   /** Keep the computer awake while Bots work; see `PublicSettings`. */
   botsKeepAwake?: boolean;
+  audioDurationSeconds?: number;
   model?: string;
   /** Explicit model selections are scoped to their owning session. */
   sessionModels?: Array<SessionRef & { model: string }>;
@@ -231,6 +233,7 @@ export function parseSettings(value: unknown): PersistedSettings {
   if (typeof value['collapseThoughtsByDefault'] === 'boolean') {
     settings.collapseThoughtsByDefault = value['collapseThoughtsByDefault'];
   }
+  if (isAudioDuration(value['audioDurationSeconds'])) settings.audioDurationSeconds = value['audioDurationSeconds'];
   if (typeof value['botsKeepAwake'] === 'boolean') {
     settings.botsKeepAwake = value['botsKeepAwake'];
   }
@@ -394,6 +397,7 @@ export function publicSettings(settings: PersistedSettings): PublicSettings {
     pinnedSessions: pinnedSessions.map((session) => ({ ...session })),
     ...(typeof telemetryEnabled === 'boolean' ? { telemetryEnabled } : {}),
     ...(typeof collapseThoughtsByDefault === 'boolean' ? { collapseThoughtsByDefault } : {}),
+    ...(settings.audioDurationSeconds !== undefined ? { audioDurationSeconds: settings.audioDurationSeconds } : {}),
     ...(typeof botsKeepAwake === 'boolean' ? { botsKeepAwake } : {}),
     ...(bypassPermissionsModeAccepted ? { bypassPermissionsModeAccepted: true } : {}),
     ...(voice ? { voice: parseVoicePreferences(voice) } : {}),

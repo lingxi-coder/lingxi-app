@@ -1974,6 +1974,8 @@
   "audio_realtime_interaction": "Conversation interaction",
   "audio_realtime_turn_based": "Turn-based",
   "audio_qwen_workspace": "Qwen Workspace ID",
+  "desktop_audio_duration": "Voice input limit",
+  "desktop_audio_duration_hint": "Applies to the next recording. System and offline recognition may stop earlier after a pause.",
   "audio_duplex_hint": "Independent conversation. Use headphones to prevent echo.",
   "audio_realtime_interruptible": "Interruptible",
   "audio_realtime_turn_based_detail": "Turn-based conversation pauses input during playback. Interruptible conversation requires provider audio history truncation.",

@@ -13,6 +13,8 @@ private let maxInlineAudioBase64Bytes = maxLineBytes - (64 * 1024)
 private let defaultLanguage = "en-US"
 private let silenceThreshold: Float = 0.015
 private let silenceDuration: TimeInterval = 1.2
+// Local transcripts never cross the bridge as PCM. Allow a little headroom for the final buffer.
+private let dictationBufferBytes = 610 * 16_000 * 2
 private let noSpeechTimeout: TimeInterval = 15
 private let speechFinalResultTimeoutNanoseconds: UInt64 = 1_000_000_000
 private let recordingInitialCaptureTimeoutNanoseconds: UInt64 = 500_000_000
@@ -853,6 +855,16 @@ func recordingOriginToRollback(
         return nil
     }
     return recordingOrigin
+}
+
+// Keep ordinary dictation at 16 kHz. Only reduce the sample rate when the WAV
+// would overflow the existing inline transport, without changing raw capture requests.
+func dictationWave(samples: [Float], maximumPayloadBytes: Int) throws -> HelperRecording {
+    if samples.count <= (maximumPayloadBytes - 44) / 2 {
+        return try recordingPayload(samples: samples, sampleRate: 16_000, format: "wav", maximumPayloadBytes: maximumPayloadBytes)
+    }
+    let reduced = stride(from: 0, to: samples.count - 1, by: 2).map { (samples[$0] + samples[$0 + 1]) * 0.5 }
+    return try recordingPayload(samples: reduced, sampleRate: 8_000, format: "wav", maximumPayloadBytes: maximumPayloadBytes)
 }
 
 func recordingPayload(samples: [Float], sampleRate: Int, format: String, maximumPayloadBytes: Int) throws -> HelperRecording {
@@ -2707,6 +2719,7 @@ actor HelperStateStore {
     private var verifiedCancellations: [String: VerifiedCancellation] = [:]
     private var verifiedCancellationReceipts: [String: HelperAudioCloseReceipt] = [:]
     private var recordingStreamsPCM = false
+    private var recordingDictation = false
     private var recordingFormat = "wav"
     private var recordingMaximumPayloadBytes = maxInlineAudioBase64Bytes * 3 / 4
     private var recordingConfigurationRevision: UInt64 = 0
@@ -4239,6 +4252,7 @@ actor HelperStateStore {
         )
         recordingCloseContext = activeOperations[helperAudioIdentityKey(identity)]?.closeContext
         recordingStreamsPCM = operation["stream_pcm"] as? Bool == true
+        recordingDictation = operation["dictation"] as? Bool == true && sampleRate == 16_000 && format == "wav"
         recordingFormat = format
         recordingMaximumPayloadBytes = payloadBytes
         recordingConfigurationRevision = configurationRevision
@@ -4249,7 +4263,7 @@ actor HelperStateStore {
                 owner: requestOwner,
                 language: currentLocaleTag(),
                 sampleRate: sampleRate,
-                maximumPayloadBytes: sampleLimit * 2,
+                maximumPayloadBytes: recordingDictation ? dictationBufferBytes : sampleLimit * 2,
                 route: .captureOnly,
                 cancellation: cancellation,
                 onSilence: {},
@@ -4340,6 +4354,11 @@ actor HelperStateStore {
                 throw HelperError.cancelled("the recording was ended by a newer audio operation")
             }
             guard captured.4 == nil else { throw captured.4! }
+            if recordingDictation {
+                let payload = try dictationWave(samples: captured.0, maximumPayloadBytes: recordingMaximumPayloadBytes)
+                try ensureInlineAudioFits(payload.audioBase64, label: "recording")
+                return payload
+            }
             let payload = try recordingPayload(
                 samples: captured.0,
                 sampleRate: captured.2,
@@ -4401,7 +4420,7 @@ actor HelperStateStore {
                 owner: requestOwner,
                 language: language,
                 sampleRate: 16_000,
-                maximumPayloadBytes: payloadBytes,
+                maximumPayloadBytes: operation["dictation"] as? Bool == true ? dictationBufferBytes : payloadBytes,
                 route: speechRoute,
                 cancellation: cancellation,
                 onSilence: { [weak self] in
@@ -5339,6 +5358,7 @@ func handleHelperInputEnvelope(_ parsed: [String: Any], state: HelperStateStore)
         return
     }
     var operation = request["operation"] as? [String: Any] ?? [:]
+    operation["dictation"] = parsed["dictation"] as? Bool == true
     if parsed["streamPcm"] as? Bool == true, operation["type"] as? String == "start_recording" { operation["stream_pcm"] = true }
     let configuration = AudioConfigurationNormalizer.normalize(parsed["configuration"])
     let revision = (parsed["configurationRevision"] as? NSNumber)?.uint64Value ?? 0

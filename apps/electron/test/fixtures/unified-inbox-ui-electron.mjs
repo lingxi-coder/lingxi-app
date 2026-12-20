@@ -159,6 +159,11 @@ async function main() {
       await run('window.inboxFixture.loadInvitedTeam()');
       await wait("document.querySelector('.tw-switcher-name')?.textContent === 'Invited team'");
       await wait(`!${pending}`);
+      await run(`${noticeNav}.click()`);
+      const sessionNotice = "[...document.querySelectorAll('.lx-notification-row')].find(row => row.querySelector('strong')?.textContent === 'Release checklist')";
+      await wait(sessionNotice);
+      await run(`${sessionNotice}.click()`);
+      await wait(assistantOpen);
       return;
     }
     console.error('Checking filters and row actions');

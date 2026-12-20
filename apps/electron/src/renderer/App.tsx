@@ -31,8 +31,7 @@ import { useDesktopInbox, useAssistantInboxReading, useProjectAssistantReads } f
 import { useInboxNotificationDelivery } from './bridge/useInboxNotificationDelivery';
 import { DesktopInboxPanel } from './components/DesktopInboxPanel';
 import { DesktopInboxToast } from './components/DesktopInboxToast';
-import { AssistantNoticePreview } from './components/AssistantNoticePreview';
-import { inboxKey, type InboxItem, type InboxNotice, type InboxNoticeTarget, type InboxRoute } from '../../../../packages/inbox/contracts';
+import { inboxKey, type InboxItem, type InboxNotice, type InboxRoute } from '../../../../packages/inbox/contracts';
 import { NotificationsContext, useNotificationCount } from '../../../../packages/inbox/notification-context';
 import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../packages/inbox/visibility';
 import type { InboxNotification } from '../shared/inbox';
@@ -139,12 +138,6 @@ export function App() {
   const localAppNavigationQueue = useRef<Promise<void>>(Promise.resolve());
   const [page, setPage] = useState<AppPage>('chat');
   const [projectBrowser, setProjectBrowser] = useState(true);
-  const [notifiedSession, setNotifiedSession] = useState<(SessionRef & { uid: string | null })>();
-  const [inboxSourceTarget, setInboxSourceTarget] = useState<InboxNoticeTarget & { key: string; generation: number; uid: string | null }>();
-  const clearInboxPreview = useCallback(() => {
-    setInboxSourceTarget(undefined);
-    setNotifiedSession(undefined);
-  }, []);
   const [channelInvite, setChannelInvite] = useState<import('../../../../packages/teams/channel-settings').ChannelInvite>();
   const [channelInviteVisible, setChannelInviteVisible] = useState(false);
   const [channelTeamCode, setChannelTeamCode] = useState<string>();
@@ -228,7 +221,6 @@ export function App() {
       }, () => localAppNavigation.current === nonce);
       if (!target || localAppNavigation.current !== nonce) return;
       localAppProjectTarget.current = target.projectPath;
-      clearInboxPreview();
       setSidebarMode('apps');
       setPage('chat');
       setActivityView(false);
@@ -240,7 +232,7 @@ export function App() {
         else setLocalAppNavigationError(localAppErrorMessage(error));
       }
     });
-  }, [clearInboxPreview, sessionNavigationBlocked, setLocalAppNavigationError, setSidebarMode]);
+  }, [sessionNavigationBlocked, setLocalAppNavigationError, setSidebarMode]);
   const consumeLocalAppDraft = useCallback((nonce: number) => {
     setLocalAppDraft(current => current?.nonce === nonce ? undefined : current);
   }, []);
@@ -251,12 +243,11 @@ export function App() {
   }, [setLocalAppNavigationError]);
   const openPage = useCallback((next: AppPage) => {
     if (sessionNavigationBlocked()) return;
-    clearInboxPreview();
     if (next === 'chat') setProjectBrowser(true);
     if (next !== 'chat' && localAppBridge.current.handoffPending) void localAppBridge.current.cancelSessionHandoff();
     cancelLocalAppNavigation();
     setPage(next);
-  }, [cancelLocalAppNavigation, clearInboxPreview, sessionNavigationBlocked]);
+  }, [cancelLocalAppNavigation, sessionNavigationBlocked]);
   useEffect(() => () => { localAppNavigation.current++; }, []);
   const [visibleModToast, setVisibleModToast] = useState<typeof bridge.conversation.modToast>(null);
   useEffect(() => {
@@ -281,24 +272,22 @@ export function App() {
     return () => window.removeEventListener('keydown', toggle);
   }, [settingsRoute, sessionPicker, activityView, bridge.setRuntimeCenterOverviewOpen, cancelLocalAppNavigation, sessionNavigationBlocked]);
   useEffect(() => window.lingxi?.onLocalAppEdit?.(openLocalAppChat), [openLocalAppChat]);
-  useEffect(() => window.lingxi?.onConversationShown?.(snapshot => {
-    setInboxSourceTarget(undefined);
-    setNotifiedSession(snapshot.activeSession ? { ...snapshot.activeSession, uid: inbox.uid } : undefined);
+  useEffect(() => window.lingxi?.onConversationShown?.(() => {
+    setMessageTarget(null);
     cancelLocalAppNavigation();
     setSettingsRoute(null);
     setProjectBrowser(true);
     setPage('chat');
     setActivityView(false);
-  }), [cancelLocalAppNavigation, inbox.uid]);
+  }), [cancelLocalAppNavigation]);
   // The host made a chat of a Bot the displayed one on its own (a notification was clicked): bring the window to it.
   useEffect(() => botsApi?.onSessionShown?.((session) => {
-    clearInboxPreview();
     cancelLocalAppNavigation();
     setSettingsRoute(null);
     setPage('chat');
     setActivityView(false);
     void localAppBridge.current.showBotSession(session);
-  }), [botsApi, cancelLocalAppNavigation, clearInboxPreview]);
+  }), [botsApi, cancelLocalAppNavigation]);
   const botRoutineRequests = useRef(0);
   /** Send the owner to the Scheduled page, to what a Bot's routines panel pointed at. */
   const openRoutine = useCallback((target: { kind: 'new'; scope: string } | { kind: 'job'; id: string; scope: string }) => {
@@ -399,12 +388,11 @@ export function App() {
   const closeBotServices = useCallback(() => setBotServices(false), []);
   const onTeamConversationSelected = useCallback((id: string) => {
     cancelLocalAppNavigation();
-    clearInboxPreview();
     dismissTeamSettings();
     if (id && teamId) followTeamDetails(teamId, id);
     else dismissTeamDetails();
     closeBotServices();
-  }, [teamId, followTeamDetails, dismissTeamSettings, dismissTeamDetails, closeBotServices, clearInboxPreview, cancelLocalAppNavigation]);
+  }, [teamId, followTeamDetails, dismissTeamSettings, dismissTeamDetails, closeBotServices, cancelLocalAppNavigation]);
   const navigateInbox = useCallback(async (navigate: (current: () => boolean) => Promise<void>) => {
     if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
     if (notificationOwner.current !== inboxOwner) throw new Error('INVALID_SESSION');
@@ -414,15 +402,8 @@ export function App() {
     try { await navigate(current); }
     catch (error) { if (current()) throw error; }
   }, [inboxOwner, cancelLocalAppNavigation, sessionNavigationBlocked]);
-  const routeInboxItem = useCallback(async (item: InboxRoute, current: () => boolean, target?: InboxNoticeTarget) => {
+  const routeInboxItem = useCallback(async (item: InboxRoute, current: () => boolean) => {
     if (!current()) return;
-    if (target && (target.key && target.key !== item.key || target.generation !== undefined && target.generation !== item.ref.generation))
-      throw new Error('STALE_MEMBERSHIP');
-    const presentTarget = () => {
-      setNotifiedSession(undefined);
-      setInboxSourceTarget(target ? { ...target, key: item.key, generation: item.ref.generation, uid: inbox.uid } : undefined);
-      setMessageTarget(null);
-    };
     if (item.ref.kind === 'assistant') {
       const ref = await inbox.api?.localRef(item.key);
       if (!current()) return;
@@ -430,30 +411,22 @@ export function App() {
         const opened = await localAppBridge.current.openSession(ref.projectPath, ref.sessionId, undefined, ref.mode);
         if (!current()) return;
         if (!opened) throw new Error(locale.startsWith('zh') ? '暂时无法打开此会话，请重试。' : 'This conversation could not be opened. Please retry.');
-        presentTarget();
+        setMessageTarget(null);
         setProjectBrowser(true); setSidebarMode('home'); setPage('chat'); setActivityView(false);
       } else if (item.remoteHostId && /^[A-Za-z0-9_-]{22}$/.test(item.remoteHostId)) {
         const url = new URL(`https://lingxios.net/remote/${item.remoteHostId}/${encodeURIComponent(item.ref.conversationId)}`);
         url.searchParams.set('inbox', item.key);
-        if (target) {
-          url.searchParams.set('preview', '1'); url.searchParams.set('through', String(target.through));
-          url.searchParams.set('generation', String(item.ref.generation));
-          if (target.messageId) url.searchParams.set('messageId', target.messageId);
-          if (target.taskId) url.searchParams.set('taskId', target.taskId);
-          if (target.kind) url.searchParams.set('kind', target.kind);
-          if (target.noticeId) url.searchParams.set('noticeId', target.noticeId);
-        }
         window.open(url.toString(), '_blank', 'noopener,noreferrer');
       } else throw new Error(locale.startsWith('zh') ? '请在原设备开启此会话的远程访问，并确认设备在线。' : 'Enable remote access for this conversation on its source device and make sure it is online.');
     } else if (item.category === 'friend') {
       if (!item.peerUid) throw new Error('SOURCE_ACCESS_REQUIRED');
       if (!friends.workspace || friends.workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
-      presentTarget();
+      setMessageTarget(null);
       friends.workspace.openChat(item.peerUid);
       setProjectBrowser(false); setSidebarMode('home'); setPage('friends');
     } else if (item.ref.kind === 'service') {
       if (!teams.workspace || teams.workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
-      presentTarget();
+      setMessageTarget(null);
       dismissTeamSurfaces();
       setServiceInboxTarget({ serviceId: item.ref.sourceId, sessionId: item.ref.conversationId });
       setBotServices(true); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
@@ -465,13 +438,13 @@ export function App() {
       const directory = workspace.getSnapshot();
       if (!directory.teams.some(team => team.id === item.ref.sourceId && team.generation === item.ref.generation))
         throw new Error(directory.loading || directory.loadError ? 'WORKSPACE_NOT_READY' : 'SOURCE_ACCESS_REQUIRED');
-      presentTarget();
+      setMessageTarget(null);
       dismissTeamSurfaces();
       setTeamLink({ request: { kind: 'conversation', teamId: item.ref.sourceId, conversationId: item.ref.conversationId }, navigation: localAppNavigation.current, isCurrent: current });
       setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     }
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, dismissTeamSurfaces]);
-  const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean, destination: 'preview' | 'conversation') => {
+  const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean) => {
     if (!current()) return;
     if (notice.offerId) {
       if (notice.result === 'pending') {
@@ -502,24 +475,23 @@ export function App() {
     }
     if (route.key !== notice.key || inboxKey(route.ref) !== notice.key || route.ref.generation !== notice.generation)
       throw new Error('STALE_MEMBERSHIP');
-    await routeInboxItem(route, current, destination === 'preview' ? { ...notice, noticeId: notice.id } : undefined);
+    await routeInboxItem(route, current);
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, routeInboxItem, openPage, setSidebarMode]);
   const openInboxItem = useCallback((item: InboxRoute) => navigateInbox(current => routeInboxItem(item, current)), [navigateInbox, routeInboxItem]);
-  const openNoticeItem = useCallback((notice: InboxNotice) => navigateInbox(current => routeNoticeItem(notice, current, 'preview')), [navigateInbox, routeNoticeItem]);
+  const openNoticeItem = useCallback((notice: InboxNotice) => navigateInbox(current => routeNoticeItem(notice, current)), [navigateInbox, routeNoticeItem]);
   const openInboxNotification = useCallback((notice: InboxNotification) => navigateInbox(async current => {
     if (notice.recipient !== undefined && notice.recipient !== inbox.uid) throw new Error('INVALID_SESSION');
     if (notice.id) {
       if (!inbox.notifications) throw new Error('SOURCE_UNAVAILABLE');
-      await routeNoticeItem(await inbox.notifications.open(notice.id), current, 'conversation');
+      await routeNoticeItem(await inbox.notifications.open(notice.id), current);
     } else if (notice.ref) {
       const opened = await localAppBridge.current.openSession(notice.ref.projectPath, notice.ref.sessionId, undefined, notice.ref.mode);
       if (!current()) return;
       if (!opened) throw new Error('SOURCE_UNAVAILABLE');
-      clearInboxPreview();
       setMessageTarget(null);
       setProjectBrowser(true); setPage('chat'); setSidebarMode('home'); setActivityView(false);
     }
-  }), [inbox.notifications, inbox.uid, routeNoticeItem, navigateInbox, setSidebarMode, clearInboxPreview]);
+  }), [inbox.notifications, inbox.uid, routeNoticeItem, navigateInbox, setSidebarMode]);
   const pair = page === 'friends' && friends.snapshot?.page === 'chat' ? friends.snapshot.chat?.workspace : undefined;
   const pairSnapshot = useSyncExternalStore(pair?.subscribe ?? noPairSubscription, pair?.getSnapshot ?? noPairSnapshot);
   const activeTeam = page === 'teams' && !botServices ? teams.snapshot : pairSnapshot;
@@ -528,12 +500,6 @@ export function App() {
   const shownService = page === 'teams' && botServices ? visibleService : undefined;
   const activeInboxKey = teamInboxKey ?? (shownService && `service:${shownService.serviceId}:${shownService.sessionId}`);
   const activeInboxGeneration = teamInboxKey ? activeTeam?.team?.generation : shownService?.generation;
-  const assistantNoticeTarget = page === 'chat' && inboxSourceTarget?.uid === inbox.uid
-    && inboxSourceTarget.key.split(':')[0] === 'assistant'
-    && inboxSourceTarget.key.split(':')[2] === bridge.activeSession?.sessionId ? inboxSourceTarget : undefined;
-  const noticeRouteKey = page === 'teams' && botServices && serviceInboxTarget
-    ? `service:${serviceInboxTarget.serviceId}:${serviceInboxTarget.sessionId}` : teamInboxKey;
-  const conversationNoticeTarget = inboxSourceTarget?.uid === inbox.uid && inboxSourceTarget.key === noticeRouteKey ? inboxSourceTarget : undefined;
   useEffect(() => {
     if (sharedPost && (page !== 'teams' || (!!teams.snapshot && !teams.snapshot.messagingConnecting &&
       (teams.snapshot.selectedTeamId !== sharedPost.teamId || teams.snapshot.selectedConversationId !== sharedPost.conversationId)))) setSharedPost(undefined);
@@ -551,11 +517,8 @@ export function App() {
   const conversationCovered = bridge.projectCreationOpen || settingsRoute !== null
     || (sessionPicker !== null && !sessionPickerSuspended);
   const activeActivity = bridge.activeSession ? bridge.bootstrap?.projectCatalogs?.[bridge.activeSession.projectPath]?.sessions.find(row => row.uuid === bridge.activeSession!.sessionId)?.activity_json : undefined;
-  const assistantVisible = page === 'chat' && !assistantNoticeTarget && !bridge.sessionLoading && !conversationCovered;
-  const shownNotifiedSession = notifiedSession?.uid === inbox.uid
-    && notifiedSession.sessionId === bridge.activeSession?.sessionId
-    && notifiedSession.projectPath === bridge.activeSession?.projectPath;
-  const assistantPreview = Boolean(assistantNoticeTarget || shownNotifiedSession || messageTarget);
+  const assistantVisible = page === 'chat' && !bridge.sessionLoading && !conversationCovered;
+  const assistantPreview = Boolean(messageTarget);
   const inboxReading = useAssistantInboxReading(inbox, bridge.activeSession?.sessionId,
     activeActivity, assistantVisible, assistantPreview);
   const assistantPresence = assistantVisible && !assistantPreview;
@@ -664,10 +627,9 @@ export function App() {
   }, [showTeams, closeBotServices, showTeamSettings, teamId]);
   const showChat = useCallback(() => {
     cancelLocalAppNavigation();
-    clearInboxPreview();
     setPage('chat');
     setActivityView(false);
-  }, [cancelLocalAppNavigation, clearInboxPreview]);
+  }, [cancelLocalAppNavigation]);
   const showAppLibrary = useCallback(() => { setSidebarMode('apps'); openPage('apps'); }, [openPage, setSidebarMode]);
   const showAppDatasets = useCallback(() => {
     if (sessionNavigationBlocked()) return;
@@ -681,9 +643,9 @@ export function App() {
     cancelLocalAppNavigation();
     try {
       const opened = await localAppBridge.current.openSession(chat.projectPath, chat.sessionId, chat.selection, 'code');
-      if (opened) { clearInboxPreview(); setSidebarMode('apps'); setPage('chat'); setActivityView(false); }
+      if (opened) { setSidebarMode('apps'); setPage('chat'); setActivityView(false); }
     } catch (cause) { setLocalAppNavigationError(localAppErrorMessage(cause)); }
-  }, [cancelLocalAppNavigation, clearInboxPreview, sessionNavigationBlocked, setLocalAppNavigationError, setSidebarMode]);
+  }, [cancelLocalAppNavigation, sessionNavigationBlocked, setLocalAppNavigationError, setSidebarMode]);
   const appAction = useCallback(async (id: string, edit: boolean) => {
     if (sessionNavigationBlocked()) return;
     try {
@@ -758,11 +720,10 @@ export function App() {
   }, []);
   const openedPickerSession = useCallback(() => {
     cancelLocalAppNavigation();
-    clearInboxPreview();
     setPage('chat');
     setActivityView(false);
     setSettingsRoute(null);
-  }, [cancelLocalAppNavigation, clearInboxPreview]);
+  }, [cancelLocalAppNavigation]);
   const openPickerSession = useCallback((projectPath: string, sessionId: string, selection?: SessionOpenSelection) => (
     bridge.openSession(projectPath, sessionId, selection, undefined, undefined, undefined, sessionPickerRequest.current?.id)
   ), [bridge.openSession]);
@@ -925,7 +886,7 @@ export function App() {
           // Like a friend link, it waits for its workspace: on a cold start the account may still be loading, and a
           // signed-out viewer is asked to sign in on the page it opens.
           const request = teamLinkRequest(delivery.target)!;
-          setInboxSourceTarget(undefined); setTeamLink({ request, navigation: localAppNavigation.current }); setBotServices(false); setSidebarMode('home'); setPage(request.kind === 'pair' ? 'friends' : 'teams');
+          setTeamLink({ request, navigation: localAppNavigation.current }); setBotServices(false); setSidebarMode('home'); setPage(request.kind === 'pair' ? 'friends' : 'teams');
         }
         else if (settingsTarget) { linkSurfacePending.current = true; openSettings(settingsTarget); }
         else if (kind === 'settings') {
@@ -1028,7 +989,7 @@ export function App() {
       ? tr('desktop_shell_empty_session')
       : tr('desktop_shell_create_session');
   const askQuestion = bridge.pendingAskUserQuestion;
-  const showTranscript = pickerPreview || (page === 'chat' && !assistantNoticeTarget);
+  const showTranscript = pickerPreview || page === 'chat';
 
   return (
     <Theme.Provider value={palette}>
@@ -1155,7 +1116,7 @@ export function App() {
           <DesktopDictationProvider bridge={bridge} onSettings={() => openSettings({ pageId: 'voice' })}>
             {page === 'teams' && <Suspense fallback={<TeamLoadingFallback locale={locale} snapshot={teams.snapshot} />}>
               <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
-                inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
+                inboxTarget={serviceInboxTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
                 channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
                 isCurrentChannelInvite={invite => activeChannelInvite.current === invite}
                 onChannelInviteDismissed={dismissChannelInvite} onChannelInviteHandled={completeChannelInvite}
@@ -1169,7 +1130,7 @@ export function App() {
               void openInboxNotification(notice).catch(() => setLocalAppNavigationError(locale.startsWith('zh') ? '此会话暂时不可用。' : 'This conversation is unavailable.'));
             }} />
           <DesktopDictationProvider bridge={bridge} onSettings={() => openSettings({ pageId: 'voice' })}>
-            {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget}
+            {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale}
               addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
           </DesktopDictationProvider>
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
@@ -1187,10 +1148,7 @@ export function App() {
           <ScheduledTasks sidebarTarget={pageSidebar} initialTarget={scheduledTarget} bridge={bridge} visible={page === 'scheduled'} onOpenChat={() => { cancelLocalAppNavigation(); setPage('chat'); setActivityView(false); }} />
           </div>
           {page === 'changes' && <GitChangesPage />}
-          {assistantNoticeTarget && inbox.api ? <AssistantNoticePreview
-            key={`${inbox.uid}:${assistantNoticeTarget.key}:${assistantNoticeTarget.generation}:${assistantNoticeTarget.kind}:${assistantNoticeTarget.through}`}
-            api={inbox.api} target={assistantNoticeTarget} locale={locale} onReturn={clearInboxPreview} /> : null}
-          {page === 'chat' && !assistantNoticeTarget && inboxReading.error ? <p className="desktop-inbox-read-status" role="status">
+          {page === 'chat' && inboxReading.error ? <p className="desktop-inbox-read-status" role="status">
             {locale.startsWith('zh') ? '阅读位置暂未同步，可稍后重试或在会话菜单中手动标记。' : 'Your reading position has not synced. Try again later or mark the conversation read from its menu.'}
           </p> : null}
           </div>

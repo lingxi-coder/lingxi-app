@@ -124,7 +124,7 @@ test('App releases the picker background for approvals and the current read-only
     ts.forEachChild(node, visit);
   };
   visit(appSource); assert.ok(backgroundActive);
-  const context: any = { sessionPicker: { id: 1 }, settingsRoute: null, page: 'teams', assistantNoticeTarget: null,
+  const context: any = { sessionPicker: { id: 1 }, settingsRoute: null, page: 'teams',
     bridge: { projectCreationOpen: false, sessionLoading: true, pendingPermission: null, pendingAskUserQuestion: null, pendingComputerAccess: null } };
   const evaluatePreviewSurface = () => {
     for (const name of ['pickerPreview', 'sessionPickerSuspended', 'conversationCovered', 'showTranscript']) {

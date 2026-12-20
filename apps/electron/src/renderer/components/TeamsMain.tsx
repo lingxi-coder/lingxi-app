@@ -17,7 +17,6 @@ import { Dialog } from '../../../../../packages/teams/ui';
 import { renderTeamAvatar } from './TeamAvatar';
 import { renderTeamMarkdown } from './TeamMarkdown';
 import { TeamsSignIn } from './TeamsSignIn';
-import type { InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
 
 const TeamSettingsDialog = lazy(() => import('../../../../../packages/teams/TeamSettingsDialog').then(module => ({ default: module.TeamSettingsDialog })));
 const TeamDetailsDrawer = lazy(() => import('../../../../../packages/teams/TeamDetailsDrawer').then(module => ({ default: module.TeamDetailsDrawer })));
@@ -30,7 +29,7 @@ const ChannelJoinDialog = lazy(() => import('../../../../../packages/teams/Chann
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
-export function TeamsMain({ teams, friends, locale, settings, details, drawer, services, inboxTarget, notificationTarget, sharedPost, onExitPost,
+export function TeamsMain({ teams, friends, locale, settings, details, drawer, services, inboxTarget, sharedPost, onExitPost,
   channelInvite, channelInviteVisible, channelTeamCode, isCurrentChannelInvite, onChannelInviteHandled, onChannelInviteDismissed,
   onChannelTeamCodeUsed, onResumeChannelInvite, onCloseServices, onVisibleService, onOpenFriendChat }: { teams: UseTeams; friends: UseFriends; locale: string;
   settings: TeamsPanel;
@@ -39,7 +38,6 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
   inboxTarget?: { serviceId: string; sessionId: string };
   onVisibleService?: HostedServicesProps['onVisibleSession'];
   onOpenFriendChat?(): void;
-  notificationTarget?: InboxNoticeTarget;
   sharedPost?: ChannelPostTarget; onExitPost?(): void;
   channelInvite?: ChannelInvite; channelInviteVisible?: boolean; channelTeamCode?: string; isCurrentChannelInvite?(invite: ChannelInvite): boolean;
   onChannelInviteHandled?(): void; onChannelInviteDismissed?(): void; onChannelTeamCodeUsed?(): void; onResumeChannelInvite?(): void;
@@ -61,7 +59,6 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
       <div className="teams-conversation" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
         <div style={{ flex: 1, minHeight: 0 }}>
           <HostedServices key={snapshot.uid} api={servicesApi} uid={snapshot.uid} locale={locale}
-            notificationTarget={notificationTarget}
             initialServiceId={inboxTarget?.serviceId} initialSessionId={inboxTarget?.sessionId}
             onVisibleSession={onVisibleService}
             renderMarkdown={renderTeamMarkdown} link={id => serviceLink('https://lingxios.net', id)} onBackToTeams={onCloseServices} />
@@ -106,7 +103,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
         <div className="teams-conversation" ref={settings.setSurface}>
           {!settings.open ? status : null}
           {channelInvite && !currentChannelInvite && onResumeChannelInvite ? <button type="button" className="tw-link" onClick={onResumeChannelInvite}>{t('teams_settings_resume_channel_invite')}</button> : null}
-          <DesktopTeamVoice><TeamConversationView onOpenMember={addFriend} workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} showMemberHome={false}
+          <DesktopTeamVoice><TeamConversationView onOpenMember={addFriend} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} showMemberHome={false}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
             panelId={details.id} covered={details.covered || settings.open || !!addingCurrent || currentInvite || !!currentChannelInvite}
             onOpenConversationSettings={opener => { if (conversationTarget) settings.show(conversationTarget, opener); }}

@@ -2289,6 +2289,7 @@
   "desktop_shell_read_deletion": "안내 보기 ↗",
   "desktop_shell_privacy_contact": "개인정보 문의",
   "desktop_shell_signed_out": "로그아웃됨",
+  "desktop_shell_keychain_locked": "키체인을 일시적으로 사용할 수 없습니다. Mac 잠금을 해제하면 로그인을 자동으로 다시 시도합니다.",
   "desktop_shell_secure_storage": "보안 저장소",
   "desktop_shell_account_state": "계정 상태",
   "desktop_shell_open_credentials": "인증 정보 열기",

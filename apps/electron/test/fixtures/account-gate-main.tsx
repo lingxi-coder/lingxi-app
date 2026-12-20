@@ -16,6 +16,8 @@ const publish = (value: AccountState) => { state = value; for (const listener of
 const fixture = {
   oauthCalls: 0,
   backgroundTabs: 0,
+  lock: () => publish({ ...state, user: null, storageLocked: true }),
+  unlock: () => publish({ user, busy: false, error: null, persistence: 'secure' }),
   expire: () => publish({ ...state, user: null, sessionExpired: true, error: 'Fixture session expired' }),
   timeout: () => publish({ ...state, busy: false, error: 'Fixture browser sign-in timed out' }),
   succeed: () => { state = { user, busy: false, error: null, persistence: 'secure' }; pending[1](state); },

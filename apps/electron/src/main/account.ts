@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { ACCOUNT_SIGN_IN_METHODS, parseAccountCommand, type AccountSignInMethod, type AccountState, type AccountUser } from '../shared/account.js';
+import { CredentialStoreLockedError } from './credential-broker.js';
 import { browserSignIn } from './account-browser.js';
 
 export interface AccountSessionStore {
@@ -50,7 +51,11 @@ export class AccountService {
   private sessionExpired = false;
   private abort?: AbortController;
   private readonly events = new EventEmitter();
-  private readonly ready: Promise<void>;
+  private ready: Promise<void>;
+  private storageLocked = false;
+  private retryTimer?: NodeJS.Timeout;
+  private retryDelay = 1_000;
+  private disposed = false;
   private tokenRequest?: Promise<string>;
   private authenticationEpoch = 0;
   private credentialRevision = 0;
@@ -67,6 +72,8 @@ export class AccountService {
   private async restore(): Promise<void> {
     try {
       const saved = await this.store.read();
+      if (this.disposed) return;
+      this.storageLocked = false;
       if (!saved) return;
       const value = JSON.parse(saved) as Session & { sessionExpired?: boolean };
       if (value.projectId === this.config.projectId && value.sessionExpired === true) {
@@ -81,10 +88,35 @@ export class AccountService {
         ...(methodsOf(value.user.signInMethods) ? { signInMethods: methodsOf(value.user.signInMethods) } : {}),
       } };
       this.authenticationEpoch++;
-    } catch { this.sessionExpired = true; this.error = '无法恢复已保存的登录状态，请重新登录。'; }
+    } catch (error) {
+      if (this.disposed) return;
+      this.storageLocked = error instanceof CredentialStoreLockedError;
+      if (this.storageLocked) {
+        // Unlock can precede the first failed read, or protected data can
+        // become available after the OS notification.
+        this.retryTimer = setTimeout(() => { void this.retryLockedRestore(); }, this.retryDelay);
+        this.retryTimer.unref();
+        this.retryDelay = Math.min(this.retryDelay * 2, 60_000);
+        return;
+      }
+      this.sessionExpired = true;
+      this.error = '无法恢复已保存的登录状态，请重新登录。';
+    }
   }
 
-  snapshot(): AccountState { return { user: this.session?.user ?? null, busy: this.busy, ...(this.session && this.credentialRevision ? { credentialRevision: this.credentialRevision } : {}), persistence: this.store.persistent ? 'secure' : 'session', error: this.error, ...(this.sessionExpired ? { sessionExpired: true } : {}) }; }
+  retryLockedRestore(): Promise<void> {
+    // Only a pending timer can start a read. Concurrent wake and focus
+    // notifications join the same read, as do account commands.
+    if (!this.retryTimer || this.disposed) return this.ready;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.ready = this.restore().then(() => {
+      if (!this.disposed && !this.storageLocked) this.publish();
+    });
+    return this.ready;
+  }
+
+  snapshot(): AccountState { return { user: this.session?.user ?? null, busy: this.busy, ...(this.session && this.credentialRevision ? { credentialRevision: this.credentialRevision } : {}), persistence: this.store.persistent ? 'secure' : 'session', error: this.error, ...(this.storageLocked ? { storageLocked: true } : {}), ...(this.sessionExpired ? { sessionExpired: true } : {}) }; }
   /** Main-only authentication identity; normal ID/refresh-token rotation retains it. */
   sessionEpoch(): number { return this.authenticationEpoch; }
   /**
@@ -211,6 +243,7 @@ export class AccountService {
     await this.ready;
     if (command.type === 'status') return this.snapshot();
     if (command.type === 'cancel') { this.abort?.abort(); return this.snapshot(); }
+    if (this.storageLocked) return this.snapshot();
     if (this.busy) throw new Error('请等待当前账号操作完成。');
     this.busy = true; this.error = null; this.publish();
     try {
@@ -257,5 +290,10 @@ export class AccountService {
     finally { this.abort = undefined; this.busy = false; this.publish(); }
     return this.snapshot();
   }
-  dispose(): void { this.abort?.abort(); this.events.removeAllListeners(); }
+  dispose(): void {
+    this.disposed = true;
+    clearTimeout(this.retryTimer);
+    this.abort?.abort();
+    this.events.removeAllListeners();
+  }
 }

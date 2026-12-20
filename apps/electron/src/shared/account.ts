@@ -21,6 +21,8 @@ export interface AccountState {
   error: string | null;
   /** A previously saved/signed-in session must be authenticated again. */
   sessionExpired?: boolean;
+  /** Protected storage is temporarily inaccessible. Login has not expired. */
+  storageLocked?: boolean;
   /** Changes only when this process accepts credentials for a sign-in or re-authentication. */
   credentialRevision?: number;
 }

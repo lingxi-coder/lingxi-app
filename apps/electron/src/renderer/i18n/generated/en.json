@@ -2323,6 +2323,7 @@
   "desktop_shell_read_deletion": "View instructions ↗",
   "desktop_shell_privacy_contact": "Privacy contact",
   "desktop_shell_signed_out": "Signed out",
+  "desktop_shell_keychain_locked": "Keychain is temporarily unavailable. LingXi will retry sign-in automatically when you unlock your Mac.",
   "desktop_shell_secure_storage": "Secure storage",
   "desktop_shell_account_state": "Account status",
   "desktop_shell_open_credentials": "Open credentials",

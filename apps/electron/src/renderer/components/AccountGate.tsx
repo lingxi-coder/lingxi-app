@@ -12,7 +12,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
   const [requested, setRequested] = useState(false);
   const requestSignIn = useCallback(() => setRequested(true), []);
   const available = typeof window !== 'undefined' && Boolean(window[DESKTOP_BRIDGE_GLOBAL]?.account);
-  const blocked = available && (!state || (!state.user && (requested || state.sessionExpired === true)));
+  const blocked = available && (!state || (!state.user && (requested || state.sessionExpired === true || state.storageLocked === true)));
   const screen = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (!blocked) return;
@@ -26,7 +26,9 @@ export function AccountGate({ children }: { children: ReactNode }) {
       onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
       style={{ position: 'fixed', inset: 0, zIndex: 1000, overflow: 'auto', display: 'grid', alignItems: 'center', background: t.stageBg, color: t.text, padding: '40px 16px', boxSizing: 'border-box', outline: 'none' }}>
       <div className="drag-region" aria-hidden="true" style={{ position: 'fixed', top: 0, left: 0, right: 0, height: 28 }} />
-      <div className="no-drag"><LingxiAccount standalone onSignedIn={setState} /></div>
+      <div className="no-drag">{state?.storageLocked
+        ? <p role="status" style={{ textAlign: 'center' }}>{tr('desktop_shell_keychain_locked')}</p>
+        : <LingxiAccount standalone onSignedIn={setState} />}</div>
     </main>}
   </AccountSignInContext.Provider>;
 }

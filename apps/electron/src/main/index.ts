@@ -901,6 +901,27 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const account = new AccountService(accountConfig, credentialBroker
     ? brokerAccountSessionStore(credentialBroker, diagnosticAccountScope)
     : accountSessionStore(join(app.getPath('userData'), 'firebase-account.enc'), safeStorage), url => shell.openExternal(url));
+  if (credentialBroker) {
+    const retryRestore = () => { void account.retryLockedRestore(); };
+    powerMonitor.on('unlock-screen', retryRestore);
+    powerMonitor.on('resume', retryRestore);
+    app.on('browser-window-focus', retryRestore);
+    app.once('will-quit', () => {
+      powerMonitor.off('unlock-screen', retryRestore);
+      powerMonitor.off('resume', retryRestore);
+      app.off('browser-window-focus', retryRestore);
+    });
+    void account.execute({ type: 'status' }).then(state => {
+      if (!state.storageLocked) return;
+      diagnostics.add('info', 'host', 'Account restore waiting for protected storage');
+      const stop = account.onChanged(next => {
+        if (next.storageLocked) return;
+        stop();
+        diagnostics.add('info', 'host', 'Account restore resumed after protected storage became available');
+        void bridge?.refreshProviderAccounts().catch(() => diagnostics.add('warn', 'host', 'Provider refresh after unlock failed'));
+      });
+    });
+  }
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
   accountSkills = new AccountSkillsService(account, accountConfig.projectId, userData, refreshRuntime => {
     try { if (refreshRuntime) bridge?.refreshAccountSkills(); }

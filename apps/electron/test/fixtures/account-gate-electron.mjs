@@ -24,6 +24,10 @@ async function main() {
       window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
     };
     await wait(`window.accountGateFixture && ${draft}`);
+    await run('window.accountGateFixture.lock()');
+    await wait(`${login}?.querySelector('[role="status"]') && !${google} && !${draft}.getClientRects().length`);
+    await run('window.accountGateFixture.unlock()');
+    await wait(`!${login} && ${draft}.getClientRects().length && ${draft}.value === 'Retain this local draft'`);
     await run('window.accountGateFixture.expire()');
     await wait(`${google} && !${google}.disabled && document.activeElement === ${login}`);
     const result = {};

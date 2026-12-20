@@ -223,6 +223,13 @@ export const shellCatalog: Record<string, Record<string, string>> = {
     "ja": "未ログイン",
     "ko": "로그아웃됨"
   },
+  "desktop_shell_keychain_locked": {
+    "zh-Hans": "钥匙串暂时不可用。解锁 Mac 后，灵犀会自动恢复登录。",
+    "zh-Hant": "鑰匙圈暫時無法使用。解鎖 Mac 後，靈犀會自動恢復登入。",
+    "en": "Keychain is temporarily unavailable. LingXi will retry sign-in automatically when you unlock your Mac.",
+    "ja": "キーチェーンを利用できません。Mac のロックを解除すると、ログインの復元を自動的に再試行します。",
+    "ko": "키체인을 일시적으로 사용할 수 없습니다. Mac 잠금을 해제하면 로그인을 자동으로 다시 시도합니다."
+  },
   "desktop_shell_secure_storage": {
     "zh-Hans": "安全存储",
     "zh-Hant": "安全儲存",

@@ -2323,6 +2323,7 @@
   "desktop_shell_read_deletion": "查看說明 ↗",
   "desktop_shell_privacy_contact": "隱私聯絡",
   "desktop_shell_signed_out": "未登入",
+  "desktop_shell_keychain_locked": "鑰匙圈暫時無法使用。解鎖 Mac 後，靈犀會自動恢復登入。",
   "desktop_shell_secure_storage": "安全儲存",
   "desktop_shell_account_state": "帳戶狀態",
   "desktop_shell_open_credentials": "開啟憑證頁",

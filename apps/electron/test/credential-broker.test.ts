@@ -6,6 +6,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { buildBridgeArguments, buildCredentialEnvelope } from '../src/main/host-utils';
 
 import {
+  CredentialStoreLockedError,
   createMacCredentialBrokerClient,
   deletePluginSecretsForPlugin,
   resolveSessionLaunchPluginSecrets,
@@ -326,4 +327,21 @@ test('cold credential helper may finish after the former process deadline but re
   t.mock.timers.tick(90_000);
   await rejection;
   assert.equal(killed, true, 'a stalled helper must still be terminated');
+});
+
+test('native locked classification survives transport without inferring it from error text', async () => {
+  for (const kind of ['locked', 'permission', 'unavailable']) {
+    const broker = createMacCredentialBrokerClient({
+      platform: 'darwin', isPackaged: true, channel: 'development', binaryPath: '/fake-credential-helper',
+      spawnProcess: () => fakeCredentialChild((request, child) => {
+        const response = request.op === 'health'
+          ? { ok: true, protocol_version: 1, build_version: 'test' }
+          : { ok: false, protocol_version: 1, error_kind: kind, error: 'retrieve failed (-25308)' };
+        child.stdout.emit('data', JSON.stringify(response));
+        child.emit('close', 0, null);
+      }),
+    });
+    await assert.rejects(broker!.resolve('lingxi-account-session'),
+      error => error instanceof Error && (error instanceof CredentialStoreLockedError) === (kind === 'locked'));
+  }
 });

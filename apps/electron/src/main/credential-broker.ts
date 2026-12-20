@@ -14,6 +14,10 @@ const MAX_STDERR_BYTES = 8 * 1024;
 // helper signature/install overhead. This remains a hard process deadline.
 const DEFAULT_TIMEOUT_MS = 90_000;
 
+// Only the native broker can classify a protected-data lock. Permission
+// denial, missing items and protocol failures require different handling.
+export class CredentialStoreLockedError extends Error {}
+
 export interface CredentialBrokerHealth {
   protocolVersion: number;
   buildVersion: string;
@@ -309,7 +313,7 @@ class ChildProcessCredentialBrokerTransport implements CredentialBrokerTransport
             const error = typeof parsed.error === 'string' && parsed.error.length > 0
               ? parsed.error
               : 'credential broker request failed';
-            finish(() => reject(new Error(error)));
+            finish(() => reject(parsed.error_kind === 'locked' ? new CredentialStoreLockedError(error) : new Error(error)));
             return;
           }
           finish(() => resolve(parsed));

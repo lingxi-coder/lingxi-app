@@ -1,3 +1,4 @@
+import { CredentialStoreLockedError } from '../src/main/credential-broker.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -383,5 +384,63 @@ test('a re-authentication with another identity is refused in the page, and an a
     assert.equal(state.error, '请使用当前登录的灵犀账号验证身份。');
     assert.equal(state.user?.uid, 'u1', 'the session stays');
     assert.deepEqual(deleted, isNewUser ? [other] : [], isNewUser ? 'the account this sign-in created is removed' : 'an account that existed before is never touched');
+  }
+});
+
+test('locked startup retries without erasing credentials and publishes one restored identity', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saved = store(session());
+  let reads = 0;
+  saved.read = async () => {
+    if (++reads <= 2) throw new CredentialStoreLockedError('locked (-25308)');
+    return saved.value;
+  };
+  const service = new AccountService(config, saved, async () => {});
+  t.after(() => service.dispose());
+  const updates: AccountState[] = [];
+  service.onChanged(value => updates.push(value));
+  const status = await service.execute({ type: 'status' });
+  assert.equal(status.storageLocked, true);
+  assert.equal(status.sessionExpired, undefined);
+  assert.equal(status.error, null);
+  await service.execute({ type: 'signOut' });
+  assert.equal(saved.value, session());
+  t.mock.timers.tick(1000);
+  assert.equal((await service.execute({ type: 'status' })).storageLocked, true);
+  assert.equal(reads, 2);
+  await Promise.all([service.retryLockedRestore(), service.retryLockedRestore(), service.execute({ type: 'status' })]);
+  assert.equal(reads, 3);
+  assert.equal(service.sessionEpoch(), 1);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0]?.user?.uid, 'u1');
+  assert.equal(updates[0]?.storageLocked, undefined);
+  assert.ok(!JSON.stringify(updates).includes('refresh-secret'));
+  await service.execute({ type: 'signOut' });
+  t.mock.timers.tick(120000);
+  await service.retryLockedRestore();
+  assert.equal(service.snapshot().user, null);
+  assert.equal(reads, 3);
+});
+
+test('retry respects absent and expired sessions and stops after disposal', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const value of [null, JSON.stringify({ projectId: config.projectId, sessionExpired: true }), session()]) {
+    let reads = 0;
+    const saved = store(value);
+    saved.read = async () => {
+      if (++reads === 1) throw new CredentialStoreLockedError();
+      return value;
+    };
+    const service = new AccountService(config, saved, async () => {});
+    await service.execute({ type: 'status' });
+    const disposed = value === session();
+    if (disposed) service.dispose();
+    t.mock.timers.tick(1_000);
+    const next = await service.execute({ type: 'status' });
+    assert.equal(next.user, null);
+    assert.equal(next.sessionExpired === true, !!value && !disposed);
+    assert.equal(next.storageLocked === true, disposed);
+    assert.equal(reads, disposed ? 1 : 2);
+    service.dispose();
   }
 });

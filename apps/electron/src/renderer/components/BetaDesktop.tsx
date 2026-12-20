@@ -1884,6 +1884,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
   const [fileResultIndex, setFileResultIndex] = useState(0);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const [imageReads, setImageReads] = useState(0);
   const [localImages, setLocalImages] = useState<ImageAttachment[]>([]);
   const imageAttachments = sideChat?.side.images ?? localImages;
   const setImageAttachments: typeof setLocalImages = sideChat
@@ -2215,6 +2216,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
     };
   }, [slashMenuOpen]);
 
+  const editorSideDraft = useRef('');
   const syncPromptState = () => {
     const editor = input.current;
     if (!editor) return { text: '', files: [] };
@@ -2223,6 +2225,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
     const snapshot = richPromptSnapshot(editor);
     if (sideChat) {
       const draft = snapshot.files.length ? promptWithFileMentions(snapshot.text, snapshot.files) : snapshot.text;
+      editorSideDraft.current = draft;
       sideChat.controller.draft(sideChat.side.id, draft);
       setSendFailure(null);
     }
@@ -2314,9 +2317,8 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
   useLayoutEffect(() => {
     const editor = input.current;
     if (!child || !editor) return;
-    const snapshot = richPromptSnapshot(editor);
-    const current = snapshot.files.length ? promptWithFileMentions(snapshot.text, snapshot.files) : snapshot.text;
-    if (current !== child.draft) {
+    if (editorSideDraft.current !== child.draft) {
+      editorSideDraft.current = child.draft;
       editor.textContent = child.draft;
       setText(child.draft);
       setSelectedFiles([]);
@@ -2847,7 +2849,11 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
         notice = error instanceof Error ? error.message : tr('desktop_chat_file_add_failed', file.name);
       }
     }
-    if (images.length) await addImageFiles(images);
+    if (images.length) {
+      setImageReads(count => count + 1);
+      try { await addImageFiles(images); }
+      finally { setImageReads(count => count - 1); }
+    }
     if (ownerSessionId !== draftSessionId.current || ownerGeneration !== imageDraftGeneration.current) return;
     if (notice || !images.length) setImageNotice(notice);
   };
@@ -2893,7 +2899,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
 
   // The native child admits one prompt at a time, but the editor may
   // already accept more text while an earlier prompt awaits its ACK.
-  const canSubmit = ready || Boolean(child?.queued.length && !child.closing && !child.restoring);
+  const canSubmit = imageReads === 0 && (ready || Boolean(child?.queued.length && !child.closing && !child.restoring));
   const sideCreationPending = useRef(false);
   const notifySendFailure = (message = tr('remote_send_failed'), sessionId = draftSessionId.current) => {
     if (sessionId === draftSessionId.current) setSendFailure({ sessionId, message });
@@ -2930,7 +2936,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
     }
     const isSlashCommand = /^\/[^\s/]+(?:\s|$)/.test(slashCommand);
     const isGoalClear = isGoalClearCommand(slashCommand) && !desktopCommandIsShadowed(slashCommand, bridge.desktop.slashCommands);
-    const canRunDuringTurn = !sideChat && (isGoalClear || isSideQuestionCommand(slashCommand, bridge.desktop.slashCommands));
+    const canRunDuringTurn = bridge.running && isSlashCommand && !sideChat && (isGoalClear || isSideQuestionCommand(slashCommand, bridge.desktop.slashCommands));
     if (bridge.running && isSlashCommand && !canRunDuringTurn) {
       notifySendFailure(tr('desktop_chat_slash_wait'));
       return;

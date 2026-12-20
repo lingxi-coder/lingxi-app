@@ -498,14 +498,14 @@ test('session menus are hidden and closed while the active session is loading', 
   assert.match(source, /\{ready && permissionOpen && \(/);
   assert.match(source, /if \(ready\) return;\s+setPermissionOpen\(false\);/);
 
-  // The model control is NOT on `ready` — `ready` also demands a configured
+  // The child uses its own readiness. The main model control is NOT on `ready` — `ready` also demands a configured
   // provider, and this control is the way to configure one. It still must not
   // outlive the session it commands, and `bridge.connected` is what carries
   // that: `useBridge` defines it to exclude a session that is still loading, so
   // the last assertion is the half of the chain this file cannot see.
   assert.match(
     source,
-    /const modelControlReady = Boolean\(bridge\.hosted && !bridge\.loading && bridge\.connected && activeSessionId\);/,
+    /const modelControlReady = sideChat \? ready : Boolean\(bridge\.hosted && !bridge\.loading && bridge\.connected && activeSessionId\);/,
   );
   assert.match(source, /\{modelControlReady && modelOpen && \(/);
   assert.match(

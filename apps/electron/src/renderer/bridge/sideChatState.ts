@@ -51,10 +51,8 @@ export function rejectQueuedPrompt(side: SideChatState, row: WaitingPrompt): Sid
   if (side.draftRevision === row.clearedRevision) {
     return { ...side, queued, draft: row.text, images: row.attachments, draftRevision: side.draftRevision + 1 };
   }
-  const conversation = appendUserPrompt(side.conversation, row.text, row.attachments, row.sentAt);
-  const items = conversation.items.map((item, i) => i === conversation.items.length - 1
-    ? { ...item, delivery: 'failed' as const } : item);
-  return { ...side, queued, conversation: { ...conversation, items } };
+  const conversation = appendUserPrompt(side.conversation, row.text, row.attachments, row.sentAt, undefined, 'failed');
+  return { ...side, queued, conversation };
 }
 
 export function restoreQueuedDrafts(side: SideChatState): SideChatState {

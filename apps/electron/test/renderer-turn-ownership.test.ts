@@ -163,6 +163,8 @@ function composerHarness() {
     evaluate(`globalThis.${name} = ${declaration(composerSource, name)};`, context);
   }
   evaluate('globalThis.clearComposer = ' + declaration(composerSource, 'clearComposer'), context);
+  Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+  evaluate('globalThis.canSubmit = ' + declaration(composerSource, 'canSubmit'), context);
   evaluate('globalThis.submit = ' + declaration(composerSource, 'submit'), context);
   return { queued, context, editor, notices, revoked, dispatches, images: () => images,
     changeImages(next: any[]) { images = next; context.imageAttachmentsRef.current = next; } };

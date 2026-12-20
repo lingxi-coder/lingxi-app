@@ -59,6 +59,19 @@ try {
   await check(`${theme}: hide retains reopen control`, `!document.querySelector('.side-chat-panel') && document.querySelector('[aria-label="Reopen Side Chat"]')`);
   await run(`document.querySelector('[aria-label="Reopen Side Chat"]').click()`);
   await check(`${theme}: reopen preserves draft`, `document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === 'keep this hidden draft'`);
+  await run(`(() => {
+    const file = new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0))], 'slow.png', {type:'image/png'});
+    const read = file.arrayBuffer.bind(file);
+    file.arrayBuffer = () => new Promise(resolve => { sideFixture.finishRead = () => resolve(read()); });
+    const event = new Event('drop', { bubbles:true, cancelable:true });
+    Object.defineProperty(event, 'dataTransfer', {value:{files:[file]}});
+    document.querySelector('.side-chat-composer').dispatchEvent(event);
+  })()`);
+  await wait(`!!sideFixture.finishRead && document.querySelector('[aria-label="Send Side Chat message"]').disabled`);
+  await run(`document.querySelector('.side-chat-panel .beta-rich-prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); sideFixture.finishRead()`);
+  await wait(`document.querySelector('.side-chat-composer .composer-image-remove') && document.querySelector('[aria-label="Send Side Chat message"]:enabled')`);
+  await check(`${theme}: image conversion cannot leak into the next draft`, `!sideFixture.state.promptSubmits && document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === 'keep this hidden draft'`);
+  await run(`document.querySelector('.side-chat-composer .composer-image-remove').click()`);
   await sideDraft('每隔10分钟检查构建状态');
   await run(`document.querySelector('.side-chat-panel .beta-rich-prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   await wait(`document.body.innerText.includes('Run long-running tasks in the main chat')`);

@@ -328,7 +328,7 @@ function removeTranscriptRows(state: ConversationState, uuids: readonly string[]
 }
 
 /** A user message immediately echoed when the composer submits (optimistic). */
-export function appendUserPrompt(state: ConversationState, text: string, images: readonly ImageRefDto[] = [], now = Date.now(), transcriptRowToken?: string): ConversationState {
+export function appendUserPrompt(state: ConversationState, text: string, images: readonly ImageRefDto[] = [], now = Date.now(), transcriptRowToken?: string, delivery?: 'pending' | 'failed'): ConversationState {
   const trimmed = text.trim();
   if (!hasVisibleText(trimmed)) return state;
   const items = state.items.slice();
@@ -344,6 +344,7 @@ export function appendUserPrompt(state: ConversationState, text: string, images:
     // not move when the window re-renders or the transcript is scrolled.
     sentAt: now,
     ...(transcriptRowToken ? { transcriptRowToken } : {}),
+    ...(delivery ? { delivery } : {}),
     ...(images.length ? { images: images.map(messageImageFromRef) } : {}),
   });
   extendComposerGoalState(state.items, items);
@@ -509,7 +510,7 @@ function finishCompaction(
  * the only successful release path.
  */
 export function appendPendingUserPrompt(state: ConversationState, text: string, images: readonly ImageRefDto[] = [], now = Date.now(), transcriptRowToken?: string): ConversationState {
-  const next = appendUserPrompt(state, text, images, now, transcriptRowToken);
+  const next = appendUserPrompt(state, text, images, now, transcriptRowToken, 'pending');
   // An ordinary prompt is definitionally not a pending slash command. Clearing
   // `pendingSlashName` here closes off a stale claim left by a bare picker
   // command (`/model`, `/permissions`, `/effort`, `/theme`, `/config` with no
@@ -520,8 +521,6 @@ export function appendPendingUserPrompt(state: ConversationState, text: string, 
   return next === state ? state : {
     ...next, running: true, turnStartedAt: state.running ? state.turnStartedAt : undefined,
     pendingSlashName: null, pendingSlashPrompt: null, commandResult: null,
-    items: next.items.map((item, index) => index === next.items.length - 1
-      ? { ...item, delivery: 'pending' as const } : item),
   };
 }
 

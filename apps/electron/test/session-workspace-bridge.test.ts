@@ -1029,6 +1029,8 @@ test('the composer reports a local workspace failure against its original sessio
       emitCommandOutput: (...args: unknown[]) => output.push(args),
     },
   };
+  Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+  evaluate('globalThis.canSubmit = ' + initializer(composerSource, 'canSubmit'), context);
   evaluate('globalThis.submit = ' + initializer(composerSource, 'submit'), context);
   await context.submit();
   assert.deepEqual(output, [['Directory does not exist.', true, 'A']]);
@@ -1050,6 +1052,8 @@ test('a delayed local resume is canceled when its originating session changes be
       bridge: { running: false, desktop: { slashCommands: [] }, beginLocalCommand: () => admission.promise,
         emitCommandOutput: (...args: unknown[]) => output.push(args) },
     };
+    Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+    evaluate('globalThis.canSubmit = ' + initializer(composerSource, 'canSubmit'), context);
     evaluate('globalThis.submit = ' + initializer(composerSource, 'submit'), context);
     const pending = context.submit();
     assert.deepEqual(resumed, []);
@@ -1072,6 +1076,8 @@ test('the composer keeps a loading-session draft and sends no prompt or local co
       bridge: { sendPrompt: (...args: unknown[]) => calls.push(['prompt', ...args]),
         beginLocalCommand: (...args: unknown[]) => calls.push(['command', ...args]) },
     };
+    Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+    evaluate('globalThis.canSubmit = ' + initializer(composerSource, 'canSubmit'), context);
     evaluate('globalThis.submit = ' + initializer(composerSource, 'submit'), context);
     await context.submit();
     assert.equal(context.text, text);

@@ -10,7 +10,11 @@ export const CompactionStatus = memo(function CompactionStatus({ item }: { item:
   const t = useT();
   const { tr } = useI18n();
   const running = item.status === 'running';
-  const title = running ? tr('chat_compacting_context')
+  const phaseKey = item.phase === 'queued' ? 'chat_compaction_waiting'
+    : item.phase === 'preparing' ? 'chat_compaction_preparing'
+      : item.phase === 'summarizing' ? 'chat_compaction_summarizing'
+        : item.phase === 'restoring' ? 'chat_compaction_restoring' : 'chat_compacting_context';
+  const title = running ? tr(phaseKey)
     : item.status === 'complete' ? tr(item.automatic ? 'desktop_ui_compact_done_automatic' : 'desktop_ui_compact_done')
       : item.status === 'skipped' ? tr("chat_compaction_skipped") : item.status === 'cancelled' ? tr("desktop_ui_compact_cancelled") : tr("desktop_ui_compact_failed");
   const detail = item.status === 'error' ? item.detail : undefined;

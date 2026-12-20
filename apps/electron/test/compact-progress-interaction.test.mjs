@@ -77,14 +77,16 @@ test('real Electron compaction keeps one minimal row through engine phases and c
       assert.match(progress.elapsed, /^\d+s$/);
       assert.equal(progress.animation, 'text-sweep');
       assert.equal(progress.animationIterations, 'infinite');
-      assert.equal(progress.title, 'Compacting context');
+      assert.equal(progress.title, {
+        preparing: 'Preparing compaction', summarizing: 'Summarizing conversation', restoring: 'Restoring context',
+      }[phase]);
       assert.equal(progress.id, result.preparing.id);
       assert.equal(progress.item.status, 'running');
     }
-    assert.equal(result.aged.title, 'Compacting context');
+    assert.equal(result.aged.title, 'Restoring context');
     assert.match(result.aged.elapsed, /^1m 3\ds$/);
     assert.notEqual(result.ticked.elapsed, result.aged.elapsed);
-    assert.equal(result.remounted.title, 'Compacting context');
+    assert.equal(result.remounted.title, 'Restoring context');
     assert.equal(result.remounted.item.startedAt, result.aged.item.startedAt);
     assert.equal(result.aged.item.phaseStartedAt, result.remounted.item.phaseStartedAt);
     assert.equal(result.complete.progressCount, 0);

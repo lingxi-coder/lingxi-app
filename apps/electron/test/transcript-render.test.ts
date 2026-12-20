@@ -136,7 +136,7 @@ function renderCompaction(item: CompactionRunItem): string {
 test('compaction status shows a shimmer and elapsed time until engine-confirmed completion', () => {
   const running = renderCompaction({ type: 'compaction', id: 'compact-1', status: 'running', phase: 'summarizing', startedAt: Date.now() - 15_000 });
   assert.match(running, /role="status"/);
-  assert.match(running, /Compacting context/);
+  assert.match(running, /Summarizing conversation/);
   assert.match(running, /running-sweep/);
   assert.match(running, /compact-status-elapsed.*>15s</);
   assert.doesNotMatch(running, /progressbar|compact-progress/);
@@ -162,10 +162,13 @@ test('compaction status shows a shimmer and elapsed time until engine-confirmed 
   assert.match(failed, /provider rate limited/);
 });
 
-test('compaction keeps one running label across engine stages and cancellation distinct from failure', () => {
-  for (const phase of ['queued', 'preparing', 'summarizing', 'restoring']) {
+test('compaction labels each engine stage and cancellation distinct from failure', () => {
+  for (const [phase, label] of Object.entries({
+    queued: 'Waiting for compaction engine', preparing: 'Preparing compaction',
+    summarizing: 'Summarizing conversation', restoring: 'Restoring context', unknown: 'Compacting context',
+  })) {
     const html = renderCompaction({ type: 'compaction', id: 'compact', status: 'running', phase: phase as CompactionRunItem['phase'] });
-    assert.match(html, /Compacting context/);
+    assert.ok(html.includes(label), phase);
     assert.doesNotMatch(html, /progressbar|aria-valuenow/);
   }
   const cancelled = renderCompaction({ type: 'compaction', id: 'compact', status: 'cancelled' });

@@ -293,7 +293,7 @@ function rejectionFailure(reason: AnswerRecord['reason']): ConnectionFailure {
 class Attempt {
   readonly abort = new Abort();
   connId = '';
-  offerWritten = false;
+  offerWrite?: Promise<void>;
   peer: PeerConnectionLike | undefined;
   dataLink: DataChannelLink | undefined;
   fileLink: DataChannelLink | undefined;
@@ -409,7 +409,7 @@ export class ViewerConnection {
   /** Send a request on the ready link. Rejects with `closed` when there is none. */
   async desktopRequest(params: unknown): Promise<unknown> {
     if (!this.deps.desktopOnly || this.current.phase !== 'ready' || !this.live?.rpc || this.live.rpc.closed) throw new Error('No desktop link');
-    return this.live.rpc.request('bot.desktop', params, { timeoutMs: 6000 });
+    return this.live.rpc.request('bot.desktop', params, { timeoutMs: 4000 });
   }
 
   request<K extends keyof ViewerRequests>(
@@ -647,15 +647,15 @@ export class ViewerConnection {
     const offer = await raced(a.abort, signOffer({ uid, hostId, connId }, identity.privateKey, draft));
 
     // Listen before writing, so that even an instant refusal cannot be missed.
+    if (a.abort.aborted) throw new Cancelled();
     const answered = this.listenForAnswer(a, nonce, expectedHostKey);
     try {
-      await raced(a.abort, rtdb.put(offerPath(uid, hostId, connId), offer));
+      a.offerWrite = rtdb.put(offerPath(uid, hostId, connId), offer);
+      await raced(a.abort, a.offerWrite);
     } catch (error) {
       if (error instanceof Cancelled) throw error;
-      a.offerWritten = true; // it may have landed even though the reply did not
       throw new AttemptError(networkFailure(error));
     }
-    a.offerWritten = true;
 
     const answer = await this.waitForAnswer(a, answered);
     a.answers?.close();
@@ -953,7 +953,7 @@ export class ViewerConnection {
       a.approval.reject(new AttemptError({ kind: 'denied', detail: displayText((params as { reason?: unknown } | null)?.reason, 40) || undefined, auto: false }));
       return;
     }
-    if (!a.ready || this.deps.desktopOnly) return;
+    if (!a.ready || (this.deps.desktopOnly && method !== 'bot.desktop.state')) return;
     if (this.live !== a) a.held.push([method, params]); // approved, but not published as ready yet
     else this.deliver(method, params);
   }
@@ -1013,6 +1013,8 @@ export class ViewerConnection {
     };
     // The tunnel flushes its close notice and deletes its own frames first; the rest is removed after.
     if (a.tunnel !== undefined) void a.tunnel.whenClosed().then(removeNodes, removeNodes);
-    else if (a.offerWritten) removeNodes();
+    // Aborting the wait cannot cancel an in-flight RTDB write. Order cleanup
+    // after settlement, even if the server wrote it but the response failed.
+    else if (a.offerWrite) void a.offerWrite.then(removeNodes, removeNodes);
   }
 }

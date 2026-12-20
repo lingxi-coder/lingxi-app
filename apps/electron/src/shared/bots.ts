@@ -394,6 +394,7 @@ export interface BotPromptSentUi {
 }
 
 export interface BotsApi {
+  watchDesktop?(bot: string, directory: boolean, next: (view: import('./botDesktop').DesktopView) => void, failed: () => void): () => void;
   desktop?(command: import('./botDesktop').DesktopCommand): Promise<import('./botDesktop').DesktopView>;
   market(request: BotMarketRequest): Promise<BotMarketResponse>;
   /** Never rejects for a computer that cannot run Bots: that is the answer. */

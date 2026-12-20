@@ -1,11 +1,10 @@
 import { desktopReview } from './desktopReview.js';
 import { app, BrowserWindow, dialog, globalShortcut, net, powerMonitor, screen } from 'electron';
-import { hostsPath, isHostOnline, parseHostRecord, RtdbClient } from '@lingxi/bridge-client/remote';
-import { DeviceKeys } from '../../../../web/src/remote/deviceKey.js';
-import { ViewerConnection } from '../../../../web/src/remote/viewerConnection.js';
+import { RtdbClient } from '@lingxi/bridge-client/remote';
+import { watchDirectory } from './desktopDirectory.js';
 import { displayText } from '../../../../web/src/remote/text.js';
 import { nativeLocale, nativeTr } from '../../shared/nativeLocale.js';
-import { phaseText, shortcut, type Target } from '../../shared/botDesktop.js';
+import { phaseText, shortcut } from '../../shared/botDesktop.js';
 import { remoteControlConfig } from '../remoteControl/config.js';
 import { DesktopControl, type Dependencies } from './desktopControl.js';
 import type { DesktopSurface } from './desktopRun.js';
@@ -59,7 +58,7 @@ const show: DesktopSurface['show'] = async stop => {
   } catch (e) { close(); throw e; }
 };
 
-export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName' | 'local' | 'account'> & {
+export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName' | 'local' | 'account' | 'diagnostic'> & {
   token(refresh?: boolean): Promise<string>;
   hostId(): string | undefined;
   parentWindow(): BrowserWindow | undefined;
@@ -77,22 +76,11 @@ export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName'
     fetch: (input, init) => net.fetch(input, init),
   });
   const control = new DesktopControl({
-    ...options, now: Date.now,
-    async discover(uid) {
-      const records = await database(uid).get(hostsPath(uid));
-      const rows: Target[] = [];
-      for (const [id, raw] of Object.entries(records ?? {})) {
-        const parsed = parseHostRecord(raw);
-        if (!parsed.ok || !/^[A-Za-z0-9_-]{22}$/.test(id) || id === options.hostId()) continue;
-        const host = parsed.value;
-        rows.push({ id, name: displayText(host.name, 64) || id, allowed: false,
-          status: host.platform !== 'darwin' ? 'unsupported' : isHostOnline(host, Date.now()) ? 'ready' : 'offline' });
-      }
-      return rows;
-    },
-    connect(uid, hostId, name) {
-      return new ViewerConnection({ uid, hostId, rtdb: database(uid), keys: new DeviceKeys(), desktopOnly: true,
-        forceTunnel: true, deviceName: 'LingXi Bot · ' + displayText(name, 40), appVersion: app.getVersion() });
+    ...options, now: () => performance.now(),
+    watchDirectory: (uid, publish) => watchDirectory(database(uid),uid,options.hostId,publish),
+    async connect(uid, hostId, name) {
+      const { createDesktopLink } = await import('./desktopLink.js');
+      return createDesktopLink(uid, hostId, database(uid), 'LingXi Bot · ' + displayText(name, 40), app.getVersion());
     },
     consent(bot, target, signal) {
       const here = target.id === 'local';
@@ -117,15 +105,15 @@ export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName'
       }
     },
   });
-  const timer = setInterval(() => {
-    try { control.tick(); } catch { control.shutdown(); }
-  }, 2000);
-  timer.unref();
   const revoke = () => control.shutdown();
+  const resume = () => control.revalidate();
+  powerMonitor.on('resume', resume);
+  powerMonitor.on('unlock-screen', resume);
   powerMonitor.on('lock-screen', revoke);
   powerMonitor.on('suspend', revoke);
   app.once('will-quit', () => {
-    clearInterval(timer);
+    powerMonitor.removeListener('resume', resume);
+    powerMonitor.removeListener('unlock-screen', resume);
     powerMonitor.removeListener('lock-screen', revoke);
     powerMonitor.removeListener('suspend', revoke);
     control.shutdown();

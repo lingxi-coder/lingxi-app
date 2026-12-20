@@ -126,6 +126,9 @@ export class RemoteControlService {
     await this.reconcile();
   }
 
+  get online(): boolean { return this.state === 'online'; }
+  get hostId(): string | undefined { return this.run?.identity.hostId; }
+
   status(): RemoteControlStatus {
     const status: RemoteControlStatus = {
       state: this.state,

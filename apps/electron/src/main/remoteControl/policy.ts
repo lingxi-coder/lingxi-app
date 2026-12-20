@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { BotRecord } from '../bots/store.js';
 import type { SessionRef } from '../bridgeTypes.js';
 import type { RemoteBotDirectory } from './remoteBots.js';
 
@@ -135,8 +136,8 @@ export class RemotePolicy {
    * The chat of a Bot with this id, if there is one, and whether viewers may
    * reach it now. Such a chat is nobody's `find`: its switch is the Bot's.
    */
-  botChat(sessionId: string): { ref: SessionRef; reachable: boolean } | undefined {
-    const chat = this.options.bots?.()?.chat(sessionId);
+  botChat(sessionId: string, checked?: BotRecord): { ref: SessionRef; reachable: boolean } | undefined {
+    const chat = this.options.bots?.()?.chat(sessionId, checked);
     return chat === undefined ? undefined : { ref: chat.ref, reachable: chat.remote && this.botsReachable() };
   }
 

@@ -24,6 +24,7 @@ import {
   type RemoteSessionSummary,
 } from '@lingxi/bridge-client/remote';
 
+import type { BotRecord } from '../bots/store.js';
 import type { SessionRef } from '../bridgeTypes.js';
 import { describeError, type RemoteDiagnostics } from './diagnostics.js';
 import type { RemoteViewer } from './gateway.js';
@@ -81,7 +82,7 @@ export interface RemoteBotDirectory {
    * request asks: a chat open in a Bot's workspace, or a transcript in a Bot's
    * home. The hidden session that watches the clock is no chat.
    */
-  chat(sessionId: string): BotChat | undefined;
+  chat(sessionId: string, checked?: BotRecord): BotChat | undefined;
   /** Whether a Bot whose switch is on works in this folder. */
   remoteEnabled(workspace: string): boolean;
   /** Whether the folder is shaped like a Bot's workspace, whether or not the Bot exists. */

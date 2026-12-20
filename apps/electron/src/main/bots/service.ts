@@ -883,7 +883,9 @@ export class BotService {
    * transcript in a Bot's home. (A chat started from a phone has no transcript
    * until its first prompt.) The hidden session that watches the clock is no chat.
    */
-  chat(sessionId: string): BotChat | undefined {
+  // A caller can share the record it just read within this synchronous check.
+  // Never carry the result across an await or use a renderer-supplied record.
+  chat(sessionId: string, checked?: BotRecord): BotChat | undefined {
     // Only the spelling the engine writes: the id reaches a file name below.
     if (!isSessionId(sessionId) || sessionId !== sessionId.toLowerCase()) return undefined;
     const project = this.options.openProject?.(sessionId);
@@ -900,7 +902,9 @@ export class BotService {
     }
     if (botId === undefined || folder === undefined) return undefined;
     if (this.options.routines?.isControllerSession(this.store.workspaceDir(botId), sessionId)) return undefined;
-    return { botId, ref: { projectPath: folder, sessionId }, remote: this.remoteBot(botId).state === 'on' };
+    const remote = checked ? checked.bot_id === botId && checked.remote === true && !this.deleting.has(botId)
+      : this.remoteBot(botId).state === 'on';
+    return { botId, ref: { projectPath: folder, sessionId }, remote };
   }
 
   /** Whether the Bot that works in this folder has its Remote Control switch on. */

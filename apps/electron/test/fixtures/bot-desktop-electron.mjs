@@ -15,7 +15,8 @@ app.dock?.hide();
 let serial = 0;
 const pending = new Map();
 createInterface({ input: process.stdin }).on('line', line => {
-  const { id, value, error } = JSON.parse(line);
+  const { id, value, error, token, view } = JSON.parse(line);
+  if (token) {win.webContents.send('state',{token,view});return;}
   const waiter = pending.get(id);
   pending.delete(id);
   if (error) waiter.reject(new Error(error)); else waiter.resolve(value);
@@ -25,12 +26,13 @@ ipcMain.handle('simulation', (_, command) => new Promise((resolve, reject) => {
   pending.set(id, { resolve, reject });
   process.stdout.write('SIM ' + JSON.stringify({ id, command }) + '\n');
 }));
+let win;
 async function runSimulation() {
 await app.whenReady();
 session.defaultSession.setPermissionRequestHandler((_, __, callback) => callback(false));
 session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
   (_, callback) => callback({ cancel: true }));
-const win = new BrowserWindow({ show:false, width:620, height:680, webPreferences: {
+win = new BrowserWindow({ show:false, width:620, height:680, webPreferences: {
   preload:join(dir, 'mock.cjs'), sandbox:true, contextIsolation:true, nodeIntegration:false, backgroundThrottling:false,
 } });
 async function capture(name) {
@@ -46,7 +48,7 @@ const run = async code => {
   } finally { clearTimeout(timer); }
 };
 const wait = async query => {
-  for (let attempt = 0; attempt < 150; attempt++) {
+  for (let attempt = 0; attempt < 240; attempt++) {
     if (await run('Boolean(' + query + ')')) return;
     await delay(50);
   }
@@ -60,6 +62,7 @@ const element = selector => 'document.querySelector(' + JSON.stringify(selector)
 const row = name => `[...document.querySelectorAll(".bd-row")].find(n=>n.querySelector("strong")?.innerText===${JSON.stringify(name)})`;
 const action = (name, label) => `[...(${row(name)}?.querySelectorAll("button:enabled") ?? [])].find(b=>b.innerText===${JSON.stringify(label)})`;
 async function request(id, task, operate) {
+  if (id !== 'local') id=id.padEnd(22,'0');
   await wait(`document.querySelector('option[value="${id}"]')`);
   await run(`{const s=document.querySelector('select');s.value='${id}';s.dispatchEvent(new Event('change',{bubbles:true}));}`);
   await wait('document.querySelector("input:enabled")');
@@ -82,6 +85,16 @@ try {
   await request('local','观察模拟窗口',false);
   await wait(row('本机') + '?.innerText.includes("已拦截")');
   await click(action('本机','停止'));
+  await wait(row('本机') + '?.innerText.includes("已停止")');
+  await request('local','模拟回执丢失',false);
+  await wait(row('本机') + '?.innerText.includes("处理中")');
+  await click(action('本机','停止'));
+  await wait(row('本机') + '?.innerText.includes("停止未确认")');
+  // Let the 8s start timeout fire after the four bounded cancel attempts.
+  await delay(1250);
+  assert.ok(await run(row('本机') + '?.innerText.includes("停止未确认")'));
+  await capture('unconfirmed');
+  await click(action('本机','重试停止'));
   await wait(row('本机') + '?.innerText.includes("已停止")');
   await request('studio','点击模拟按钮',true);
   await wait(row('Studio') + '?.innerText.includes("回合结束")');

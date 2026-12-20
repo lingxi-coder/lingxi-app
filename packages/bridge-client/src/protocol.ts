@@ -1651,11 +1651,17 @@ export interface BridgeResponse {
   error?: BridgeWireError | null;
 }
 
+/** Private supervision events, never forwarded as chat events. */
+export type DesktopStatus =
+  | { turn_id: number; ended: true }
+  | { turn_id: number; ended?: never; blocked: number; review: null | { id: number; action: string; input: string } };
+
 /**
  * The post-handshake frame carried over the WebSocket text channel
  * (wire.rs `Frame`). ADJACENTLY tagged on `type` + `payload` (`snake_case`).
  */
 export type Frame =
+  | { type: 'desktop_status'; payload: DesktopStatus }
   | { type: 'request'; payload: BridgeRequest }
   | { type: 'response'; payload: BridgeResponse }
   | { type: 'event'; payload: ClientEvent }

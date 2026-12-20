@@ -7,13 +7,18 @@ use serde_json::json;
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Capabilities,
     Start {
         session_id: String,
         turn_id: u64,
         text: String,
         observe_only: bool,
+        events: bool,
     },
-    Status {
+    Stop {
+        turn_id: u64,
+    },
+    Renew {
         turn_id: u64,
     },
     Decide {
@@ -52,13 +57,18 @@ impl BridgeConnection {
         let command =
             deserialize_source::<Request>(&params).map_err(|_| "invalid desktop request")?;
         let result = match command {
+            // Side-effect-free negotiation. A client must verify both features
+            // on this connection before entrusting the bridge with a prompt.
+            Request::Capabilities => json!({"events": true, "ordered_stop": true}),
             Request::Start {
                 session_id,
                 turn_id,
                 text,
                 observe_only,
+                events,
             } => {
-                if text.trim().is_empty()
+                if !events
+                    || text.trim().is_empty()
                     || text.len() > 8192
                     || turn_id == 0
                     || turn_id > 9007199254740991
@@ -119,7 +129,18 @@ impl BridgeConnection {
                 .await;
                 return Ok(None);
             }
-            Request::Status { turn_id } => desktop.status(turn_id).ok_or("desktop task expired")?,
+            Request::Renew { turn_id } => {
+                if !desktop.renew(turn_id) {
+                    return Err("desktop task expired");
+                }
+                json!({"renewed":turn_id})
+            }
+            Request::Stop { turn_id } => {
+                // Ordered behind Start, including when the start reply was lost.
+                // The normal priority Cancel interrupts work immediately.
+                let _handoff = self.turn_handoff.lock().await;
+                json!({"turn_id":turn_id,"inactive":!desktop.request_stop(turn_id)})
+            }
             Request::Decide { turn_id, id, allow } => {
                 if self
                     .active_turn

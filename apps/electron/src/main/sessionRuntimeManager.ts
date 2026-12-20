@@ -151,6 +151,8 @@ export class SessionRuntimeManager {
   private readonly remoteOpened = new Set<string>();
   private foregroundId: string | null = null;
   private foregroundChanged?: () => void;
+  private foregroundActivity?: () => void;
+  onForegroundActivity(callback: () => void): void { this.foregroundActivity = callback; }
 
   onForegroundChanged(callback: () => void): void { this.foregroundChanged = callback; }
 
@@ -1163,6 +1165,7 @@ export class SessionRuntimeManager {
         onModelChanged?.(ref, model);
       },
       onActivityChanged: () => {
+        if (this.activeSessionId === ref.sessionId) this.foregroundActivity?.();
         this.scheduleCacheTrim(ref.sessionId);
         if (this.sourceCaptureWanted.has(ref.sessionId)) this.captureSessionSource(ref);
       },

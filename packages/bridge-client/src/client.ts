@@ -50,6 +50,7 @@ import {
   type ComputerAccessRequestDto,
   type ComputerAccessResponseDto,
   type Frame,
+  type DesktopStatus,
   type ImageRefDto,
   type PermissionRequest,
   type PermissionResponseDto,
@@ -155,6 +156,8 @@ export interface BridgeClientOptions {
 
 /** Typed listener surface for a {@link BridgeClient}. */
 export interface BridgeClientEvents {
+  /** Never journal or forward this private snapshot to a remote chat. */
+  desktopStatus: (update: DesktopStatus | undefined) => void;
   event: (event: ClientEvent) => void;
   permission: (request: PermissionRequest) => void;
   computerAccess: (request: ComputerAccessRequestDto) => void;
@@ -221,6 +224,7 @@ export function frameSizeError(serialized: string, method: string): Error | null
 export class BridgeClient extends EventEmitter {
   private readonly opts: BridgeClientOptions;
   private ws: WebSocket | null = null;
+  private desktopSocket?: WebSocket | null;
   private lockfile: Lockfile | null = null;
   private serverHello: ServerHello | null = null;
 
@@ -439,6 +443,7 @@ export class BridgeClient extends EventEmitter {
       this.eventStreams = new Set();
       this.streamClosed = false;
     }
+    this.desktopSocket = undefined;
     this.ws = ws;
 
     await new Promise<void>((resolve, reject) => {
@@ -541,9 +546,10 @@ export class BridgeClient extends EventEmitter {
     timeoutMs: number | null = 30_000,
     accept?: (result: unknown) => void,
     signal?: AbortSignal,
+    traceContext?: BridgeTraceContext,
   ): Promise<unknown> {
     const id = this.nextRequestId++;
-    const frame: Frame = { type: 'request', payload: { id, method, params } };
+    const frame: Frame = { type: 'request', payload: { id, method, params, ...this.traceFields(traceContext) } };
 
     return new Promise<unknown>((resolve, reject) => {
       const aborted = () => {
@@ -762,36 +768,53 @@ export class BridgeClient extends EventEmitter {
   /** Fire-and-forget a {@link ClientCommand} as a `Frame::Request` (no reply awaited). */
   sendCommand(command: ClientCommand, traceContext?: BridgeTraceContext): void {
     const id = this.nextRequestId++;
+    this.sendFrame({ type: 'request', payload: { id, method: command.type, params: command, ...this.traceFields(traceContext) } });
+  }
+
+  private traceFields(traceContext?: BridgeTraceContext) {
     // Bound and validate metadata independently of command content. Invalid
     // observability input never prevents the user's command from running.
     const validContext = traceContext && /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/.test(traceContext.traceparent)
       && !/^00-0{32}-/.test(traceContext.traceparent) && !/-0{16}-/.test(traceContext.traceparent)
       && (traceContext.tracestate === undefined || (traceContext.tracestate.length <= 512 && !/[\r\n]/.test(traceContext.tracestate)))
       ? traceContext : undefined;
-    this.sendFrame({ type: 'request', payload: { id, method: command.type, params: command,
-      ...(validContext ? { trace_context: { traceparent: validContext.traceparent,
-        ...(validContext.tracestate ? { tracestate: validContext.tracestate } : {}) } } : {}),
-    } });
+    return validContext ? { trace_context: { traceparent: validContext.traceparent,
+        ...(validContext.tracestate ? { tracestate: validContext.tracestate } : {}) } } : {};
+  }
+
+  /** Only send a task after this socket has demonstrated support for both
+   * private status events and an ordered stop receipt. No task data in this request. */
+  async ensureDesktopSupport(): Promise<void> {
+    const socket = this.ws;
+    if (this.desktopSocket === socket) return;
+    const info = await this.request('desktop_assistance', { action: 'capabilities' }, 3000) as
+      { events?: boolean; ordered_stop?: boolean } | null;
+    if (this.ws !== socket || info?.events !== true || info.ordered_stop !== true)
+      throw new Error('Desktop supervision unavailable');
+    this.desktopSocket = socket;
   }
 
   /** Private Desktop host controls. Never fall back to send_prompt on an older server. */
-  async startDesktopTurn(sessionId: string, turnId: number, text: string, observeOnly: boolean): Promise<void> {
-    const ack = await this.request('desktop_assistance', {
-      action: 'start', session_id: sessionId, turn_id: turnId, text, observe_only: observeOnly,
-    }, 8000);
-    if ((ack as { accepted?: unknown })?.accepted !== turnId) throw new Error('Desktop turn not admitted');
+  startDesktopTurn(sessionId: string, turnId: number, text: string, observeOnly: boolean, admitted: () => void, trace?: BridgeTraceContext): Promise<void> {
+    if (this.desktopSocket !== this.ws) throw new Error('Desktop supervision unavailable');
+    return this.request('desktop_assistance', {
+      action: 'start', session_id: sessionId, turn_id: turnId, text, observe_only: observeOnly, events: true,
+    }, 8000, result => {
+      const ack = result as { accepted?: number; events?: boolean } | null;
+      if (ack?.accepted !== turnId || ack.events !== true) throw new Error('Desktop turn not admitted');
+      admitted();
+    }, undefined, trace).then(() => undefined);
   }
 
-  async desktopStatus(turnId: number) {
-    const status = await this.request('desktop_assistance', { action: 'status', turn_id: turnId }, 5000) as {
-      turn_id: number; blocked: number; review: null | { id: number; action: string; input: string };
-    };
-    const review = status?.review;
-    if (status?.turn_id !== turnId || !Number.isSafeInteger(status.blocked) || status.blocked < 0
-        || (review !== null && (!Number.isSafeInteger(review?.id) || review.id < 1
-          || typeof review.action !== 'string' || !/^[a-z_]{1,48}$/.test(review.action)
-          || typeof review.input !== 'string' || review.input.length > 768))) throw new Error('Invalid desktop review');
-    return { review, blocked: status.blocked };
+  async renewDesktop(turnId: number): Promise<void> {
+    const ack = await this.request('desktop_assistance', { action:'renew', turn_id:turnId }, 3000);
+    if ((ack as {renewed?:number})?.renewed !== turnId) throw new Error('Desktop lease expired');
+  }
+
+  async stopDesktop(turnId: number): Promise<boolean> {
+    const ack = await this.request('desktop_assistance', { action:'stop', turn_id:turnId }, 3000) as {turn_id?:number; inactive?:boolean};
+    if (ack?.turn_id !== turnId || typeof ack.inactive !== 'boolean') throw new Error('Desktop stop unconfirmed');
+    return ack.inactive;
   }
 
   async decideDesktop(turnId: number, id: number, allow: boolean): Promise<void> {
@@ -1022,6 +1045,17 @@ export class BridgeClient extends EventEmitter {
         }
         break;
       }
+      case 'desktop_status': {
+        const update = frame.payload;
+        const valid = Number.isSafeInteger(update?.turn_id) && update.turn_id > 0
+          && (update.ended === true || (update.ended === undefined
+            && Number.isSafeInteger(update.blocked) && update.blocked >= 0
+            && (update.review === null || (Number.isSafeInteger(update.review?.id) && update.review.id > 0
+              && typeof update.review.action === 'string' && /^[a-z_]{1,48}$/.test(update.review.action)
+              && typeof update.review.input === 'string' && update.review.input.length <= 768))));
+        this.emit('desktopStatus', valid ? update : undefined);
+        break;
+      }
       case 'permission_request':
         this.emit('permission', frame.payload);
         break;
@@ -1050,6 +1084,7 @@ export class BridgeClient extends EventEmitter {
   }
 
   private onClose(code: number, reason: string, socket = this.ws): void {
+    if (this.desktopSocket === socket) this.desktopSocket = undefined;
     for (const [id, pending] of this.pendingResponses) {
       if (pending.socket !== socket) continue;
       this.pendingResponses.delete(id);

@@ -1,4 +1,4 @@
-import { CH_BOT_DESKTOP } from '../shared/botDesktop.js';
+import { CH_BOT_DESKTOP, CH_BOT_DESKTOP_CHANGED, type DesktopView } from '../shared/botDesktop.js';
 import { createPresenceRouter } from './presenceRouter.js';
 import type { ChatRecording } from '../shared/realtimeAudio';
 import { inboxApi } from './inbox.js';
@@ -425,6 +425,7 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): Unsubscr
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+let nextDesktopWatch = 0;
 const subscribePresence = createPresenceRouter(listener => subscribe('lingxi:teams:presence', listener));
 
 /** One of the account's three Friends collections, as plain rows on every change; a failed watch is reported once and is over. */
@@ -668,6 +669,19 @@ const api: LingxiApi = {
   } satisfies RemoteControlApi,
   bots: {
     desktop: command => ipcRenderer.invoke(CH_BOT_DESKTOP, command),
+    watchDesktop: (bot, directory, next, failed) => {
+      const id = ++nextDesktopWatch;
+      let active = true;
+      const off = subscribe<{id:number;view:DesktopView}>(CH_BOT_DESKTOP_CHANGED, event => {
+        if (active && event.id === id) next(event.view);
+      });
+      void ipcRenderer.invoke(CH_BOT_DESKTOP_CHANGED,id,bot,directory).catch(() => { if (active) failed(); });
+      return () => {
+        active = false;
+        off();
+        void ipcRenderer.invoke(CH_BOT_DESKTOP_CHANGED,id).catch(() => {});
+      };
+    },
     market: request => ipcRenderer.invoke(CH_BOTS_MARKET, request),
     availability: () => ipcRenderer.invoke(CH_BOTS_AVAILABILITY),
     list: () => ipcRenderer.invoke(CH_BOTS_LIST),

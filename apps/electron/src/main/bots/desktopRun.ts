@@ -1,8 +1,9 @@
+import type { DesktopStatus } from '@lingxi/bridge-client';
 import type { SessionRuntime } from '../bridge.js';
 import type { Phase } from '../../shared/botDesktop.js';
 import { randomInt } from 'node:crypto';
 
-export type DesktopRuntime = Pick<SessionRuntime, 'sessionId' | 'hasActiveWork' | 'pendingInteractions' | 'observeRemote' | 'desktopStatus' | 'decideDesktop' | 'sendPrompt' | 'cancelTurn'>;
+export type DesktopRuntime = Pick<SessionRuntime, 'sessionId' | 'hasActiveWork' | 'pendingInteractions' | 'observeRemote' | 'renewDesktop' | 'stopDesktop' | 'decideDesktop' | 'sendPrompt' | 'cancelTurn'>;
 export interface DesktopSurface {
   confirm(source: string, executor: string, task: string, signal: AbortSignal, observeOnly: boolean, remote: boolean): Promise<boolean>;
   review(executor: string, action: string, input: string, signal: AbortSignal): Promise<boolean>;
@@ -33,12 +34,27 @@ export class DesktopRun {
   private unsubscribe?: () => void;
   private readonly confirmation = new AbortController();
   private sent = false;
+  private dispatched = false;
+  private stopInFlight = false;
+  private startFailed = false;
+  private attempts = 0;
   private done = false;
-  constructor(private runtime: DesktopRuntime, private surface: DesktopSurface, private release: () => void, readonly observeOnly: boolean) {}
+  constructor(private runtime: DesktopRuntime, private surface: DesktopSurface, private release: () => void, readonly observeOnly: boolean,
+    private changed: () => void = () => { },
+    private diagnostic: (stage: string, turn: number) => void = () => { }) { }
+  private readonly reported = new Set<string>();
+  private report(stage: 'start' | 'stop' | 'renew' | 'review' | 'disconnect', error?: unknown) {
+    if (this.reported.has(stage)) return;
+    this.reported.add(stage);
+    // Never log the thrown message. Diagnostics must not delay cancellation.
+    const timeout = error instanceof Error && (error.name === 'TimeoutError' || /timed out after [0-9]+ms$/.test(error.message));
+    try { this.diagnostic(timeout ? stage + ' timeout' : stage, this.turn); } catch { /* best effort */ }
+  }
   private set(phase: Phase) {
-    if (this.done || (this.confirmation.signal.aborted && phase !== 'stopping') || (this.reviewing && phase !== 'stopping' && phase !== 'approval')) return;
+    if (phase === this.phase || this.done || (this.confirmation.signal.aborted && phase !== 'stopping' && phase !== 'unconfirmed') || (this.reviewing && phase !== 'stopping' && phase !== 'approval')) return;
     this.phase = phase;
     this.panel?.update(phase);
+    this.changed();
   }
   private finish(phase: Phase) {
     if (this.done) return;
@@ -47,31 +63,48 @@ export class DesktopRun {
     this.dismissReview();
     clearTimeout(this.timer);
     this.confirmation.abort();
-    this.phase = phase;
+    this.phase = this.startFailed && phase === 'stopped' ? 'failed' : phase;
     this.unsubscribe?.();
     this.panel?.close();
     this.release();
   }
   stop = () => {
-    if (this.done) return;
-    if (this.phase === 'stopping' && !this.retryStop) return;
+    if (this.done || this.stopInFlight) return;
     if (!this.sent) return this.finish('stopped');
+    if (this.phase === 'unconfirmed') this.attempts = 0; // explicit user retry
     clearTimeout(this.timer);
+    clearTimeout(this.retryStop);
     this.confirmation.abort();
     this.dismissReview();
-    clearTimeout(this.retryStop);
-    this.retryStop = undefined;
     this.set('stopping');
-    try { this.runtime.cancelTurn(this.turn); }
-    catch {
-      // Stay cancelled even if the first write to the private socket fails.
-      // Halting the status loop also expires the independent Runtime lease.
-      if (!this.done) {
-        this.retryStop = setTimeout(this.stop, 1000);
-        this.retryStop.unref();
-      }
+    if (!this.dispatched) {
+      // No frame crossed the bridge. An outstanding credential hydration
+      // must still pass authorize() before it can deliver anything.
+      try { this.runtime.cancelTurn(this.turn); } catch { /* admission is revoked */ }
+      return this.finish('stopped');
     }
+    void this.stopAttempt();
   };
+
+  private async stopAttempt() {
+    if (this.done || this.stopInFlight) return;
+    this.stopInFlight = true;
+    ++this.attempts;
+    try {
+      if (await this.runtime.stopDesktop(this.turn)) return this.finish('stopped');
+    } catch (error) {
+      if (!this.done) this.report('stop', error);
+    } finally { this.stopInFlight = false; }
+    if (this.done) return;
+    if (this.attempts >= 4) {
+      // No terminal evidence. Keep the visible control and stop renewing.
+      this.report('stop');
+      this.set('unconfirmed');
+      return;
+    }
+    this.retryStop = setTimeout(() => void this.stopAttempt(), 1000 * 2 ** (this.attempts - 1));
+    this.retryStop.unref();
+  }
 
   private dismissReview() {
     this.reviewing?.abort.abort();
@@ -80,7 +113,7 @@ export class DesktopRun {
 
   private async ask(executor: string, request: { id: number; action: string; input: string }, valid: () => boolean) {
     const abort = new AbortController();
-    this.reviewing = { id:request.id, abort };
+    this.reviewing = { id: request.id, abort };
     this.set('approval');
     try {
       const allow = await this.surface.review(executor, request.action, request.input, abort.signal);
@@ -93,37 +126,46 @@ export class DesktopRun {
         this.reviewing = undefined;
         this.set(this.runtime.pendingInteractions ? 'approval' : 'acting');
       }
-    } catch {
-      if (!abort.signal.aborted) this.stop();
+    } catch (error) {
+      if (!abort.signal.aborted) { this.report('review', error); this.stop(); }
     }
   }
 
-  // Keep renewing supervision during the sheet. A withdrawn review closes
-  // its own sheet, and a delayed reply cannot be applied to the next action.
-  private async inspect(executor: string, valid: () => boolean) {
-    const { signal } = this.confirmation;
-    if (signal.aborted) return;
-    try {
+  // Supervision is independent of both the private change stream and the
+  // remote session. No review payload or application state on this path.
+  private supervise(valid: () => boolean) {
+    if (this.done || this.confirmation.signal.aborted) return;
+    this.timer = setTimeout(async () => {
+      try {
+        if (!valid()) return this.stop();
+        await this.runtime.renewDesktop(this.turn);
+        if (this.done || this.confirmation.signal.aborted) return;
+        if (!valid()) return this.stop();
+        this.supervise(valid);
+      } catch (error) {
+        if (!this.done && !this.confirmation.signal.aborted) { this.report('renew', error); this.stop(); }
+      }
+    }, 3000);
+    this.timer.unref();
+  }
+
+  private update(update: DesktopStatus | undefined, executor: string, valid: () => boolean) {
+    if (this.done || (update && update.turn_id !== this.turn)) return;
+    if (update?.ended) return this.finish(this.confirmation.signal.aborted ? 'stopped' : 'ended');
+    if (this.confirmation.signal.aborted) return;
+    if (!update) return this.stop();
+    const { review, blocked } = update;
+    if (blocked !== this.blocked) { this.blocked = blocked; this.changed(); }
+    if (this.reviewing && this.reviewing.id !== review?.id) {
+      this.dismissReview();
+      this.set(this.runtime.pendingInteractions ? 'approval' : 'working');
+    }
+    if (review && !this.reviewing && review.id !== this.decided) {
       if (!valid()) return this.stop();
-      const { review, blocked } = await this.runtime.desktopStatus(this.turn);
-      if (signal.aborted) return;
-      if (!valid()) return this.stop();
-      this.blocked = blocked;
-      if (this.reviewing && this.reviewing.id !== review?.id) {
-        this.dismissReview();
-        this.set(this.runtime.pendingInteractions ? 'approval' : 'working');
-      }
-      if (review && !this.reviewing && review.id !== this.decided) {
-        void this.ask(executor, review, valid);
-      }
-      if (!signal.aborted) {
-        this.timer = setTimeout(() => void this.inspect(executor, valid), 350);
-        this.timer.unref();
-      }
-    } catch {
-      if (!signal.aborted) this.stop();
+      void this.ask(executor, review, valid);
     }
   }
+
   async start(task: string, source: string, executor: string, valid: () => boolean, remote: boolean) {
     const authorize = () => {
       if (this.done || this.confirmation.signal.aborted || this.phase === 'stopping' || !valid()) throw new Error('Desktop authorization expired');
@@ -141,8 +183,10 @@ export class DesktopRun {
       this.set('working');
       let started = false;
       this.unsubscribe = this.runtime.observeRemote(observation => {
-        if (observation.type === 'disposed' || (observation.type === 'state' && observation.state.status !== 'connected'))
-          return this.finish('failed');
+        if (observation.type === 'disposed' || (observation.type === 'state' && observation.state.status !== 'connected')) {
+          this.report('disconnect');
+          return this.finish(this.dispatched ? 'interrupted' : 'failed');
+        }
         if (observation.type === 'pending' && this.phase !== 'stopping') {
           if (this.runtime.pendingInteractions) this.set('approval');
           else if (this.phase === 'approval') this.set('working');
@@ -151,12 +195,12 @@ export class DesktopRun {
         const e = observation.envelope.event;
         if (e.type === 'session_ended') return this.finish('failed');
         if (e.type === 'turn_started') {
-          if (e.turn_id !== this.turn) return this.stop();
-          started = true;
+          // A generic TurnEnded describes only the most recent TurnStarted.
+          started = e.turn_id === this.turn;
+          if (!started) return this.stop();
         }
         if (e.type === 'permission_mode_changed' && e.mode === 'bypassPermissions') return this.stop();
         if (!started && e.type === 'error') return this.stop();
-        if (!started && e.type === 'turn_ended' && this.phase === 'stopping') return this.finish('stopped');
         if (!started) return;
         if (e.type === 'turn_ended') return this.finish(e.outcome.type === 'cancelled' ? 'stopped' : e.stop_reason === 'error' ? 'failed' : 'ended');
         if (this.phase !== 'stopping' && e.type === 'tool_use_started') this.set(toolPhase(e.tool));
@@ -171,12 +215,22 @@ export class DesktopRun {
       ].join('\n');
       this.sent = true;
       await this.runtime.sendPrompt(prompt, [], this.turn, undefined, { origin: 'device', deviceName: source },
-        { requireIdleFor: 'desktop', observeOnly: this.observeOnly, authorize });
-      void this.inspect(executor, valid);
+        {
+          requireIdleFor: 'desktop', observeOnly: this.observeOnly, authorize,
+          desktopSent: () => { this.dispatched = true; },
+          desktopUpdate: update => this.update(update, executor, valid)
+        });
+      if (this.done || this.confirmation.signal.aborted) return;
+      if (!valid()) return this.stop();
+      this.supervise(valid);
       // An echo failing after dispatch must never release the emergency stop.
       try { this.surface.echo(this.runtime.sessionId, this.turn, task, source); } catch { /* journal remains authoritative */ }
-    } catch {
-      this.finish(this.phase === 'stopping' ? 'stopped' : 'failed');
+    } catch (error) {
+      if (this.done || this.confirmation.signal.aborted) return;
+      this.startFailed = true;
+      this.report('start', error);
+      if (this.dispatched) this.stop();
+      else this.finish('failed');
     }
   }
 }

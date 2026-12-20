@@ -68,7 +68,7 @@ const MAX_ATTACHMENTS_PER_VIEWER = 8;
 const UNTITLED = 'Untitled session';
 
 export interface SessionGatewayDeps {
-  desktop?: { receive(viewer: RemoteViewer, params: unknown): unknown; close(viewer: RemoteViewer): void };
+  desktop?: { receive(viewer: RemoteViewer, params: unknown, channel: RemoteViewerChannel): unknown; close(viewer: RemoteViewer): void };
   runtimes: RemoteRuntimes;
   policy: Pick<RemotePolicy, 'enabledSessions' | 'find' | 'wasEnabled' | 'onChange' | 'botChat'>;
   /** The Bots, asked each time: they are made after the gateway, and only where Bots can run. */
@@ -164,7 +164,7 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     if (this.disposed) throw new RemoteRpcError('internal', 'remote sessions are not available');
     if (viewer.desktopOnly) {
       if (method !== 'bot.desktop' || !this.deps.desktop) throw new RemoteRpcError('forbidden', 'Desktop assistance only');
-      return this.deps.desktop.receive(viewer, rawParams);
+      return this.deps.desktop.receive(viewer, rawParams, channel);
     }
     const state = this.stateOf(viewer, channel);
     const params = rawParams === undefined ? {} : rawParams;

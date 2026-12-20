@@ -1,3 +1,4 @@
+import { CH_BOT_DESKTOP_CHANGED } from '../shared/botDesktop.js';
 import { CH_DECISION } from '../shared/decision.js';
 import type { DecisionHost } from './decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
@@ -592,6 +593,12 @@ export class HostController {
   private remoteControlChannels: string[] = [];
   private botsUi?: BotsUi;
   private botsChannels: string[] = [];
+  private desktopWatches = new Map<WebContents, Map<number, () => void>>();
+
+  private detachDesktop(sender: WebContents) {
+    for (const stop of this.desktopWatches.get(sender)?.values() ?? []) stop();
+    this.desktopWatches.delete(sender);
+  }
   private readonly gitWatches = new Map<WebContents, Map<string, Promise<() => void>>>();
   private terminals?: TerminalManager;
   private offTerminals?: () => void;
@@ -746,6 +753,22 @@ export class HostController {
   private registerBotsIpc(): void {
     const ui = this.botsUi;
     if (!ui || this.botsChannels.length > 0) return;
+    this.ipc.handle(CH_BOT_DESKTOP_CHANGED, (event: IpcMainInvokeEvent, id: number, bot?: unknown, directory?: unknown) => {
+      this.assertSender(event);
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid subscription');
+      const sender = event.sender;
+      const watches = this.desktopWatches.get(sender) ?? new Map<number, () => void>();
+      watches.get(id)?.();
+      watches.delete(id);
+      if (bot === undefined) return;
+      if (watches.size >= 16) throw new Error('Too many desktop views');
+      this.desktopWatches.set(sender,watches);
+      const stop = ui.watchDesktop(bot,directory,view => {
+        if (!sender.isDestroyed()) sender.send(CH_BOT_DESKTOP_CHANGED, {id,view});
+      });
+      watches.set(id,stop);
+    });
+    this.botsChannels.push(CH_BOT_DESKTOP_CHANGED);
     for (const [channel, handler] of Object.entries(ui.handlers())) {
       this.ipc.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
         this.assertSender(event);
@@ -875,6 +898,7 @@ export class HostController {
     this.targets.set(webContents, origins);
     this.bridge.registerWindow(webContents, rendererUrl);
     const detachTerminals = () => {
+      this.detachDesktop(webContents);
       this.detachGit(webContents);
       this.terminalDeliveries.get(webContents)?.dispose();
       this.terminalDeliveries.delete(webContents);
@@ -4089,6 +4113,7 @@ export class HostController {
     this.remoteControlChannels = [];
     this.remoteControlUi?.dispose();
     this.remoteControlUi = undefined;
+    for (const sender of this.desktopWatches.keys()) this.detachDesktop(sender);
     for (const channel of this.botsChannels) this.ipc.removeHandler(channel);
     this.botsChannels = [];
     this.botsUi = undefined;

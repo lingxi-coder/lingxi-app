@@ -1,3 +1,4 @@
+import { DESKTOP_STATE } from '../../shared/botDesktop.js';
 /**
  * One viewer connection, from its offer to its end. The host checks who is
  * asking (signature, policy, capacity), picks the transport, answers, waits
@@ -252,7 +253,8 @@ export class HostConnection {
         return connection.fileChannel ??= new FileChannel(link);
       },
       notify: (method, params) => {
-        if (this.closed || this.disconnecting || this.viewer?.desktopOnly) return;
+        if (this.closed || this.disconnecting) return;
+        if (this.viewer?.desktopOnly && (!this.approved || method !== DESKTOP_STATE)) return;
         this.rpc?.notify(method, params).catch((error: unknown) => {
           this.deps.diagnostics('warn', `a notification to a viewer could not be sent (${describeError(error)})`);
         });
@@ -548,7 +550,7 @@ export class HostConnection {
   private onNotification(method: string, params: unknown): void | Promise<void> {
     const { viewer } = this;
     if (this.closed || this.disconnecting || !this.approved || viewer === undefined) return;
-    // Assistance is request/response only. A notification cannot start a task.
+    // Only host-to-viewer state notifications are allowed. Commands always require a request.
     if (viewer.desktopOnly) return;
     return Promise.resolve().then(() => {
       if (this.closed || this.disconnecting || !this.approved) return;

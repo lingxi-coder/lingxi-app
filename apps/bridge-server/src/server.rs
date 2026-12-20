@@ -5151,19 +5151,31 @@ impl BridgeConnection {
             }
             let accepted = Frame::Response(BridgeResponse {
                 id: owner.request_id,
-                result: serialize_source(&serde_json::json!({"accepted": turn_id})).ok(),
+                result: serialize_source(&serde_json::json!({"accepted":turn_id, "events":true}))
+                    .ok(),
                 error: None,
             });
-            if !self
-                .out
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|sink| sink.send(accepted))
-            {
+            let sink = self.out.lock().await.clone();
+            let updates = sink.as_ref().and_then(|out| {
+                if !out.send(accepted) {
+                    return None;
+                }
+                let mut stream = owner.lease.subscribe();
+                let out = out.clone();
+                let cancel = owner.cancel.clone();
+                Some(tokio::spawn(async move {
+                    while let Some(snapshot) = stream.next().await {
+                        if !out.send(Frame::DesktopStatus(snapshot)) {
+                            cancel.cancel();
+                            break;
+                        }
+                    }
+                }))
+            });
+            if updates.is_none() {
                 owner.cancel.cancel();
             }
-            desktop_lease = Some(owner.lease);
+            desktop_lease = Some((owner.lease, updates, sink));
             (owner.generation, owner.cancel, images, queued_inputs)
         } else {
             if let Some(gate) = self.active_turn.gate() {
@@ -5351,7 +5363,17 @@ impl BridgeConnection {
                     )
                     .await;
                 }
-                drop(desktop_lease);
+                if let Some((lease, updates, sink)) = desktop_lease {
+                    if let Some(task) = updates {
+                        task.abort();
+                    }
+                    drop(lease);
+                    if let Some(sink) = sink {
+                        let _ = sink.send(Frame::DesktopStatus(serde_json::json!({
+                            "turn_id": turn_id, "ended":true
+                        })));
+                    }
+                }
                 finish_turn(&active_turn, seed_generation, &interactions, &turn_handoff).await;
             })
             .await;
@@ -5764,7 +5786,7 @@ impl FramePump for BridgeConnection {
             return self.handshaken.load(Ordering::SeqCst)
                 && matches!(
                     request.params.string_at("/action"),
-                    Some("status" | "decide")
+                    Some("renew" | "decide")
                 );
         }
         // These authenticated controls are independent of the command stream.
@@ -5864,7 +5886,23 @@ impl FramePump for BridgeConnection {
                     return;
                 }
                 if method == "desktop_assistance" {
-                    self.desktop_request(id, params).await;
+                    if params.string_at("/action") == Some("start") {
+                        let attributes = telemetry::otel::Attributes::from([(
+                            "request.kind".into(),
+                            telemetry::otel::AttrValue::from("desktop_assistance"),
+                        )]);
+                        telemetry::otel::with_trace_context_future(
+                            trace_context.as_ref(),
+                            telemetry::otel::with_operation_span(
+                                "lingxi.bridge.admission",
+                                attributes,
+                                self.desktop_request(id, params),
+                            ),
+                        )
+                        .await;
+                    } else {
+                        self.desktop_request(id, params).await;
+                    }
                     return;
                 }
                 if method == "telemetry_disable" {

@@ -294,7 +294,7 @@ export class SessionRuntime {
   private lastKnownCost: Extract<ClientEvent, { type: 'turn_ended' }>['cost'] | undefined;
   private oauthPersistence: Promise<void> = Promise.resolve();
   private activeTurnId: number | undefined;
-  private desktopTurn?: { id: number; client: BridgeClient };
+  private desktopTurn?: { id: number; client: BridgeClient; started?: boolean; update: NonNullable<PromptAdmission['desktopUpdate']> };
 
   private desktopClient(id: number) {
     if (this.desktopTurn?.id !== id || this.activeTurnId !== id || this.cancellingTurn
@@ -302,7 +302,35 @@ export class SessionRuntime {
     return this.desktopTurn.client;
   }
 
-  desktopStatus(id: number) { return this.desktopClient(id).desktopStatus(id); }
+  renewDesktop(id: number) { return this.desktopClient(id).renewDesktop(id); }
+
+  private releaseDesktop(id: number) {
+    if (this.desktopTurn?.id !== id) return;
+    this.desktopTurn = undefined;
+    // A late ID-bound receipt releases only its own slot and interactions.
+    if (this.activeTurnId === id) {
+      this.activeTurn = false;
+      this.activeTurnGeneration = undefined;
+      this.activeTurnId = undefined;
+      this.cancellingTurn = false;
+      this.clearTurnInteractions();
+    }
+    this.notifyActivityChanged();
+  }
+
+  async stopDesktop(id: number): Promise<boolean> {
+    const owner = this.desktopTurn;
+    if (!owner || owner.id !== id || owner.client !== this.client) return false;
+    // When another foreground turn has appeared, target only the original ID.
+    // Never mark the new turn cancelling or clear its pending interactions.
+    try {
+      if (this.activeTurnId === id) this.cancelTurn(id);
+      else owner.client.cancel(id);
+    } catch { /* the private stop request is independently scoped */ }
+    const inactive = await owner.client.stopDesktop(id);
+    if (inactive && this.desktopTurn === owner) this.releaseDesktop(id);
+    return inactive;
+  }
   decideDesktop(turn: number, request: number, allow: boolean) {
     return this.desktopClient(turn).decideDesktop(turn, request, allow);
   }
@@ -1308,14 +1336,20 @@ export class SessionRuntime {
   }
 
   get turnActive(): boolean {
-    return this.activeTurn || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
+    return this.activeTurn || !!this.desktopTurn || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
   }
 
   get hasActiveAudio(): boolean { return this.audioOperations > 0; }
   get hasActiveMetadata(): boolean { return this.metadataOperations > 0; }
 
+  private get hasNonTurnWork(): boolean {
+    return this.hasActiveAudio || this.metadataOperations > 0 || this.resumeOperationInProgress || this.changingWorkspace
+      || this.liveSideChats.size > 0 || this.pendingSideCreates.size > 0 || this.pendingCompaction !== undefined
+      || this.pendingSlashCommands.size > 0 || this.hasActiveAgents || this.pendingInteractions > 0;
+  }
+
   get hasActiveWork(): boolean {
-    return this.hasActiveAudio || this.metadataOperations > 0 || this.resumeOperationInProgress || this.changingWorkspace || this.liveSideChats.size > 0 || this.pendingSideCreates.size > 0 || this.turnActive || this.pendingCompaction !== undefined || this.pendingSlashCommands.size > 0 || this.hasActiveAgents || this.pendingInteractions > 0;
+    return this.turnActive || this.hasNonTurnWork;
   }
 
   private currentResumeOwner(): PendingSessionResume | null {
@@ -3339,8 +3373,9 @@ export class SessionRuntime {
         this.rejectPendingSessionResume(new Error(sanitizeDiagnostic(event.message)));
       }
       if (event.type === 'turn_started') {
+        if (this.desktopTurn) this.desktopTurn.started = this.desktopTurn.id === event.turn_id;
         this.computerAccessInTurn = false;
-        if (!this.activeTurn) this.cancellingTurn = false;
+        if (!this.activeTurn || this.desktopTurn?.started === false) this.cancellingTurn = false;
         this.activeTurn = true;
         this.activeTurnGeneration = generation;
         this.activeTurnId = event.turn_id;
@@ -3355,8 +3390,12 @@ export class SessionRuntime {
         }
       }
       if (event.type === 'tool_use_started' && (event.tool.startsWith('mcp__computer-use__') || event.tool === 'computer' || event.tool === 'browser')) this.computerAccessInTurn = true;
-      if (event.type === 'turn_ended' || event.type === 'session_ended') {
-        this.desktopTurn = undefined;
+      // An untagged end can settle the desktop owner only when its own
+      // matching start is still the latest foreground start.
+      const desktopForeground = this.desktopTurn && this.activeTurnId === this.desktopTurn.id;
+      if (event.type === 'session_ended' ||
+          (event.type === 'turn_ended' && (!desktopForeground || this.desktopTurn?.started))) {
+        if (event.type === 'session_ended' || desktopForeground) this.desktopTurn = undefined;
         this.endedTurnId = this.activeTurnId;
         this.activeTurn = false;
         this.activeTurnGeneration = undefined;
@@ -3450,6 +3489,14 @@ export class SessionRuntime {
       // background gates after that boundary using the existing permission IPC.
       if (event.type === 'turn_ended') this.replayBackgroundPermissions();
     };
+    client.on('desktopStatus', update => {
+      const owner = this.desktopTurn;
+      if (!owner || owner.client !== client || client !== this.client || this.generation !== generation
+          || (update && update.turn_id !== owner.id)) return;
+      if (update?.ended) this.releaseDesktop(owner.id);
+      else if (this.activeTurnId !== owner.id || this.cancellingTurn) return;
+      owner.update(update);
+    });
     client.on('event', onEvent);
     client.on('mediaDeviceRequest', (request: MediaDeviceRequestEnvelopeDto) => {
       void this.dispatchMediaDeviceRequest(client, generation, request);
@@ -3776,7 +3823,12 @@ export class SessionRuntime {
     const context = visualizationContext === undefined || visualizationContext === null
       ? undefined
       : parseVisualizationReference(visualizationContext);
-    if (this.opts.resolveProviderAccounts || this.pendingModelSwitch || this.pendingCompaction) {
+    const desktop = admission?.requireIdleFor === 'desktop';
+    if (desktop && this.hasNonTurnWork) throw new Error('Desktop session busy');
+    if (desktop && (!id || validatedImages.length || admission.recording || context || typeof admission.observeOnly !== 'boolean'
+        || !admission.authorize || !admission.desktopSent || !admission.desktopUpdate))
+      throw new Error('Invalid desktop request');
+    if (desktop || this.opts.resolveProviderAccounts || this.pendingModelSwitch || this.pendingCompaction) {
       const generation = this.generation;
       const client = this.requireClient();
       const token = Symbol('pending prompt');
@@ -3784,6 +3836,9 @@ export class SessionRuntime {
       this.notifyActivityChanged();
       return (async () => {
         try {
+          // Unsupported bridges fail while the task is still local. Never
+          // acquire a desktop owner that an older peer cannot release.
+          if (desktop) await client.ensureDesktopSupport();
           // During a compact, leave the prompt pending locally so a model
           // selected after Send still takes effect before the prompt is sent.
           while (this.pendingCompaction && this.pendingPromptHydrations.has(token)) {
@@ -3815,28 +3870,70 @@ export class SessionRuntime {
     admission?: PromptAdmission,
     hydrationToken?: symbol,
   ): void | Promise<void> {
-    if (this.desktopTurn && this.activeTurn && this.desktopTurn.client === this.client)
+    if (this.desktopTurn && this.desktopTurn.client === this.client)
       throw new Error('Stop desktop assistance before sending another prompt');
     if (this.draftModeRestorationRequired) throw new Error('Wait for the conversation mode to be ready before sending a prompt.');
     // Credential hydration may yield after the gateway's admission check.
     // Verify the owner and competing turns immediately before the synchronous
     // bridge send, excluding only this prompt's own hydration lease.
     admission?.authorize?.();
+    // Exclude only this admission's hydration token, never concurrent work
+    // opened while awaiting the capabilities reply or provider credentials.
+    if (admission?.requireIdleFor === 'desktop' && this.hasNonTurnWork) throw new Error('Desktop session busy');
     if (admission?.requireIdleFor && (this.activeTurn || this.pendingModelSwitch !== undefined
       || [...this.pendingPromptHydrations.keys()].some(token => token !== hydrationToken))) {
       throw new Error(`${admission.requireIdleFor} cannot be sent while a turn is running`);
     }
     const needsIdentityCommit = !this.sessionIdentityCommitted;
     const traceContext = this.telemetryRevoked ? undefined : this.telemetry?.beginTurn(turnId, prompt.length, source?.origin);
-    let desktopAck: Promise<void> | undefined;
+    // A rejected or unsupported private method must not create a phantom
+    // chat, journal entry or remote prompt echo.
+    const admitted = () => {
+      if (!source || source.origin === 'desktop' || source.origin === 'device') {
+        try { this.opts.onPromptAdmitted?.(); }
+        catch (error) { this.diagnostics.add('warn', 'host', `prompt admission callback: ${sanitizeDiagnostic(error)}`); }
+      }
+      this.journalPrompt(prompt, validatedImages, turnId ?? 0, source);
+      this.sessionHasHistory = true;
+      if (needsIdentityCommit && this.opts.onFirstPromptSent?.() !== false) {
+        this.sessionIdentityCommitted = true;
+        this.draftSessionMode = undefined;
+      }
+    };
     try {
       const recording = admission?.recording;
       if (admission?.requireIdleFor === 'desktop') {
-        if (!turnId || validatedImages.length || recording || visualizationContext || typeof admission.observeOnly !== 'boolean')
+        if (!turnId || validatedImages.length || recording || visualizationContext || typeof admission.observeOnly !== 'boolean'
+            || !admission.authorize || !admission.desktopSent || !admission.desktopUpdate)
           throw new Error('Invalid desktop request');
         const client = this.requireClient();
-        desktopAck = client.startDesktopTurn(this.sessionId, turnId, prompt, admission.observeOnly);
-        this.desktopTurn = { id: turnId, client };
+        const owner = { id: turnId, client, update: admission.desktopUpdate };
+        this.desktopTurn = owner;
+        this.activeTurn = true;
+        this.activeTurnGeneration = this.generation;
+        this.activeTurnId = turnId;
+        this.cancellingTurn = false;
+        let receipt: Promise<void>;
+        try {
+          // Record admission in the response handler. A WebSocket batch may
+          // deliver both TurnStarted and TurnEnded before the next microtask.
+          receipt = client.startDesktopTurn(this.sessionId, turnId, prompt, admission.observeOnly, () => {
+            if (client !== this.client || owner !== this.desktopTurn || this.activeTurnId !== turnId || this.cancellingTurn)
+              throw new Error('Desktop session changed');
+            admitted();
+          }, traceContext);
+        } catch (error) {
+          // Only synchronous preflight errors are known not to have dispatched.
+          this.releaseDesktop(turnId);
+          throw error;
+        }
+        admission.desktopSent();
+        this.notifyActivityChanged();
+        return receipt.catch(error => {
+          // An unknown Start outcome must retain ownership until a matching end or stop receipt.
+          if (traceContext) this.telemetry?.endTurn('error', traceContext);
+          throw error;
+        });
       } else if (recording) {
         const target = this.audioSessionContext;
         if (!turnId || recording.sessionId !== this.sessionId || target?.sessionId !== recording.sessionId ||
@@ -3859,21 +3956,7 @@ export class SessionRuntime {
       if (traceContext) this.telemetry?.endTurn('error', traceContext);
       throw error;
     }
-    // A rejected or unsupported private method must not create a phantom
-    // chat, journal entry or remote prompt echo.
-    const admitted = () => {
-      if (!source || source.origin === 'desktop' || source.origin === 'device') {
-        try { this.opts.onPromptAdmitted?.(); }
-        catch (error) { this.diagnostics.add('warn', 'host', `prompt admission callback: ${sanitizeDiagnostic(error)}`); }
-      }
-      this.journalPrompt(prompt, validatedImages, turnId ?? 0, source);
-      this.sessionHasHistory = true;
-      if (needsIdentityCommit && this.opts.onFirstPromptSent?.() !== false) {
-        this.sessionIdentityCommitted = true;
-        this.draftSessionMode = undefined;
-      }
-    };
-    if (!desktopAck) admitted();
+    admitted();
     // Claim the local slot as soon as the command crossed the authenticated
     // bridge boundary. `turn_started` may arrive on a later event-loop tick;
     // without this pending owner an immediate Cancel (or permission request)
@@ -3884,25 +3967,6 @@ export class SessionRuntime {
       this.activeTurnId = turnId;
       this.cancellingTurn = false;
       this.notifyActivityChanged();
-    }
-    if (desktopAck) {
-      const owner = this.desktopTurn;
-      return desktopAck.then(() => {
-        if (!owner || owner.client !== this.client) throw new Error('Desktop session changed');
-        admitted();
-      }).catch(error => {
-        if (traceContext) this.telemetry?.endTurn('error', traceContext);
-        if (owner && this.desktopTurn === owner && this.client === owner.client && this.activeTurnId === turnId) {
-          try { owner.client.cancel(owner.id); } catch { /* connection cleanup cancels the turn */ }
-          this.desktopTurn = undefined;
-          this.activeTurn = false;
-          this.activeTurnGeneration = undefined;
-          this.activeTurnId = undefined;
-          this.cancellingTurn = false;
-          this.notifyActivityChanged();
-        }
-        throw error;
-      });
     }
   }
 
@@ -4208,8 +4272,11 @@ export class SessionRuntime {
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
     const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
-    if (this.desktopTurn && this.activeTurn && ['run_slash_command', 'set_permission_mode', 'side_chat_submit', 'side_chat_create', 'task_message', 'start_realtime_audio'].includes(input.type))
-      throw new Error('Stop desktop assistance before changing this session');
+    const checkDesktop = () => {
+      if (this.desktopTurn && ['run_slash_command', 'set_permission_mode', 'side_chat_submit', 'side_chat_create', 'task_message', 'start_realtime_audio'].includes(input.type))
+        throw new Error('Stop desktop assistance before changing this session');
+    };
+    checkDesktop();
     if (input.type === 'run_slash_command' && /^\/(?:clear|reset|new)(?:\s|$)/.test(input.raw)) {
       throw new Error('Start a new chat using the desktop session controls.');
     }
@@ -4234,6 +4301,7 @@ export class SessionRuntime {
       if ((!this.ownedTranscriptPath || this.sessionHasHistory || this.recoveredLiveConnection) &&
         !this.needsSessionResume && !this.resumeOperationInProgress &&
         (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) await this.openSavedSides();
+      checkDesktop();
       if (this.savedSidesOwner !== undefined && this.opts.sideChatStorage?.account() !== this.savedSidesOwner)
         throw new Error('Side Chat account changed. Reopen this conversation.');
       const client = this.requireClient();
@@ -4318,6 +4386,7 @@ export class SessionRuntime {
     }
     if (validated.type === 'set_permission_mode' && validated.mode === 'bypassPermissions') {
       const accepted = (await this.opts.confirmBypassPermissions?.()) ?? false;
+      checkDesktop();
       if (!accepted) {
         throw new Error('Bypass Permissions mode was not accepted');
       }

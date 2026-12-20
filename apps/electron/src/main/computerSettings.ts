@@ -98,14 +98,16 @@ export class ComputerSettingsStore {
   }
   attachBrowser(browser: BrowserService): void { this.browser = browser; }
   browserUnavailable(message: string): void { this.browser = undefined; this.browserError = message; }
-  private readSource(): { policy: ComputerDevicePolicy; digest: string } {
+  private readSource(knownDigest?: string): { policy: ComputerDevicePolicy; digest: string } {
     const metadata = lstatSync(this.policyPath);
     if (!metadata.isFile() || metadata.size > 262144
         || process.platform !== 'win32' && ((metadata.mode & 0o077) !== 0 || metadata.uid !== process.geteuid?.())) throw new Error('Computer settings must be an owner-only regular file');
     const bytes = readFileSync(this.policyPath);
     if (bytes.length > 262144) throw new Error('Computer settings exceed the size limit');
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    if (knownDigest === digest) return { policy: this.current, digest };
     const contents = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return { policy: decode(JSON.parse(contents)), digest: createHash('sha256').update(bytes).digest('hex') };
+    return { policy: decode(JSON.parse(contents)), digest };
   }
   private writeExecution(): void {
     this.writeAtomic(this.authorityPath, { ...this.current, ownerPid: process.pid, source: { path: this.policyPath, sha256: this.sourceDigest } });
@@ -121,7 +123,7 @@ export class ComputerSettingsStore {
   private refreshSource(): void {
     if (this.error) return;
     try {
-      const source = this.readSource();
+      const source = this.readSource(this.sourceDigest);
       if (source.digest === this.sourceDigest) return;
       this.sourceDigest = source.digest;
       this.current = { ...source.policy, revision: randomUUID() };
@@ -130,6 +132,12 @@ export class ComputerSettingsStore {
     this.changed();
   }
   policy(): ComputerDevicePolicy { this.refreshSource(); return structuredClone(this.current); }
+  // Views use the last notified value. Authority checks always reread the
+  // owner-only source, without cloning application rules or querying browsers.
+  desktopAvailability(fresh = true) {
+    if (fresh) this.refreshSource();
+    return this.error ? 'unavailable' : process.platform !== 'darwin' ? 'unsupported' : this.current.enabled ? 'ready' : 'disabled';
+  }
   snapshot(): ComputerSettingsSnapshot {
     return { ...this.policy(), browserStatus: this.browser?.status() ?? {
       browserId: this.current.browser.selectedBrowser ?? null, connected: false, installed: false, extensionDirectory: '', error: this.browserError ?? this.error ?? 'Browser integration is starting',

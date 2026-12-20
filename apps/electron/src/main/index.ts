@@ -489,6 +489,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   clearOldNotificationFiles(userData, dirname(settings.settingsPath));
   flushConversationSpaces = () => settings.conversationSpaces.flush();
   let lastComputerRevision = '';
+  let desktopPolicyChanged: (() => void) | undefined;
   const computerSettings = new ComputerSettingsStore(userData, {
     showExtension: async path => { const error = await shell.openPath(path); if (error) throw new Error(error); },
     onChanged: () => {
@@ -504,6 +505,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         }
       }
       lastComputerRevision = state.revision;
+      desktopPolicyChanged?.();
       host?.sendToWindows(CH_COMPUTER_SETTINGS_CHANGED, state);
     },
   });
@@ -1055,28 +1057,28 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const runtimes = bridge;
   const desktop = desktopHost({
     parentWindow: getMainWindow,
-    foreground: () => {
+    diagnostic: (stage, turn) => diagnostics.add('warn','host', 'Desktop assistance ' + stage + ' failed for turn ' + turn),
+    foreground: (remote = false) => {
       const runtime = runtimes.foregroundRuntime;
       const bot = runtime && bots?.botIdForSession(runtime);
       if (!runtime || !bots || !bot || bots.isDeleting(bot)) return undefined;
       const record = bots.get(bot);
       if (record.permission_mode === 'bypassPermissions' || settings.getLastPermissionMode() === 'bypassPermissions') return undefined;
-      return { runtime, bot, name: record.name, shared: policy.botChat(runtime.sessionId)?.reachable === true };
+      return { runtime, bot, name: record.name, shared: remote && policy.botChat(runtime.sessionId, record)?.reachable === true };
     },
     botName: id => {
       if (!bots || bots.isDeleting(id)) throw new Error('Bot unavailable');
       return bots.get(id).name;
     },
-    local: () => {
-      const state = computerSettings.snapshot();
-      return state.error ? 'unavailable' : !state.capabilities.computer ? 'unsupported' : state.enabled ? 'ready' : 'disabled';
-    },
-    account: () => remoteControlOn() && policy.allows() && remoteControl?.status().state === 'online'
+    local: fresh => computerSettings.desktopAvailability(fresh),
+    account: () => remoteControlOn() && policy.allows() && remoteControl?.online
       ? account.snapshot().user?.uid : undefined,
     token: refresh => account.getIdToken(refresh),
-    hostId: () => remoteControl?.status().host_id,
+    hostId: () => remoteControl?.hostId,
     echo: (sessionId, turnId, text, deviceName) => remoteUi?.echo({ sessionId, turnId, text, deviceName, origin: 'device', images: [] }),
   });
+  desktopPolicyChanged = () => desktop.revalidate();
+  runtimes.onForegroundActivity(() => desktop.activityChanged());
   runtimes.onForegroundChanged(() => desktop.foregroundChanged());
   policy.onChange(() => desktop.revalidate());
   const gateway = new SessionGateway({
@@ -1200,7 +1202,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   host.attachRemoteControl(remoteUi);
   // The last viewer leaving a windowless app is the other moment to quit.
   let hadViewers = false;
+  let lastDesktopHost: string | undefined;
   service.onStatus((status) => {
+    const current = status.state === 'online' ? status.host_id : undefined;
+    if (lastDesktopHost !== current) {
+      if (lastDesktopHost) desktop.remoteStopped();
+      lastDesktopHost = current;
+      desktop.revalidate();
+    }
     const has = status.connections.length > 0;
     if (hadViewers && !has && mainWindows.size === 0) quitIfNothingNeedsTheApp();
     hadViewers = has;
@@ -1302,7 +1311,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         // Remote devices reach a Bot's chats by session id, and its switch decides whether they may.
         openProject: (sessionId) => manager.get(sessionId)?.projectPath,
         changed: () => remotePolicy?.notifySessionsChanged(),
-        deleted: (botId) => workspaceRequests.dropBot(botId),
+        deleted: (botId) => { desktop.removeBot(botId); workspaceRequests.dropBot(botId); },
         teamRevoking: (botId) => teamConnector?.botChanged(botId),
         catalogFor: (configHome) => new ProjectSessionCatalog({ ...catalogOptions, configHome }),
         // The scheduler was made first; it learns of the Bots below, and is asked for these only when used.
@@ -1313,7 +1322,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         warn: botWarn,
       });
       scheduled?.attachBots(bots);
-      host.attachBots(new BotsUi({ desktop: command => desktop.execute(command), service: bots, content: new BotContent(botStore), tasks, loginItem, workspaceRequests,
+      host.attachBots(new BotsUi({ desktop: command => desktop.execute(command),
+        watchDesktop: (bot, directory, publish) => desktop.subscribe(bot,directory,publish), service: bots, content: new BotContent(botStore), tasks, loginItem, workspaceRequests,
         market: new BotMarketHost({store:botStore,service:bots,accountToken:()=>account.getIdToken(),accountId:()=>account.snapshot().user?.uid??undefined,changed:()=>remotePolicy?.notifySessionsChanged()}) }));
     } catch (error) {
       diagnostics.add('warn', 'host', `bots unavailable: ${sanitizeDiagnostic(error)}`);

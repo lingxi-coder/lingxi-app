@@ -73,6 +73,7 @@ export interface BotsUiLoginItem {
 
 export interface BotsUiDeps {
   desktop?: (command: unknown) => Promise<unknown>;
+  watchDesktop?: (bot:string, directory:boolean, next:(view:import('../../shared/botDesktop').DesktopView)=>void) => () => void;
   service: BotService;
   content: BotContent;
   tasks: BotsUiTasks;
@@ -239,6 +240,12 @@ export function botUi(record: BotRecord, lastActivityAt?: number): BotUi {
 export class BotsUi {
   constructor(private readonly deps: BotsUiDeps) {}
 
+  watchDesktop(bot: unknown, directory: unknown, next: (view:import('../../shared/botDesktop').DesktopView)=>void) {
+    if (!this.deps.watchDesktop || typeof directory !== 'boolean') throw new Error('Desktop assistance unavailable');
+    this.deps.service.assertAvailable();
+    return this.deps.watchDesktop(botId(bot),directory,next);
+  }
+
   /** Whether a working directory is the own folder of a Bot, and whose. */
   botIdFor(projectPath: string): string | undefined {
     return this.deps.service.botIdFor(projectPath);
@@ -341,7 +348,7 @@ export class BotsUi {
     return {
       [CH_BOTS_AVAILABILITY]: () => service.availability(),
       ...(desktop ? { [CH_BOT_DESKTOP]: (request: unknown) => {
-        const command = plainObject(request, ['bot', 'action', 'id', 'session', 'task', 'observeOnly']);
+        const command = plainObject(request, ['bot', 'action', 'id', 'session', 'task', 'observeOnly', 'runId']);
         botId(command.bot);
         if (command.action !== 'stop' && command.action !== 'revoke') service.assertAvailable();
         return desktop(command);

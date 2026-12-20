@@ -227,6 +227,7 @@ export interface SessionRuntimeSummary {
 type SavedSessionTranscript = { path: string; mode: RuntimeSessionMode };
 
 export interface SessionRuntimeManagerOptions extends Omit<BridgeManagerOptions, 'launchConfig' | 'loadPluginSecrets' | 'accessState' | 'onModelChanged' | 'onModelSelected' | 'getSavedModel' | 'getSavedPermissionMode' | 'onPermissionModeSelected' | 'getSavedFastMode' | 'onFastModeSelected' | 'onFirstPromptSent' | 'onPromptAdmitted' | 'onDurableSessionActivity' | 'onActivityChanged' | 'onInboxActivity' | 'sessionId' | 'projectPath' | 'envelopeEvents'> {
+  onRendererVisibility?: (sender: import('electron').WebContents, hiddenAndFocused: boolean) => void;
   onInboxActivity?: (ref: SessionRef) => void;
   /** What a session of a working directory is launched with; it is told which session, for settings that belong to the one. */
   workspaceSettings?: (projectPath: string, ref: SessionRef) => Promise<WorkspaceLaunchSettings>;

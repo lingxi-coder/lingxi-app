@@ -36,7 +36,9 @@ test('recovery IPC is main-frame owned, rate bounded and removed with its manage
   ipcMain.handle = ((channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler)) as any;
   ipcMain.removeHandler = ((channel: string) => handlers.delete(channel)) as any;
   const diagnostics = new DiagnosticBuffer();
+  const changes: [number, boolean][] = [];
   const manager = new SessionRuntimeManager({ diagnostics,
+    onRendererVisibility: (owner, stuck) => changes.push([owner.id, stuck]),
     launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }) });
   t.after(async () => { await manager.dispose(); ipcMain.handle = oldHandle; ipcMain.removeHandler = oldRemove; });
   const sender = Object.assign(new EventEmitter(), { id: 17, mainFrame: { url: 'file:///fixture/index.html' },
@@ -54,8 +56,16 @@ test('recovery IPC is main-frame owned, rate bounded and removed with its manage
   t.mock.method(Date, 'now', () => now);
   for (let index = 0; index < 1200; index++) assert.equal(handler(event, sample), true);
   assert.equal(handler(event, sample), false);
+  assert.equal(handler(event, { phase: 'renderer_visibility', focused: true, visibility: 'visible' }), false);
+  assert.deepEqual(changes.splice(0), [[17, false]]);
   now += 60_000;
   assert.equal(handler(event, sample), true);
+  const hidden = { phase: 'renderer_visibility', focused: true, visibility: 'hidden' };
+  handler({ ...event, senderFrame: { url: sender.mainFrame.url } }, hidden);
+  handler(event, { ...hidden, focused: 'true' });
+  handler(event, hidden);
+  handler(event, { ...hidden, visibility: 'visible' });
+  assert.deepEqual(changes, [[17, true], [17, false]]);
   const logged = diagnostics.snapshot().map(entry => JSON.parse(entry.message));
   assert(logged.some(row => row.event === 'session_recovery' && row.documentId === 'doc-1' && row.windowId === 17));
   assert(!JSON.stringify(logged).includes('PRIVATE'));

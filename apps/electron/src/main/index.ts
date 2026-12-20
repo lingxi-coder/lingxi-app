@@ -1,3 +1,4 @@
+import { presentMainWindow, watchMacWindow } from './mainWindowRecovery.js';
 import { DailyUsage } from './dailyUsage.js';
 import { DesktopProviderUsage } from './provider-usage.js';
 import { DatasetTaskHost } from './teams/datasetTasks.js';
@@ -205,6 +206,7 @@ function quitIfNothingNeedsTheApp(): void {
     if (!background && !localApps?.hasRemoteAccess() && !viewers && BrowserWindow.getAllWindows().length === 0) app.quit();
   })().catch(error => console.error('Unable to check background applications', error));
 }
+const visibilityObservers = new WeakMap<Electron.WebContents, (hiddenAndFocused: boolean) => void>();
 function getMainWindow(): BrowserWindow | undefined { return [...mainWindows].find(window => !window.isDestroyed()); }
 let deepLinkProjects: () => string[] = () => [];
 let resolveDeepLinkSession: (sessionId: string, projectPath?: string, workspaceKey?: string) => Promise<SessionLinkOwner | undefined> = async () => undefined;
@@ -213,7 +215,7 @@ const deepLinkReady = new Promise<void>(resolve => { resolveDeepLinkReady = reso
 const deepLinks = installDeepLinks(() => deepLinkProjects(), () => {
   let window = getMainWindow();
   if (!window && host) { createWindow(); window = getMainWindow(); }
-  if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
+  if (window) presentMainWindow(window);
 }, () => deepLinkReady, (...args) => resolveDeepLinkSession(...args), teamEnvironment.accountConfig.projectId);
 
 
@@ -323,6 +325,13 @@ function createWindow(): BrowserWindow | undefined {
   });
 
   mainWindows.add(mainWindow);
+  if (process.platform === 'darwin') {
+    visibilityObservers.set(mainWindow.webContents, watchMacWindow(mainWindow,
+      () => shutdownState === 'running' && !app.isHidden() && powerMonitor.getSystemIdleState(60) === 'active',
+      phase => shutdownDiagnostics?.add('warn', 'host', diagnosticEvent('window_visibility_recovery', {
+        phase, windowId: mainWindow.id, visible: mainWindow.isVisible(), fullScreen: mainWindow.isFullScreen(),
+      }))));
+  }
   mainWindow.once('closed', () => mainWindows.delete(mainWindow));
   localApps?.registerMainWindow(mainWindow, target.url);
   secureSession(mainWindow.webContents.session);
@@ -441,9 +450,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     if (!window) return;
     const send = () => {
       if (window.isDestroyed()) return;
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
+      presentMainWindow(window);
       window.webContents.send(CH_APPLICATION_MENU, action);
     };
     if (window.webContents.isLoading()) window.webContents.once('did-finish-load', send);
@@ -643,13 +650,13 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     notification.on('click', () => {
       const shown = ref ? host?.showNotifiedSession(ref).catch((error) => diagnostics.add('error', 'host', sanitizeDiagnostic(error))) : undefined;
       const window = getMainWindow();
-      if (window) { window.show(); window.focus(); return; }
+      if (window) { presentMainWindow(window); return; }
       // Opened at login, the app has no window: the click makes one, once the session is
       // chosen, so that the window opens on it.
       void Promise.resolve(shown).then(() => {
         if (!host) return;
         const created = getMainWindow() ?? createWindow();
-        if (created) { created.show(); created.focus(); }
+        if (created) { presentMainWindow(created); }
       });
     });
     notification.show();
@@ -688,6 +695,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     host?.sendToWindows('lingxi:usage:changed', undefined));
   dailyUsageStore = dailyUsage;
   bridge = new SessionRuntimeManager({
+    onRendererVisibility: (sender, hiddenAndFocused) => visibilityObservers.get(sender)?.(hiddenAndFocused),
     onDailyUsage: (scope, session, rows, baseline) => {
       void dailyUsage.record(scope, session, rows, baseline).catch(() =>
         diagnostics.add('warn', 'host', 'Unable to save daily token usage.'));
@@ -1002,10 +1010,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       notification.on('click', () => {
         activate?.();
         const current = getMainWindow();
-        if (current) { current.show(); current.focus(); }
+        if (current) { presentMainWindow(current); }
         else {
           const opened = createWindow();
-          opened?.once('ready-to-show', () => { opened.show(); opened.focus(); });
+          opened?.once('ready-to-show', () => { presentMainWindow(opened); });
         }
       });
       notification.show();
@@ -1399,7 +1407,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       edit: async request => {
         const window = getMainWindow() ?? createWindow();
         if (!window) throw new Error('Desktop is quitting');
-        window.show(); window.focus();
+        presentMainWindow(window);
         // The renderer owns navigation and must apply the selected chat's bootstrap
         // before placing an edit request in its session-bound composer draft.
         window.webContents.send('lingxi:local-app:edit', request);
@@ -1526,8 +1534,13 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     startScheduled();
   });
 
-  app.on('activate', () => {
-    if (!getMainWindow()) createWindow();
+  app.on('activate', (_event, hasVisibleWindows) => {
+    if (shutdownState !== 'running') return;
+    const window = getMainWindow();
+    if (!window) createWindow();
+    else if (!hasVisibleWindows || (!BrowserWindow.getFocusedWindow() && (window.isMinimized() || !window.isVisible()))) {
+      presentMainWindow(window);
+    }
   });
 
   });
@@ -1535,9 +1548,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   app.on('second-instance', () => {
   const window = getMainWindow() ?? (host ? createWindow() : undefined);
   if (!window) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  presentMainWindow(window);
   });
 
   app.on('window-all-closed', quitIfNothingNeedsTheApp);

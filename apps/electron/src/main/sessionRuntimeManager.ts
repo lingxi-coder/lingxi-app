@@ -959,6 +959,11 @@ export class SessionRuntimeManager {
         budget = { started: now, count: 0 };
         recoveryBudgets.set(event.sender, budget);
       }
+      // A busy stream can exhaust the log budget. Never drop visibility
+      // transitions that cancel a pending native window recovery.
+      if (sample.phase === 'renderer_visibility' && sample.visibility && sample.focused !== undefined) {
+        this.opts.onRendererVisibility?.(event.sender, sample.visibility === 'hidden' && sample.focused);
+      }
       if (++budget.count > 1200) return false;
       this.opts.diagnostics?.add(sample.phase === 'preload_failed' ? 'warn' : 'info', 'host', diagnosticEvent('session_recovery', {
         ...sample, windowId: event.sender.id,

@@ -101,6 +101,7 @@ struct TeamConversationView: View {
     /// The newest `seq` seen while at the bottom; later messages by others count for the pill.
     @State private var seenSeq = 0
     @State private var placed = false
+    @State private var seekOnOpen = true
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var showDetails = false
     @State private var showDataset = false
@@ -404,6 +405,7 @@ struct TeamConversationView: View {
         .task(id: "\(verifiedMessageID ?? ""):\(notificationRequest?.uuidString ?? ""):\(model.selected):\(model.directoryFromServer)") {
             guard let verifiedMessageID, model.directoryFromServer, model.selected == conversationID,
                   notificationRequest == nil || resolvedNotification != notificationRequest else { return }
+            seekOnOpen = false
             await showNotifiedMessage(verifiedMessageID, context: context)
             if !Task.isCancelled && !notificationFailed { resolvedNotification = notificationRequest }
         }
@@ -415,7 +417,9 @@ struct TeamConversationView: View {
                     let previous = notificationWindow?.first
                     notificationWindow = page
                     notificationFailed = false
-                    if let previous, previous != first {
+                    if previous == nil, focusMessageID == nil, context.conversation.kind == "bot_dm" {
+                        focusMessageID = page.messages.first?.id
+                    } else if let previous, previous != first {
                         let visible = context.conversation.kind == "channel" ? page.messages.filter { $0.postId == nil } : page.messages
                         focusMessageID = first > previous ? visible.first?.id : visible.last?.id
                     } else if previous == nil, let target = focusMessageID,
@@ -548,7 +552,8 @@ struct TeamConversationView: View {
                 if anchorSeq == nil { anchorSeq = Int.max }
             }
         }
-        .onChange(of: ReadProgress(ref: readRef, sourceCursor: readRow?.sourceCursor, baseline: readBaseline)) { _, progress in
+        .onChange(of: ReadProgress(ref: readRef, sourceCursor: readRow?.sourceCursor, baseline: readBaseline,
+                                   recalled: conversation.kind == "bot_dm" ? messages.filter { $0.recalled == true }.map(\.seq) : [])) { _, progress in
             guard progress.ref != nil else { return }
             // A delayed inbox response or a receipt from another device can close a gap
             // after the visible cells have already qualified.
@@ -568,6 +573,7 @@ struct TeamConversationView: View {
         let ref: InboxRef?
         let sourceCursor: Int?
         let baseline: Int
+        let recalled: [Int]
     }
 
     private struct PeerReceiptKey: Equatable {
@@ -592,7 +598,11 @@ struct TeamConversationView: View {
         }
         let row = context.model.inboxRow(for: context.conversation)
         let baseline = max(row?.readThrough ?? 0, context.conversation.lastReadSeq)
-        let through = seenMessages.observe(sequences, after: baseline)
+        let bridges: Set<Int> = context.conversation.kind == "bot_dm" ? Set(discussionIndex(context, window: windowFirst).transcript.messages.compactMap { message in
+            InboxReadPolicy.bridge(recalled: message.recalled == true, authorKind: message.author.kind,
+                                   authorUID: message.author.uid, viewer: context.uid) ? message.seq : nil
+        }) : []
+        let through = seenMessages.observe(sequences, after: baseline, bridges: bridges)
         if let row, through > baseline { inbox.sawContent(row, through: through) }
     }
 
@@ -630,6 +640,14 @@ struct TeamConversationView: View {
         let byID = transcript.messagesByID
         let thread = context.model.cache?.threads[conversation.id]
         let newest = messages.last?.seq ?? 0
+        // Re-evaluate when a real watermark replaces the timeout or the server catches up.
+        let openingTarget = messages.first.flatMap { first in
+            InboxReadPolicy.unreadStart(kind: conversation.kind, through: max(anchor, conversation.lastReadSeq,
+                context.model.inboxRow(for: conversation)?.readThrough ?? 0),
+                first: first.seq, last: newest, latest: conversation.lastSeq,
+                online: !context.model.offline, unread: context.model.unread(of: conversation).count,
+                automatic: seekOnOpen && verifiedMessageID == nil && windowFirst == nil)
+        }
         let canShowReceipt = (conversation.kind == "dm" || conversation.kind == "friend_chat") && !context.model.offline
         let receiptRef = canShowReceipt ? activeInboxRef : nil
         let outgoing: TeamMessage? = receiptRef != nil && inbox.dmReceipts
@@ -676,6 +694,7 @@ struct TeamConversationView: View {
                 }
                 if windowFirst == nil, openPostID == nil, start > 0 || context.model.hasOlderMessages {
                     Button {
+                        seekOnOpen = false
                         if start > 0 {
                             showEarlier(messages: messages, start: start, rows: rows)
                         } else {
@@ -771,6 +790,7 @@ struct TeamConversationView: View {
                             }
                         }
                         Button("teams_jump_latest") {
+                            seekOnOpen = false
                             context.model.jumpToLatest()
                             startID = nil
                             Task { await Task.yield(); position.scrollTo(edge: .bottom) }
@@ -794,6 +814,9 @@ struct TeamConversationView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .defaultScrollAnchor(.bottom, for: .alignment)
         .scrollPosition($position)
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { seekOnOpen = false }
+        }
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
             ScrollMetrics(nearBottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, container: geometry.containerSize.height)
@@ -842,10 +865,18 @@ struct TeamConversationView: View {
             }
         }
         // Opens at the first unread message (with a little context above it), else at the newest.
-        .task(id: PlaceKey(anchored: anchorSeq != nil, loaded: thread != nil)) {
-            guard !placed, anchorSeq != nil, thread != nil else { return }
+        .task(id: PlaceKey(anchored: anchorSeq != nil, loaded: thread != nil, target: openingTarget)) {
+            guard anchorSeq != nil, thread != nil else { return }
             await Task.yield()
-            guard !placed, focusMessageID == nil else { return }
+            guard !Task.isCancelled, focusMessageID == nil else { return }
+            if let target = openingTarget, seekOnOpen {
+                seekOnOpen = false
+                windowFirst = target
+                seenSeq = newest
+                placed = true
+                return
+            }
+            guard !placed else { return }
             if let divider = rows.firstIndex(of: .unread) {
                 var index = divider, seen = 0
                 while index > 0, seen < TeamsStreamLogic.unreadContext {
@@ -896,6 +927,7 @@ struct TeamConversationView: View {
     private struct PlaceKey: Equatable {
         let anchored: Bool
         let loaded: Bool
+        let target: Int?
     }
 
     /// Shows the 100 messages before the oldest one on screen, and keeps the reader where they were.

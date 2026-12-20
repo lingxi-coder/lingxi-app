@@ -564,7 +564,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             val current = snapshot.getLong("generation") == generation
             val seq = if (current) snapshot.getLong("lastReadSeq") ?: 0 else 0
             mutable.update { it.copy(readsReady = it.readsReady || current || !cached,
-                cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == id) c.copy(lastReadSeq = maxOf(c.lastReadSeq, seq)) else c })) }
+                cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == id) c.copy(lastReadSeq = maxOf(c.lastReadSeq, seq),
+                    confirmedReadSeq = if (cached || snapshot.metadata.hasPendingWrites()) c.confirmedReadSeq else maxOf(c.confirmedReadSeq, seq)) else c })) }
         }
     }
 
@@ -584,7 +585,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private fun losesMessagingWorkspace(code: String): Boolean =
         code in lostTeamSession || teamId.startsWith("f_") && code == "CONVERSATION_REQUIRED"
 
-    private fun loadHistory(id: String, older: Boolean, requireServer: Boolean = false, baseline: Long? = null) {
+    private fun loadHistory(id: String, older: Boolean, requireServer: Boolean = false, baseline: Long? = null, fromSeq: Long? = null) {
         historyJob?.cancel()
         val life = lifecycle
         val epoch = selectionEpoch
@@ -597,6 +598,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             val messages = db.collection("teams").document(teamId).collection("conversations").document(id).collection("messages")
             var query = messages.orderBy("seq", Query.Direction.DESCENDING).limit(50)
             if (before != null) query = query.startAfter(before)
+            if (fromSeq != null) query = messages.orderBy("seq").startAt(fromSeq).limit(50)
             try {
                 val snapshot = (if (requireServer) query.get(Source.SERVER) else query.get()).await()
                 if (!selectionCurrent(life, epoch, id)) return@launch
@@ -605,6 +607,18 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 }.sortedBy { it.seq }
                 val latestWindow = mutable.value.cache?.threads?.get(id)
                 val latest = latestWindow?.messages.orEmpty()
+                if (fromSeq != null) {
+                    val last = mutable.value.cache?.conversations?.firstOrNull { it.id == id }?.lastSeq ?: return@launch
+                    if (page.isEmpty() || page.withIndex().any { (i, row) -> row.seq != fromSeq + i } ||
+                        page.size < 50 && page.last().seq < last) {
+                        mutable.update { it.copy(error = "INVALID_MESSAGE_SNAPSHOT") }
+                        return@launch
+                    }
+                    val bounded = mergeTeamHistory(page, latest.filter { it.seq in fromSeq..page.last().seq })
+                    val window = TeamMessageThread(bounded, fromSeq > 1, page.last().seq < last)
+                    mutable.update { it.copy(cache = it.cache?.copy(threads = mapOf(id to window))) }
+                    return@launch
+                }
                 val merged = if (older) mergeTeamHistory(page, latest) else {
                     val first = page.firstOrNull()?.seq
                     mergeTeamHistory(page, changesDuringRead.values.filter { first == null || it.seq >= first })
@@ -647,6 +661,13 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             }
         }
         historyJob?.start()
+    }
+
+    fun loadBotPage(id: String, first: Long) {
+        val state = mutable.value
+        val chat = state.cache?.conversations?.firstOrNull { it.id == id } ?: return
+        if (state.selected == id && !state.offline && chat.kind == "bot_dm" && first in 1..chat.lastSeq &&
+            historyJob?.isActive != true) loadHistory(id, older = false, requireServer = true, fromSeq = first)
     }
 
     fun loadEarlier(id: String) {
@@ -1331,7 +1352,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         }
         launchOperation {
             val value = call(JSONObject().put("action", "read").put("conversationId", conversationId).put("lastReadSeq", seq), lifecycle).getLong("lastReadSeq")
-            mutable.update { it.copy(cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == conversationId) c.copy(lastReadSeq = maxOf(c.lastReadSeq, value)) else c })) }
+            mutable.update { it.copy(cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == conversationId) c.copy(lastReadSeq = maxOf(c.lastReadSeq, value), confirmedReadSeq = maxOf(c.confirmedReadSeq, value)) else c })) }
         }
     }
     private fun launchOperation(onSettled: (() -> Unit)? = null, block: suspend () -> Unit) {

@@ -6,6 +6,18 @@ import org.junit.Test
 import java.nio.file.Files
 
 class TeamMessageProjectionTest {
+    @Test fun botBadgeKeepsManualReminderAndNewerDirectoryRange() {
+        val chat = TeamMessageConversation("observed", "bot_dm", "Bot", listOf("user:other", "shared_bot:bot"), 31, 40, 31)
+        val read = TeamDirectoryRead.parse(JSONObject().put("shard", "1").put("lastReadSeq", 0)
+            .put("unreadCount", 31).put("unreadSourceCursor", 31).put("manualUnread", true), emptyMap())
+        assertEquals(31, chat.badge(null, read).count)
+        val confirmed = chat.copy(confirmedReadSeq = 31)
+        assertEquals(0, confirmed.badge(null, read).count)
+        assertTrue(confirmed.badge(null, read).manual)
+        assertEquals(1, confirmed.badge(null, read.copy(sourceCursor = 32, unreadCount = 1)).count)
+        assertEquals(31L, chat.merging(confirmed).confirmedReadSeq)
+    }
+
     @Test fun journalRetainsCommandsWithoutMessageHistoryAcrossRestart() {
         val directory = Files.createTempDirectory("lingxi-team-commands-").toFile()
         try {

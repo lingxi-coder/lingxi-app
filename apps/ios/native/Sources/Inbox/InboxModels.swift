@@ -754,13 +754,24 @@ struct InboxReadVisibility {
     }
 
     private var seen: Set<Int> = []
+    private var knownBridges: Set<Int> = []
     private var through = 0
 
-    mutating func observe(_ sequences: [Int], after baseline: Int) -> Int {
+    mutating func observe(_ sequences: [Int], after baseline: Int, bridges: Set<Int> = []) -> Int {
         through = max(through, baseline)
         seen = seen.filter { $0 > through }
+        // Preserve a page-ending non-counting row until a later exposure consumes it.
+        knownBridges.formUnion(bridges)
+        knownBridges = knownBridges.filter { $0 > through }
+        if knownBridges.count > 200 { knownBridges = Set(knownBridges.sorted().prefix(200)) }
         seen.formUnion(sequences.filter { $0 > through })
-        while seen.remove(through + 1) != nil { through += 1 }
+        for seq in seen.sorted() {
+            var next = through + 1
+            while next < seq && knownBridges.contains(next) { next += 1 }
+            guard next == seq else { break }
+            seen.remove(seq)
+            through = seq
+        }
         // Keep the nearest continuity gaps if the reader browses far ahead.
         if seen.count > 200 { seen = Set(seen.sorted().prefix(200)) }
         return through

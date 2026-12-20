@@ -314,6 +314,110 @@ class NotificationsPerformanceTest {
         assertEquals(listOf("notificationSeen", "notificationObserved", "notificationCount"), calls)
     }
 
+    @Test fun receiptBeforeHistoryRefreshesTheBadgeWithoutAListenerChange() = runTest {
+        val item = entry(5)
+        val calls = mutableListOf<String>()
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            calls.add(cmd.getString("action"))
+            when (cmd.getString("action")) {
+                "notificationObserved" -> JSONObject().put("seen", JSONArray().put(JSONObject().put("id", item.id).put("seenAt", 1000)))
+                "notificationCount" -> JSONObject().put("count", 17)
+                else -> error(cmd.toString())
+            }
+        }, StandardTestDispatcher(testScheduler)) { 1000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        val snapshot = mapOf("0" to NotificationShard(18, 1, emptyMap()))
+        model.badges(snapshot)
+        runCurrent()
+        assertEquals(18, model.count.value)
+        model.observe(team, listOf("message-5"))
+        runCurrent()
+        assertEquals(listOf("notificationObserved", "notificationCount"), calls)
+        assertEquals(17, model.count.value)
+        model.badges(snapshot)
+        assertEquals(17, model.count.value)
+        assertTrue(model.state.value.entries.isEmpty())
+    }
+
+    @Test fun alreadySeenPageArrivingDuringReceiptStillReconcilesBadge() = runTest {
+        val item = entry(5)
+        val response = CompletableDeferred<JSONObject>()
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            when (cmd.getString("action")) {
+                "notices" -> result(item.copy(seen = true))
+                "notificationObserved" -> response.await()
+                "notificationCount" -> JSONObject().put("count", 17)
+                else -> error(cmd.toString())
+            }
+        }, StandardTestDispatcher(testScheduler)) { 1000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("0" to NotificationShard(18, 1, emptyMap())))
+        runCurrent()
+        model.observe(team, listOf("message-5"))
+        runCurrent()
+        model.show(true)
+        runCurrent()
+        assertTrue(model.state.value.entries.single().seen)
+        response.complete(JSONObject().put("seen", JSONArray().put(JSONObject().put("id", item.id).put("seenAt", 1000))))
+        runCurrent()
+        assertEquals(17, model.count.value)
+    }
+
+    @Test fun newerLoadedReceiptWinsOverInFlightCount() = runTest {
+        val item = entry(5)
+        val response = CompletableDeferred<JSONObject>()
+        var counts = 0
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            when (cmd.getString("action")) {
+                "notices" -> result(item)
+                "notificationObserved" -> {
+                    val id = if (cmd.getJSONArray("messageIds").getString(0) == "message-5") item.id else entry(6).id
+                    JSONObject().put("seen", JSONArray().put(JSONObject().put("id", id).put("seenAt", 1000)))
+                }
+                "notificationCount" -> if (++counts == 1) response.await() else JSONObject().put("count", 16)
+                else -> error(cmd.toString())
+            }
+        }, StandardTestDispatcher(testScheduler)) { 1000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("0" to NotificationShard(18, 1, emptyMap())))
+        model.show(true)
+        runCurrent()
+        model.observe(team, listOf("message-6"))
+        runCurrent()
+        assertEquals(1, counts)
+        model.observe(team, listOf("message-5"))
+        runCurrent()
+        response.complete(JSONObject().put("count", 17))
+        runCurrent()
+        assertEquals(2, counts)
+        assertEquals(16, model.count.value)
+        assertTrue(model.state.value.entries.single().seen)
+    }
+
+    @Test fun newerBadgeWinsOverDelayedReadReconciliation() = runTest {
+        val item = entry(5)
+        val response = CompletableDeferred<JSONObject>()
+        var requested = false
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            when (cmd.getString("action")) {
+                "notificationObserved" -> JSONObject().put("seen", JSONArray().put(JSONObject().put("id", item.id).put("seenAt", 1000)))
+                "notificationCount" -> { requested = true; response.await() }
+                else -> error(cmd.toString())
+            }
+        }, StandardTestDispatcher(testScheduler)) { 1000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("0" to NotificationShard(18, 1, emptyMap())))
+        runCurrent()
+        model.observe(team, listOf("message-5"))
+        runCurrent()
+        assertTrue(requested)
+        model.badges(mapOf("0" to NotificationShard(16, 2, mapOf(item.id to "seen"), setOf(item.id))))
+        response.complete(JSONObject().put("count", 17))
+        runCurrent()
+        assertEquals(16, model.count.value)
+        assertTrue(model.state.value.entries.isEmpty())
+    }
+
     @Test fun remoteReceiptAndQueuedReceiptOnlyDeductOnce() = runTest {
         val item = entry(5)
         val ack = CompletableDeferred<Unit>()

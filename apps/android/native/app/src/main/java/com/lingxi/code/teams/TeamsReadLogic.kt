@@ -37,19 +37,30 @@ internal class MessageDwell<T> {
 internal class TeamReadVisibility {
     private val dwell = MessageDwell<Long>()
     private val seen = sortedSetOf<Long>()
+    private val knownBridges = sortedSetOf<Long>()
     private var through = 0L
 
     fun pause() = dwell.pause()
 
-    fun observe(readThrough: Long, visible: Set<Long>, nowMs: Long): Long? {
+    fun observe(readThrough: Long, visible: Set<Long>, nowMs: Long, bridges: Set<Long> = emptySet()): Long? {
         through = maxOf(through, readThrough)
         val previous = through
         seen.headSet(through, true).clear()
+        // A page can end with a non-counting row. Only a later exposure can consume it.
+        knownBridges.addAll(bridges)
+        knownBridges.headSet(through, true).clear()
+        while (knownBridges.size > 200) knownBridges.pollLast()
         val eligible = visible.filterTo(mutableSetOf()) {
             it > through && it !in seen && (seen.size < 200 || it < seen.last())
         }
         seen.addAll(dwell.observe(eligible, nowMs, countDepartures = true).filter { it > through })
-        while (seen.remove(through + 1)) through++
+        for (seq in seen.toList()) {
+            var next = through + 1
+            while (next < seq && next in knownBridges) next++
+            if (next != seq) break
+            seen.remove(seq)
+            through = seq
+        }
         while (seen.size > 200) seen.pollLast()
         return through.takeIf { it > previous }
     }

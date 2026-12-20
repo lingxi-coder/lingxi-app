@@ -100,6 +100,7 @@ private val ConversationContentWidth = 832.dp
 private sealed interface StreamItem {
     val key: String
     data object Notice : StreamItem { override val key = "notice" }
+    data object Later : StreamItem { override val key = "later" }
     data object Earlier : StreamItem { override val key = "earlier" }
     data class Day(val row: StreamRow.Date) : StreamItem { override val key get() = row.key }
     data object NewMessages : StreamItem { override val key = "unread" }
@@ -152,8 +153,7 @@ internal fun TeamConversationScreen(
     val cache = messaging.cache
     val conversation = cache?.conversations?.firstOrNull { it.id == conversationId }
     val directoryRead = messaging.authorizedDirectoryReads(inboxSignals)[conversationId]
-    val hasUnread = if (conversation != null && directoryRead?.supersedes(inboxRow) == true) directoryRead.badge(conversation.lastSeq).active
-        else inboxRow?.unread == true
+    val hasUnread = conversation?.badge(inboxRow, directoryRead)?.active == true
     val creation = cache?.creation?.takeIf { (it.optJSONObject("payload") ?: it).optString("conversationId") == conversationId }
     val members = teams.detail?.members.orEmpty()
     val strings = rememberTeamsListStrings()
@@ -525,7 +525,7 @@ private fun ConversationBody(
     // A reply nobody asked for has no task in the Chat: it is a row of its own at the end, as the stream is.
     val heldOrphans = remember(heldList.rows, messaging.tasks) { TeamHeldRules.place(heldList.rows, messaging.tasks.mapTo(mutableSetOf()) { it.taskId }).orphans }
     val historyReady = openingReady && thread != null
-    val stream: List<StreamItem> = remember(rows, byId, outbox, start, disclosure, thread?.hasEarlier, heldOrphans, historyReady, postId, missingPosts) {
+    val stream: List<StreamItem> = remember(rows, byId, outbox, start, disclosure, thread?.hasEarlier, thread?.hasLater, conversation.kind, heldOrphans, historyReady, postId, missingPosts) {
         buildList {
             if (historyReady) {
                 // A friend chat omits the Teams disclosure, as on iOS and Web.
@@ -538,6 +538,7 @@ private fun ConversationBody(
                     StreamRow.Unread -> add(StreamItem.NewMessages)
                     is StreamRow.Message -> byId[row.message.id]?.let { add(StreamItem.Msg(it, row.grouped && !it.channelPost && it.postId == null)) }
                 }
+                if (thread?.hasLater == true && conversation.kind == "bot_dm") add(StreamItem.Later)
                 if (postId == null) heldOrphans.forEach { add(StreamItem.Held(it)) }
             }
             outbox.forEach { add(StreamItem.Local(it.intent, "pending", it.acknowledged)) }
@@ -563,6 +564,28 @@ private fun ConversationBody(
     var knownSeq by remember(uid, inboxRef) { mutableLongStateOf(0L) }
     val newestSeq = messages.lastOrNull()?.seq ?: 0L
 
+    var requestedPage by remember(uid, inboxRef) { mutableStateOf<Long?>(null) }
+    var seekOnOpen by remember(uid, inboxRef) { mutableStateOf(notificationMessage == null) }
+    val unreadMessages = conversation.badge(inboxRow, directoryRead).count
+    LaunchedEffect(uid, inboxRef, anchor, online, messaging.loadingHistory, history.firstOrNull()?.seq, newestSeq, readThrough, notificationMessage, unreadMessages) {
+        if (notificationMessage != null || manualScroll) seekOnOpen = false
+        if (notificationMessage != null) {
+            requestedPage = null
+            return@LaunchedEffect
+        }
+        if (!online || messaging.loadingHistory || thread == null || messages.isEmpty()) return@LaunchedEffect
+        if (requestedPage != null) {
+            messages.firstOrNull { it.seq == requestedPage }?.let { startId = it.id; scrollTarget = it.id }
+            requestedPage = null
+        }
+        if (!seekOnOpen || anchor == null || unreadMessages == 0) return@LaunchedEffect
+        seekOnOpen = false
+        val first = com.lingxi.code.inbox.InboxReadPolicy.unreadStart(conversation.kind, readThrough,
+            messages.first().seq, messages.last().seq, conversation.lastSeq) ?: return@LaunchedEffect
+        requestedPage = first
+        workspace.messagingModel.loadBotPage(conversationId, first)
+    }
+
     // Restore a late divider even if the viewport already opened, and respect any user's scroll.
     LaunchedEffect(uid, inboxRef, anchor, openingReady, thread != null) {
         if (!openingReady || thread == null) return@LaunchedEffect
@@ -578,6 +601,11 @@ private fun ConversationBody(
     }
     LaunchedEffect(newestSeq, outbox.size) {
         if (!initial || notificationMessage != null) return@LaunchedEffect
+        // The first row of an explicitly requested page owns the scroll position.
+        if (requestedPage != null || scrollTarget != null) {
+            knownSeq = newestSeq
+            return@LaunchedEffect
+        }
         val wasAtBottom = listState.isAtBottom()
         val arrived = messages.count { it.seq > knownSeq && !(it.authorKind == "user" && it.authorUid == uid) }
         knownSeq = newestSeq
@@ -623,14 +651,19 @@ private fun ConversationBody(
         }
     }
     val readVisibility = remember(uid, inboxRef) { TeamReadVisibility() }
-    LaunchedEffect(uid, inboxRef, initial, visibleSeq, readThrough, foreground, readReady, online) {
+    val bridges = remember(history, uid, conversation.kind) {
+        if (conversation.kind != "bot_dm") emptySet() else history.filter {
+            com.lingxi.code.inbox.InboxReadPolicy.bridge(it.recalled, it.authorKind, it.authorUid, uid)
+        }.mapTo(mutableSetOf()) { it.seq }
+    }
+    LaunchedEffect(uid, inboxRef, initial, visibleSeq, readThrough, foreground, readReady, online, bridges) {
         if (!initial || !foreground || !readReady || !online) {
             readVisibility.pause()
             return@LaunchedEffect
         }
         while (true) {
             val now = android.os.SystemClock.elapsedRealtime()
-            readVisibility.observe(readThrough, visibleSeq, now)?.let { through ->
+            readVisibility.observe(readThrough, visibleSeq, now, bridges)?.let { through ->
                 workspace.messagingModel.markRead(conversationId, through, automatic = true, observed = inboxRow, observedDirectory = directoryRead)
             }
             delay(readVisibility.nextDelay(now) ?: break)
@@ -788,6 +821,16 @@ private fun ConversationBody(
                 items(stream, key = { it.key }) { item ->
                     when (item) {
                         StreamItem.Notice -> Text(stringResource(R.string.teams_disclosure), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        StreamItem.Later -> TextButton(
+                            onClick = {
+                                manualScroll = true
+                                startId = null
+                                requestedPage = newestSeq + 1
+                                workspace.messagingModel.loadBotPage(conversationId, newestSeq + 1)
+                            },
+                            enabled = online && !messaging.loadingHistory,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(R.string.teams_live_load_more)) }
                         StreamItem.Earlier -> TextButton(
                             onClick = {
                                 manualScroll = true
@@ -872,6 +915,8 @@ private fun ConversationBody(
             if (initial && (!atBottom || thread?.hasLater == true)) Surface(
                 onClick = {
                     if (thread?.hasLater == true) {
+                        seekOnOpen = false
+                        requestedPage = null
                         workspace.messagingModel.jumpLatest(conversationId)
                         jumpAfterLoad = true
                         startId = null

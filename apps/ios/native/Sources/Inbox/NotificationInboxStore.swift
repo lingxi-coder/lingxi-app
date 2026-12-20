@@ -399,6 +399,7 @@ final class NotificationInboxStore {
     @ObservationIgnored private var deferredShards: [String: NotificationBadgeShard]?
     @ObservationIgnored private var listenerReady = false
     @ObservationIgnored private var receiptClock = 0
+    @ObservationIgnored private var receiptVersion = 0
     @ObservationIgnored private var revisionsByID: [String: Int] = [:]
     @ObservationIgnored private var acknowledgement = NotificationAcknowledgement()
     @ObservationIgnored private var lastAppBadge: Int?
@@ -630,6 +631,7 @@ final class NotificationInboxStore {
         // An unchanged callback can still carry the just-revoked aggregate.
         if revokedShards == snapshot { return }
         revokedShards = nil
+        if listenerReady && shards == snapshot { return }
         listenerReady = true
         fallback?.cancel(); fallback = nil; fallbackAllowed = false
         wantsCount = false
@@ -753,12 +755,16 @@ final class NotificationInboxStore {
                 let revision = receiptClock
                 var requestedIDs = Set<String>()
                 var requestedHead = false
+                let counting = wantsCount
                 do {
-                    if wantsCount && !listenerReady {
+                    if wantsCount {
                         wantsCount = false
+                        let beforeCount = receiptVersion
                         let result: Count = try await api.fetch(["action": "notificationCount"])
                         guard fence == authority else { return }
-                        if !listenerReady && revision == receiptClock {
+                        if revision == receiptClock {
+                            // A newer receipt may already have reduced the visible count.
+                            guard beforeCount == receiptVersion else { wantsCount = true; continue }
                             if accountDenied {
                                 accountDenied = false
                                 if let deferredShards {
@@ -810,6 +816,7 @@ final class NotificationInboxStore {
                         revoke(where: nil)
                     } else {
                         offline = true
+                        if counting && revision == receiptClock { wantsCount = true }
                         wantsHead = wantsHead || requestedHead
                         changedIDs.formUnion(requestedIDs)
                         if coalesceHiddenChanges() { save(); scheduleExpiry() }
@@ -1072,7 +1079,7 @@ final class NotificationInboxStore {
                     drain(delay: wait ? .seconds(5) : .milliseconds(50))
                 }
             }
-            var sent = false, changedRows = false
+            var sent = false, changedRows = false, reconcile = false
             while !Task.isCancelled && life == account {
                 let batch = NotificationOperation.batch(queue, durable: durable)
                 guard !batch.isEmpty else { break }
@@ -1088,6 +1095,9 @@ final class NotificationInboxStore {
                 }
                 guard life == account, !Task.isCancelled else { return }
                 let confirmed = receipts, now = clock()
+                // An exact source receipt can arrive before history. Never infer a decrement
+                // from a receipt: the event may not have generated a notification.
+                let previous = acknowledgement
                 do {
                     let checkpoint = try await disk.run { try disk.acknowledge(batch, seen: confirmed, now: now) }
                     guard life == account, !Task.isCancelled else { return }
@@ -1115,6 +1125,15 @@ final class NotificationInboxStore {
                         changedIDs.insert(id)
                     }
                 }
+                if !confirmed.isEmpty { receiptVersion += 1 }
+                if listenerReady && confirmed.contains(where: { receipt in
+                    let id = receipt.id
+                    guard previous.seen[id] == nil, acknowledgement.seen[id] != nil else { return false }
+                    return InboxReadPolicy.needsTally(count: cache.count, acknowledged: true,
+                                                      discounted: cache.optimisticReads.contains(id))
+                }) {
+                    reconcile = true
+                }
                 if !listenerReady { receiptClock += 1 }
                 if matched {
                     coalesceHiddenChanges()
@@ -1125,6 +1144,7 @@ final class NotificationInboxStore {
             }
             if sent {
                 if !listenerReady { listenerUnavailable(); wantsHead = isShown }
+                else if reconcile && !accountDenied { wantsCount = true }
                 if changedRows { publish() }
                 startRead()
             }

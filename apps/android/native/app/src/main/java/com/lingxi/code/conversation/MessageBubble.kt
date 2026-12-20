@@ -267,9 +267,42 @@ private fun AttachedImages(
     remoteImageCacheKey: String,
     loadRemoteImage: (suspend (String, Boolean) -> ByteArray)?,
 ) {
+    val images = remember(message.id, message.images, message.remoteImages, remoteImageCacheKey, loadRemoteImage) {
+        chatImageThumbnails(message, remoteImageCacheKey, loadRemoteImage).toList()
+    }
+    ImageThumbnails(images, remoteImageCacheKey)
+}
+
+internal class ToolImageHost(val key: String, val load: (suspend (String, Boolean) -> ByteArray)?)
+internal val LocalToolImageHost = androidx.compose.runtime.compositionLocalOf { ToolImageHost("", null) }
+
+@Composable
+internal fun ToolImageThumbnails(call: ToolCallUi) {
+    val host = LocalToolImageHost.current
+    val images = remember(call.id, call.images, host.key, host.load) {
+        val id = java.util.UUID.randomUUID()
+        call.images.mapIndexed { index, image ->
+            val data = image.base64
+            if (data != null) ChatImageThumbnail("tool:$id:$index", image.mediaType,
+                { android.util.Base64.decode(data, android.util.Base64.DEFAULT) }, ImagePreviewSource.Encoded(data, image.mediaType))
+            else {
+                val ref = requireNotNull(image.reference)
+                val loader = host.load
+                ChatImageThumbnail("remote:${host.key}:$ref", image.mediaType,
+                    if (loader == null) null else suspend { loader(ref, true) },
+                    loader?.let { load -> ImagePreviewSource.Remote(ref, image.mediaType) { load(ref, false) } })
+            }
+        }
+    }
+    ImageThumbnails(images, host.key + call.id, tool = true)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ImageThumbnails(images: List<ChatImageThumbnail>, remoteImageCacheKey: String, tool: Boolean = false) {
     val t = LingXiTheme.palette
     val context = LocalContext.current
-    val sizePx = with(LocalDensity.current) { chatThumbnailSize.roundToPx() }
+    val sizePx = with(LocalDensity.current) { (if (tool) 134.dp else chatThumbnailSize).roundToPx() }
     var selectedImage by remember(remoteImageCacheKey) { mutableStateOf<ImagePreviewSource?>(null) }
     selectedImage?.let { ImagePreviewDialog(it, onDismiss = { selectedImage = null }) }
     FlowRow(
@@ -277,9 +310,6 @@ private fun AttachedImages(
         verticalArrangement = Arrangement.spacedBy(7.dp),
         modifier = Modifier.widthIn(max = 300.dp),
     ) {
-        val images = remember(message.id, message.images, message.remoteImages, remoteImageCacheKey, loadRemoteImage) {
-            chatImageThumbnails(message, remoteImageCacheKey, loadRemoteImage).toList()
-        }
         images.forEachIndexed { index, thumbnail ->
             val request = remember(context, thumbnail, sizePx) { thumbnail.request(context, sizePx) }
             var loading by remember(thumbnail.key, request != null) { mutableStateOf(false) }
@@ -289,7 +319,7 @@ private fun AttachedImages(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(chatThumbnailSize)
+                    .size(if (tool) 134.dp else chatThumbnailSize, if (tool) 80.dp else chatThumbnailSize)
                     .onVisibilityChanged(minDurationMs = 140, minFractionVisible = 0.01f) { visibleForProgress = it }
                     .clip(RoundedCornerShape(11.dp))
                     .clickable(enabled = thumbnail.preview != null, role = androidx.compose.ui.semantics.Role.Button) {
@@ -308,7 +338,7 @@ private fun AttachedImages(
                 if (request != null) AsyncImage(
                     model = request,
                     contentDescription = label,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    contentScale = if (tool) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.matchParentSize(),
                     onLoading = { loading = true; painted = false },
                     onSuccess = { loading = false; painted = true },

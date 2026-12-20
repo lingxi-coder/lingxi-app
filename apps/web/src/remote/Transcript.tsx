@@ -6,7 +6,7 @@ import { SessionThumbnail } from '../../../../packages/chat-ui/SessionThumbnail'
 import type { Locale } from '../utils/locale';
 import { Markdown } from './markdown';
 import { imageRefOf, itemsWithExtras, type ExtraRow, type PromptMeta, type Transcript } from './sessionModel';
-import { AGENT_AVATARS, agentAvatarIndex, anchorTranscriptAgents, placeTranscriptAgents, isImageInspectionTool, isTaskProgressTool, isTaskWorkflowTool, toolGroupSummary, transcriptRows, toolDisplayHeader, toolHasBody, toolTruncationNotice, type RunItem, type ToolRunItem, type AgentTranscriptRow } from './reuse';
+import { AGENT_AVATARS, agentAvatarIndex, anchorTranscriptAgents, placeTranscriptAgents, toolImages, isImageInspectionTool, isTaskProgressTool, isTaskWorkflowTool, toolGroupSummary, transcriptRows, toolDisplayHeader, toolHasBody, toolTruncationNotice, type RunItem, type ToolRunItem, type AgentTranscriptRow } from './reuse';
 import { t, toolSummaryText } from './strings';
 import { displayText } from './text';
 
@@ -63,7 +63,7 @@ function Row({ locale, row, transcript, deviceName, fetchImage }: { locale: Loca
       return <AgentGroup locale={locale} agents={row.agents} launches={row.launches} />;
     case 'tool-group':
       return (
-        <ToolGroup locale={locale} tools={row.tools} trimmed={transcript.truncatedTools} />
+        <ToolGroup fetchImage={fetchImage} locale={locale} tools={row.tools} trimmed={transcript.truncatedTools} />
       );
     case 'narration':
       return <Narration locale={locale} item={row} meta={transcript.promptMeta.get(row.id)} deviceName={deviceName} fetchImage={fetchImage} />;
@@ -219,7 +219,7 @@ function RemoteImageDialog({ url, locale, fetchImage, onClose }: { url: string; 
 function ToolGlyph({ tool }: { tool: ToolRunItem }) {
   const task = isTaskProgressTool(tool.tool);
   const send = /(?:^|__)(?:SendMessage|send_message)$/i.test(tool.tool);
-  const kind = tool.tool === 'LocalApp' ? 'local-app' : tool.tool.toLowerCase() === 'browser' ? 'globe' : task ? 'tasks' : send ? 'send' : tool.tool === 'ToolSearch' ? 'search' : isImageInspectionTool(tool.tool) ? 'image' : tool.view.verb;
+  const kind = tool.tool === 'LocalApp' ? 'local-app' : tool.tool.toLowerCase() === 'browser' ? 'globe' : task ? 'tasks' : send ? 'send' : tool.tool === 'ToolSearch' ? 'search' : toolImages(tool).length || isImageInspectionTool(tool.tool) ? 'image' : tool.view.verb;
   let artwork;
   switch (kind) {
     case 'image': artwork = <><rect x="1.5" y="2" width="13" height="12" rx="2" /><circle cx="5.5" cy="5.5" r="1" /><path d="m2 12 3.5-3.5 2.3 2.3 3-4L14 10" /></>; break;
@@ -274,9 +274,9 @@ function AgentGroup({ locale, agents, launches }: { locale: Locale; agents: read
   </div>;
 }
 
-function ToolGroup({ locale, tools, trimmed }: { locale: Locale; tools: ToolRunItem[]; trimmed: ReadonlySet<string> }) {
+function ToolGroup({ locale, tools, trimmed, fetchImage }: { fetchImage: FetchImage; locale: Locale; tools: ToolRunItem[]; trimmed: ReadonlySet<string> }) {
   const [open, setOpen] = useState(false);
-  if (tools.length === 1) return <ToolCard locale={locale} tool={tools[0]!} trimmed={trimmed.has(tools[0]!.id)} />;
+  if (tools.length === 1) return <ToolCard fetchImage={fetchImage} locale={locale} tool={tools[0]!} trimmed={trimmed.has(tools[0]!.id)} />;
   const workflow = tools.every(isTaskWorkflowTool);
   const first = tools[0]!;
   const running = tools.some(tool => tool.status === 'running');
@@ -289,7 +289,7 @@ function ToolGroup({ locale, tools, trimmed }: { locale: Locale; tools: ToolRunI
       <span className="rc-inline-state rc-tool-group-status" role="status">{running ? t(locale, 'toolRunning') : failed ? t(locale, 'toolFailed') : ''}</span>
       <span className="rc-inline-arrow" aria-hidden="true">{open ? '⌄' : '›'}</span>
     </button>
-    {open ? <div className="rc-inline-members">{tools.map(tool => <ToolCard key={tool.id} locale={locale} tool={tool} trimmed={trimmed.has(tool.id)} />)}</div> : null}
+    {open ? <div className="rc-inline-members">{tools.map(tool => <ToolCard fetchImage={fetchImage} key={tool.id} locale={locale} tool={tool} trimmed={trimmed.has(tool.id)} />)}</div> : null}
   </div>;
 }
 
@@ -312,24 +312,30 @@ function toolLabel(locale: Locale, tool: ToolRunItem): string {
   return tool.view.primary ? `${tool.view.label || tool.tool} ${tool.view.primary}${tool.view.qualifier ? ` ${tool.view.qualifier}` : ''}` : toolDisplayHeader(tool).title || tool.tool;
 }
 
-function ToolCard({ locale, tool, trimmed }: { locale: Locale; tool: ToolRunItem; trimmed: boolean }) {
-  const [open, setOpen] = useState(false);
-  const body = toolHasBody(tool);
+function ToolCard({ locale, tool, trimmed, fetchImage }: { fetchImage: FetchImage; locale: Locale; tool: ToolRunItem; trimmed: boolean }) {
+  const images = toolImages(tool);
+  const [choice, setOpen] = useState<boolean>();
+  const open = choice ?? (images.length > 0);
+  const body = images.length > 0 || toolHasBody(tool);
   const notice = toolTruncationNotice(tool);
-  const label = body && !open && tool.status === 'done' && isImageInspectionTool(tool.tool)
+  const label = images.length === 1 ? t(locale, 'viewedImage')
+    : images.length > 1 || body && !open && tool.status === 'done' && isImageInspectionTool(tool.tool)
     ? toolSummaryText(locale, 'chat_tool_group_image_done') : toolLabel(locale, tool);
   return (
     <div className={`rc-tool rc-tool-${tool.status}`}>
-      <button type="button" className="rc-tool-head" onClick={() => setOpen((value) => !value)} disabled={!body} aria-expanded={body ? open : undefined}>
+      <button type="button" className="rc-tool-head" onClick={() => setOpen(!open)} disabled={!body} aria-expanded={body ? open : undefined}>
         <ToolGlyph tool={tool} /><span className="rc-tool-title" title={displayText(label, 1000)}>{displayText(label, 300)}</span>
         {tool.status === 'running' ? <span className="rc-tool-state">{t(locale, 'toolRunning')}</span> : null}
         {tool.status === 'error' ? <span className="rc-tool-state rc-danger">{t(locale, 'toolFailed')}</span> : null}
         {body ? <span className="rc-inline-arrow" aria-hidden="true">{open ? '⌄' : '›'}</span> : null}
       </button>
-      {open && tool.result?.headline ? <p className="rc-tool-headline">{displayText(tool.result.headline, 300)}</p> : null}
+      {open && images.length > 0 ? <div className="rc-images rc-tool-images">
+        {images.map((url, index) => <RemoteImage key={index} url={url} locale={locale} fetchImage={fetchImage} />)}
+      </div> : null}
+      {open && !images.length && tool.result?.headline ? <p className="rc-tool-headline">{displayText(tool.result.headline, 300)}</p> : null}
       {open && tool.result?.diff ? <Diff diff={tool.result.diff} /> : null}
-      {open && tool.result?.body ? <pre className="rc-code">{tool.result.body}</pre> : null}
-      {open && notice ? <p className="rc-note">{notice}</p> : null}
+      {open && !images.length && tool.result?.body ? <pre className="rc-code">{tool.result.body}</pre> : null}
+      {open && !images.length && notice ? <p className="rc-note">{notice}</p> : null}
       {trimmed ? <p className="rc-note">{t(locale, 'truncatedTool')}</p> : null}
     </div>
   );

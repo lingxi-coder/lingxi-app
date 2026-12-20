@@ -1,3 +1,5 @@
+import { ImagePreview } from './ImagePreview';
+import { toolImages } from './toolImages';
 import { toolDenial } from '../model/toolDenial';
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
@@ -119,7 +121,7 @@ export function toolIconName(verb: string, tool?: string, icon?: ToolIconDto): s
   return isMcp ? 'mcp-fallback' : 'box';
 }
 
-function ToolGlyph({ item, permissionRequest }: { item: ToolRunItem; permissionRequest: boolean }) {
+function ToolGlyph({ item, permissionRequest, image }: { item: ToolRunItem; permissionRequest: boolean; image: boolean }) {
   return (
     <span
       className="tool-row-icon"
@@ -129,8 +131,8 @@ function ToolGlyph({ item, permissionRequest }: { item: ToolRunItem; permissionR
         display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
       }}
     >
-      {permissionRequest
-        ? <Icon name="hand" size={18} stroke={1.7} />
+      {image ? <ToolActivityIcon name="image" />
+        : permissionRequest ? <Icon name="hand" size={18} stroke={1.7} />
         : item.agentId ? <AgentAvatar agentId={item.agentId} size={14} />
         : <ComputerApplicationIcon item={item} fallback={<ToolActivityIcon name={toolIconName(item.view.verb, item.tool, item.view.icon)} />} />}
     </span>
@@ -148,14 +150,16 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
   const isLocalApp = item.tool === 'LocalApp';
   const skillInstructions = item.view.verb.toLowerCase() === 'skill';
   const requiresCode = localAppToolRequiresCode(item.tool, item.status, result?.headline, result?.body);
-  const expandable = requiresCode || Boolean(denial) || toolHasBody(item);
-  const isOpen = open ?? false;
+  const images = toolImages(item).filter(src => src.startsWith('data:'));
+  const expandable = images.length > 0 || requiresCode || Boolean(denial) || toolHasBody(item);
+  const isOpen = open ?? (images.length > 0);
 
   // Compose from the parts so the argument can be truncated on its own; fall
   // back to the pre-composed English `title` when there is no primary.
   const presentation = permissionRequest ? null : toolRowPresentation(item);
-  const imageSummary = expandable && item.status === 'done' && !isOpen && isImageInspectionTool(item.tool)
-    ? tr('chat_tool_group_image_done') : '';
+  const collapsedImage = expandable && item.status === 'done' && !isOpen && isImageInspectionTool(item.tool);
+  const imageSummary = images.length === 1 ? tr('desktop_misc_viewed_image')
+    : images.length > 1 || collapsedImage ? tr('chat_tool_group_image_done') : '';
   const title = denial ? <span>{denialTitle}</span> : imageSummary ? imageSummary : presentation ? <>
     <span className="tool-row-action">{presentation.action}</span>
     <span className={presentation.file ? 'tool-row-argument tool-row-file' : 'tool-row-argument'}
@@ -176,7 +180,7 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
     : <span>{view.title}</span>;
 
   const headline = requiresCode ? tr('local_app_development_requires_code') : result?.headline;
-  const body = requiresCode ? tr('local_app_development_requires_code') : result?.body;
+  const body = images.length ? undefined : requiresCode ? tr('local_app_development_requires_code') : result?.body;
   const jsonBody = body === undefined ? undefined : standaloneJsonForDisplay(body);
   const diff = result?.diff;
 
@@ -222,7 +226,7 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
   const diffStats = item.status === 'done' && !permissionRequest && diff && ['update', 'create'].includes(view.verb) ? diff : undefined;
   const summary = (
     <span className="tool-call-summary" style={requiresCode ? { flexWrap: 'wrap', overflow: 'visible' } : undefined}>
-      {denial ? <span style={{ color: t.dark ? "#e9a56b" : "#a64212", display: "inline-flex", flexShrink: 0 }}><ToolActivityIcon name="shield-terminal" /></span> : <ToolGlyph item={item} permissionRequest={permissionRequest} />}
+      {denial ? <span style={{ color: t.dark ? "#e9a56b" : "#a64212", display: "inline-flex", flexShrink: 0 }}><ToolActivityIcon name="shield-terminal" /></span> : <ToolGlyph item={item} permissionRequest={permissionRequest} image={images.length > 0} />}
       <span
         className="tool-row-title"
         style={{
@@ -234,7 +238,7 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
         }}
       >
         {title}
-        {!denial && view.sub_line && !(presentation && view.verb === 'shell') && (
+        {!denial && !images.length && view.sub_line && !(presentation && view.verb === 'shell') && (
           <span className="tool-row-inline-detail mono-code">
             {' · '}{view.sub_line.prefix}{view.sub_line.text}
           </span>
@@ -286,7 +290,12 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
       </div>
     )}
   </>;
-  const detailContent = denial ? <>
+  const detailContent = images.length ? (
+    <div className="tool-image-previews">
+      {images.map((src, index) => <ImagePreview key={index} src={src}
+        alt={images.length === 1 ? imageSummary : `${imageSummary} ${index + 1}`} />)}
+    </div>
+  ) : denial ? <>
     <ToolDetailPanel label={view.verb === 'shell' ? 'Shell' : view.label}
       footer={view.verb === 'shell' ? tr('desktop_ui_tool_denied_exit_unknown') : undefined}>
       {view.sub_line && <div className="tool-denial-command"><pre className="mono-code tool-result-command">{view.sub_line.prefix}{view.sub_line.text}</pre>
@@ -326,7 +335,7 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
     <div
       className="transcript-tool-row"
       data-status={item.status}
-      data-kind={permissionRequest ? 'permission' : isLocalApp ? 'local-app' : undefined}
+      data-kind={images.length ? 'image' : permissionRequest ? 'permission' : isLocalApp ? 'local-app' : undefined}
       style={{
         minWidth: 0, maxWidth: '100%',
         display: 'flex', flexDirection: 'column', gap: 4,

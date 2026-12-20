@@ -58,6 +58,7 @@ data class AgentToolRunState(
     val localApp: PublishedLocalApp? = null,
     val skillBody: String? = null,
     val spawnedAgentId: String? = null,
+    val images: List<ToolImage> = emptyList(),
 ) {
     /** This row as the shared [ToolCallUi] both render surfaces consume. */
     fun toToolCall(): ToolCallUi = ToolCallUi(
@@ -70,6 +71,7 @@ data class AgentToolRunState(
         planMarkdown = planMarkdown,
         questionAnswers = questionAnswers,
         localApp = localApp,
+        images = images,
         skillBody = skillBody,
         spawnedAgentId = spawnedAgentId,
     )
@@ -173,6 +175,7 @@ internal fun AgentRunState.reduceTool(event: ReplyEvent.ToolActivity): AgentRunS
         planMarkdown = event.planMarkdown ?: existing?.planMarkdown,
         questionAnswers = event.questionAnswers ?: existing?.questionAnswers,
         localApp = event.localApp ?: existing?.localApp,
+        images = if (event.status == AgentToolStatus.Completed) event.images else emptyList(),
         skillBody = event.skillBody ?: existing?.skillBody,
         spawnedAgentId = event.spawnedAgentId ?: existing?.spawnedAgentId,
         status = status,

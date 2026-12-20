@@ -48,12 +48,11 @@ async function main() {
     const details = await evaluate(`(() => {
       const tooltip = document.querySelector('[role="tooltip"]');
       const rect = tooltip.getBoundingClientRect();
-      return { text: tooltip.textContent, top: rect.top, bottom: rect.bottom, height: window.innerHeight };
+      return { lines: tooltip.innerText.split("\\n"), tooltipHeight: rect.height, top: rect.top, bottom: rect.bottom, height: window.innerHeight };
     })()`);
-    assert.match(details.text, /已使用 79k \/ 475k 个 tokens/, 'usage uses application input budget');
-    assert.match(details.text, /模型最大上下文：1M/, 'model maximum remains a separate fact');
-    assert.match(details.text, /475,000 tokens/, 'price boundary retains its exact value');
-    assert.ok(details.top >= 0 && details.bottom <= details.height, 'expanded context details fit within the viewport');
+    assert.deepEqual(details.lines, ['上下文窗口：', '已使用 17%', '已使用 79k / 475k 个 tokens']);
+    assert.equal(details.tooltipHeight, 70);
+    assert.ok(details.top >= 0 && details.bottom <= details.height, 'tooltip fits within the viewport');
     await hover(true);
     await hover(false);
     await expectOpen(true, 'mouse leave preserves keyboard focus');
@@ -100,6 +99,11 @@ async function main() {
     await act(`window.sendUsageEvent({ type: 'compaction_status', phase: 'complete' })`);
     assert.match(await tooltipText(), /用量不可用/, 'compaction clears the pre-compaction measurement');
     assert.doesNotMatch(await tooltipText(), /12k/, 'component cannot resurrect stale usage');
+
+    await act(`window.showEnglish()`);
+    await act(`window.sendUsageEvent({ type: 'usage_update', input_tokens: 299000, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 })`);
+    assert.equal(await evaluate(`document.querySelector('[role="tooltip"]').innerText`),
+      'Context window:\n63% full\n299k / 475k tokens used');
 
     const screenshot = process.env.LINGXI_CONTEXT_WINDOW_SCREENSHOT;
     if (screenshot) {

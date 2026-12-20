@@ -16,6 +16,7 @@ test('full-screen image preview fits, zooms, pans, downloads, and dismisses acce
   const temporary = mkdtempSync(join(tmpdir(), 'lingxi-image-preview-'));
   const vite = await createServer({
     root: join(electronRoot, 'test/fixtures'), cacheDir: join(temporary, 'vite'), configFile: false, logLevel: 'error',
+    optimizeDeps: { entries: ['image-preview-fixture.html'] },
     server: { host: '127.0.0.1', port: 0, hmr: false }, plugins: [react()],
     resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom'] },
   });

@@ -1,6 +1,6 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { AccountSignInContext, useAccountState } from '../bridge/useAccountState';
+import { AccountStateContext, AccountSignInContext, useAccountState } from '../bridge/useAccountState';
 import { tr } from '../i18n/locale';
 import { useT } from '../theme/ThemeContext';
 import { LingxiAccount } from './settings/pages/LingxiAccount';
@@ -21,7 +21,9 @@ export function AccountGate({ children }: { children: ReactNode }) {
     return () => { if (previous?.isConnected) previous.focus(); };
   }, [blocked]);
   return <AccountSignInContext.Provider value={requestSignIn}>
-    <div aria-hidden={blocked ? true : undefined} style={{ display: blocked ? 'none' : 'contents' }}>{children}</div>
+    <div aria-hidden={blocked ? true : undefined} style={{ display: blocked ? 'none' : 'contents' }}>
+      <AccountStateContext.Provider value={blocked ? null : state}>{children}</AccountStateContext.Provider>
+    </div>
     {blocked && <main ref={screen} tabIndex={-1} aria-label={tr('desktop_shell_sign_in')}
       onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
       style={{ position: 'fixed', inset: 0, zIndex: 1000, overflow: 'auto', display: 'grid', alignItems: 'center', background: t.stageBg, color: t.text, padding: '40px 16px', boxSizing: 'border-box', outline: 'none' }}>

@@ -234,6 +234,7 @@ export const strings = {
   imageLoad: text('点击加载图片', 'Tap to load the image'),
   imageLoading: text('正在加载图片…', 'Loading the image…'),
   imageFailed: text('图片加载失败，点击重试', 'The image failed to load. Tap to retry'),
+  viewedImage: text('查看了图片', 'Viewed an image'),
   imageAlt: text('图片', 'Image'),
   previewImage: text('预览附件图片', 'Preview attached image'),
   closeImagePreview: text('关闭图片预览', 'Close image preview'),

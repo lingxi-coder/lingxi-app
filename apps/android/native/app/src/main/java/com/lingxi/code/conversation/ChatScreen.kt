@@ -474,6 +474,7 @@ fun ChatScreen(
             OfflineBanner(visible = showOfflineBanner, onDismiss = onDismissOffline, onRetry = onRetryOffline)
             Box(modifier = Modifier.weight(1f)) {
                 CompositionLocalProvider(
+                    LocalToolImageHost provides ToolImageHost(remoteImageCacheKey, loadRemoteImage),
                     LocalVisualizationContext provides visualizationContext,
                     LocalAppCardHost provides localAppCardLinks,
                 ) {

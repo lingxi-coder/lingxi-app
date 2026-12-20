@@ -261,6 +261,7 @@ private fun ToolCallUi.mergeSnapshotTool(previous: ToolCallUi): ToolCallUi = cop
     planMarkdown = planMarkdown ?: previous.planMarkdown,
     questionAnswers = questionAnswers ?: previous.questionAnswers,
     localApp = localApp ?: previous.localApp,
+    images = images.ifEmpty { previous.images },
     skillBody = skillBody ?: previous.skillBody,
     spawnedAgentId = spawnedAgentId ?: previous.spawnedAgentId,
 )
@@ -277,6 +278,7 @@ private fun Message.absorbToolCalls(rows: List<AgentToolRunState>): Message {
             call.copy(
                 header = call.header ?: live.header,
                 display = call.display ?: live.display,
+                images = call.images.ifEmpty { live.images },
                 status = if (call.display != null) call.status else live.status,
             ),
         )

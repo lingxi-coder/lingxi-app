@@ -1109,7 +1109,7 @@ export function App() {
             onOpenChat={() => {
               openPage('chat');
             }}
-            onOpenSettings={() => openSettings()}
+            onOpenSettings={pageId => openSettings({ pageId })}
             topbar={<>
               {hasChatTopbar && <div ref={setChatTopbar} className="desktop-chat-topbar-slot" />}
               {page === 'scheduled' && <ScheduledTasksTopBar />}

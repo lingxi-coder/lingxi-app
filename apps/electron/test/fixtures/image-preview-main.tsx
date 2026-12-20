@@ -5,6 +5,7 @@ import { Stage } from '../../src/renderer/components/Stage';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
 import '../../src/renderer/global.css';
+import '../../../../packages/chat-ui/session-thumbnail.css';
 
 localStorage.setItem('lingxi.desktop.language', 'en');
 function sampleImage(width: number, height: number) {
@@ -42,6 +43,13 @@ createRoot(document.getElementById('root')!).render(<StrictMode><Theme.Provider 
       <div id="landscape" style={{ width: 160 }}><ImagePreview src={landscape} alt="landscape.png" /></div>
       <div id="broken"><ImagePreview src="data:image/png;base64,invalid" alt="broken.png" /></div>
     </div>
+    <section id="computer" style={{ height: 180 }}>
+      <Stage sessionKey="computer-image" liveItems={[{
+        type: 'tool', id: 'capture', tool: 'Computer', status: 'done',
+        view: { verb: 'generic', label: 'Computer', title: 'Screenshot' },
+        nativeOutput: { type: 'image', file: { type: 'image/png', base64: landscape.split(',')[1]! } },
+      }]} />
+    </section>
     <button id="background" onClick={() => document.body.dataset.clicked = 'true'}>Background action</button>
   </main>
 </Theme.Provider></StrictMode>);

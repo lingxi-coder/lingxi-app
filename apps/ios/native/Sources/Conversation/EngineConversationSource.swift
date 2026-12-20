@@ -5171,6 +5171,7 @@ final class EngineConversationSource: ConversationSource {
                     trace.display = derivedDisplay
                     trace.questionAnswers = isError ? nil : ConversationAnsweredQuestion.parse(tool: tool, json: resultJson)
                     trace.localApp = isError ? nil : PublishedLocalApp.parse(tool: tool, json: resultJson)
+                    trace.images = trace.status == .completed ? ToolImages.parse(tool: tool, json: resultJson) : []
                     trace.skillBody = isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson)
                     trace.spawnedAgentID = ConversationExecutionParsing.spawnedAgentID(tool: tool, resultJson: resultJson)
                 }
@@ -7080,6 +7081,7 @@ final class EngineConversationSource: ConversationSource {
                         merged.display = lowered
                         merged.questionAnswers = isError ? nil : ConversationAnsweredQuestion.parse(tool: tool, json: resultJson)
                         merged.localApp = isError ? nil : PublishedLocalApp.parse(tool: tool, json: resultJson)
+                        merged.images = status == .completed ? ToolImages.parse(tool: existing.tool, json: resultJson) : []
                         merged.skillBody = isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson)
                         merged.spawnedAgentID = ConversationExecutionParsing.spawnedAgentID(tool: tool, resultJson: resultJson)
                         pendingRun?.tools[index] = merged
@@ -7095,7 +7097,8 @@ final class EngineConversationSource: ConversationSource {
                             spawnedAgentID: ConversationExecutionParsing.spawnedAgentID(tool: tool, resultJson: resultJson),
                             questionAnswers: isError ? nil : ConversationAnsweredQuestion.parse(tool: tool, json: resultJson),
                             localApp: isError ? nil : PublishedLocalApp.parse(tool: tool, json: resultJson),
-                            skillBody: isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson)
+                            skillBody: isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson),
+                            images: status == .completed ? ToolImages.parse(tool: tool, json: resultJson) : []
                         )
                         pendingRun?.tools.append(trace)
                     }

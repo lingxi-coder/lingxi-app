@@ -247,6 +247,7 @@ private class MessageBuild(
                             spawnedAgentId = if (!block.isError) spawnResultAgentId(block.tool, block.resultJson) else null,
                             questionAnswers = if (!block.isError) parseQuestionAnswers(block.tool, block.resultJson) else null,
                             localApp = if (!block.isError) parseLocalAppResult(block.tool, block.resultJson) else null,
+                            images = if (block.isError) emptyList() else toolImages(existing.call.tool, block.resultJson),
                             skillBody = if (!block.isError) parseSkillBody(block.tool, block.resultJson) else null,
                             planMarkdown = existing.call.planMarkdown ?: toolPlanMarkdown(block.tool, block.resultJson)),
                     )
@@ -262,6 +263,7 @@ private class MessageBuild(
                                 planMarkdown = toolPlanMarkdown(block.tool, block.resultJson),
                                 questionAnswers = if (!block.isError) parseQuestionAnswers(block.tool, block.resultJson) else null,
                                 localApp = if (!block.isError) parseLocalAppResult(block.tool, block.resultJson) else null,
+                                images = if (block.isError) emptyList() else toolImages(block.tool, block.resultJson),
                                 skillBody = if (!block.isError) parseSkillBody(block.tool, block.resultJson) else null,
                                 spawnedAgentId = if (!block.isError) spawnResultAgentId(block.tool, block.resultJson) else null,
                                 display = display,

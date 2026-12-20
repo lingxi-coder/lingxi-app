@@ -1,6 +1,9 @@
+import { toolImages } from './toolImages';
 import type { ToolRunItem } from '../model/runItem';
 import { toolDisplayHeader } from '../model/runItem';
 import { tr } from '../i18n/locale';
+
+export { toolImages };
 
 /** Task bookkeeping is distinct from launching an agent or stopping a process. */
 export function isTaskProgressTool(tool: string): boolean {
@@ -22,7 +25,7 @@ export function isTaskWorkflowTool(item: ToolRunItem): boolean {
 
 /** The semantic key keeps interactive tools outside ordinary activity. */
 export function transcriptToolKey(item: ToolRunItem): string | undefined {
-  if (item.agentId || /^(Agent|Task|spawn_agent|fork_agent|AskUserQuestion|ExitPlanMode|EnterPlanMode|SubmitPlan)$/i.test(item.tool)
+  if (toolImages(item).length || item.agentId || /^(Agent|Task|spawn_agent|fork_agent|AskUserQuestion|ExitPlanMode|EnterPlanMode|SubmitPlan)$/i.test(item.tool)
     || /permission/i.test(`${item.tool} ${item.view.label}`)) return undefined;
   if (/^Skill$/i.test(item.tool) || item.view.verb === 'skill') return 'skill';
   if (isTaskWorkflowTool(item)) return 'task-workflow';

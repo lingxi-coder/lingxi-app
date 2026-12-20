@@ -332,7 +332,10 @@ test('compact history continues on disk and its historical image references expi
       reads.push(cursor);
       assert.equal(limit, 1);
       return cursor.uuid === anchor
-        ? { messages: [{ ...userText('older'), transcript_uuid: older, images: [{ media_type: 'image/png', url: reference }] }], before: physical }
+        ? { messages: [{ ...userText('older'), transcript_uuid: older,
+          blocks: [{ type: 'tool_result', id: 'capture', tool: 'computer', is_error: false, display: { body_lines: 0 },
+            result_json: JSON.stringify([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG_BASE64 } }]) }],
+          images: [{ media_type: 'image/png', url: reference }] }], before: physical }
         : { messages: [{ ...text('oldest'), transcript_uuid: oldest }], before: null };
     },
     readHistoryImage: async (_runtime, ref) => {
@@ -344,6 +347,10 @@ test('compact history continues on disk and its historical image references expi
   assert.equal(first.has_more, true);
   assert.equal(first.first_index, begin.first_message_index - 1);
   assert.equal(first.messages[0]?.transcript_uuid, older);
+  const block = first.messages[0]?.blocks[0];
+  assert.ok(block?.type === 'tool_result');
+  const capture = JSON.parse(block.result_json)[0].source.ref;
+  assert.equal((await commands.imageGet(runtime, { ref: capture, size: 'original' })).base64, PNG_BASE64);
   const image = first.messages[0]?.images?.[0]?.url;
   assert.ok(image);
   assert.equal((await commands.imageGet(runtime, { ref: image, size: 'thumbnail' })).base64, PNG_BASE64);
@@ -354,6 +361,7 @@ test('compact history continues on disk and its historical image references expi
   assert.deepEqual(reads, [{ uuid: anchor }, physical]);
   runtime.resume();
   assert.throws(() => commands.imageGet(runtime, { ref: image }), /no longer available/);
+  assert.throws(() => commands.imageGet(runtime, { ref: capture }), /no longer available/);
 });
 
 test('a conversation smaller than a page is sent whole', () => {
@@ -416,4 +424,27 @@ test('an admitted draft exposes its confirmed mode without a transcript base', (
   const runtime = new FakeRuntime();
   const begin = buildSnapshot({ ...runtime.remoteView(), sessionMode: 'chat' })[0] as any;
   assert.equal(begin.session_mode, 'chat');
+});
+
+test('large Computer screenshots use session-scoped image.get before truncation in live and replay', () => {
+  const runtime = new FakeRuntime();
+  const data = PNG_BASE64 + 'AAAA'.repeat(20_000);
+  const result = { tool: 'computer', id: 'shot', is_error: false, display: { body_lines: 1, body: data },
+    result_json: JSON.stringify({ type: 'image', file: { type: 'image/png', base64: data } }) };
+  runtime.resume([{ ...userText(''), images: [{ media_type: 'image/png', url: 'data:image/png;base64,' + PNG_BASE64 }],
+    blocks: [{ type: 'tool_result', ...result }] }]);
+  runtime.push({ type: 'tool_use_result', ...result });
+  const frame = frames(runtime).find(frame => frame.phase === 'messages');
+  const block = frame?.messages[0]?.blocks[0];
+  assert.ok(block?.type === 'tool_result');
+  const record = recordsAfter(runtime.remoteView(), 1)[0]!.record;
+  assert.ok(record.type === 'event' && record.event.type === 'tool_use_result');
+  assert.equal(record.truncated, undefined);
+  for (const projected of [block, record.event]) {
+    assert.ok(JSON.stringify(projected).length < 500);
+    const ref = JSON.parse(projected.result_json)[0].source.ref;
+    assert.deepEqual(resolveImage(runtime.remoteView(), ref, () => undefined), { media_type: 'image/png', base64: data });
+    assert.equal(resolveImage(runtime.remoteView(), ref.replace(runtime.sessionId, '00000000-0000-4000-8000-000000000000'), () => undefined), undefined);
+  }
+  assert.equal(JSON.parse(block.result_json)[0].source.ref, baseImageRef(runtime.sessionId, 0, 1));
 });

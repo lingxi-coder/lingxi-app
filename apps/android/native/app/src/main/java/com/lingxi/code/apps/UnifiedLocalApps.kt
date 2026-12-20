@@ -1,7 +1,6 @@
 package com.lingxi.code.apps
 
 import android.content.Context
-import android.os.Build
 import com.lingxi.code.BuildConfig
 import com.lingxi.code.bindings.android.buildAndroidLocalAppService
 import com.lingxi.code.bindings.android.buildAndroidMobileLinuxRuntimeHandle
@@ -442,7 +441,7 @@ class UnifiedLocalApps private constructor(private val context: Context) {
 }
 
 internal fun appTarget(environment: String): JSONObject = JSONObject().put("platform", "android").put("environment", environment)
-    .put("architecture", canonicalAppArchitecture(Build.SUPPORTED_ABIS.firstOrNull()))
+    .put("architecture", canonicalAppArchitecture(LinuxRuntimeBridge.bundledAbi()))
     .put("runtimeVersion", BuildConfig.MOBILE_LINUX_SDK_VERSION)
     .put("channels", JSONArray(listOf(BuildConfig.DISTRIBUTION_CHANNEL)))
     .put("capabilities", JSONArray((setOf("camera", "photos", "files", "microphone", "clipboard", "share", "network", "agent") + if (BuildConfig.MOBILE_LINUX_FULL) setOf("process", "background") else emptySet()).toList()))

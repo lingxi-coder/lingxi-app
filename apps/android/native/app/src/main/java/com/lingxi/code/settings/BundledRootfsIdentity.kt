@@ -2,6 +2,12 @@ package com.lingxi.code.settings
 
 import org.json.JSONObject
 
+// A translated ARM app may run on a device that lists x86_64 first.
+internal fun selectBundledAbi(supported: Array<out String>, packaged: String): String? {
+    val available = packaged.split(',')
+    return supported.firstOrNull { it in available }
+}
+
 /** Immutable identity of the release archive selected by the packaged SDK assets. */
 data class RootfsArtifactIdentity(
     val version: String,

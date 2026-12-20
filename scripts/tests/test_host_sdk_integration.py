@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 HOST = Path(__file__).resolve().parents[2]
@@ -72,10 +73,10 @@ class NativeIntegrationTests(unittest.TestCase):
     def save_manifest(self):
         (self.source / "native-manifest.json").write_text(json.dumps(self.manifest))
 
-    def make_apk(self, compression=zipfile.ZIP_DEFLATED, include_assets=True):
+    def make_apk(self, compression=zipfile.ZIP_DEFLATED, include_assets=True, abis=native.ABIS):
         target = self.root / "app.apk"
         with zipfile.ZipFile(target, "w", compression=compression) as archive:
-            for abi in native.ABIS:
+            for abi in abis:
                 for name in native.SUPPORT | {"libandroid_aar.so"}:
                     root = self.source / "jniLibs" if name in native.SUPPORT else self.jni
                     archive.write(root / abi / name, f"lib/{abi}/{name}")
@@ -88,6 +89,23 @@ class NativeIntegrationTests(unittest.TestCase):
     def test_native_only_and_final_apk(self):
         native.verify(self.source, self.jni)
         apk.verify_apk(self.make_apk(), self.source, self.jni, self.assets)
+
+    def test_single_abi_requires_matching_rootfs_and_rejects_stale_files(self):
+        selected = ["arm64-v8a"]
+        def verify():
+            apk.verify_apk(self.make_apk(abis=selected), self.source, self.jni, self.assets, selected)
+        with self.assertRaisesRegex(ValueError, "must match requested"):
+            verify()
+        pins = self.assets / "mobile-linux-pins.json"
+        data = json.loads(pins.read_text())
+        del data["rootfs"]["release_archives"]["x86_64"]
+        pins.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "unexpected rootfs ABI"):
+            verify()
+        shutil.rmtree(self.assets / "rootfs/x86_64")
+        verify()
+        with self.assertRaisesRegex(ValueError, "must match requested"):
+            apk.verify_apk(self.make_apk(), self.source, self.jni, self.assets)
 
     def test_selected_native_abi_does_not_require_an_unselected_ffi(self):
         (self.jni / "x86_64/libandroid_aar.so").unlink()
@@ -189,6 +207,32 @@ class ActiveRootfsEvidenceTests(unittest.TestCase):
 
     def inspect(self):
         return assets.inspect_release(self.sdk, self.input, "arm64-v8a", "3.24.2-user1", self.pins)
+
+    def test_stage_filters_before_verification_and_replaces_stale_assets(self):
+        output = self.root / "output"
+        native_root = self.root / "native"
+        pins = self.sdk / "docs/toolchains/runtime-pins.json"
+        pins.parent.mkdir(parents=True)
+        pins.write_text(json.dumps(dict(self.pins, rootfs_version="3.24.2-user1")))
+        for path in (self.sdk / "docs/mobile-linux/LICENSES/NOTICE.md",
+                     native_root / "licenses/GPL-3.0-only.txt", native_root / "licenses/GPL-2.0-or-later.txt",
+                     native_root / "native-manifest.json", self.root / "sdk-source.json",
+                     output / "rootfs/x86_64/stale"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture")
+        args = (self.input, output, self.sdk, self.root / "runtime", native_root)
+        with patch.object(assets.subprocess, "run") as check:
+            with self.assertRaisesRegex(ValueError, "invalid selected"):
+                assets.stage(*args, ["invalid"])
+            assets.stage(*args, ["arm64-v8a"])
+            check.assert_called_once()
+            self.assertIn(str(self.archive), check.call_args.args[0])
+            self.assertEqual([p.name for p in (output / "rootfs").iterdir()], ["arm64-v8a"])
+            identity = json.loads((output / "mobile-linux-pins.json").read_text())
+            self.assertEqual(identity["rootfs"]["release_archives"], {"arm64-v8a": self.manifest["archive"]})
+            with self.assertRaisesRegex(ValueError, "missing or unsafe release evidence"):
+                assets.stage(*args)
+            self.assertTrue((output / "rootfs/arm64-v8a/rootfs.tar.gz.bin").exists())
 
     def test_pinned_release_identity(self):
         manifest, archive = self.inspect()

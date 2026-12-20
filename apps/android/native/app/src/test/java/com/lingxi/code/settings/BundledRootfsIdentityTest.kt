@@ -11,6 +11,15 @@ class BundledRootfsIdentityTest {
     private fun pins() = """{"schema_version":2,"source_toolchain_pins_sha256":"${"b".repeat(64)}","rootfs":{"version":"fixture-v2","release_archives":{"arm64-v8a":{"filename":"rootfs.tar.gz","sha256":"$sha","size_bytes":123}}}}"""
     private fun manifest() = """{"platform":"android","runtime":"android-proot","abi":"arm64","brand_profile":{"brand_id":"lingxi","linux_user":"lingxi","config_dir_name":".lingxi"},"rootfs_version":"fixture-v2","archive":{"filename":"rootfs.tar.gz","sha256":"$sha","size_bytes":123}}"""
 
+    @Test fun uses_the_first_supported_abi_also_packaged_in_this_variant() {
+        val translated = arrayOf("x86_64", "arm64-v8a")
+        assertEquals("arm64-v8a", selectBundledAbi(translated, "arm64-v8a"))
+        assertEquals("x86_64", selectBundledAbi(translated, "arm64-v8a,x86_64"))
+        assertEquals("x86_64", selectBundledAbi(translated, "x86_64"))
+        assertEquals(null, selectBundledAbi(arrayOf("x86_64"), "arm64-v8a"))
+        assertEquals(null, selectBundledAbi(emptyArray(), "arm64-v8a,x86_64"))
+    }
+
     @Test fun accepts_only_matching_packaged_release_identity() {
         val identity = bundledRootfsIdentity(pins(), manifest(), "arm64-v8a", brand)
         assertEquals("fixture-v2", identity.version)

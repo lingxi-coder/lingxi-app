@@ -38,4 +38,4 @@ OUTPUT="${ANDROID_DIR}/app/build/generated/mobileLinux/${VARIANT}/assets/mobile-
 
 exec python3 "${SCRIPT_DIR}/stage-mobile-linux-assets.py" \
   --input "${INPUT_DIR}" --output "${OUTPUT}" --sdk-root "${SDK_ROOT}" \
-  --runtime-root "${RUNTIME_ROOT}" --native-root "${NATIVE_ROOT}"
+  --runtime-root "${RUNTIME_ROOT}" --native-root "${NATIVE_ROOT}" --abis "${ABIS}"

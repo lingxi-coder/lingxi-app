@@ -65,7 +65,10 @@ def inspect_release(sdk, source, abi, version, pins):
     return manifest, archive
 
 
-def stage(source, output, sdk, runtime, native):
+def stage(source, output, sdk, runtime, native, abis=None):
+    selected = set(ABIS if abis is None else abis)
+    if not selected or not selected <= ABIS.keys():
+        raise ValueError("invalid selected ABIs")
     output = output.resolve()
     for protected in (source, sdk, runtime, native):
         protected = protected.resolve()
@@ -79,6 +82,8 @@ def stage(source, output, sdk, runtime, native):
     digest = sha256(pins_path)
     releases = {}
     for abi in ABIS:
+        if abi not in selected:
+            continue
         manifest, archive = inspect_release(sdk, source, abi, version, pins)
         subprocess.run([
             sys.executable, str(Path(__file__).resolve().parents[4] / "scripts/lib/verify_sdk_rootfs.py"),
@@ -127,9 +132,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("input", "output", "sdk-root", "runtime-root", "native-root"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--abis", default=",".join(ABIS))
     args = parser.parse_args()
     try:
-        stage(args.input, args.output, args.sdk_root, args.runtime_root, args.native_root)
+        stage(args.input, args.output, args.sdk_root, args.runtime_root, args.native_root, args.abis.split(","))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"stage-mobile-linux-assets: {error}\n")
 

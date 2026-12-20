@@ -120,6 +120,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "MOBILE_LINUX_ABIS", groovy.json.JsonOutput.toJson(targetAbis.joinToString(",")))
         buildConfigField("String", "MOBILE_LINUX_SDK_VERSION", "\"$mobileLinuxSdkVersion\"")
         buildConfigField("boolean", "FUSION_AVAILABLE", fusionAvailable.toString())
         buildConfigField("String", "LOCAL_APP_MARKET_API_ROOT", groovy.json.JsonOutput.toJson(localAppMarketApiRoot))
@@ -228,6 +229,10 @@ android {
     }
 
     packaging {
+        // Compress DEX in standalone APKs without changing bytecode or AAB delivery.
+        dex {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -280,12 +285,13 @@ listOf("play", "direct").forEach { distribution ->
     val capitalized = distribution.replaceFirstChar(Char::uppercaseChar)
     val stageAssets = tasks.register<Exec>("stage${capitalized}MobileLinuxAssets") {
         group = "build"
-        description = "Stage verified two-ABI Mobile Linux rootfs and native provenance assets ($distribution)."
+        description = "Stage verified target-ABI Mobile Linux rootfs and native provenance assets ($distribution)."
 
         val nativeRoot = layout.buildDirectory.dir("mobileLinuxNative/$distribution/native-support")
         val sdkSource = layout.buildDirectory.file("mobileLinuxNative/$distribution/sdk-source.json")
         val assetsRoot = layout.buildDirectory.dir("generated/mobileLinux/$distribution/assets/mobile-linux")
 
+        inputs.property("targetAbis", targetAbis)
         inputs.dir(mobileLinuxRootfsEvidenceDir)
             .withPropertyName("rootfsReleaseEvidence")
             .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)

@@ -2,6 +2,7 @@ package com.lingxi.code.settings
 
 import android.content.Context
 import android.os.Build
+import com.lingxi.code.BuildConfig
 import com.lingxi.code.bindings.android.AndroidMobileLinuxConfigFfi
 import com.lingxi.code.bindings.android.AndroidMobileLinuxEventSink
 import com.lingxi.code.bindings.android.AndroidMobileLinuxRootfsStager
@@ -46,7 +47,8 @@ object LinuxRuntimeBridge {
         context.applicationContext.filesDir.canonicalFile.absolutePath
 
 
-    private fun abi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
+    internal fun bundledAbi(): String? =
+        selectBundledAbi(Build.SUPPORTED_ABIS.orEmpty(), BuildConfig.MOBILE_LINUX_ABIS)
 
     fun configForWorkspace(
         context: Context,
@@ -59,7 +61,7 @@ object LinuxRuntimeBridge {
         check(hostDirectory.isDirectory || hostDirectory.mkdirs()) {
             "Android PRoot workspace is unavailable: $hostPath"
         }
-        val selectedAbi = abi()
+        val selectedAbi = checkNotNull(bundledAbi()) { "No supported ABI for the bundled Linux runtime" }
         val identity = bundledIdentity(context, selectedAbi, RootfsBrandIdentity(paths.brandId, paths.linuxUser, paths.configDirName))
         return mobileLinuxConfig(
             brandId = paths.brandId,

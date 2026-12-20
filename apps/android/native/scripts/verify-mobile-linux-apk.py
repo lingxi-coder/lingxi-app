@@ -19,7 +19,7 @@ ROOTFS_EVIDENCE = {
 }
 
 
-def staged_assets(assets_root, source):
+def staged_assets(assets_root, source, abis):
     if assets_root.is_symlink() or not assets_root.is_dir():
         raise ValueError("staged Mobile Linux rootfs assets are missing")
     pins_path = assets_root / "mobile-linux-pins.json"
@@ -27,8 +27,8 @@ def staged_assets(assets_root, source):
         raise ValueError("staged Mobile Linux rootfs pins are missing")
     pins = json.loads(pins_path.read_text())
     releases = pins.get("rootfs", {}).get("release_archives", {})
-    if set(releases) != set(native.ABIS):
-        raise ValueError("staged rootfs must cover both Android ABIs")
+    if set(releases) != abis:
+        raise ValueError("staged rootfs must match requested Android ABIs")
     required = {
         "mobile-linux-pins.json", "runtime-pins.json",
         "native-manifest.json", "mobile-linux-sdk-source.json", "licenses/NOTICE.md",
@@ -51,6 +51,8 @@ def staged_assets(assets_root, source):
             raise ValueError(f"symlinked Mobile Linux asset: {path}")
         if path.is_file():
             files[path.relative_to(assets_root).as_posix()] = path
+    if any(name.startswith("rootfs/") and name.split("/")[1] not in abis for name in files):
+        raise ValueError("unexpected rootfs ABI in staging")
     if not required <= files.keys():
         raise ValueError(f"staged Mobile Linux assets are missing: {sorted(required - files.keys())}")
     for asset, original in (
@@ -75,7 +77,7 @@ def verify_apk(apk, source, jni_root, assets_root, abis=None):
     if not abis or not abis <= native.ABIS.keys():
         raise ValueError("APK ABIs must contain arm64-v8a, x86_64, or both")
     native.verify(source, jni_root, abis)
-    assets = staged_assets(assets_root, source)
+    assets = staged_assets(assets_root, source, abis)
     expected = {
         f"lib/{abi}/{name}": native.sha256((source / "jniLibs" if name in native.SUPPORT else jni_root) / abi / name)
         for abi in abis for name in native.SUPPORT | {"libandroid_aar.so"}

@@ -261,6 +261,12 @@ export class SessionRuntime {
   private readonly queuedModUiRequests: Array<{ send(): void; reject(error: Error): void }> = [];
   private archiving = false;
   private changingWorkspace = false;
+  private confirmedTranscript?: { generation: number; path: string };
+
+  ownsLiveTranscript(path: string): boolean {
+    return this.remoteActionReady && !this.archiving && this.ownedTranscriptPath === path
+      && this.confirmedTranscript?.generation === this.generation && this.confirmedTranscript.path === path;
+  }
   private audioOperations = 0;
   private decisionToolBridge?: DecisionToolBridge;
   private dataToolBridge?: DataToolBridge;
@@ -1018,6 +1024,7 @@ export class SessionRuntime {
     if (this.archiving || this.hasActiveWork || this.pendingCron.size > 0 || this.activeCronExecutions > 0 || this.isStarting) {
       throw new Error('Wait for active work and pending interactions before changing this chat’s directory.');
     }
+    this.confirmedTranscript = undefined;
     this.changingWorkspace = true;
     this.notifyActivityChanged();
     let released = false;
@@ -1040,7 +1047,13 @@ export class SessionRuntime {
   }
 
   getWorkspaceState(): Promise<SessionWorkspaceState> {
-    return this.requireClient().getWorkspaceState();
+    const client = this.requireClient(), generation = this.generation;
+    return client.getWorkspaceState().then(state => {
+      if (client === this.client && generation === this.generation && !this.changingWorkspace) {
+        this.confirmedTranscript = state.transcript_path ? { path: state.transcript_path, generation } : undefined;
+      }
+      return state;
+    });
   }
 
   async getSessionUsageContext(revision: SessionUsageRevision) {
@@ -2215,6 +2228,7 @@ export class SessionRuntime {
 
   private readonly sideChatRecovery = new SideChatRecovery();
   private savedSidesOwner?: string;
+  private savedSidesFailed = false;
 
   private async openSavedSides(): Promise<void> {
     const storage = this.opts.sideChatStorage;
@@ -2225,21 +2239,29 @@ export class SessionRuntime {
     if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
       !this.opts.accessState?.().trusted) return;
     const account = storage.account();
-    if (this.savedSidesOwner === account) return;
-    if (this.savedSidesOwner !== undefined) {
+    if (this.savedSidesOwner === account && !this.savedSidesFailed) return;
+    if (this.savedSidesOwner !== undefined && this.savedSidesOwner !== account) {
       if (this.liveSideChats.size || this.pendingSideCreates.size || this.sideChatRecovery.size) {
         throw new Error('Reopen the conversation after switching Side Chat accounts.');
       }
       this.sideChatRecovery.clear();
     }
     this.savedSidesOwner = account;
-    const warn = () => this.diagnostics.add('warn', 'host', 'Side Chat local recovery unavailable');
+    if (this.savedSidesFailed) this.broadcastClientEvent({ type: 'side_chat_error', message: 'side_chat_local_recovery_retrying' });
+    this.savedSidesFailed = false;
+    const warn = (phase = 'storage') => {
+      this.diagnostics.add('warn', 'host', diagnosticEvent('side_chat_recovery_failed', { sessionId: this.sessionId, phase }));
+      if (phase === 'save' || phase === 'remove') return;
+      if (generation !== this.generation || client !== this.client || this.disposing || this.disposed || storage.account() !== account) return;
+      this.savedSidesFailed = true;
+      this.broadcastClientEvent({ type: 'side_chat_error', message: 'side_chat_local_recovery_failed' });
+    };
     this.sideChatRecovery.attach(new SideChatStore(storage, account, this.sessionId, this.projectPath, this.sessionMode, warn));
     void this.sideChatRecovery.resumeSaved(command => {
       if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
         !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
       client.sendCommand(command);
-    }, warn).catch(warn);
+    }, warn).catch(() => warn('load'));
   }
   private readonly sideCommands = new Map<string, Set<string>>();
   private readonly liveSideChats = new Set<string>();
@@ -2922,6 +2944,7 @@ export class SessionRuntime {
         this.installAudioSessionContext(client, generation, event);
         return;
       }
+      if (event.type === 'session_started' || event.type === 'session_resumed' || event.type === 'session_ended') this.confirmedTranscript = undefined;
       if (event.type === 'session_started' || event.type === 'session_resumed' || event.type === 'session_ended' || event.type === 'model_changed') this.usageRoute = undefined;
       if (event.type === 'provider_account_routing') {
         try {
@@ -4428,6 +4451,7 @@ export class SessionRuntime {
       }
       assertCurrent();
       this.ownedSessionResumeRequired = false;
+      this.confirmedTranscript = selectedPath ? { generation, path: selectedPath } : undefined;
       void this.openSavedSides().catch(() => this.diagnostics.add('warn', 'host', 'Side Chat owner unavailable'));
     }).finally(() => {
       this.resumeOperationInProgress = false;

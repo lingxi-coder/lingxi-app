@@ -705,10 +705,17 @@ export function useBridge(): UseBridge {
     setResumePreview(null);
   }, []);
 
-  const acceptResumePreview = useCallback(({ requestId, session, messages }: SessionResumePreview) => {
+  const acceptResumePreview = useCallback(({ requestId, session, messages, useLiveHistory }: SessionResumePreview) => {
     const request = resumePreviewRequest.current;
     if (!request || request.published || request.requestId !== requestId
       || request.sessionId !== session.sessionId || request.mode !== session.mode) return;
+    if (useLiveHistory) {
+      const live = runtimeStatesRef.current.get(session.sessionId);
+      if (live?.connection.status !== 'connected' || !live.conversation.items.length) return;
+      request.published = true;
+      setResumePreview({ requestId, pickerRequestId: request.pickerRequestId, conversation: live.conversation });
+      return;
+    }
     request.published = true;
     // The preview belongs only to the transcript display. Normal lifecycle
     // events still own permissions, runtime state and final replay.

@@ -3443,6 +3443,20 @@ export class HostController {
     }
     let source = existing?.projectPath ?? project;
     const catalogStartedAt = performance.now();
+    // A verified, still-mounted transcript can be displayed read-only during
+    // catalog lookup. Never reuse the UUID alone for an alternate copy.
+    const livePath = selection?.transcriptPath;
+    if (publishPreview && livePath && existing?.projectPath === project
+      && existing.ownsLiveTranscript?.(livePath) && this.settings.isTrustedWorkspace(project)
+      && !this.settings.isSessionArchived(ref) && admitted()) {
+      const owner = this.settings.conversationSpaces.find(ref);
+      if (owner && owner.mode === existing.sessionMode && owner.mode === this.settings.conversationSpaces.activeMode
+        && (generation === undefined || generation === this.navigationGeneration)) {
+        publishPreview({
+          session: { projectPath: project, sessionId: ref.sessionId, mode: owner.mode }, messages: [], useLiveHistory: true,
+        }, () => admitted() && this.bridge.get(ref.sessionId) === existing && existing.ownsLiveTranscript(livePath));
+      }
+    }
     const allowCatalogPreview = publishPreview && !existing && typeof this.sessionCatalog.selectForOpen === 'function';
     let catalogPreview: Promise<TranscriptHistoryPage | undefined> | undefined;
     const select: ProjectSessionCatalog['select'] = async (projectPath, sessionId, exact) => {
@@ -3499,8 +3513,14 @@ export class HostController {
     let previewImageSource: HostController['previewImageSource'];
     let openFinished = false;
     if (selection && existing) {
-      const state = existing.connectionState.status === 'connected' ? await existing.getWorkspaceState() : undefined;
-      if (existing.projectPath !== source || state?.transcript_path !== session?.path) {
+      const started = performance.now();
+      const cached = existing.projectPath === source && !!session?.path && existing.ownsLiveTranscript?.(session.path);
+      const path = cached ? session.path : existing.connectionState.status === 'connected'
+        ? (await existing.getWorkspaceState()).transcript_path : undefined;
+      this.diagnostics.add('info', 'host', diagnosticEvent('session_open_workspace_checked', {
+        sessionId: ref.sessionId, cached: !!cached, durationMs: Math.round(performance.now() - started),
+      }));
+      if (existing.projectPath !== source || path !== session?.path) {
         releaseCopy = existing.beginWorkspaceChange();
       }
     }
@@ -3567,6 +3587,7 @@ export class HostController {
           throw new Error('The Local App authoring workspace changed');
         }
       }
+      const publicationStarted = performance.now();
       const result = await this.settings.conversationSpaces.select(known, source, (recorded) => {
         // Capture volatile/runtime state in the same final fence as settings.
         // Target preparation does not select it or evict the previous owner.
@@ -3612,6 +3633,10 @@ export class HostController {
           } finally { await rollback.dispose(); }
         }
       });
+      this.diagnostics.add('info', 'host', diagnosticEvent('session_open_selection_completed', {
+        sessionId: ref.sessionId, durationMs: Math.round(performance.now() - publicationStarted),
+        totalMs: Math.round(performance.now() - catalogStartedAt),
+      }));
       if (!result.current) return this.bootstrap();
       if (result.wasArchived) await this.loadProjectSessions(source);
       return this.bootstrap();

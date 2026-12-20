@@ -11,6 +11,7 @@ type SideSubmission = { text?: string; images?: ImageAttachment[]; slash?: SideS
 type Pending = SideSubmission & { hostId: string; sideId?: string; resolve(value: string): void; reject(error: Error): void };
 export function useSideChats(hostId?: string) {
   const [sides, setSides] = useState<Record<string, SideChatState>>({});
+  const [failedHosts, setFailedHosts] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
   const [open, setOpen] = useState(false);
   // Only UI preferences belong in renderer storage. Actual history and model
@@ -65,6 +66,7 @@ export function useSideChats(hostId?: string) {
     return host.onEvent(({ sessionId, sequence, event: raw }) => {
       const event = raw as unknown as SideEnvelope;
       if (event.type === 'session_ended') {
+        setFailedHosts(current => { const next = new Set(current); next.delete(sessionId); return next; });
         setSides((current) => Object.fromEntries(Object.entries(current).filter(([, side]) => side.hostId !== sessionId)));
         for (const [id, request] of pending.current) if (request.hostId === sessionId) { request.reject(new Error('Host ended')); pending.current.delete(id); }
         for (const [key, slash] of pendingSlash.current) if (slash.hostId === sessionId) pendingSlash.current.delete(key);
@@ -167,6 +169,14 @@ export function useSideChats(hostId?: string) {
         }
         setSides((current) => { const next = { ...current }; delete next[id]; return next; });
       } else if (event.type === 'side_chat_error') {
+        if (!id && !event.request_id && event.message === 'side_chat_local_recovery_retrying') {
+          setFailedHosts(current => { const next = new Set(current); next.delete(sessionId); return next; });
+          return;
+        }
+        if (!id && !event.request_id && event.message === 'side_chat_local_recovery_failed') {
+          setFailedHosts(current => new Set(current).add(sessionId));
+          return;
+        }
         if (request?.slash) pendingSlash.current.delete(`${sessionId}:${request.slash.sideId}:${request.slash.turnId}`);
         const error = new Error(event.message ?? 'Side Chat request failed');
         // End has no request_id. Keep the child read-only after a failed
@@ -194,6 +204,13 @@ export function useSideChats(hostId?: string) {
       }
     });
   }, [send]);
+  const retryRecovery = useCallback(() => {
+    if (!hostId) return;
+    setFailedHosts(current => { const next = new Set(current); next.delete(hostId); return next; });
+    void send(hostId, { type: 'side_chat_list' }).catch(() => {
+      setFailedHosts(current => new Set(current).add(hostId));
+    });
+  }, [hostId, send]);
   useEffect(() => { if (hostId) void send(hostId, { type: 'side_chat_list' }).catch(() => undefined); }, [hostId, send]);
   useEffect(() => () => { for (const request of pending.current.values()) request.reject(new Error('Side Chat closed')); pending.current.clear(); pendingSlash.current.clear(); }, []);
   const create = useCallback(async (text?: string) => {
@@ -274,7 +291,7 @@ export function useSideChats(hostId?: string) {
       localStorage.setItem('side-chat-view:' + hostId, JSON.stringify({ id: selected.id, open }));
     } catch { /* Private windows can still recover from the native snapshot. */ }
   }, [hostId, selected?.id, selectedId, restoredFor, open]);
-  return { sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
+  return { recoveryFailed: !!hostId && failedHosts.has(hostId), retryRecovery, sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
     draft(id: string, draft: string) { setSides((current) => {
       const side = current[id];
       if (!side || side.draft === draft) return current;

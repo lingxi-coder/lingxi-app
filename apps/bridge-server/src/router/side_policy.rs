@@ -12,6 +12,8 @@ pub(super) struct DesktopSidePolicy(pub Arc<dyn SideChatFactory>);
 
 fn instructions(existing: Option<&Utf16JsonProjection>) -> Result<Utf16JsonProjection, String> {
     let mut units = match existing {
+        // Optional raw JSON projections can round-trip None as explicit null.
+        Some(value) if value.at_pointer("").is_some_and(|root| root.is_null()) => Vec::new(),
         Some(value) => value
             .string_units("")
             .ok_or("invalid appended system prompt")?,
@@ -45,6 +47,17 @@ impl SideChatFactory for DesktopSidePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_append_round_trips_as_json_null() {
+        let null = Utf16JsonProjection::from_serde_value(&serde_json::Value::Null).unwrap();
+        assert_eq!(
+            instructions(Some(&null)).unwrap().string_at(""),
+            Some(POLICY)
+        );
+        let invalid = Utf16JsonProjection::from_serde_value(&serde_json::json!(false)).unwrap();
+        assert!(instructions(Some(&invalid)).is_err());
+    }
 
     #[test]
     fn side_policy_preserves_host_units_and_is_idempotent_on_restore() {

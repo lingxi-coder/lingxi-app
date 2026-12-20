@@ -226,3 +226,38 @@ test('a pending local account read cannot prematurely bind side storage to anony
   host.client = null;
   await runtime.dispose();
 });
+
+test('a failed restore remains retriable in the same account and preserves raw history', async t => {
+  const { storage, store } = environment(t);
+  const raw = '{"version":1,"host_session_id":"sess:' + session + '","side_id":"' + child +
+    '","context":{"config":{"append_system_prompt":null,"model":"test"},"history":[9223372036854775807]}}';
+  store().save(child, { context: raw, events: [] });
+  const runtime = new SessionRuntime({ sessionId: session, expectedSessionMode: 'code', projectPath: '/project',
+    sideChatStorage: storage, launchConfig: () => ({ workspace: '/project', trusted: true }),
+    accessState: () => ({ workspace: '/project', trusted: true }) });
+  const host = runtime as any;
+  const renderer: ClientEvent[] = [];
+  const restores: string[] = [];
+  const client = Object.assign(new EventEmitter(), {
+    sendCommand(command: ClientCommand) {
+      if (command.type !== 'side_chat_restore') return;
+      restores.push(command.checkpoint_json);
+      client.emit('event', restores.length === 1
+        ? { type: 'side_chat_error', side_id: child, message: 'rejected' }
+        : { type: 'side_chat_snapshot', side_id: child, events_json: [] });
+    },
+  });
+  host.client = client;
+  host.activeWorkspace = '/project';
+  host.broadcastClientEvent = (event: ClientEvent) => renderer.push(event);
+  host.wireClient(client, host.generation);
+  await runtime.dispatchCommand({ type: 'side_chat_list' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(renderer.some(e => e.type === 'side_chat_error' && e.message === 'side_chat_local_recovery_failed'));
+  await runtime.dispatchCommand({ type: 'side_chat_list' });
+  await runtime.dispatchCommand({ type: 'side_chat_list' });
+  assert.deepEqual(restores, Array(2).fill(raw.replace('"append_system_prompt":null,', '')));
+  assert.equal(renderer.filter(e => e.type === 'side_chat_snapshot').length, 1);
+  host.client = null;
+  await runtime.dispose();
+});

@@ -339,3 +339,34 @@ test('archive revokes an older project restore even when its target UUID is disc
   assert.equal(f.bridge.get(), undefined);
   assert.equal(f.settings.getPublic().activeSession?.sessionId, otherId);
 });
+
+test('warm selection previews the verified live transcript before catalog IO and avoids workspace snapshot', async t => {
+  const f = await fixture(t);
+  const selection = { scope: 'all', transcriptPath: f.path };
+  const live = { ...f.ref, sessionMode: 'code', connectionState: { status: 'connected' },
+    ownsLiveTranscript: (path: string) => path === f.path,
+    getWorkspaceState: async () => { throw new Error('unexpected full workspace request'); } };
+  f.setRuntime(live);
+  f.bridge.openSession = async () => live;
+  const select = f.catalog.select;
+  f.catalog.select = async () => {
+    assert.deepEqual(f.sent[0], { channel: CH_SESSION_RESUME_PREVIEW, payload: {
+      requestId: 'live-test', session: { ...f.ref, mode: 'code' }, messages: [], useLiveHistory: true,
+    } });
+    assert.equal(f.settings.getPublic().activeSession?.sessionId, otherId);
+    return select();
+  };
+  await f.handlers.get(CH_SESSION_OPEN)!(f.event, f.ref.projectPath, sessionId, selection, undefined, undefined, undefined, 'live-test');
+  assert.equal(f.settings.getPublic().activeSession?.sessionId, sessionId);
+});
+
+test('an alternate transcript sharing the UUID cannot preview live history', async t => {
+  const f = await fixture(t);
+  let checked = false;
+  f.setRuntime({ ...f.ref, sessionMode: 'code', connectionState: { status: 'connected' },
+    ownsLiveTranscript: () => false,
+    getWorkspaceState: async () => { checked = true; return { transcript_path: f.path }; } });
+  await f.handlers.get(CH_SESSION_OPEN)!(f.event, f.ref.projectPath, sessionId, { scope: 'all', transcriptPath: f.path }, undefined, undefined, undefined, 'other-copy');
+  assert.equal(checked, true);
+  assert.deepEqual(f.sent, []);
+});

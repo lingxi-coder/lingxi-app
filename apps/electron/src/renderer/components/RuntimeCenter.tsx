@@ -389,7 +389,8 @@ export function RuntimeCenterOverview({ bridge, sideChats, onManageSources }: { 
         {center.submittedPlan && <OverviewRow icon="file" title={planHeading(center.submittedPlan.content)} subtitle={planStatusLabel(center.submittedPlan.status)} onClick={() => open({ kind: 'plan-document', id: center.submittedPlan!.id })} />}
         <button type="button" className="runtime-summary-create" disabled={!bridge.activeSession} onClick={createOutput}>{tr('desktop_runtime_create_output')}</button>
       </SummarySection>
-      {Boolean(sideChats?.sides.length || Object.values(center.agents).some(agent => agent.agent_type === 'side_question')) && <SummarySection label={tr('desktop_runtime_side_chats')}>
+      {Boolean(sideChats?.recoveryFailed || sideChats?.sides.length || Object.values(center.agents).some(agent => agent.agent_type === 'side_question')) && <SummarySection label={tr('desktop_runtime_side_chats')}>
+        {sideChats?.recoveryFailed && <OverviewRow icon="chat" title={tr('desktop_history_retry')} onClick={sideChats.retryRecovery} />}
         {sideChats?.sides.map(side => <OverviewRow key={side.id} icon="chat" title={sideChatTitle(side.conversation.items)}
           onClick={() => { sideChats.select(side.id); sideChats.setOpen(true); closeOverview(false); }} />)}
         {Object.values(center.agents).filter(agent => agent.agent_type === 'side_question').map(agent => <OverviewRow key={agent.agent_id} icon="chat" title={agent.name || tr('desktop_runtime_side_chat')} onClick={() => open({ kind: 'agent', id: agent.agent_id })} />)}

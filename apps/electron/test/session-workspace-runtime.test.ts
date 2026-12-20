@@ -1577,3 +1577,18 @@ test('same-UUID replacement disposes the old owner without tombstoning replaceme
   assert.equal(isRuntimeRemovedState(sent.at(-1)?.payload.event), true);
   await manager.dispose();
 });
+
+test('live transcript identity requires both resume proofs and expires on workspace change', async t => {
+  const { runtime, client, acknowledgement } = selectedResumeRuntime(t);
+  const path = '/saved/selected.jsonl';
+  const pending = runtime.resumeOwnedSession(path);
+  resumeProof(client);
+  assert.equal(runtime.ownsLiveTranscript(path), false);
+  acknowledgement.resolve(undefined);
+  await pending;
+  assert.equal(runtime.ownsLiveTranscript(path), true);
+  assert.equal(runtime.ownsLiveTranscript('/other/selected.jsonl'), false);
+  const release = runtime.beginWorkspaceChange();
+  release();
+  assert.equal(runtime.ownsLiveTranscript(path), false);
+});

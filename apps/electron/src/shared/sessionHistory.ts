@@ -15,6 +15,7 @@ export function isHistoryImageReference(value: unknown): value is string {
 }
 
 export interface SessionHistoryPreview {
+  useLiveHistory?: boolean;
   session: { projectPath: string; sessionId: string; mode: 'chat' | 'code' };
   messages: MessageDto[];
 }

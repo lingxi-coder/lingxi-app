@@ -30,7 +30,7 @@ export class SideChatStore {
     private readonly sessionId: string,
     project: string,
     mode: string,
-    private readonly warn: () => void,
+    private readonly warn: (phase: 'save' | 'remove' | 'read' | 'decrypt' | 'validate') => void,
   ) {
     this.owner = digest(JSON.stringify([account, sessionId, project, mode]));
     this.directory = join(storage.root, this.owner);
@@ -70,14 +70,14 @@ export class SideChatStore {
       } catch {
         /* encrypted temporary file only */
       }
-      this.warn();
+      this.warn('save');
       return false;
     }
   }
 
   remove(id: string): boolean {
     if (this.storage.account() !== this.account) {
-      this.warn();
+      this.warn('remove');
       return false;
     }
     const path = this.path(id);
@@ -90,7 +90,7 @@ export class SideChatStore {
       return true;
     } catch (error) {
       if (missing(error)) return true;
-      this.warn();
+      this.warn('remove');
       return false;
     }
   }
@@ -101,14 +101,19 @@ export class SideChatStore {
     try {
       names = readdirSync(this.directory);
     } catch (error) {
-      if (!missing(error)) this.warn();
+      if (!missing(error)) this.warn('read');
       return result;
     }
     for (const name of names) {
       if (!/^[a-f0-9]{64}\.enc$/.test(name)) continue;
+      let phase: 'read' | 'decrypt' | 'validate' = 'read';
       try {
         const file = join(this.directory, name);
-        const row = JSON.parse(this.secureVault().decryptString(readFileSync(file)));
+        const bytes = readFileSync(file);
+        phase = 'decrypt';
+        const plaintext = this.secureVault().decryptString(bytes);
+        phase = 'validate';
+        const row = JSON.parse(plaintext);
         if (
           row.version !== 1 ||
           row.owner !== this.owner ||
@@ -137,7 +142,7 @@ export class SideChatStore {
         this.nextOrder = Math.max(this.nextOrder, order);
         result.set(row.id, { context: row.context, events: row.events });
       } catch {
-        this.warn();
+        this.warn(phase);
       }
     }
     return new Map([...result].sort(([a], [b]) => this.order.get(a)! - this.order.get(b)!));

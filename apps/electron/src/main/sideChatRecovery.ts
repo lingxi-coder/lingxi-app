@@ -5,6 +5,22 @@ export interface SideCheckpoint {
   context: string;
   events: string[];
 }
+// Older engines project explicit JSON null as a non-string prompt. Omit only
+// this optional field, preserving raw tool payloads (including 64-bit numbers).
+export function compatibleSideContext(raw: string): string {
+  const key = '"append_system_prompt":null';
+  const index = raw.indexOf(key);
+  if (index < 0 || index !== raw.lastIndexOf(key)) return raw;
+  const end = index + key.length;
+  const candidate = raw[end] === ',' ? raw.slice(0, index) + raw.slice(end + 1)
+    : raw.slice(0, raw[index - 1] === ',' ? index - 1 : index) + raw.slice(end);
+  try {
+    if (JSON.parse(raw)?.context?.config?.append_system_prompt === null &&
+        JSON.parse(candidate)?.context?.config?.append_system_prompt === undefined) return candidate;
+  } catch { /* The engine validates malformed checkpoints. */ }
+  return raw;
+}
+
 interface PendingRestore {
   resolve(): void;
   reject(error: Error): void;
@@ -33,17 +49,19 @@ export class SideChatRecovery {
     this.store = store;
   }
 
-  async resumeSaved(send: (command: ClientCommand) => void, warn: () => void): Promise<void> {
+  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void): Promise<void> {
     if (!this.store) return;
     const entries = this.store.load();
     for (const [id, checkpoint] of entries) {
-      if (this.checkpoints.has(id)) continue;
+      if (this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
       this.checkpoints.set(id, checkpoint);
       try {
         await this.restore(send, [[id, checkpoint]]);
-      } catch {
-        this.checkpoints.delete(id);
-        warn();
+      } catch (error) {
+        if (this.checkpoints.get(id) === checkpoint) this.checkpoints.delete(id);
+        const message = error instanceof Error ? error.message : '';
+        warn(message === 'Side Chat recovery timed out.' ? 'timeout'
+          : message === 'invalid appended system prompt' ? 'append_prompt' : 'restore');
       }
     }
   }
@@ -132,7 +150,7 @@ export class SideChatRecovery {
           send({
             type: 'side_chat_restore',
             side_id: id,
-            checkpoint_json: checkpoint.context,
+            checkpoint_json: compatibleSideContext(checkpoint.context),
             events_json: checkpoint.events,
           });
         } catch (error) {

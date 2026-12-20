@@ -293,15 +293,7 @@ fn project_cold_display(
     for row in &mut state.history {
         crate::boot::history_image::reference_captured_images(row);
     }
-    let captured_ids = source
-        .iter()
-        .filter(|row| !row.is_sidechain)
-        .filter_map(|row| {
-            uuid::Uuid::parse_str(&row.uuid)
-                .ok()
-                .map(MessageId::from_uuid)
-        })
-        .collect();
+    let captured_ids = captured_message_ids(source);
     let tool_results = orchestrator::resume::client_state_tool_results_from_messages(&visible);
     let timestamps = display_timestamps(&visible);
     let overview = project_earlier_plans(&rows[..start], session_id);
@@ -313,6 +305,28 @@ fn project_cold_display(
         has_earlier: start > 0 || boundary > 0,
         overview,
     }
+}
+
+// Session replay groups assistant blocks by the inner message.id. In particular,
+// API errors can have an inner UUID different from the persisted envelope UUID.
+// Include both across all pages so older rows cannot reappear as live additions.
+fn captured_message_ids(rows: &[session::jsonl::JsonlMessage]) -> HashSet<MessageId> {
+    let mut ids = HashSet::new();
+    for row in rows.iter().filter(|row| !row.is_sidechain) {
+        if let Ok(id) = uuid::Uuid::parse_str(&row.uuid) {
+            ids.insert(MessageId::from_uuid(id));
+        }
+        if row.message_type == "assistant" {
+            if let Some(id) = row
+                .message
+                .string_at("/id")
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            {
+                ids.insert(MessageId::from_uuid(id));
+            }
+        }
+    }
+    ids
 }
 
 fn display_timestamps(rows: &[session::jsonl::JsonlMessage]) -> HashMap<String, i64> {
@@ -1910,6 +1924,39 @@ mod tests {
             displayed[2].transcript_uuid,
             Some(added.id().as_uuid().to_string())
         );
+    }
+
+    #[test]
+    fn cold_resume_does_not_append_an_old_api_error_after_a_later_prompt() {
+        let session_id = uuid::Uuid::new_v4();
+        let outer = uuid::Uuid::new_v4();
+        let inner = uuid::Uuid::new_v4();
+        let next = uuid::Uuid::new_v4();
+        let source = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "type":"assistant","uuid":outer,"sessionId":session_id,"parentUuid":null,
+                "timestamp":"2026-12-19T00:00:00Z","isApiErrorMessage":true,"error":"unknown",
+                "message":{"role":"assistant","id":inner,"model":"<synthetic>",
+                    "content":[{"type":"text","text":"Request timed out"}],"stop_reason":"stop_sequence"}
+            }),
+            serde_json::json!({
+                "type":"user","uuid":next,"sessionId":session_id,"parentUuid":outer,
+                "timestamp":"2026-12-19T00:00:01Z","message":{"role":"user","content":"next prompt"}
+            })
+        );
+        let loaded = session::jsonl::route_lines(&source);
+        let window = project_cold_display(&loaded, session_id, None);
+        assert!(window.captured_ids.contains(&MessageId::from_uuid(outer)));
+        let mut live = window.history.clone();
+        assert_eq!(live[0].id().as_uuid(), inner);
+        live.push(ConversationMessage::user(
+            MessageId::new(),
+            "new input".into(),
+        ));
+        let mut display = window.history;
+        merge_live_display_history(&mut display, &live, window.captured_ids);
+        assert_eq!(display, live);
     }
 
     #[test]

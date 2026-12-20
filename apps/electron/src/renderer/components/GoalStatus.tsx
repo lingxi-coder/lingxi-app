@@ -11,7 +11,7 @@ export function GoalStatus({ objective, disabled, running, cancelling, turnStart
   running: boolean;
   cancelling: boolean;
   turnStartedAt?: number;
-  onClear(): Promise<void>;
+  onClear?(): Promise<void>;
   onPause(): Promise<void>;
   onResume(): Promise<void>;
 }) {
@@ -44,7 +44,7 @@ export function GoalStatus({ objective, disabled, running, cancelling, turnStart
         </>}
       </div>
       <div className="goal-status-actions">
-        <button type="button" disabled={busy} aria-label={tr("desktop_ui_goal_clear")} title={tr("desktop_ui_goal_clear")} onClick={() => { void perform(onClear, 'desktop_ui_goal_delete_failed'); }}><Icon name="trash" size={14} /></button>
+        <button type="button" disabled={busy || !onClear} aria-label={tr("desktop_ui_goal_clear")} title={tr(onClear ? "desktop_ui_goal_clear" : "desktop_ui_goal_unavailable")} onClick={() => { if (onClear) void perform(onClear, 'desktop_ui_goal_delete_failed'); }}><Icon name="trash" size={14} /></button>
         <button type="button" disabled={busy} aria-label={running ? tr("desktop_ui_goal_pause") : tr("desktop_ui_goal_resume")} title={running ? tr("desktop_ui_goal_pause_hint") : tr("desktop_ui_goal_resume_hint")} onClick={() => { void perform(running ? onPause : onResume, 'desktop_ui_goal_update_failed'); }}><Icon name={running ? 'pauseCircle' : 'playCircle'} size={14} /></button>
         <button type="button" aria-label={expanded ? tr("desktop_ui_goal_collapse") : tr("desktop_ui_goal_expand")} title={expanded ? tr("desktop_ui_goal_collapse") : tr("desktop_ui_goal_expand")} aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(value => !value)}><Icon name={expanded ? 'collapse' : 'expand'} size={14} /></button>
       </div>

@@ -47,6 +47,7 @@ function foldGoal(items: readonly RunItem[], initial: GoalState, start = 0): Goa
         || GOAL_TERMINAL_PREFIXES.some(prefix => item.text.startsWith(prefix)))
     ) active = false;
   }
+  if (!active || !objective.trim()) return emptyGoal;
   return active === initial.active && objective === initial.objective ? initial : { active, objective };
 }
 

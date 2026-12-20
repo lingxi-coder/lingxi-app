@@ -669,6 +669,7 @@
   "desktop_chat_file_path_failed": "「%1$s」のローカルパスを取得できません。保存してから追加してください。",
   "desktop_chat_file_add_failed": "「%1$s」を追加できませんでした。",
   "desktop_chat_side_chat_images": "サイドチャットを開いてから画像を送信してください。",
+  "desktop_chat_side_main_required": "長時間のタスクはメインチャットで実行してください。サイドチャットでは質問、確認、小さな変更ができます。",
   "desktop_chat_slash_wait": "実行中のタスクが完了してから/コマンドを実行してください。",
   "desktop_chat_pending_images": "送信待ちメッセージは画像に未対応です。現在のタスクの完了をお待ちください。",
   "desktop_chat_command_unavailable": "このコマンドは使用できません。",

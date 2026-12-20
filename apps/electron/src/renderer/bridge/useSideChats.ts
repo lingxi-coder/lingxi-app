@@ -3,7 +3,7 @@ import type { ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge
 import type { AllowedClientCommand } from '../../shared/clientCommands';
 import { appendUserPrompt } from './conversation';
 import type { ImageAttachment } from './imageInput';
-import { admitQueuedPrompt, queueSidePrompt, restoreQueuedDrafts, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
 import { acknowledgeSideSlashPrompt, isSideSlashTerminalError, restoreSideSlashPromptAfterError, type SideSlashSubmissionSnapshot } from './sideSlashDraftRecovery.js';
 
 type SideEnvelope = { type: string; side_id?: string; side_ids?: string[]; request_id?: string; events_json?: string[]; request?: PermissionRequest; event_json?: string; message?: string };
@@ -244,7 +244,7 @@ export function useSideChats(hostId?: string) {
       setSides(current => {
         const latest = current[side.id];
         if (!latest || (queued && latest.queued[0] !== queued)) return current;
-        return { ...current, [side.id]: { ...(queued ? restoreQueuedDrafts(latest) : latest), error: String(error) } };
+        return { ...current, [side.id]: { ...(queued ? rejectQueuedPrompt(latest, queued) : latest), error: String(error) } };
       });
       if (!queued) throw error;
     }
@@ -261,7 +261,8 @@ export function useSideChats(hostId?: string) {
     for (const side of Object.values(sides)) {
       const row = side.queued[0];
       if (!row || side.conversation.running || side.restoring || side.closing || submitting.current.has(side.id)) continue;
-      void submit(side, sideCommandInput(row.text), undefined, undefined, row);
+      const images = row.attachments.map(({ media_type, base64 }) => ({ media_type, base64 }));
+      void submit(side, sideCommandInput(row.text, images), undefined, undefined, row);
     }
   }, [sides, busyIds, submit]);
   const visibleSides = Object.values(sides).filter((side) => side.hostId === hostId);
@@ -279,15 +280,16 @@ export function useSideChats(hostId?: string) {
       if (!side || side.draft === draft) return current;
       return { ...current, [id]: { ...side, draft, draftRevision: side.draftRevision + 1 } };
     }); },
-    images(id: string, images: ImageAttachment[]) { setSides((current) => {
+    images(id: string, update: ImageAttachment[] | ((current: ImageAttachment[]) => ImageAttachment[])) { setSides((current) => {
       const side = current[id];
       if (!side) return current;
+      const images = typeof update === 'function' ? update(side.images) : update;
       const unchanged = side.images.length === images.length && side.images.every((image, index) => image.id === images[index]?.id);
       if (unchanged) return current;
       return { ...current, [id]: { ...side, images, draftRevision: side.draftRevision + 1 } };
     }); },
     sendPrompt(side: SideChatState) {
-      if (side.conversation.running || side.queued.length) {
+      if (!side.draft.trimStart().startsWith('/')) {
         const now = Date.now();
         setSides(current => current[side.id]?.draftRevision === side.draftRevision
           ? { ...current, [side.id]: queueSidePrompt(current[side.id], now) } : current);

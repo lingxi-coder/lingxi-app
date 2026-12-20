@@ -64,6 +64,9 @@ import type {
 } from '@lingxi/bridge-client';
 
 import type { UseBridge } from '../bridge/bridgeTypes.js';
+import { requiresMainChat } from '../../shared/sideTask';
+import type { SideChatsController } from '../bridge/useSideChats';
+import { PERMISSION_MODE_OPTIONS } from '../model/permissionModes';
 import { sideCreationInput } from '../bridge/sideChatState';
 import { isSideQuestionCommand } from '../bridge/sideQuestion';
 import type { ContextSummarySnapshot } from '../bridge/conversation';
@@ -1851,9 +1854,10 @@ function createFileMention(path: string, color: string): HTMLElement {
   return token;
 }
 
-export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, ready, onOpenSettings, onOpenSettingsPage, onSetTheme, onOpenProviderSettings, onCreateSide }: {
+export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed, bridge, ready, onOpenSettings, onOpenSettingsPage, onSetTheme, onOpenProviderSettings, onCreateSide }: {
   bridge: UseBridge;
   ready: boolean;
+  sideChat?: { controller: SideChatsController; side: NonNullable<SideChatsController['selected']> };
   onCreateSide?(input?: string): Promise<unknown>;
   localAppDraft?: LocalAppDraft;
   onLocalAppDraftConsumed?(nonce: number): void;
@@ -1880,7 +1884,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   const [fileResultIndex, setFileResultIndex] = useState(0);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
-  const [imageAttachments, setImageAttachments] = useState<ImageAttachment[]>([]);
+  const [localImages, setLocalImages] = useState<ImageAttachment[]>([]);
+  const imageAttachments = sideChat?.side.images ?? localImages;
+  const setImageAttachments: typeof setLocalImages = sideChat
+    ? update => sideChat.controller.images(sideChat.side.id, update)
+    : setLocalImages;
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const [sendFailure, setSendFailure] = useState<{ sessionId: string | null; message: string } | null>(null);
   const [imageDragActive, setImageDragActive] = useState(false);
@@ -1928,14 +1936,14 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     bumpDraftGeneration(draftSessionId.current);
   };
   imageAttachmentsRef.current = imageAttachments;
-  const activeSessionId = bridge.activeSession?.sessionId ?? null;
+  const activeSessionId = sideChat?.side.conversation.sessionKey ?? bridge.activeSession?.sessionId ?? null;
   const selectedFusion = fusionChoice?.sessionId === activeSessionId ? fusionChoice.reference : null;
   const fusionDraft = FUSION_AVAILABLE && /^\s*\/fusion(?:\s|$)/i.test(text) && !/^\s*\/fusion\s+(?:setup|clean)\s*$/i.test(text);
   const typedFusion = useMemo(() => {
     if (!FUSION_AVAILABLE) return undefined;
     try { return fusionInvocation(text)?.strategy; } catch { return undefined; }
   }, [text]);
-  const audio = nativeAudioApi();
+  const audio = sideChat ? undefined : nativeAudioApi();
   const voicePrefs = bridge.bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const inputAudioGate = audioFeatureGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot(), 'listen');
   const canDictate = canStartAudio(inputAudioGate);
@@ -1976,7 +1984,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   const mentionEntries = useMemo(() => mentionMenuEntries({
     query: filePicker?.query ?? '', filesOnly: filePicker?.view === 'files', files: fileResults,
     catalog: contextCatalog, running: bridge.running, planActive: bridge.desktop.permissionMode === 'plan',
-    goalAvailable: bridge.desktop.slashCommands.some((entry) => entry.name === 'goal' && !entry.hidden),
+    goalAvailable: !sideChat && bridge.desktop.slashCommands.some((entry) => entry.name === 'goal' && !entry.hidden),
     goalHasAttachments: selectedFiles.length > 0 || imageAttachments.length > 0,
   }), [filePicker?.query, filePicker?.view, fileResults, contextCatalog, bridge.running, bridge.desktop.permissionMode, bridge.desktop.slashCommands, selectedFiles.length, imageAttachments.length]);
   const currentModelDetail = bridge.desktop.modelDetails.find(detail => detail.reference === bridge.desktop.currentModel);
@@ -2048,7 +2056,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
    * choice would be worse than a disabled one. So: enabled exactly when a
    * switch would actually land.
    */
-  const modelControlReady = Boolean(bridge.hosted && !bridge.loading && bridge.connected && activeSessionId);
+  const modelControlReady = sideChat ? ready : Boolean(bridge.hosted && !bridge.loading && bridge.connected && activeSessionId);
   useEffect(() => {
     if (ready) return;
     setPermissionOpen(false);
@@ -2119,7 +2127,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   }, [mentionEntries.length]);
 
   useEffect(() => {
-    if (!fileMenuOpen) return;
+    if (!fileMenuOpen || sideChat) return;
     void Promise.allSettled([
       bridge.refreshSkills?.(), bridge.skillAdmin?.({ action: 'get_catalog' }),
       bridge.pluginAdmin?.({ action: 'get_catalog' }), bridge.refreshSlashCommands(),
@@ -2127,6 +2135,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   }, [fileMenuOpen, activeSessionId, bridge.refreshSkills, bridge.skillAdmin, bridge.pluginAdmin, bridge.refreshSlashCommands]);
 
   useEffect(() => {
+    if (sideChat) return;
     const open = (event: Event) => {
       const mention = (event as CustomEvent<ContextMention>).detail;
       if (mention?.kind === 'skill' || mention?.kind === 'plugin') onOpenSettingsPage(mention.kind === 'skill' ? 'skills' : 'plugins');
@@ -2165,6 +2174,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
 
   useEffect(() => () => {
     imageDraftGeneration.current += 1;
+    if (sideChat) return;
     const previewUrls = new Set(imageAttachmentsRef.current.map((attachment) => attachment.previewUrl));
     for (const draft of draftsBySession.current.values()) {
       for (const attachment of draft.images) previewUrls.add(attachment.previewUrl);
@@ -2211,6 +2221,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     promptHistory.current = null;
     markDraftEdited();
     const snapshot = richPromptSnapshot(editor);
+    if (sideChat) {
+      const draft = snapshot.files.length ? promptWithFileMentions(snapshot.text, snapshot.files) : snapshot.text;
+      sideChat.controller.draft(sideChat.side.id, draft);
+      setSendFailure(null);
+    }
     setText(snapshot.text);
     setSelectedFiles((current) => (
       current.length === snapshot.files.length && current.every((path, index) => path === snapshot.files[index])
@@ -2239,6 +2254,10 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     const editor = input.current;
     if (!editor) return;
 
+    if (sideChat) {
+      draftSessionId.current = activeSessionId;
+      return;
+    }
     const previousSessionId = draftSessionId.current;
     // Keep text drafted during startup when the temporary session becomes real.
     const carryDraft = activeSessionId && !bridge.error
@@ -2288,6 +2307,25 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     slashDismissed.current = false;
     setVisualizationChip(null);
   }, [activeSessionId]);
+
+  // SideChatPanel is keyed by child. Its controller survives panel switches,
+  // queue recovery and delayed acknowledgements. Keep live mention nodes intact.
+  const child = sideChat?.side;
+  useLayoutEffect(() => {
+    const editor = input.current;
+    if (!child || !editor) return;
+    const snapshot = richPromptSnapshot(editor);
+    const current = snapshot.files.length ? promptWithFileMentions(snapshot.text, snapshot.files) : snapshot.text;
+    if (current !== child.draft) {
+      editor.textContent = child.draft;
+      setText(child.draft);
+      setSelectedFiles([]);
+      setSlashQuery(null);
+      setFilePicker(null);
+      savedEditorSelection.current = null;
+      promptHistory.current = null;
+    }
+  }, [child?.draft]);
 
   const linkDraft = bridge.linkDraft;
   useEffect(() => {
@@ -2662,7 +2700,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       && (state.phase === 'failed' || state.phase === 'configurationRequired')) {
       setAudioGuidance(audioSetupGuidance('unavailable', state.detail));
     }
-  }, [flowMode, voicePrefs.conversation.mode, bridge.audioRealtimeState.phase, bridge.audioRealtimeState.detail]);
+  }, [flowMode, voicePrefs.conversation.mode, bridge.audioRealtimeState?.phase, bridge.audioRealtimeState?.detail]);
 
   useEffect(() => {
     if (!audio) {
@@ -2753,7 +2791,13 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     if (candidates.length) markDraftEdited();
     const results = await Promise.all(candidates.map(async (file) => {
       try {
-        return { attachment: await imageFileToAttachment(file) };
+        const attachment = await imageFileToAttachment(file);
+        // Child drafts and slash recovery outlive the mounted editor.
+        if (sideChat && attachment.previewUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(attachment.previewUrl);
+          attachment.previewUrl = `data:${attachment.media_type};base64,${attachment.base64}`;
+        }
+        return { attachment };
       } catch (error) {
         return { error: error instanceof Error ? error.message : tr('desktop_chat_image_read_failed') };
       }
@@ -2847,6 +2891,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     slashDismissed.current = false;
   };
 
+  // The native child admits one prompt at a time, but the editor may
+  // already accept more text while an earlier prompt awaits its ACK.
+  const canSubmit = ready || Boolean(child?.queued.length && !child.closing && !child.restoring);
   const sideCreationPending = useRef(false);
   const notifySendFailure = (message = tr('remote_send_failed'), sessionId = draftSessionId.current) => {
     if (sessionId === draftSessionId.current) setSendFailure({ sessionId, message });
@@ -2854,7 +2901,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   const submit = async () => {
     const snapshot = input.current ? richPromptSnapshot(input.current) : { text, files: selectedFiles };
     const value = promptWithFileMentions(snapshot.text, snapshot.files);
-    if (!ready || flowModeRef.current) return;
+    if (!canSubmit || flowModeRef.current) return;
     setSendFailure(null);
     if (!value) {
       if (imageAttachments.length) notifySendFailure('请先输入问题，再发送图片。');
@@ -2862,6 +2909,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     }
     let slashCommand = snapshot.files.length === 0 ? snapshot.text.trim() : '';
     const sideInput = sideCreationInput(snapshot.text, snapshot.files);
+    const sideRequest = sideChat ? snapshot.text : onCreateSide && sideInput;
+    if (sideRequest && requiresMainChat(sideRequest)) {
+      notifySendFailure(tr('desktop_chat_side_main_required'));
+      return;
+    }
     if (onCreateSide && sideInput !== null) {
       if (sideCreationPending.current) return;
       if (imageAttachments.length) { notifySendFailure(tr('desktop_chat_side_chat_images')); return; }
@@ -2878,13 +2930,42 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     }
     const isSlashCommand = /^\/[^\s/]+(?:\s|$)/.test(slashCommand);
     const isGoalClear = isGoalClearCommand(slashCommand) && !desktopCommandIsShadowed(slashCommand, bridge.desktop.slashCommands);
-    if (bridge.running && isSlashCommand && !isGoalClear
-      && !isSideQuestionCommand(slashCommand, bridge.desktop.slashCommands)) {
+    const canRunDuringTurn = !sideChat && (isGoalClear || isSideQuestionCommand(slashCommand, bridge.desktop.slashCommands));
+    if (bridge.running && isSlashCommand && !canRunDuringTurn) {
       notifySendFailure(tr('desktop_chat_slash_wait'));
       return;
     }
     if (bridge.running && imageAttachments.length && !isSlashCommand) {
       notifySendFailure(tr('desktop_chat_pending_images'));
+      return;
+    }
+    // Only the child can admit commands here. Never fall through to the
+    // parent session's local command dispatcher or tracked prompt transport.
+    if (sideChat) {
+      const { controller, side } = sideChat;
+      const local = /^\/(model|effort|permissions|allowed-tools)(?:\s+([\s\S]+))?$/.exec(slashCommand);
+      try {
+        if (!local) {
+          await controller.sendPrompt({ ...side, draft: snapshot.files.length ? value : snapshot.text, images: imageAttachments });
+          return;
+        }
+        const [, name, arg] = local;
+        if (!arg) {
+          if (name === 'model' || name === 'effort') {
+            setModelOpen(true);
+            setModelSubmenu(name);
+          } else setPermissionOpen(true);
+          controller.draft(side.id, '');
+          return;
+        }
+        const mode = PERMISSION_MODE_OPTIONS.find(option => option.id === arg);
+        const selection = ['auto', 'unset'].includes(arg) ? { type: 'automatic' } : { type: 'level', id: arg };
+        const command = name === 'model' ? { type: 'set_model', model: arg }
+          : name === 'effort' ? { type: 'set_reasoning_selection', selection }
+          : mode ? { type: 'set_permission_mode', mode: mode.id } : null;
+        if (!command) { setPermissionOpen(true); return; }
+        await controller.submit(side, command, side.draft);
+      } catch (error) { notifySendFailure(error instanceof Error ? error.message : String(error)); }
       return;
     }
     if (isSlashCommand && unavailableFusionCommand(slashCommand)) {
@@ -3467,7 +3548,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     syncPromptState();
     updateActiveCompletions();
   };
-  const proactivity = bridge.desktop.conversationControls?.proactivity;
+  const proactivity = !sideChat && bridge.desktop.conversationControls?.proactivity;
   const workspace = bridge.bootstrap?.workspace;
   const providerConfigured = bridge.bootstrap?.providerAccountSnapshot?.modelAvailability?.some(model => model.eligibleAccountIds.length > 0) ?? false;
   const accountUnavailableReason = !providerConfigured ? providerAccountUnavailableReasons(bridge.bootstrap?.providerAccountSnapshot).map(key => tr(key)).join(' · ') : '';
@@ -3485,7 +3566,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
           ? tr('desktop_prompt_working')
           : tr('desktop_prompt_anything');
   const hasPrompt = Boolean(text.trim() || selectedFiles.length);
-  const promptSuggestion = bridge.conversation.promptSuggestion?.uuid !== rejectedSuggestionUuid && ready && !bridge.running && !promptComposing && !text.length
+  const promptSuggestion = !sideChat && bridge.conversation.promptSuggestion?.uuid !== rejectedSuggestionUuid && ready && !bridge.running && !promptComposing && !text.length
     && !bridge.isCancelling && !bridge.pendingPermission && !bridge.pendingAskUserQuestion
     && !selectedFiles.length && !imageAttachments.length && !visualizationChip
     && !filePicker && slashQuery === null
@@ -3504,7 +3585,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   }, []);
   useEffect(() => {
     const sessionId = bridge.conversation.sessionKey;
-    if (!ready || !sessionId) return;
+    if (sideChat || !ready || !sessionId) return;
     void bridge.updatePromptSuggestionContext({ session_id: sessionId,
       focus: suggestionWindowFocused ? 'focused' : 'blurred',
       input_empty: !text.length && !promptComposing && !selectedFiles.length && !imageAttachments.length && !visualizationChip,
@@ -3515,13 +3596,14 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
     bridge.pendingPermission, bridge.pendingAskUserQuestion]);
   useEffect(() => {
     const sessionId = bridge.conversation.sessionKey;
-    if (!ready || !sessionId) return;
+    if (sideChat || !ready || !sessionId) return;
     return () => {
       void bridge.updatePromptSuggestionContext({ session_id: sessionId, focus: 'blurred',
         input_empty: false, pending_permission: false, elicitation_active: false }).catch(() => undefined);
     };
   }, [ready, bridge.conversation.sessionKey, bridge.updatePromptSuggestionContext]);
   useEffect(() => {
+    if (sideChat) return;
     const suggestion = bridge.conversation.promptSuggestion;
     if (!suggestion || shownSuggestionUuids.current.has(suggestion.uuid) || rejectedSuggestionUuid === suggestion.uuid) return;
     if (!promptSuggestion) {
@@ -3535,6 +3617,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
   const acceptPromptSuggestion = () => {
     const editor = input.current;
     if (!editor || !promptSuggestion || richPromptSnapshot(editor).text.length) return;
+    if (sideChat) return;
     const suggestion = bridge.conversation.promptSuggestion;
     if (suggestion) void bridge.promptSuggestionFeedback(suggestion.session_id, suggestion.uuid, 'accepted').catch(() => undefined);
     editor.textContent = promptSuggestion;
@@ -3566,15 +3649,15 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       commandMirror.current.scrollLeft = input.current.scrollLeft;
     }
   }, [text, decorateCommand]);
-  const canStop = bridge.running || runningSubagentIds(bridge.runtimeCenter).length > 0;
+  const canStop = bridge.running || (!sideChat && runningSubagentIds(bridge.runtimeCenter).length > 0);
   const stopTurnButton = (
     <button
       type="button"
       className="composer-submit-button"
-      disabled={!canStop || hasPrompt || bridge.isCancelling}
+      disabled={!canStop || hasPrompt || bridge.isCancelling || !!(child && !child.conversation.running)}
       tabIndex={canStop && !hasPrompt ? 0 : -1}
       onClick={() => invoke(() => bridge.cancel())}
-      aria-label={bridge.isCancelling ? (bridge.running ? tr('desktop_chat_stopping_turn') : tr('desktop_chat_stopping_agents')) : (bridge.running ? tr('desktop_chat_stop_turn') : tr('desktop_chat_stop_agents'))}
+      aria-label={sideChat ? tr('desktop_navigation_stop_side') : bridge.isCancelling ? (bridge.running ? tr('desktop_chat_stopping_turn') : tr('desktop_chat_stopping_agents')) : (bridge.running ? tr('desktop_chat_stop_turn') : tr('desktop_chat_stop_agents'))}
       title={bridge.isCancelling ? tr('chat_stopping') : tr('desktop_stop')}
       style={bridge.isCancelling ? { cursor: 'wait' } : undefined}
     ><ComposerActionIcon action="stop" /></button>
@@ -3611,13 +3694,21 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
           onClose={() => { void stopFlowMode(); }}
         />
       )}
-      {bridge.desktop.storagePaused ? <SessionStorageNotice key={activeSessionId}
+      {!sideChat && bridge.desktop.storagePaused ? <SessionStorageNotice key={activeSessionId}
         disabled={!ready || bridge.sessionLoading || bridge.running}
         onRetry={() => bridge.sendPrompt('继续之前因磁盘空间不足而暂停的任务，沿用此会话和已有历史。')} /> : null}
-      {!ready && accountUnavailableReason && <div className="provider-account-unavailable" role="status" aria-live="polite" style={{ color: t.warn, fontSize: 12, padding: '4px 2px 8px' }}>{accountUnavailableReason}</div>}
-      {goalActive && <GoalStatus key={`${activeSessionId}:${goal.objective}`} objective={goal.objective} disabled={!ready || bridge.sessionLoading} running={bridge.running} cancelling={bridge.isCancelling} turnStartedAt={bridge.conversation.turnStartedAt} onClear={async () => { await bridge.runSlashCommand('/goal clear', []); }} onPause={() => bridge.cancel()} onResume={() => bridge.sendPrompt('Continue pursuing the current goal.')} />}
+      {!sideChat && !ready && accountUnavailableReason && <div className="provider-account-unavailable" role="status" aria-live="polite" style={{ color: t.warn, fontSize: 12, padding: '4px 2px 8px' }}>{accountUnavailableReason}</div>}
+      {goalActive && <GoalStatus key={`${activeSessionId}:${goal.objective}`} objective={goal.objective}
+        disabled={!ready || bridge.sessionLoading} running={bridge.running} cancelling={bridge.isCancelling}
+        turnStartedAt={bridge.conversation.turnStartedAt}
+        onClear={sideChat ? undefined : async () => { await bridge.runSlashCommand('/goal clear', []); }}
+        onPause={() => bridge.cancel()}
+        onResume={async () => {
+          if (sideChat) notifySendFailure(tr('desktop_chat_side_main_required'));
+          else await bridge.sendPrompt('Continue pursuing the current goal.');
+        }} />}
       <ComposerSurface
-        className="beta-composer"
+        className={sideChat ? "beta-composer side-chat-composer" : "beta-composer"}
         onDragOver={(event) => {
           if (!ready || !event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();
@@ -3683,7 +3774,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
             ref={input}
             className="beta-rich-prompt composer-editor-control"
             role="textbox"
-            contentEditable
+            contentEditable={!child?.closing && !child?.restoring}
             suppressContentEditableWarning
             spellCheck
             data-placeholder={promptSuggestion ? '' : promptPlaceholder}
@@ -3717,9 +3808,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
               commandMirror.current.scrollTop = event.currentTarget.scrollTop;
               commandMirror.current.scrollLeft = event.currentTarget.scrollLeft;
             }}
-            aria-label={tr('desktop_chat_prompt')}
+            aria-label={sideChat ? tr('desktop_navigation_side_message') : tr('desktop_chat_prompt')}
             aria-multiline="true"
-            aria-disabled={false}
+            aria-disabled={!!child?.closing || !!child?.restoring}
             aria-autocomplete="list"
             aria-controls={slashMenuOpen ? 'slash-command-results' : fileMenuOpen && filePicker?.source === 'mention' ? 'mention-results' : undefined}
             aria-describedby={slashMenuOpen ? 'slash-command-hint' : fileMenuOpen ? 'mention-hint' : argumentHint ? 'composer-slash-argument-hint' : undefined}
@@ -3888,7 +3979,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
               usage={bridge.sessionLoading ? null : bridge.usage}
               capacity={currentModelDetail?.context_budget?.effective_input_budget ?? undefined} />
           </ComposerPickers>
-          {(inputAudioGate.visible || (voicePrefs.recognition.source === 'provider' && bridge.audioSnapshot?.capabilities?.supported_operations.includes('record'))) && (
+          {!sideChat && (inputAudioGate.visible || (voicePrefs.recognition.source === 'provider' && bridge.audioSnapshot?.capabilities?.supported_operations.includes('record'))) && (
           <button type="button" disabled={!ready || flowMode} className="composer-icon-action" aria-label={voiceState === 'listening' && !flowMode ? tr('desktop_chat_stop_recording') : tr('desktop_chat_start_recording')} title={voiceState === 'unsupported' ? tr('desktop_chat_voice_unavailable') : voiceState === 'denied' ? tr('desktop_chat_microphone_denied') : tr('composer_record')} onClick={toggleStandardVoice} style={{ ...composerPrimaryActionStyle(t, ready && !flowMode), color: voiceState === 'listening' && !flowMode ? t.accent : voiceState === 'denied' ? t.danger : t.text }}><Icon name="mic" size={18} color="currentColor" stroke={voiceState === 'listening' && !flowMode ? 2.1 : 1.8} /></button>
           )}
           {audio && chatTarget && ready && !flowMode && !canStop && !hasPrompt && voiceState !== 'listening' &&
@@ -3904,7 +3995,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
           {audio && recordingTarget && !(chatTarget && recordingTarget.isolated) && ready && !flowMode && !canStop && !hasPrompt && voiceState !== 'listening' &&
             <RecordedTurnButton audio={audio} key={JSON.stringify(recordingTarget)}
               target={recordingTarget} onSend={turn => void startFlowMode(turn)} />}
-          {(conversationAudioGate.visible || bridge.audioSnapshot?.capabilities?.supported_operations.includes('record')) && !canStop && !hasPrompt && <button
+          {!sideChat && (conversationAudioGate.visible || bridge.audioSnapshot?.capabilities?.supported_operations.includes('record')) && !canStop && !hasPrompt && <button
             type="button"
             disabled={!ready}
             className="composer-icon-action"
@@ -3924,10 +4015,10 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
               <button
                 type="button"
                 className="composer-submit-button"
-                disabled={!ready || !hasPrompt || flowMode}
+                disabled={!canSubmit || !hasPrompt || flowMode}
                 tabIndex={hasPrompt ? 0 : -1}
                 onClick={() => { void submit(); }}
-                aria-label={bridge.running ? tr('desktop_send_pending') : tr('desktop_send_prompt')}
+                aria-label={bridge.running ? tr('desktop_send_pending') : sideChat ? tr('desktop_navigation_send_side') : tr('desktop_send_prompt')}
                 title={bridge.running ? tr('desktop_send_as_pending') : tr('desktop_send_prompt')}
               ><ComposerActionIcon action="send" /></button>
             </span>

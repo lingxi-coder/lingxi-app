@@ -70,3 +70,14 @@ test('goal toolbar orders delete, pause or resume, and expand; cancellation disa
   assert.match(cancelling, /Pausing goal/);
   assert.equal((cancelling.match(/disabled=""/g) ?? []).length, 2);
 });
+
+test('Goal status requires an existing nonempty objective in this conversation', () => {
+  for (const items of [[], [user('/goal')], [result('Goal set: ')], [result('Goal active:  ')],
+    [user('/goal do it'), result('No goal set')], [user('/goal do it'), user('/goal clear')]]) {
+    assert.deepEqual(composerGoalState(items), { active: false, objective: '' });
+  }
+  const paused = reduceEvent(appendUserPrompt(emptyConversation(), '/goal ship'), {
+    type: 'turn_ended', outcome: { type: 'cancelled' },
+  } as any);
+  assert.deepEqual(composerGoalState(paused.items), { active: true, objective: 'ship' });
+});

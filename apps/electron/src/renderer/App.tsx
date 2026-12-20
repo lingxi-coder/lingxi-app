@@ -1265,7 +1265,7 @@ export function App() {
           </main>
           {page === 'chat' && !bridge.sessionLoading && <>
             <RuntimeCenterInspector bridge={planBridge} sideChats={sideChats} />
-            {sideChats.open && sideChats.selected && <SideChatPanel key={sideChats.selected.id} controller={sideChats} bridge={bridge}
+            {sideChats.open && sideChats.selected && <SideChatPanel key={sideChats.selected.id} controller={sideChats} bridge={bridge} onOpenSettingsPage={pageId => openSettings({ pageId })}
               onOpenProviderSettings={(providerId, _model, restoreFocus) => {
                 if (!sessionNavigationBlocked()) setSettingsRoute({ pageId: 'provider-credentials', providerId, restoreFocus });
               }} />}

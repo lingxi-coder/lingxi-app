@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { admitQueuedPrompt, queueSidePrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
 
 test('/side parsing matches only a full invocation and preserves multiline initial input', () => {
   assert.equal(sideCreationInput('/side'), undefined);
@@ -101,4 +101,25 @@ test('cancel and disconnect return unsent side messages to the draft without rep
     assert.deepEqual(next.queued, []);
     assert.equal(next.draft, 'waiting\n\nin progress');
   }
+});
+
+test('ordinary side prompts clear images locally and recover only into an unchanged draft', () => {
+  const image = { id: 's', base64: 'AQID', media_type: 'image/png' as const, name: 'file.png', previewUrl: 'data:image/png;base64,AQID' };
+  const submitted = queueSidePrompt({ ...newSideChat('side', 'host'), draft: 'describe', images: [image] }, 123);
+  assert.equal(submitted.draft, '');
+  assert.deepEqual(submitted.images, []);
+  const row = submitted.queued[0];
+  assert.equal(row.images?.length, 1);
+  assert.equal(row.delivery, 'pending');
+  const restored = rejectQueuedPrompt(submitted, row);
+  assert.equal(restored.draft, 'describe');
+  assert.deepEqual(restored.images, [image]);
+  const edited = { ...submitted, draft: 'new draft', draftRevision: submitted.draftRevision + 1 };
+  const rejected = rejectQueuedPrompt(edited, row);
+  assert.equal(rejected.draft, 'new draft');
+  assert.deepEqual(rejected.images, []);
+  assert.equal((rejected.conversation.items[0] as any).delivery, 'failed');
+  const admitted = admitQueuedPrompt(edited, row);
+  assert.equal((admitted.conversation.items[0] as any).images.length, 1);
+  assert.equal(admitted.draft, 'new draft');
 });

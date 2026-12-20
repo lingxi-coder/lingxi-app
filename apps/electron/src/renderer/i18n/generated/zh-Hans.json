@@ -703,6 +703,7 @@
   "desktop_chat_file_path_failed": "无法获取“%1$s”的本地路径，请先保存文件后再添加。",
   "desktop_chat_file_add_failed": "无法添加“%1$s”。",
   "desktop_chat_side_chat_images": "请先打开侧边会话，再从中发送图片。",
+  "desktop_chat_side_main_required": "请在主对话中执行长期任务。侧边对话适合提问、检查和小范围修改。",
   "desktop_chat_slash_wait": "当前任务完成后才能运行 / 命令。",
   "desktop_chat_pending_images": "待发送消息暂不支持图片，请等待当前任务完成后发送。",
   "desktop_chat_command_unavailable": "此命令不可用。",

@@ -863,7 +863,7 @@ impl EngineCommandRouter {
         parent: Arc<orchestrator::ConversationOrchestrator>,
         factory: Arc<dyn harness_runtime::side_chat::SideChatFactory>,
     ) -> Self {
-        self.side_chat_runtime = Some((parent, factory));
+        self.side_chat_runtime = Some((parent, Arc::new(side_policy::DesktopSidePolicy(factory))));
         self
     }
 
@@ -4143,6 +4143,7 @@ mod catalog;
 mod configuration;
 mod sessions;
 mod settings;
+mod side_policy;
 pub(crate) use settings::parse_settings_patch;
 mod tasks;
 

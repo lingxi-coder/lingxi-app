@@ -48,7 +48,7 @@ test('side control cannot start authentication, persistence, nested sides or for
     assert.throws(() => validateClientCommand(submit({ type })), /not allowed/);
   }
   assert.throws(() => validateClientCommand(submit({ type: 'send_prompt', text: '/side nested', images: [] })), /nested/);
-  assert.throws(() => validateClientCommand(submit({ type: 'run_slash_command', raw: '/loop do work', images: [] })), /not allowed/);
+  assert.throws(() => validateClientCommand(submit({ type: 'run_slash_command', raw: '/loop do work', images: [] })), /main chat/);
   assert.throws(() => validateClientCommand({ ...submit({ type: 'cancel' }), request_id: undefined }), /request id/);
 });
 
@@ -71,4 +71,15 @@ test('dynamic commands require the matching child catalog and never enable neste
   assert.deepEqual(validateClientCommand(request, undefined, catalog), request);
   assert.throws(() => validateClientCommand({ ...request, side_id: 'side-2' }, undefined, catalog), /not allowed/);
   assert.throws(() => validateClientCommand(submit({ type: 'run_slash_command', raw: '/side', images: [] }), undefined, catalog), /not allowed/);
+});
+
+test('long-running side work is redirected before create, queued send and slash admission', () => {
+  for (const text of ['/loop 5m check status', '/goal finish it', '请每隔10分钟检查状态', '持续监控构建', 'Monitor the job overnight']) {
+    assert.throws(() => validateClientCommand({ type: 'side_chat_create', request_id: 'create', initial_input: text }), /main chat/);
+    assert.throws(() => validateClientCommand(submit({ type: 'send_prompt', text, images: [] })), /main chat/);
+  }
+  assert.throws(() => validateClientCommand(submit({ type: 'run_slash_command', raw: '/cron add job' })), /main chat/);
+  for (const text of ['解释一下定时任务怎么实现', '每分钟检查一次有什么问题？', 'Explain /goal', '检查这个函数', 'Fix the cron job test']) {
+    assert.doesNotThrow(() => validateClientCommand(submit({ type: 'send_prompt', text, images: [] })));
+  }
 });

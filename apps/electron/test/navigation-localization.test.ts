@@ -30,19 +30,19 @@ function renderInLocale(locale: DesktopLocale, element: React.ReactElement): str
 }
 
 test('side chat and reference surfaces translate controls without changing user content', () => {
-  const side: any = { id: 'side-1', draft: 'User draft', images: [], permissions: [], questions: [],
-    desktop: { models: [], modelDetails: [], currentModel: 'user-model', conversationControls: undefined }, conversation: { items: [], running: false }, closing: false };
+  const side: any = { id: 'side-1', queued: [], draft: 'User draft', images: [], permissions: [], questions: [],
+    desktop: { slashCommands: [], models: [], modelDetails: [], currentModel: 'user-model', conversationControls: undefined }, conversation: { items: [], running: false }, closing: false };
   const controller = { open: true, selected: side, sides: [side, { ...side, id: 'side-2' }] } as any;
   for (const locale of DESKTOP_LOCALES) {
-    const sideHtml = renderInLocale(locale, React.createElement(SideChatPanel, { controller, bridge: { desktop: side.desktop } as any, onOpenProviderSettings: noop }));
+    const sideHtml = renderInLocale(locale, React.createElement(SideChatPanel, { controller, bridge: { desktop: side.desktop } as any, onOpenSettingsPage: noop, onOpenProviderSettings: noop }));
     const tabsHtml = renderInLocale(locale, React.createElement(SideChatTabs, { controller }));
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_side_number', locale, 1))), locale);
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_side_number', locale, 2))), locale);
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_select_side', locale))), locale);
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_end_side', locale))), locale);
     assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_new_side', locale))), locale);
-    assert.ok(sideHtml.includes(escaped(translate('desktop_navigation_parent_context', locale))), locale);
-    assert.ok(sideHtml.includes('User draft'));
+    assert.ok(tabsHtml.includes(escaped(translate('desktop_navigation_parent_context', locale))), locale);
+    assert.ok(sideHtml.includes('composer-editor-control') && sideHtml.includes('composer-action-icon'));
     const mentions = renderInLocale(locale, React.createElement(MentionMenu, {
       entries: [
         { id: 'files', name: 'Files and folders', description: 'Search this workspace', group: 'Add', icon: 'folder', action: 'files' },

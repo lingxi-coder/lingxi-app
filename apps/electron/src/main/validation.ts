@@ -1,3 +1,4 @@
+import { requiresMainChat } from '../shared/sideTask.js';
 import { FUSION_AVAILABLE, unavailableFusionCommand } from '../shared/fusionAvailability.js';
 import type {
   ClientCommand,
@@ -294,6 +295,7 @@ export function validateClientCommand(value: unknown, workspace?: string, sideCo
       exactKeys(input, ['type', 'request_id', 'initial_input']);
       const request_id = string(input['request_id'], 'side create request id', 128);
       const initial_input = input['initial_input'] == null ? undefined : string(input['initial_input'], 'side input', 100_000);
+      if (initial_input && requiresMainChat(initial_input)) throw new Error('Run long-running tasks in the main chat.');
       return { type, request_id, ...(initial_input === undefined ? {} : { initial_input }) };
     }
     case 'side_chat_list':
@@ -317,6 +319,8 @@ export function validateClientCommand(value: unknown, workspace?: string, sideCo
           throw new Error('listing is not allowed in Side Chat');
         }
       }
+      const sideInput = childType === 'send_prompt' ? child['text'] : childType === 'run_slash_command' ? child['raw'] : undefined;
+      if (typeof sideInput === 'string' && requiresMainChat(sideInput)) throw new Error('Run long-running tasks in the main chat.');
       if (childType === 'run_slash_command') {
         const slash = validateClientCommand(child);
         if (slash.type !== 'run_slash_command') throw new Error('invalid side command');

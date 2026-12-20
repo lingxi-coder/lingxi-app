@@ -2,15 +2,20 @@ import type { NarrationRunItem } from '../model/runItem';
 import type { AskUserQuestionRequestDto, ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge-client';
 import type { ImageAttachment } from './imageInput';
 import { promptWithFileMentions } from '../../shared/fileMentions';
-import { appendUserPrompt, conversationFromMessages, emptyConversation, reduceEvent, type ConversationState } from './conversation';
+import { appendPendingUserPrompt, appendUserPrompt, conversationFromMessages, emptyConversation, reduceEvent, type ConversationState } from './conversation';
 import { emptyDesktopState, reduceDesktopEvent, type DesktopState } from './desktopState';
+
+interface WaitingPrompt extends NarrationRunItem {
+  attachments: ImageAttachment[];
+  clearedRevision: number;
+}
 
 export interface SideChatState {
   id: string;
   hostId: string;
   conversation: ConversationState;
   desktop: DesktopState;
-  queued: NarrationRunItem[];
+  queued: WaitingPrompt[];
   awaitingStart?: boolean;
   draft: string;
   images: ImageAttachment[];
@@ -29,21 +34,38 @@ export function newSideChat(id: string, hostId: string): SideChatState {
 // cannot append to them or mark later messages as delivered.
 export function queueSidePrompt(side: SideChatState, sentAt: number): SideChatState {
   const text = side.draft.trim();
-  if (!text || text.startsWith('/') || side.images.length || side.closing || side.restoring) return side;
-  const row: NarrationRunItem = { type: 'narration', role: 'user', strong: true, text, sentAt,
-    id: `waiting-${side.draftRevision}`, delivery: 'pending' };
-  return { ...side, draft: '', draftRevision: side.draftRevision + 1, queued: [...side.queued, row], error: undefined };
+  if (!text || text.startsWith('/') || side.closing || side.restoring) return side;
+  if (side.images.length && (side.conversation.running || side.queued.length)) return side;
+  const prompt = appendPendingUserPrompt(emptyConversation(), text, side.images, sentAt).items[0];
+  if (prompt?.type !== 'narration') return side;
+  const row: WaitingPrompt = { ...prompt, id: `waiting-${side.draftRevision}`,
+    attachments: side.images, clearedRevision: side.draftRevision + 1 };
+  return { ...side, draft: '', images: [], draftRevision: row.clearedRevision, queued: [...side.queued, row], error: undefined };
+}
+
+// A failed dispatch must never replace text entered after local acceptance.
+export function rejectQueuedPrompt(side: SideChatState, row: WaitingPrompt): SideChatState {
+  if (side.queued[0] !== row) return side;
+  if (side.queued.length > 1) return restoreQueuedDrafts(side);
+  const queued = side.queued.slice(1);
+  if (side.draftRevision === row.clearedRevision) {
+    return { ...side, queued, draft: row.text, images: row.attachments, draftRevision: side.draftRevision + 1 };
+  }
+  const conversation = appendUserPrompt(side.conversation, row.text, row.attachments, row.sentAt);
+  const items = conversation.items.map((item, i) => i === conversation.items.length - 1
+    ? { ...item, delivery: 'failed' as const } : item);
+  return { ...side, queued, conversation: { ...conversation, items } };
 }
 
 export function restoreQueuedDrafts(side: SideChatState): SideChatState {
   if (!side.queued.length) return side;
   const draft = [...side.queued.map(row => row.text), side.draft].filter(Boolean).join('\n\n');
-  return { ...side, queued: [], draft, draftRevision: side.draftRevision + 1 };
+  return { ...side, queued: [], draft, images: [...side.queued.flatMap(row => row.attachments), ...side.images], draftRevision: side.draftRevision + 1 };
 }
 
-export function admitQueuedPrompt(side: SideChatState, row: NarrationRunItem): SideChatState {
+export function admitQueuedPrompt(side: SideChatState, row: WaitingPrompt): SideChatState {
   if (side.queued[0] !== row) return side;
-  const conversation = appendUserPrompt(side.conversation, row.text, [], row.sentAt);
+  const conversation = appendUserPrompt(side.conversation, row.text, row.attachments, row.sentAt);
   return { ...side, queued: side.queued.slice(1), awaitingStart: true, error: undefined, conversation: { ...conversation, running: true } };
 }
 

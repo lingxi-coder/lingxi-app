@@ -575,6 +575,13 @@ export const chatCatalog: Record<string, Record<string, string>> = {
     "ja": "サイドチャットを開いてから画像を送信してください。",
     "ko": "사이드 채팅을 연 다음 이미지를 보내세요."
   },
+  "desktop_chat_side_main_required": {
+    "zh-Hans": "请在主对话中执行长期任务。侧边对话适合提问、检查和小范围修改。",
+    "zh-Hant": "請在主對話中執行長期任務。側邊對話適合提問、檢查和小範圍修改。",
+    "en": "Run long-running tasks in the main chat. Use Side Chat for questions, checks and small edits.",
+    "ja": "長時間のタスクはメインチャットで実行してください。サイドチャットでは質問、確認、小さな変更ができます。",
+    "ko": "장기 작업은 기본 채팅에서 실행하세요. 사이드 채팅에서는 질문, 확인, 간단한 수정이 가능합니다."
+  },
   "desktop_chat_slash_wait": {
     "zh-Hans": "当前任务完成后才能运行 / 命令。",
     "zh-Hant": "目前任務完成後才能執行 / 命令。",

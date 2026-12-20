@@ -21,15 +21,15 @@ test('unknown and invalid counters do not report an empty context', () => {
 test('over capacity clamps percentage while retaining actual token count', () => {
   assert.deepEqual(contextWindowUsage(usage, 50000), { used: 78000, capacity: 50000, percent: 100 });
 });
-test('accessible trigger reports estimate and unknown state', () => {
+test('accessible trigger reports usage and unknown state', () => {
   const render = (value: typeof usage | null) => renderToStaticMarkup(React.createElement(Theme.Provider,
     { value: tokens(true) }, React.createElement(ContextWindow, { usage: value, capacity: 475000 })));
-  assert.match(render(usage), /16% used \(84% left\)/);
+  assert.match(render(usage), /Context window: 16% full/);
   assert.match(render(usage), /78k \/ 475k tokens used/);
   assert.doesNotMatch(render(usage), /≈/);
-  assert.match(render(usage), /estimated/);
+  assert.doesNotMatch(render(usage), /estimated|left/);
   assert.match(render(null), /Usage unavailable/);
-  assert.doesNotMatch(render(null), /0% used/);
+  assert.doesNotMatch(render(null), /0% full/);
 });
 test('million-scale values read as M instead of a four-digit k count', () => {
   const render = (value: typeof usage | null, capacity: number) => renderToStaticMarkup(React.createElement(Theme.Provider,
@@ -79,6 +79,6 @@ test('restored snapshots replace every bucket, including valid zeros', () => {
   assert.deepEqual(contextWindowUsage(state.usage, 475000), { used: 0, capacity: 475000, percent: 0 });
   const html = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) },
     React.createElement(ContextWindow, { usage: state.usage, capacity: 475000 })));
-  assert.match(html, /0% used/);
+  assert.match(html, /0% full/);
   assert.doesNotMatch(html, /Usage unavailable/);
 });

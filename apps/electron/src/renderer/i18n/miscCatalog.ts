@@ -1,4 +1,6 @@
 const rows: Record<string, readonly [string, string, string, string, string]> = {
+  context_heading: ['上下文窗口：', '上下文視窗：', 'Context window:', 'コンテキストウィンドウ：', '컨텍스트 창:'],
+  context_full_fmt: ['已使用 %1$d%%', '已使用 %1$d%%', '%1$d%% full', '%1$d%% 使用中', '%1$d%% 사용'],
   context_unavailable: ['用量不可用', '用量不可用', 'Usage unavailable', '使用量を取得できません', '사용량 확인 불가'],
   context_capacity: ['上下文容量：%1$s tokens', '上下文容量：%1$s tokens', '%1$s token capacity', 'コンテキスト容量：%1$s トークン', '컨텍스트 용량: %1$s 토큰'],
   context_size_unavailable: ['上下文大小不可用', '上下文大小不可用', 'Context size unavailable', 'コンテキストサイズを取得できません', '컨텍스트 크기 확인 불가'],

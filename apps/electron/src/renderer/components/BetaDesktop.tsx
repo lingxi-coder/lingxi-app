@@ -3886,10 +3886,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
 
             <ContextWindow key={activeSessionId ?? 'new-session'}
               usage={bridge.sessionLoading ? null : bridge.usage}
-              capacity={currentModelDetail?.context_budget?.effective_input_budget ?? undefined}
-              maximum={currentModelDetail?.context_window_tokens}
-              priceBoundary={currentModelDetail?.context_budget?.standard_price_input_tokens}
-              policy={currentModelDetail?.context_budget?.policy} />
+              capacity={currentModelDetail?.context_budget?.effective_input_budget ?? undefined} />
           </ComposerPickers>
           {(inputAudioGate.visible || (voicePrefs.recognition.source === 'provider' && bridge.audioSnapshot?.capabilities?.supported_operations.includes('record'))) && (
           <button type="button" disabled={!ready || flowMode} className="composer-icon-action" aria-label={voiceState === 'listening' && !flowMode ? tr('desktop_chat_stop_recording') : tr('desktop_chat_start_recording')} title={voiceState === 'unsupported' ? tr('desktop_chat_voice_unavailable') : voiceState === 'denied' ? tr('desktop_chat_microphone_denied') : tr('composer_record')} onClick={toggleStandardVoice} style={{ ...composerPrimaryActionStyle(t, ready && !flowMode), color: voiceState === 'listening' && !flowMode ? t.accent : voiceState === 'denied' ? t.danger : t.text }}><Icon name="mic" size={18} color="currentColor" stroke={voiceState === 'listening' && !flowMode ? 2.1 : 1.8} /></button>

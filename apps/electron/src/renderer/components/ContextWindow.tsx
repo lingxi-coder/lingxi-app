@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import type { ModelContextBudgetDto } from '@lingxi/bridge-client';
 import type { UsageSnapshot } from '../bridge/conversation';
 import { formatTokens } from '../formatTokens';
 import { useT } from '../theme/ThemeContext';
 import { useI18n } from '../i18n/useI18n';
+
+const usePositionEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 export function contextWindowUsage(usage: UsageSnapshot | null, capacity?: number) {
   if (!usage || !capacity || !Number.isFinite(capacity) || capacity <= 0) return null;
@@ -17,8 +18,8 @@ export function contextWindowUsage(usage: UsageSnapshot | null, capacity?: numbe
 }
 
 /** Latest API context footprint; session-wide billing totals are deliberately separate. */
-export function ContextWindow({ usage, capacity, maximum, priceBoundary, policy }: { usage: UsageSnapshot | null; capacity?: number; maximum?: number; priceBoundary?: number | null; policy?: ModelContextBudgetDto['policy'] }) {
-  const { tr, locale } = useI18n();
+export function ContextWindow({ usage, capacity }: { usage: UsageSnapshot | null; capacity?: number }) {
+  const { tr } = useI18n();
   const t = useT();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -29,19 +30,20 @@ export function ContextWindow({ usage, capacity, maximum, priceBoundary, policy 
   const open = (hovered || focused) && !dismissed;
   const [position, setPosition] = useState({ left: 0, bottom: 0 });
   const snapshot = contextWindowUsage(usage, capacity);
-  const summary = snapshot ? tr('composer_context_summary_fmt', snapshot.percent, 100 - snapshot.percent) : tr('desktop_misc_context_unavailable');
+  const title = tr('desktop_misc_context_heading');
+  const summary = snapshot ? tr('desktop_misc_context_full_fmt', snapshot.percent) : tr('desktop_misc_context_unavailable');
   const tokens = snapshot ? tr('composer_context_tokens_fmt', formatTokens(snapshot.used), formatTokens(snapshot.capacity))
     : capacity && Number.isFinite(capacity) && capacity > 0 ? tr('desktop_misc_context_capacity', formatTokens(capacity)) : tr('desktop_misc_context_size_unavailable');
 
-  useEffect(() => {
+  usePositionEffect(() => {
     if (!open) return;
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect();
-      if (!rect) return;
-      const height = tooltip.current?.getBoundingClientRect().height ?? 0;
+      if (!rect || !tooltip.current) return;
+      const { width, height } = tooltip.current.getBoundingClientRect();
       setPosition({
-        left: Math.max(12, Math.min(rect.left + rect.width / 2 - 126, window.innerWidth - 264)),
-        bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 8, window.innerHeight - height - 12)),
+        left: Math.max(12, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 12)),
+        bottom: Math.max(12, Math.min(window.innerHeight - rect.top - 2, window.innerHeight - height - 12)),
       });
     };
     const dismiss = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setDismissed(true); };
@@ -54,12 +56,12 @@ export function ContextWindow({ usage, capacity, maximum, priceBoundary, policy 
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('keydown', dismiss);
     };
-  }, [open, capacity, maximum, priceBoundary, policy, summary, tokens]);
+  }, [open, title, summary, tokens]);
 
   return <>
     <button ref={trigger} type="button" className="context-window-trigger"
       style={{ '--context-color': t.text3, '--context-track': t.border, '--context-focus': t.accent } as CSSProperties}
-      aria-label={tr('composer_context_accessibility_fmt', tr('composer_context_title'), summary, tokens)} aria-describedby={open ? id : undefined}
+      aria-label={[title, summary, tokens].join(' ')} aria-describedby={open ? id : undefined}
       onMouseEnter={() => { setHovered(true); setDismissed(false); }} onMouseLeave={() => setHovered(false)}
       onFocus={() => { setFocused(true); setDismissed(false); }} onBlur={() => setFocused(false)}
       onClick={() => { setDismissed(false); trigger.current?.focus(); }}>
@@ -71,15 +73,9 @@ export function ContextWindow({ usage, capacity, maximum, priceBoundary, policy 
       </svg>
     </button>
     {open && createPortal(<div ref={tooltip} id={id} role="tooltip" className="context-window-tooltip" style={position}>
-      <div className="context-window-heading">{tr('composer_context_title')}</div>
+      <div>{title}</div>
       <div>{summary}</div>
-      <div>{tokens}</div>
-      <div className="context-window-details">
-        <div>{tr('composer_context_budget_note')}</div>
-        {policy && <div>{tr('composer_context_policy_fmt', tr(policy === 'long' ? 'composer_context_policy_long' : policy === 'custom' ? 'composer_context_policy_custom' : 'composer_context_policy_auto'))}</div>}
-        {maximum != null && <div>{tr('composer_context_model_max_fmt', formatTokens(maximum))}</div>}
-        {priceBoundary != null && <div>{tr('composer_context_long_price_fmt', priceBoundary.toLocaleString(locale))}</div>}
-      </div>
+      <div className="context-window-tokens">{tokens}</div>
     </div>, document.body)}
   </>;
 }

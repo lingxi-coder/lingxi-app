@@ -9,18 +9,19 @@ import '../../src/renderer/global.css';
 import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
 
 setLanguagePreference('zh-Hans');
+window.showEnglish = () => setLanguagePreference('en');
 
 type Live = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number };
 const live: Live = { inputTokens: 79000, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
 
 declare global {
-  interface Window { sendUsageEvent(event: AgentEvent): void }
+  interface Window { showEnglish(): Promise<void>; sendUsageEvent(event: AgentEvent): void }
 }
 
 function Harness() {
   const [state, setState] = useState<ReturnType<typeof emptyConversation>>(() => ({ ...emptyConversation(), usage: live }));
   useEffect(() => { window.sendUsageEvent = event => setState(previous => reduceEvent(previous, event)); }, []);
-  return <ContextWindow capacity={475000} maximum={1000000} priceBoundary={475000} policy="auto" usage={state.usage} />;
+  return <ContextWindow capacity={475000} usage={state.usage} />;
 }
 
 createRoot(document.getElementById('root')!).render(

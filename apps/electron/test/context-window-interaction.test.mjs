@@ -19,6 +19,7 @@ test('context window preserves overlapping hover and focus and reopens after Esc
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-context-window-electron-'));
   const vite = await createServer({
     root: fixtureRoot,
+    optimizeDeps: { entries: ['context-window-fixture.html'] },
     cacheDir: viteCacheDir,
     configFile: false,
     logLevel: 'error',

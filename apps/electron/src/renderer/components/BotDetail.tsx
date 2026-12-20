@@ -1,3 +1,4 @@
+import { BotDesktop, devicesLabel } from './BotDesktop';
 import { BotMarketPanel } from './BotMarketPanel';
 import { Dialog } from '../../../../../packages/teams/ui';
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
@@ -34,12 +35,12 @@ import {
 import { BotScopeTab } from './BotScopeField';
 import { BotAutoReplyTab } from './BotAutoReplyField';
 
-export type BotTab = 'routines' | 'tasks' | 'general' | 'persona' | 'memory' | 'skills' | 'folders' | 'permissions' | 'sandbox' | 'scope' | 'autoreply' | 'market';
+export type BotTab = 'routines' | 'tasks' | 'general' | 'persona' | 'memory' | 'skills' | 'folders' | 'permissions' | 'sandbox' | 'scope' | 'autoreply' | 'devices' | 'market';
 
-const TABS: readonly BotTab[] = ['routines', 'tasks', 'general', 'persona', 'memory', 'skills', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply', 'market'];
+const TABS: readonly BotTab[] = ['routines', 'tasks', 'general', 'persona', 'memory', 'skills', 'folders', 'devices', 'permissions', 'sandbox', 'scope', 'autoreply', 'market'];
 const TAB_ICONS: Record<BotTab, string> = {
   routines: 'clock', tasks: 'summary-list', general: 'sliders', persona: 'user', memory: 'brain',
-  skills: 'bulb', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', market: 'archive',
+  skills: 'bulb', devices: 'topbar-inspector-closed', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', market: 'archive',
 };
 /** The tabs whose fields are one draft, saved together. */
 const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply']);
@@ -47,6 +48,7 @@ const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', '
 function tabLabel(tab: BotTab): string {
   switch (tab) {
     case 'routines': return tr('bots_tab_routines');
+    case 'devices': return devicesLabel();
     case 'tasks': return tr('bots_tab_tasks');
     case 'general': return tr('bots_tab_general');
     case 'persona': return tr('bots_tab_persona');
@@ -96,7 +98,7 @@ export function BotDeleteTasksNote({ state }: { state: Pick<BotTasksState, 'view
 /** What of the Scheduled page's data a Bot's routines panel reads. */
 export type BotRoutinesBridge = Pick<UseBridge, 'scheduledScopes' | 'manageScheduled'>;
 
-export function BotDetail({ botId, listed, api, bots, guard, activity, models, pickFolder, style, sessionLoading, routines: routinesBridge, requests, onClose, onOpenChat, onOpenTaskChat, onNewRoutine, onOpenRoutine, onDelete, deleteRequest, sandboxRequest }: {
+export function BotDetail({ botId, listed, api, bots, guard, activity, models, pickFolder, style, sessionLoading, routines: routinesBridge, requests, onClose, onOpenChat, onOpenTaskChat, onNewRoutine, onOpenRoutine, onDelete, deleteRequest, devices, sandboxRequest }: {
   botId: string;
   /** The Bot as the list has it: its name is there to show before the Bot itself has been read. */
   listed: BotUi | undefined;
@@ -124,6 +126,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   onDelete(): Promise<void>;
   /** Each new number asks whether to delete the Bot, as the Delete button does: the sidebar's "Delete Bot…" leads here. */
   deleteRequest?: number;
+  devices?: boolean;
   /** Each new number shows the Bot's sandbox settings: a chat that could not start for want of a sandbox leads here. */
   sandboxRequest?: number;
 }) {
@@ -139,7 +142,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   const waiting = requestsOfBot(useObservable(requests), botId).length;
   const known = useObservable(bots);
   const remoteAvailability = botRemoteAvailability(useRemoteControl().status);
-  const [tab, setTab] = useState<BotTab>(() => sandboxRequest === undefined ? 'general' : 'sandbox');
+  const [tab, setTab] = useState<BotTab>(() => devices ? 'devices' : sandboxRequest === undefined ? 'general' : 'sandbox');
   const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal');
   const tabsId = useId();
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -172,6 +175,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => {
     if (deleteRequest !== undefined) setDeleting((current) => current ?? { busy: false, error: '' });
   }, [deleteRequest]);
+  useEffect(() => { if (devices) setTab('devices'); }, [devices]);
   useEffect(() => { if (sandboxRequest !== undefined) setTab('sandbox'); }, [sandboxRequest]);
   useEffect(() => { if (tab === 'memory') void memory.load(); }, [tab, memory]);
   useEffect(() => { if (tab === 'skills') void skills.load(); }, [tab, skills]);
@@ -272,6 +276,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'routines' ? <BotRoutinesPanel controller={routines} scopeId={routineScope} onNew={scope => guard.leave(() => onNewRoutine(scope))} onOpen={(scope, id) => guard.leave(() => onOpenRoutine(scope, id))} /> : null}
               {tab === 'tasks' ? <BotTasksPanel controller={tasks} opening={opening} disabled={sessionLoading}
                 onOpen={(task) => startChat(() => void openWith(task.taskId, () => onOpenTaskChat(task.botId, task.sessionId)))} /> : null}
+              {tab === 'devices' && state.bot ? <BotDesktop key={botId} bot={botId} api={api} /> : null}
               {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
               {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
               {tab === 'skills' ? <BotSkillsPanel controller={skills} /> : null}

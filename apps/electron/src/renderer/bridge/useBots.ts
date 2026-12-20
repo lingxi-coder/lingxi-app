@@ -12,7 +12,7 @@ export type BotsView =
    * `deleteRequest` counts the times the sidebar has asked for the Bot to be deleted: the page asks whether to, each time.
    * `sandboxRequest` counts the times a chat that could not start for want of a sandbox has asked for the Bot's sandbox settings.
    */
-  | { kind: 'detail'; botId: string; deleteRequest?: number; sandboxRequest?: number };
+  | { kind: 'detail'; botId: string; deleteRequest?: number; devices?: boolean; sandboxRequest?: number };
 
 export interface UseBots {
   controller: BotsController;

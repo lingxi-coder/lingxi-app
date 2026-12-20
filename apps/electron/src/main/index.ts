@@ -1,3 +1,4 @@
+import { desktopHost } from './bots/desktopHost.js';
 import { presentMainWindow, watchMacWindow } from './mainWindowRecovery.js';
 import { DailyUsage } from './dailyUsage.js';
 import { DesktopProviderUsage } from './provider-usage.js';
@@ -1052,7 +1053,34 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   remotePolicy = policy;
   const runtimes = bridge;
+  const desktop = desktopHost({
+    parentWindow: getMainWindow,
+    foreground: () => {
+      const runtime = runtimes.foregroundRuntime;
+      const bot = runtime && bots?.botIdForSession(runtime);
+      if (!runtime || !bots || !bot || bots.isDeleting(bot)) return undefined;
+      const record = bots.get(bot);
+      if (record.permission_mode === 'bypassPermissions' || settings.getLastPermissionMode() === 'bypassPermissions') return undefined;
+      return { runtime, bot, name: record.name, shared: policy.botChat(runtime.sessionId)?.reachable === true };
+    },
+    botName: id => {
+      if (!bots || bots.isDeleting(id)) throw new Error('Bot unavailable');
+      return bots.get(id).name;
+    },
+    local: () => {
+      const state = computerSettings.snapshot();
+      return state.error ? 'unavailable' : !state.capabilities.computer ? 'unsupported' : state.enabled ? 'ready' : 'disabled';
+    },
+    account: () => remoteControlOn() && policy.allows() && remoteControl?.status().state === 'online'
+      ? account.snapshot().user?.uid : undefined,
+    token: refresh => account.getIdToken(refresh),
+    hostId: () => remoteControl?.status().host_id,
+    echo: (sessionId, turnId, text, deviceName) => remoteUi?.echo({ sessionId, turnId, text, deviceName, origin: 'device', images: [] }),
+  });
+  runtimes.onForegroundChanged(() => desktop.foregroundChanged());
+  policy.onChange(() => desktop.revalidate());
   const gateway = new SessionGateway({
+    desktop,
     files: new RemoteFileStore(join(userData, 'remote-files')),
     runtimes,
     policy,
@@ -1118,7 +1146,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   let remoteAccountUid = account.snapshot().user?.uid;
   account.onChanged(() => {
     const uid = account.snapshot().user?.uid;
-    if (uid !== remoteAccountUid) { remoteAccountUid = uid; revokeRemoteAppAccess(); }
+    if (uid !== remoteAccountUid) { remoteAccountUid = uid; desktop.shutdown(); revokeRemoteAppAccess(); }
   });
   const appsGateway = new LocalAppsGateway(gateway, createRemoteLocalAppsDelegate({
     host: () => localApps,
@@ -1133,7 +1161,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     settings,
     gateway: appsGateway,
     deviceRevoked: owner => { const key = remoteOwnerKey(owner); remoteOwnerGenerations.set(key, (remoteOwnerGenerations.get(key) ?? 0) + 1); localApps?.remoteRevokeOwner(owner); },
-    accessStopped: revokeRemoteAppAccess,
+    accessStopped: () => { desktop.remoteStopped(); revokeRemoteAppAccess(); },
     policyAllows: () => policy.allows(),
     credentialBroker,
     userData,
@@ -1285,7 +1313,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         warn: botWarn,
       });
       scheduled?.attachBots(bots);
-      host.attachBots(new BotsUi({ service: bots, content: new BotContent(botStore), tasks, loginItem, workspaceRequests,
+      host.attachBots(new BotsUi({ desktop: command => desktop.execute(command), service: bots, content: new BotContent(botStore), tasks, loginItem, workspaceRequests,
         market: new BotMarketHost({store:botStore,service:bots,accountToken:()=>account.getIdToken(),accountId:()=>account.snapshot().user?.uid??undefined,changed:()=>remotePolicy?.notifySessionsChanged()}) }));
     } catch (error) {
       diagnostics.add('warn', 'host', `bots unavailable: ${sanitizeDiagnostic(error)}`);

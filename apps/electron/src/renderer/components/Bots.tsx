@@ -94,7 +94,7 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
     {view.kind === 'detail' ? <Suspense fallback={<p role="status" className="bots-muted">{tr('bots_detail_loading')}</p>}>
       <BotDetail key={view.botId} botId={view.botId} listed={state.bots.find((bot) => bot.botId === view.botId)} api={api} bots={controller} guard={bots.guard}
         activity={activityOf(view.botId)} models={models} pickFolder={bridge.pickBotFolder} style={style} sessionLoading={bridge.sessionLoading}
-        routines={bridge} requests={requests} deleteRequest={view.deleteRequest} sandboxRequest={view.sandboxRequest}
+        routines={bridge} requests={requests} deleteRequest={view.deleteRequest} devices={view.devices} sandboxRequest={view.sandboxRequest}
         onClose={dismissSettings}
         onNewRoutine={(scope) => { dismissSettings(); onNewRoutine(scope); }}
         onOpenRoutine={(scope, id) => { dismissSettings(); onOpenRoutine(scope, id); }}

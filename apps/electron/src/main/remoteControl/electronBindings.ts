@@ -56,10 +56,16 @@ export function createRemoteControl(bindings: RemoteControlBindings): RemoteCont
   const directory = join(bindings.userData, 'remote-control');
   const registry = new DeviceRegistry({ path: join(directory, 'devices.json'), diagnostics });
   const approval = new ApprovalDialog({
-    show: async (options) => {
+    show: async (options, desktopOnly) => {
       // A sheet on a window nobody can see would go unanswered.
       const parent = bindings.parentWindow();
       const visible = parent !== undefined && !parent.isDestroyed() && parent.isVisible() && !parent.isMinimized();
+      if (desktopOnly) {
+        if (!visible) return { response: options.cancelId };
+        const answer = await dialog.showMessageBox(parent, options);
+        return !parent.isDestroyed() && parent.isVisible() && !parent.isMinimized() && !options.signal.aborted
+          ? answer : { response: options.cancelId };
+      }
       return visible ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
     },
   });

@@ -149,7 +149,17 @@ export class SessionRuntimeManager {
   private readonly runtimeCreatedListeners = new Set<(runtime: SessionRuntime) => void>();
   /** Sessions whose runtime was opened for a remote viewer and is still leased by one. */
   private readonly remoteOpened = new Set<string>();
-  private activeSessionId: string | null = null;
+  private foregroundId: string | null = null;
+  private foregroundChanged?: () => void;
+
+  onForegroundChanged(callback: () => void): void { this.foregroundChanged = callback; }
+
+  private get activeSessionId(): string | null { return this.foregroundId; }
+  private set activeSessionId(id: string | null) {
+    if (this.foregroundId === id) return;
+    this.foregroundId = id;
+    this.foregroundChanged?.();
+  }
   private accessSequence = 0;
   private cacheTrimScheduled = false;
   private registered = false;
@@ -226,6 +236,10 @@ export class SessionRuntimeManager {
   }
 
 
+
+  get foregroundRuntime(): SessionRuntime | undefined {
+    return this.activeSessionId ? this.runtimes.get(this.activeSessionId) : undefined;
+  }
 
   get(sessionId: string): SessionRuntime | undefined {
     return this.runtimes.get(sessionId);

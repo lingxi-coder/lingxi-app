@@ -8,6 +8,7 @@ import { RemoteRpcError, type DevicePlatform, type FileChannel, type RemoteMedia
 
 /** The approved device on the other end of one connection. */
 export interface RemoteViewer {
+  desktopOnly?: true;
   account_uid?: string;
   /** Self-certifying desktop host id from the authenticated connection. */
   host_id: string;

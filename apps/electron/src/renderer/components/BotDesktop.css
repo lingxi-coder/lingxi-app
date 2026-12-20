@@ -1,0 +1,20 @@
+.bot-desktop { width: min(780px, 94%); margin: 0 auto; font-size: 13px; line-height: 1.5; flex: none; max-height: 32vh; overflow: auto; }
+.bot-desktop.bd-edit { width: 100%; max-height: none; }
+.bot-desktop .bd-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:4px 0; }
+.bot-desktop .bd-copy { flex:1; min-width:120px; overflow-wrap:anywhere; }
+.bot-desktop .bd-copy div, .bot-desktop p { opacity:.78; margin:4px 0; }
+.bot-desktop :is(button,select,input) { font:inherit; color:inherit; background:color-mix(in srgb,currentColor 6%,transparent); border:0; border-radius:8px; padding:6px 10px; }
+.bot-desktop input { min-width:130px; flex:1; }
+.bot-desktop select { max-width:42%; }
+.bot-desktop button { cursor:pointer; }
+.bot-desktop button:disabled { opacity:.5; cursor:default; }
+.bot-desktop :is(button,select,input):focus-visible, .bot-desktop button:hover:enabled { outline:none; background:color-mix(in srgb,currentColor 17%,transparent); }
+.bot-desktop button.bd-stop { color:#d64738; background:#d647381a; }
+.bot-desktop button.bd-primary { background:#236954; color:white; }
+.bot-desktop button.bd-primary:is(:focus-visible,:hover:enabled) { background:#328267; }
+.bot-desktop .bd-modes { display:flex; gap:2px; padding:2px; background:color-mix(in srgb,currentColor 5%,transparent); border-radius:10px; }
+.bot-desktop .bd-modes button { background:transparent; }
+.bot-desktop .bd-modes button[aria-pressed=true] { background:color-mix(in srgb,currentColor 12%,transparent); font-weight:600; }
+.bot-desktop .bd-modes button:focus-visible { background:color-mix(in srgb,currentColor 20%,transparent); }
+.bot-desktop .bd-row:has(.bd-copy) { padding:9px 0; }
+.bot-desktop .bd-copy b { letter-spacing:.14em; font-variant-numeric:tabular-nums; }

@@ -1,4 +1,4 @@
-import { nativeTr } from '../../shared/nativeLocale.js';
+import { nativeLocale, nativeTr } from '../../shared/nativeLocale.js';
 
 /**
  * The native dialog on which the user approves a new device, after comparing
@@ -14,6 +14,7 @@ import { nativeTr } from '../../shared/nativeLocale.js';
 import { systemClock, type Clock, type DevicePlatform } from '@lingxi/bridge-client/remote';
 
 export interface ApprovalRequest {
+  desktopOnly?: boolean;
   deviceId: string;
   deviceName: string;
   platform: DevicePlatform;
@@ -51,7 +52,7 @@ export interface ApprovalMessageBox {
 }
 
 /** `dialog.showMessageBox`, parented to the main window when there is one. */
-export type ShowMessageBox = (options: ApprovalMessageBox) => Promise<{ response: number }>;
+export type ShowMessageBox = (options: ApprovalMessageBox, desktopOnly?: boolean) => Promise<{ response: number }>;
 
 export interface ApprovalDialogOptions {
   show: ShowMessageBox;
@@ -166,7 +167,7 @@ export class ApprovalDialog {
     let timedOut = false;
     const timer = this.clock.setTimeout(() => { timedOut = true; controller.abort(); }, DIALOG_TIMEOUT_MS);
     try {
-      const { response } = await this.show(this.messageBox(request, controller.signal));
+      const { response } = await this.show(this.messageBox(request, controller.signal), request.desktopOnly);
       // An answer that raced the abort is not trusted: the connection it was about is gone.
       if (controller.signal.aborted) return denial(timedOut ? 'timeout' : 'cancelled');
       if (response === ALLOW) return { allowed: true };
@@ -182,15 +183,20 @@ export class ApprovalDialog {
 
   private messageBox(request: ApprovalRequest, signal: AbortSignal): ApprovalMessageBox {
     const name = shownName(request.deviceName);
+    const platform = request.desktopOnly ? (nativeLocale().startsWith('zh') ? '桌面协助' : 'Desktop assistance')
+      : request.platform === 'web' ? nativeTr('native_remote_browser') : PLATFORM_LABELS[request.platform];
     return {
       type: 'question',
       title: nativeTr('native_remote_title'),
       message: nativeTr('native_remote_allow', name),
       detail: [
-        nativeTr('native_remote_device', name, request.platform === 'web' ? nativeTr('native_remote_browser') : PLATFORM_LABELS[request.platform]),
+        nativeTr('native_remote_device', name, platform),
         nativeTr('native_remote_code', formatPairingCode(request.pairingCode)),
         '',
-        nativeTr('native_remote_detail'),
+        request.desktopOnly ? (nativeLocale().startsWith('zh')
+          ? '只允许本次桌面协助连接。请在发起端核对配对码。任务需在本机逐次确认。'
+          : 'One desktop assistance connection only. Compare codes on both Macs. Each task needs local confirmation.')
+          : nativeTr('native_remote_detail'),
       ].join('\n'),
       buttons: [nativeTr('permission_allow'), nativeTr('permission_deny')],
       defaultId: DENY,

@@ -294,6 +294,18 @@ export class SessionRuntime {
   private lastKnownCost: Extract<ClientEvent, { type: 'turn_ended' }>['cost'] | undefined;
   private oauthPersistence: Promise<void> = Promise.resolve();
   private activeTurnId: number | undefined;
+  private desktopTurn?: { id: number; client: BridgeClient };
+
+  private desktopClient(id: number) {
+    if (this.desktopTurn?.id !== id || this.activeTurnId !== id || this.cancellingTurn
+        || this.desktopTurn.client !== this.requireClient()) throw new Error('Desktop turn is no longer active');
+    return this.desktopTurn.client;
+  }
+
+  desktopStatus(id: number) { return this.desktopClient(id).desktopStatus(id); }
+  decideDesktop(turn: number, request: number, allow: boolean) {
+    return this.desktopClient(turn).decideDesktop(turn, request, allow);
+  }
   /** The turn that ended last. `turn_ended` does not say which, and the active one is let go of by the time the notifier hears of it. */
   private endedTurnId: number | undefined;
   /** The turn the host ran last, by the id it gave it; the ones the window and devices number are small and their own. */
@@ -3342,8 +3354,9 @@ export class SessionRuntime {
           else this.finishPendingSlashCommand(event.turn_id, pending);
         }
       }
-      if (event.type === 'tool_use_started' && (event.tool === 'computer' || event.tool === 'browser')) this.computerAccessInTurn = true;
+      if (event.type === 'tool_use_started' && (event.tool.startsWith('mcp__computer-use__') || event.tool === 'computer' || event.tool === 'browser')) this.computerAccessInTurn = true;
       if (event.type === 'turn_ended' || event.type === 'session_ended') {
+        this.desktopTurn = undefined;
         this.endedTurnId = this.activeTurnId;
         this.activeTurn = false;
         this.activeTurnGeneration = undefined;
@@ -3783,14 +3796,14 @@ export class SessionRuntime {
             if (this.selectedModelReference) await this.ensureModelProviderCredential(this.selectedModelReference);
           }
           if (this.archiving || !this.pendingPromptHydrations.has(token) || generation !== this.generation || client !== this.client) throw new Error('Prompt credential loading was interrupted.');
-          this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission, token);
+          await this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission, token);
         } finally {
           this.pendingPromptHydrations.delete(token);
           this.notifyActivityChanged();
         }
       })();
     }
-    this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission);
+    return this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission);
   }
 
   private sendPreparedPrompt(
@@ -3801,7 +3814,9 @@ export class SessionRuntime {
     source?: PromptSource,
     admission?: PromptAdmission,
     hydrationToken?: symbol,
-  ): void {
+  ): void | Promise<void> {
+    if (this.desktopTurn && this.activeTurn && this.desktopTurn.client === this.client)
+      throw new Error('Stop desktop assistance before sending another prompt');
     if (this.draftModeRestorationRequired) throw new Error('Wait for the conversation mode to be ready before sending a prompt.');
     // Credential hydration may yield after the gateway's admission check.
     // Verify the owner and competing turns immediately before the synchronous
@@ -3813,9 +3828,16 @@ export class SessionRuntime {
     }
     const needsIdentityCommit = !this.sessionIdentityCommitted;
     const traceContext = this.telemetryRevoked ? undefined : this.telemetry?.beginTurn(turnId, prompt.length, source?.origin);
+    let desktopAck: Promise<void> | undefined;
     try {
       const recording = admission?.recording;
-      if (recording) {
+      if (admission?.requireIdleFor === 'desktop') {
+        if (!turnId || validatedImages.length || recording || visualizationContext || typeof admission.observeOnly !== 'boolean')
+          throw new Error('Invalid desktop request');
+        const client = this.requireClient();
+        desktopAck = client.startDesktopTurn(this.sessionId, turnId, prompt, admission.observeOnly);
+        this.desktopTurn = { id: turnId, client };
+      } else if (recording) {
         const target = this.audioSessionContext;
         if (!turnId || recording.sessionId !== this.sessionId || target?.sessionId !== recording.sessionId ||
             target.profileId !== recording.profileId ||
@@ -3837,16 +3859,21 @@ export class SessionRuntime {
       if (traceContext) this.telemetry?.endTurn('error', traceContext);
       throw error;
     }
-    if (!source || source.origin === 'desktop' || source.origin === 'device') {
-      try { this.opts.onPromptAdmitted?.(); }
-      catch (error) { this.diagnostics.add('warn', 'host', `prompt admission callback: ${sanitizeDiagnostic(error)}`); }
-    }
-    this.journalPrompt(prompt, validatedImages, turnId ?? 0, source);
-    this.sessionHasHistory = true;
-    if (needsIdentityCommit && this.opts.onFirstPromptSent?.() !== false) {
-      this.sessionIdentityCommitted = true;
-      this.draftSessionMode = undefined;
-    }
+    // A rejected or unsupported private method must not create a phantom
+    // chat, journal entry or remote prompt echo.
+    const admitted = () => {
+      if (!source || source.origin === 'desktop' || source.origin === 'device') {
+        try { this.opts.onPromptAdmitted?.(); }
+        catch (error) { this.diagnostics.add('warn', 'host', `prompt admission callback: ${sanitizeDiagnostic(error)}`); }
+      }
+      this.journalPrompt(prompt, validatedImages, turnId ?? 0, source);
+      this.sessionHasHistory = true;
+      if (needsIdentityCommit && this.opts.onFirstPromptSent?.() !== false) {
+        this.sessionIdentityCommitted = true;
+        this.draftSessionMode = undefined;
+      }
+    };
+    if (!desktopAck) admitted();
     // Claim the local slot as soon as the command crossed the authenticated
     // bridge boundary. `turn_started` may arrive on a later event-loop tick;
     // without this pending owner an immediate Cancel (or permission request)
@@ -3858,11 +3885,34 @@ export class SessionRuntime {
       this.cancellingTurn = false;
       this.notifyActivityChanged();
     }
+    if (desktopAck) {
+      const owner = this.desktopTurn;
+      return desktopAck.then(() => {
+        if (!owner || owner.client !== this.client) throw new Error('Desktop session changed');
+        admitted();
+      }).catch(error => {
+        if (traceContext) this.telemetry?.endTurn('error', traceContext);
+        if (owner && this.desktopTurn === owner && this.client === owner.client && this.activeTurnId === turnId) {
+          try { owner.client.cancel(owner.id); } catch { /* connection cleanup cancels the turn */ }
+          this.desktopTurn = undefined;
+          this.activeTurn = false;
+          this.activeTurnGeneration = undefined;
+          this.activeTurnId = undefined;
+          this.cancellingTurn = false;
+          this.notifyActivityChanged();
+        }
+        throw error;
+      });
+    }
   }
 
   cancelTurn(turnId: unknown): void {
     const id = validateOptionalTurnId(turnId);
-    this.requireClient().cancel(id);
+    // Revoking workspace trust must never disable the stop button for the
+    // already-bound desktop turn. No new work is authorized here.
+    const bound = this.desktopTurn;
+    if (bound && bound.client === this.client && bound.id === this.activeTurnId && (id === undefined || id === bound.id)) bound.client.cancel(bound.id);
+    else this.requireClient().cancel(id);
     if (id === undefined || this.pendingModelSwitch?.turnId === id) this.pendingModelSwitch?.fail(new Error('Model switch was cancelled.'));
     let cancelledHydration = false;
     for (const [token, owner] of this.pendingPromptHydrations) {
@@ -3914,8 +3964,13 @@ export class SessionRuntime {
 
   /** Policy mutation invalidates pending approvals and interrupts active native work. */
   revokeComputerAccess(): void {
-    for (const id of [...this.pendingComputerAccessIds.keys()]) this.denyComputerAccess(id);
-    if (this.activeTurn && this.computerAccessInTurn) this.cancelTurn(undefined);
+    try {
+      for (const id of [...this.pendingComputerAccessIds.keys()]) this.denyComputerAccess(id);
+    } finally {
+      // Even a refused reply after workspace trust changes must not skip stop.
+      if (this.activeTurn && this.desktopTurn && this.desktopTurn.id === this.activeTurnId) this.cancelTurn(this.desktopTurn.id);
+      else if (this.activeTurn && this.computerAccessInTurn) this.cancelTurn(undefined);
+    }
   }
 
   denyComputerAccess(requestId: number): void {
@@ -4153,6 +4208,8 @@ export class SessionRuntime {
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
     const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
+    if (this.desktopTurn && this.activeTurn && ['run_slash_command', 'set_permission_mode', 'side_chat_submit', 'side_chat_create', 'task_message', 'start_realtime_audio'].includes(input.type))
+      throw new Error('Stop desktop assistance before changing this session');
     if (input.type === 'run_slash_command' && /^\/(?:clear|reset|new)(?:\s|$)/.test(input.raw)) {
       throw new Error('Start a new chat using the desktop session controls.');
     }
@@ -4727,6 +4784,7 @@ export class SessionRuntime {
       state: next, generation: this.generation, sessionId: this.sessionId, runtimeId: this.runtimeId,
     }));
     this.broadcast(CH_STATE_CHANGED, next);
+    if (next.status !== 'connected') this.desktopTurn = undefined;
     this.notifyRemote({ type: 'state', state: next });
     this.notifyActivityChanged();
   }

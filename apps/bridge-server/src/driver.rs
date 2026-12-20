@@ -1166,6 +1166,10 @@ impl OrchestratorTurnDriver {
 
 #[async_trait]
 impl TurnDriver for OrchestratorTurnDriver {
+    fn desktop_assistance(&self) -> Option<&orchestrator::desktop_assistance::DesktopAssistance> {
+        Some(self.orchestrator.desktop_assistance())
+    }
+
     async fn claim_goal_proposal(&self, id: &str) -> bool {
         self.orchestrator.claim_goal_proposal(id).await
     }

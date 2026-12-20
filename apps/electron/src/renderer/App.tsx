@@ -1,3 +1,4 @@
+import { BotDesktop } from './components/BotDesktop';
 import { LocalAppsSidebar } from './components/LocalAppsSidebar';
 import { useLocalAppWorkspace } from './bridge/useLocalAppWorkspace';
 import type { AppDevelopmentChat } from './bridge/localAppWorkspace';
@@ -678,10 +679,10 @@ export function App() {
   /**
    * Open the settings dialog from the sidebar or chat, optionally showing deletion or sandbox settings.
    */
-  const openBot = useCallback((botId: string, intent?: 'delete' | 'sandbox') => {
+  const openBot = useCallback((botId: string, intent?: 'delete' | 'sandbox' | 'devices') => {
     if (sessionNavigationBlocked() || !botsAvailable) return;
     const go = () => {
-      setBotsView({ kind: 'detail', botId, ...(intent === 'delete' ? { deleteRequest: ++botDeleteRequests.current } : {}), ...(intent === 'sandbox' ? { sandboxRequest: ++botSandboxRequests.current } : {}) });
+      setBotsView({ kind: 'detail', botId, devices: intent === 'devices', ...(intent === 'delete' ? { deleteRequest: ++botDeleteRequests.current } : {}), ...(intent === 'sandbox' ? { sandboxRequest: ++botSandboxRequests.current } : {}) });
     };
     if (botsView.kind === 'detail' && botsView.botId === botId) go(); else replaceBotsView(go);
   }, [botsAvailable, botsView, replaceBotsView, sessionNavigationBlocked, setBotsView]);
@@ -1234,6 +1235,9 @@ export function App() {
                 >
                   <ModUiAbovePrompt sessionId={runtime.sessionId} enabled={runtime.connection.status === 'connected'} />
                 </div>)}
+                {activeBot && botsApi && settledSession && !bridge.sessionLoading && <BotDesktop
+                  key={settledSession.sessionId} bot={activeBot.botId} api={botsApi} session={settledSession.sessionId}
+                  devices={() => openBot(activeBot.botId, 'devices')} ready={ready && !bridge.conversation.running} settings={() => openSettings({ pageId: 'computer-use' })} />}
                 <BetaComposer
                   localAppDraft={localAppDraft}
                   onLocalAppDraftConsumed={consumeLocalAppDraft}

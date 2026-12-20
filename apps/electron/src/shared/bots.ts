@@ -394,6 +394,7 @@ export interface BotPromptSentUi {
 }
 
 export interface BotsApi {
+  desktop?(command: import('./botDesktop').DesktopCommand): Promise<import('./botDesktop').DesktopView>;
   market(request: BotMarketRequest): Promise<BotMarketResponse>;
   /** Never rejects for a computer that cannot run Bots: that is the answer. */
   availability(): Promise<BotsAvailability>;

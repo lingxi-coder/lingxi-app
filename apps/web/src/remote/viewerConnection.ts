@@ -144,6 +144,8 @@ export interface ViewerConnectionDeps {
   stunUrls?: readonly string[];
   /** Always use the tunnel (the `?tunnel=1` debug switch). */
   forceTunnel?: boolean;
+  /** A single-purpose, non-persistent link. Older hosts reject this platform. */
+  desktopOnly?: boolean;
   tunnelMemory?: TunnelMemory;
   deviceName?: string;
   appVersion?: string;
@@ -387,13 +389,13 @@ export class ViewerConnection {
 
   get files(): FileChannel | undefined {
     const a = this.live;
-    return a?.ready && a.kind === 'webrtc' && a.filesOpen ? a.files : undefined;
+    return !this.deps.desktopOnly && a?.ready && a.kind === 'webrtc' && a.filesOpen ? a.files : undefined;
   }
 
   /** Pin control and binary traffic to one approved connection attempt. */
   fileSession(): { channel: FileChannel; scope: string; request: ViewerConnection['request'] } {
     const a = this.live;
-    if (!a?.ready || a.kind !== 'webrtc' || !a.filesOpen || !a.files || !a.rpc || a.rpc.closed) {
+    if (this.deps.desktopOnly || !a?.ready || a.kind !== 'webrtc' || !a.filesOpen || !a.files || !a.rpc || a.rpc.closed) {
       throw new Error('Files require a WebRTC connection. Reconnect and retry.');
     }
     const rpc = a.rpc;
@@ -405,11 +407,17 @@ export class ViewerConnection {
   }
 
   /** Send a request on the ready link. Rejects with `closed` when there is none. */
+  async desktopRequest(params: unknown): Promise<unknown> {
+    if (!this.deps.desktopOnly || this.current.phase !== 'ready' || !this.live?.rpc || this.live.rpc.closed) throw new Error('No desktop link');
+    return this.live.rpc.request('bot.desktop', params, { timeoutMs: 6000 });
+  }
+
   request<K extends keyof ViewerRequests>(
     method: K,
     params: ViewerRequests[K]['params'],
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<ViewerRequests[K]['result']> {
+    if (this.deps.desktopOnly) return Promise.reject(new RemoteRpcError('forbidden', 'Desktop assistance only'));
     const rpc = this.live?.rpc;
     if (rpc === undefined || rpc.closed) return Promise.reject(new RemoteRpcError('closed', 'not connected'));
     const requestOptions = options?.signal && this.current.host?.cancel_image_requests !== true
@@ -420,6 +428,7 @@ export class ViewerConnection {
 
   /** Send a notification on the ready link; dropped when there is none. */
   notify(method: string, params?: unknown): void {
+    if (this.deps.desktopOnly) return;
     const rpc = this.live?.rpc;
     if (rpc === undefined || rpc.closed) return;
     void rpc.notify(method, params).catch(() => undefined);
@@ -508,7 +517,8 @@ export class ViewerConnection {
 
   private fail(failure: ConnectionFailure): void {
     this.failures += 1;
-    if (failure.auto && this.failures <= MAX_AUTO_ATTEMPTS) {
+    // A desktop grant dies with its paired connection. Even a transient drop requires explicit re-pairing.
+    if (!this.deps.desktopOnly && failure.auto && this.failures <= MAX_AUTO_ATTEMPTS) {
       const delay = backoffMs(this.failures, this.random);
       this.update({ phase: 'reconnecting', failure, pairingCode: undefined, retryAt: this.clock.now() + delay });
       this.retryTimer = this.clock.setTimeout(() => {
@@ -526,7 +536,7 @@ export class ViewerConnection {
 
   private async dial(generation: number): Promise<void> {
     const { hostId } = this.deps;
-    const skipDirect = this.deps.forceTunnel === true || this.deps.peerConnections === undefined || this.tunnelMemory.prefers(hostId);
+    const skipDirect = this.deps.desktopOnly === true || this.deps.forceTunnel === true || this.deps.peerConnections === undefined || this.tunnelMemory.prefers(hostId);
     let result = await this.attempt(generation, skipDirect ? 'tunnel' : 'webrtc');
     if (result.type === 'failed' && result.direct && generation === this.generation) {
       // The direct path did not work: remember that, and dial again through the tunnel on a new connection id.
@@ -865,7 +875,7 @@ export class ViewerConnection {
     let init: ViewerRequests['initialize']['result'];
     try {
       init = await withClose(
-        rpc.request('initialize', { protocol: REMOTE_PROTOCOL_MAJOR, client_protocol_version: CLIENT_PROTOCOL_MAJOR, app: { version: displayText(this.appVersion, 64) || 'dev', platform: 'web', features: [REMOTE_FEATURE_BOTS] } }, { timeoutMs: HANDSHAKE_TIMEOUT_MS }),
+        rpc.request('initialize', { protocol: REMOTE_PROTOCOL_MAJOR, client_protocol_version: CLIENT_PROTOCOL_MAJOR, app: { version: displayText(this.appVersion, 64) || 'dev', platform: this.deps.desktopOnly ? 'bot-desktop' : 'web', features: [REMOTE_FEATURE_BOTS] } }, { timeoutMs: HANDSHAKE_TIMEOUT_MS }),
       );
     } catch (error) {
       if (error instanceof Cancelled) throw error;
@@ -884,6 +894,8 @@ export class ViewerConnection {
 
     let host: RemoteHostInfo;
     if (init.status === 'approved') {
+      // Every desktop link needs a fresh matching code, including for a known host.
+      if (this.deps.desktopOnly) throw new AttemptError({ kind:'pairing_code_mismatch', auto:false });
       host = init.host;
     } else if (init.status === 'pending_approval') {
       if (init.pairing_code !== pairingCode) {
@@ -941,7 +953,7 @@ export class ViewerConnection {
       a.approval.reject(new AttemptError({ kind: 'denied', detail: displayText((params as { reason?: unknown } | null)?.reason, 40) || undefined, auto: false }));
       return;
     }
-    if (!a.ready) return;
+    if (!a.ready || this.deps.desktopOnly) return;
     if (this.live !== a) a.held.push([method, params]); // approved, but not published as ready yet
     else this.deliver(method, params);
   }

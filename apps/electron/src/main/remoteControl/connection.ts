@@ -131,6 +131,7 @@ interface InitializeRequest {
   pushInstallationId?: string;
   mediaCapabilities?: RemoteMediaCapabilities;
   botAware?: true;
+  desktopOnly?: true;
 }
 
 const MAX_FEATURES = 32;
@@ -185,10 +186,11 @@ function parseInitialize(params: unknown): InitializeRequest {
     throw new RemoteRpcError('upgrade_required', `this computer speaks client protocol ${CLIENT_PROTOCOL_MAJOR}; the app speaks ${client}`);
   }
   if (!isObject(app) || typeof app['version'] !== 'string' || app['version'].length < 1 || app['version'].length > 64) throw invalid('bad app.version');
-  if (typeof app['platform'] !== 'string' || !PLATFORMS.includes(app['platform'])) throw invalid('bad app.platform');
+  if (typeof app['platform'] !== 'string' || (app['platform'] !== 'bot-desktop' && !PLATFORMS.includes(app['platform']))) throw invalid('bad app.platform');
   const mediaCapabilities = parseMediaCapabilities(app['media_capabilities'], invalid);
   const request: InitializeRequest = mediaCapabilities === undefined ? {} : { mediaCapabilities };
   if (parseBotAware(app['features'], invalid)) request.botAware = true;
+  if (app['platform'] === 'bot-desktop') return { desktopOnly: true };
   if (push !== undefined) {
     if (typeof push !== 'string' || push.length < 1 || push.length > MAX_PUSH_ID_CHARS || CONTROL.test(push)) throw invalid('bad push_installation_id');
     request.pushInstallationId = push;
@@ -246,16 +248,17 @@ export class HostConnection {
     this.channel = {
       get files() {
         const link = connection.peer?.files;
-        if (!connection.approved || connection.kind !== 'webrtc' || !link?.connected) return undefined;
+        if (!connection.approved || connection.viewer?.desktopOnly || connection.kind !== 'webrtc' || !link?.connected) return undefined;
         return connection.fileChannel ??= new FileChannel(link);
       },
       notify: (method, params) => {
-        if (this.closed || this.disconnecting) return;
+        if (this.closed || this.disconnecting || this.viewer?.desktopOnly) return;
         this.rpc?.notify(method, params).catch((error: unknown) => {
           this.deps.diagnostics('warn', `a notification to a viewer could not be sent (${describeError(error)})`);
         });
       },
       request: (method, params) => {
+        if (this.viewer?.desktopOnly) return Promise.reject(new RemoteRpcError('forbidden', 'Desktop assistance only'));
         if (this.closed || this.disconnecting || !this.approved) {
           return Promise.reject(new RemoteRpcError('not_approved', 'this device has not been approved'));
         }
@@ -326,7 +329,7 @@ export class HostConnection {
     if (rpc !== undefined) rpc.close(reason);
     else tunnel?.close(reason);
     this.releaseViewer();
-    if (this.wasApproved && viewer !== undefined && this.offer !== undefined) this.deps.registry.touch(this.deps.uid, this.offer.device.id);
+    if (this.wasApproved && viewer !== undefined && !viewer.desktopOnly && this.offer !== undefined) this.deps.registry.touch(this.deps.uid, this.offer.device.id);
     this.deps.onClosed(this);
     this.deps.onChange();
     void this.cleanUp().finally(() => this.resolveFinished());
@@ -535,6 +538,7 @@ export class HostConnection {
     if (method === 'ping') return {};
     const { viewer } = this;
     if (!this.approved || viewer === undefined) throw new RemoteRpcError('not_approved', 'this device has not been approved yet');
+    if (viewer.desktopOnly && method !== 'bot.desktop') throw new RemoteRpcError('forbidden', 'Desktop assistance only');
     return this.deps.gateway.handle(viewer, method, params, this.channel, signal).catch((error: unknown) => {
       if (!(error instanceof RemoteRpcError)) this.deps.diagnostics('warn', `a remote request failed (${method}: ${describeError(error)})`);
       throw error;
@@ -544,6 +548,8 @@ export class HostConnection {
   private onNotification(method: string, params: unknown): void | Promise<void> {
     const { viewer } = this;
     if (this.closed || this.disconnecting || !this.approved || viewer === undefined) return;
+    // Assistance is request/response only. A notification cannot start a task.
+    if (viewer.desktopOnly) return;
     return Promise.resolve().then(() => {
       if (this.closed || this.disconnecting || !this.approved) return;
       return this.deps.gateway.handle(viewer, method, params, this.channel);
@@ -554,6 +560,8 @@ export class HostConnection {
 
   private async initialize(params: unknown): Promise<InitializeResult> {
     const request = parseInitialize(params);
+    if (this.viewer && !!this.viewer.desktopOnly !== !!request.desktopOnly)
+      throw new RemoteRpcError('forbidden', 'The connection scope cannot change');
     // The first call does the work; a repeat (or a concurrent one) waits for it and gets the current answer.
     this.handshake ??= this.beginHandshake(request);
     await this.handshake;
@@ -576,12 +584,13 @@ export class HostConnection {
       platform: offer.device.platform,
       ...(request.mediaCapabilities === undefined ? {} : { media_capabilities: request.mediaCapabilities }),
       ...(request.botAware === undefined ? {} : { bot_aware: true as const }),
+      ...(request.desktopOnly ? { desktopOnly: true as const } : {}),
       conn_id: this.connId,
       ...(request.pushInstallationId === undefined ? {} : { push_installation_id: request.pushInstallationId }),
     };
     // A valid request also proves the transport opened, even if its stats report stalls.
     this.transportUp();
-    if (registry.isApproved(uid, offer.device.id, offer.device.key)) {
+    if (!request.desktopOnly && registry.isApproved(uid, offer.device.id, offer.device.key)) {
       this.approve();
       registry.touch(uid, offer.device.id);
       return;
@@ -603,16 +612,17 @@ export class HostConnection {
     const { uid, registry, approval } = this.deps;
     const offer = this.offer!;
     const outcome = await approval.request({
+      ...(this.viewer?.desktopOnly ? { desktopOnly: true } : {}),
       deviceId: offer.device.id,
       deviceName: offer.device.name,
       platform: offer.device.platform,
       pairingCode: code,
       signal: this.abort.signal,
-      alreadyApproved: () => registry.isApproved(uid, offer.device.id, offer.device.key),
+      alreadyApproved: () => !this.viewer?.desktopOnly && registry.isApproved(uid, offer.device.id, offer.device.key),
     });
     if (this.closed || this.disconnecting) return;
     if (outcome.allowed) {
-      registry.approve(uid, { device_id: offer.device.id, key: offer.device.key, name: offer.device.name, platform: offer.device.platform });
+      if (!this.viewer?.desktopOnly) registry.approve(uid, { device_id: offer.device.id, key: offer.device.key, name: offer.device.name, platform: offer.device.platform });
       this.approve();
       void this.rpc?.notify('auth.approved', { host: this.deps.hostInfo });
       return;

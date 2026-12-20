@@ -5,6 +5,7 @@
  */
 
 import type { PermissionModeId } from '@lingxi/bridge-client';
+import { CH_BOT_DESKTOP } from '../../shared/botDesktop.js';
 import { CH_BOTS_MARKET } from '../../shared/botMarket.js';
 
 import {
@@ -71,6 +72,7 @@ export interface BotsUiLoginItem {
 }
 
 export interface BotsUiDeps {
+  desktop?: (command: unknown) => Promise<unknown>;
   service: BotService;
   content: BotContent;
   tasks: BotsUiTasks;
@@ -333,9 +335,17 @@ export class BotsUi {
       [CH_BOTS_REACH_LOCAL_APP]: (appId): BotReachUi[] => service.botsReachingLocalApp(reference(appId, 'Local App id')),
       [CH_BOTS_REACH_DATASET]: (dataset): BotReachUi[] => service.botsReachingDataset(reference(dataset, 'dataset')),
     };
-    // Where Bots cannot run, nothing but the question whether they can is answered.
+    // Stopping or revoking a previously admitted task must remain possible
+    // even after the service or the Bot has become unavailable.
+    const desktop = this.deps.desktop;
     return {
       [CH_BOTS_AVAILABILITY]: () => service.availability(),
+      ...(desktop ? { [CH_BOT_DESKTOP]: (request: unknown) => {
+        const command = plainObject(request, ['bot', 'action', 'id', 'session', 'task', 'observeOnly']);
+        botId(command.bot);
+        if (command.action !== 'stop' && command.action !== 'revoke') service.assertAvailable();
+        return desktop(command);
+      } } : {}),
       ...Object.fromEntries(Object.entries(handlers).map(([channel, handler]): [string, BotsIpcHandler] => [
         channel,
         (...args) => { service.assertAvailable(); return handler(...args); },

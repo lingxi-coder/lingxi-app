@@ -44,6 +44,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
+mod desktop_assistance;
+
 use crate::audio_bridge::{AudioRequestSink, AudioResponder};
 use crate::media_bridge::{
     new_media_connection_channel, new_media_control_channel, BridgeMediaConnectionChannel,
@@ -123,6 +125,10 @@ use crate::router::CommandRouter;
 /// way — through `orchestrator.perms.check()` during tool dispatch.
 #[async_trait]
 pub trait TurnDriver: Send + Sync + 'static {
+    /// Only a driver enforcing the restriction in its dispatcher can accept these requests.
+    fn desktop_assistance(&self) -> Option<&orchestrator::desktop_assistance::DesktopAssistance> {
+        None
+    }
     /// Drive ONE turn for `prompt`. Called on a SPAWNED task so the WS read loop
     /// keeps servicing inbound frames (notably the approval that unblocks a
     /// parked permission `check()`); the implementation streams its events out
@@ -4212,6 +4218,29 @@ impl BridgeConnection {
         if self.reject_if_policy_refused(slash_turn_id).await {
             return;
         }
+        if self
+            .driver
+            .as_ref()
+            .and_then(|d| d.desktop_assistance())
+            .is_some_and(|d| d.is_active())
+            && matches!(
+                &command,
+                ClientCommand::SendPrompt { .. }
+                    | ClientCommand::SendAudioPrompt { .. }
+                    | ClientCommand::RunSlashCommand { .. }
+                    | ClientCommand::SetPermissionMode { .. }
+                    | ClientCommand::SideChatSubmit { .. }
+                    | ClientCommand::SideChatCreate { .. }
+                    | ClientCommand::TaskMessage { .. }
+                    | ClientCommand::StartRealtimeAudio { .. }
+            )
+        {
+            self.event_sink().emit(ClientEvent::SystemNotice {
+                message: "Stop desktop assistance before changing the session or sending another prompt.".into(),
+                is_error: true,
+            }).await;
+            return;
+        }
         let command = match command {
             ClientCommand::SendAudioPrompt {
                 session_id,
@@ -5100,20 +5129,42 @@ impl BridgeConnection {
             client::protocol::controls::ReasoningSelectionDto,
         )>,
         queued_inputs: Option<Vec<orchestrator::QueuedPromptInput>>,
-        reserved_owner: Option<(u64, CancellationToken)>,
+        reserved_owner: Option<desktop_assistance::ReservedDesktop>,
     ) {
         let Some(driver) = self.driver.clone() else {
             return;
         };
 
         let _handoff = self.turn_handoff.lock().await;
+        let mut desktop_lease = None;
         let (seed_generation, seed_cancel, images, queued_inputs) = if let Some(owner) =
             reserved_owner
         {
-            if !self.active_turn.owns_generation(owner.0) {
+            if !self.active_turn.owns_generation(owner.generation) {
+                if let Some(sink) = self.out.lock().await.as_ref() {
+                    let _ = sink.send(Self::error_response(
+                        owner.request_id,
+                        "desktop task expired",
+                    ));
+                }
                 return;
             }
-            (owner.0, owner.1, images, queued_inputs)
+            let accepted = Frame::Response(BridgeResponse {
+                id: owner.request_id,
+                result: serialize_source(&serde_json::json!({"accepted": turn_id})).ok(),
+                error: None,
+            });
+            if !self
+                .out
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|sink| sink.send(accepted))
+            {
+                owner.cancel.cancel();
+            }
+            desktop_lease = Some(owner.lease);
+            (owner.generation, owner.cancel, images, queued_inputs)
         } else {
             if let Some(gate) = self.active_turn.gate() {
                 gate.set_session_id(driver.current_session_id().await);
@@ -5300,6 +5351,7 @@ impl BridgeConnection {
                     )
                     .await;
                 }
+                drop(desktop_lease);
                 finish_turn(&active_turn, seed_generation, &interactions, &turn_handoff).await;
             })
             .await;
@@ -5405,6 +5457,16 @@ impl BridgeConnection {
             tracing::debug!(?turn_id, "bridge-server: ignored stale or idle turn cancel");
             return;
         };
+        // A desktop stop must take effect before awaiting background task handoff.
+        // The token belongs to this generation even if a successor is admitted.
+        if self
+            .driver
+            .as_ref()
+            .and_then(|driver| driver.desktop_assistance())
+            .is_some_and(|d| d.is_active())
+        {
+            cancel.cancel();
+        }
         if !lingxi_core::host::env::background_tasks_disabled() {
             if let Some(registry) = &self.task_notification_registry {
                 registry
@@ -5696,6 +5758,15 @@ impl FramePump for BridgeConnection {
         if request.method == "hello" {
             return false;
         }
+        if request.method == "desktop_assistance" {
+            // Start remains FIFO with session switches. Supervision and one-shot
+            // decisions must not wait behind unrelated commands.
+            return self.handshaken.load(Ordering::SeqCst)
+                && matches!(
+                    request.params.string_at("/action"),
+                    Some("status" | "decide")
+                );
+        }
         // These authenticated controls are independent of the command stream.
         // Metadata writes use their own durable writer transaction.
         if matches!(
@@ -5790,6 +5861,10 @@ impl FramePump for BridgeConnection {
                     if let Some(sink) = self.out.lock().await.as_ref() {
                         let _ = sink.send(Self::error_response(id, message));
                     }
+                    return;
+                }
+                if method == "desktop_assistance" {
+                    self.desktop_request(id, params).await;
                     return;
                 }
                 if method == "telemetry_disable" {

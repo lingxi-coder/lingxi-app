@@ -774,6 +774,31 @@ export class BridgeClient extends EventEmitter {
     } });
   }
 
+  /** Private Desktop host controls. Never fall back to send_prompt on an older server. */
+  async startDesktopTurn(sessionId: string, turnId: number, text: string, observeOnly: boolean): Promise<void> {
+    const ack = await this.request('desktop_assistance', {
+      action: 'start', session_id: sessionId, turn_id: turnId, text, observe_only: observeOnly,
+    }, 8000);
+    if ((ack as { accepted?: unknown })?.accepted !== turnId) throw new Error('Desktop turn not admitted');
+  }
+
+  async desktopStatus(turnId: number) {
+    const status = await this.request('desktop_assistance', { action: 'status', turn_id: turnId }, 5000) as {
+      turn_id: number; blocked: number; review: null | { id: number; action: string; input: string };
+    };
+    const review = status?.review;
+    if (status?.turn_id !== turnId || !Number.isSafeInteger(status.blocked) || status.blocked < 0
+        || (review !== null && (!Number.isSafeInteger(review?.id) || review.id < 1
+          || typeof review.action !== 'string' || !/^[a-z_]{1,48}$/.test(review.action)
+          || typeof review.input !== 'string' || review.input.length > 768))) throw new Error('Invalid desktop review');
+    return { review, blocked: status.blocked };
+  }
+
+  async decideDesktop(turnId: number, id: number, allow: boolean): Promise<void> {
+    const result = await this.request('desktop_assistance', { action: 'decide', turn_id: turnId, id, allow }, 5000);
+    if ((result as { decided?: unknown })?.decided !== id) throw new Error('Desktop action expired');
+  }
+
   /** Revoke reporting in this authenticated private host without interrupting its turn. */
   async disableTelemetry(): Promise<void> {
     await this.request('telemetry_disable', {});

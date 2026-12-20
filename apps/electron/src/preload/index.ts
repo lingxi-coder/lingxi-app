@@ -1,3 +1,4 @@
+import { CH_BOT_DESKTOP } from '../shared/botDesktop.js';
 import { createPresenceRouter } from './presenceRouter.js';
 import type { ChatRecording } from '../shared/realtimeAudio';
 import { inboxApi } from './inbox.js';
@@ -666,6 +667,7 @@ const api: LingxiApi = {
     onPromptEcho: callback => subscribe(CH_REMOTE_PROMPT_ECHO, callback),
   } satisfies RemoteControlApi,
   bots: {
+    desktop: command => ipcRenderer.invoke(CH_BOT_DESKTOP, command),
     market: request => ipcRenderer.invoke(CH_BOTS_MARKET, request),
     availability: () => ipcRenderer.invoke(CH_BOTS_AVAILABILITY),
     list: () => ipcRenderer.invoke(CH_BOTS_LIST),

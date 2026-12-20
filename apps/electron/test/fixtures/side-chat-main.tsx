@@ -14,7 +14,7 @@ if (restoredId) records.set(restoredId, [
   JSON.stringify({ type: 'turn_ended', outcome: { type: 'completed' } }),
 ]);
 const callbacks = new Set<(envelope: any) => void>();
-const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, rejectNext: false, delayAck: false, failCleanup: false };
+const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, busyOnce: false, rejectNext: false, delayAck: false, failCleanup: false };
 const emit = (event: any) => { const envelope = { sessionId: 'parent', sequence: ++state.sequence, event }; callbacks.forEach((callback) => callback(envelope)); };
 const models = { type: 'model_list', models: ['openai/gpt-6.1-sol', 'openai/gpt-6-sol'], current: 'openai/gpt-6.1-sol' };
 const controls = { type: 'conversation_controls_changed', controls: { qualified_model: 'openai/gpt-6.1-sol', permission: { requested: 'default', effective: 'default', options: [] }, reasoning: { requested: { type: 'level', id: 'xhigh' }, effective: { type: 'level', id: 'xhigh' }, spec: { options: [{ selection: { type: 'level', id: 'high' }, persistable: true }, { selection: { type: 'level', id: 'xhigh' }, persistable: true }], provider_default: { type: 'level', id: 'high' }, forced_reasoning: false, editable: true } } } };
@@ -55,6 +55,11 @@ const snapshot = {
       state.submits++;
       const input = JSON.parse(command.command_json);
       state.commands.push({ sideId: command.side_id, type: input.type });
+      if (input.type === 'send_prompt' && state.busyOnce) {
+        state.busyOnce = false;
+        emit({ type: 'side_chat_error', request_id: command.request_id, side_id: command.side_id, message: 'side chat is busy' });
+        return;
+      }
       if (input.type === 'send_prompt') state.promptSubmits++;
       const hold = input.type === 'send_prompt' && state.holdNextTurn;
       if (hold) state.holdNextTurn = false;

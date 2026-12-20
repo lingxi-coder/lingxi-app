@@ -68,6 +68,7 @@ sealed interface ReplyEvent {
          * is the payload the non-shell result arm used to THROW AWAY entirely.
          */
         val display: ToolResultDisplayUi? = null,
+        val images: List<ToolImage> = emptyList(),
     ) : ReplyEvent
 
     /** Correlated shell lifecycle update rendered as an expandable terminal card. */
@@ -349,6 +350,7 @@ fun clientEventToReply(
                 planMarkdown = if (!event.isError) toolPlanMarkdown(event.tool, event.resultJson) else null,
                 questionAnswers = if (!event.isError) parseQuestionAnswers(event.tool, event.resultJson) else null,
                 localApp = if (!event.isError) parseLocalAppResult(event.tool, event.resultJson) else null,
+                images = if (event.isError) emptyList() else toolImages(event.tool, event.resultJson),
                 skillBody = if (!event.isError) parseSkillBody(event.tool, event.resultJson) else null,
                 spawnedAgentId = if (!event.isError) spawnResultAgentId(event.tool, event.resultJson) else null,
             )

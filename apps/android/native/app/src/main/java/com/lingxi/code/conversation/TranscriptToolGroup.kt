@@ -61,7 +61,7 @@ internal fun isTaskWorkflow(call: ToolCallUi): Boolean {
 /** A nil key makes questions, permissions, deliverables and agents standalone. */
 internal fun toolGroupingKey(call: ToolCallUi): String? {
     if (isAgentLaunchTool(call.tool) && call.planMarkdown == null && call.questionAnswers == null && call.localApp == null) return "agent-launch"
-    if (call.spawnedAgentId != null || call.planMarkdown != null || call.questionAnswers != null || call.localApp != null ||
+    if (call.images.isNotEmpty() || call.spawnedAgentId != null || call.planMarkdown != null || call.questionAnswers != null || call.localApp != null ||
         call.tool.lowercase() in setOf("agent", "task", "spawn_agent", "fork_agent", "askuserquestion", "exitplanmode", "enterplanmode", "submitplan") ||
         call.tool.contains("permission", ignoreCase = true)) return null
     if (call.tool.equals("Skill", ignoreCase = true) || call.header?.verb == ToolVerbUi.Skill) return "skill"

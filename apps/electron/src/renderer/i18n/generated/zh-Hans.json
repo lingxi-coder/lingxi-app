@@ -1585,6 +1585,7 @@
   "desktop_interaction_open_terminal": "打开终端",
   "desktop_interaction_shell_exited": "Shell 已退出",
   "desktop_interaction_restart_shell": "重启 Shell",
+  "desktop_misc_viewed_image": "查看了图片",
   "desktop_misc_context_heading": "上下文窗口：",
   "desktop_misc_context_full_fmt": "已使用 %1$d%%",
   "desktop_misc_context_unavailable": "用量不可用",

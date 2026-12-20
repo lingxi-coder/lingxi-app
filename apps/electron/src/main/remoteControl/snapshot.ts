@@ -25,6 +25,7 @@ import type {
 import { MESSAGE_MAX_BYTES } from '@lingxi/bridge-client/remote';
 
 import { CLIENT_EVENT_REMOTE_DISPOSITIONS, type RemoteEventDisposition } from '../../shared/clientCommands.js';
+import { acceptsToolImages, toolImageSources } from '../../shared/toolImages.js';
 import { isHistoryImageReference } from '../../shared/sessionHistory.js';
 import type { InteractionRecord, PromptJournalEntry, RemoteRuntimeView, SequencedRuntimeEventEnvelope } from '../bridgeTypes.js';
 
@@ -114,7 +115,33 @@ function cutField(text: string): Cut {
   return { value, cut: value.length !== text.length };
 }
 
-function mapBlock(block: MessageBlockDto, cuts: { any: boolean }): MessageBlockDto {
+type ImageResult = { tool: string; result_json: string; is_error: boolean };
+const retainedImages = new WeakMap<ImageResult, string[]>();
+
+function resultImages(result: ImageResult): string[] {
+  if (result.is_error || !acceptsToolImages(result.tool)) return [];
+  const cached = retainedImages.get(result);
+  if (cached) return cached;
+  let images: string[];
+  try { images = toolImageSources(JSON.parse(result.result_json)); }
+  catch { images = []; }
+  retainedImages.set(result, images);
+  return images;
+}
+
+// Project before the 64 KiB cut. Image bytes stay with the retained event or
+// message, behind the same session-scoped image.get path as prompt images.
+function imageProjection(result: ImageResult, nextRef: (url: string) => string): string | undefined {
+  const images = resultImages(result);
+  if (!images.length) return;
+  const blocks = images.flatMap(url => {
+    const ref = nextRef(url);
+    return ref ? [{ type: 'image', source: { type: 'remote', media_type: url.slice(5, url.indexOf(';')), ref } }] : [];
+  });
+  return JSON.stringify(blocks);
+}
+
+function mapBlock(block: MessageBlockDto, cuts: { any: boolean }, nextRef: (url: string) => string): MessageBlockDto {
   switch (block.type) {
     case 'thinking': {
       const { signature: _signature, ...rest } = block;
@@ -126,6 +153,8 @@ function mapBlock(block: MessageBlockDto, cuts: { any: boolean }): MessageBlockD
       return block;
     }
     case 'tool_result': {
+      const images = imageProjection(block, nextRef);
+      if (images) return { ...block, result_json: images, display: { body_lines: 0 } };
       const result = cutField(block.result_json);
       if (result.cut) { cuts.any = true; return { ...block, result_json: result.value }; }
       return block;
@@ -139,8 +168,10 @@ function mapBlock(block: MessageBlockDto, cuts: { any: boolean }): MessageBlockD
  * A message as a viewer receives it: thinking without its signature, tool
  * fields cut, and locally resolvable images represented as remote references.
  */
-export function mapMessage(message: Message, refFor: (index: number) => string, cuts: { any: boolean }): Message {
-  const mapped: Message = { ...message, blocks: message.blocks.map((block) => mapBlock(block, cuts)) };
+export function mapMessage(message: Message, refFor: (index: number, toolUrl?: string) => string, cuts: { any: boolean }): Message {
+  let index = message.images?.length ?? 0;
+  const nextRef = (url: string) => refFor(index++, url);
+  const mapped: Message = { ...message, blocks: message.blocks.map((block) => mapBlock(block, cuts, nextRef)) };
   if (message.images !== undefined) {
     const images = message.images.flatMap((image, index) => {
       const url = (isHistoryImageReference(image.url) || parseDataUrl(image.url)) && refFor(index);
@@ -168,6 +199,9 @@ function mapEvent(sessionId: string, event: ClientEvent, sequence: number): { ev
       return input.cut ? { event: { ...event, input_json: input.value }, truncated: true } : { event, truncated: false };
     }
     case 'tool_use_result': {
+      let index = 0;
+      const images = imageProjection(event, () => eventImageRef(sessionId, sequence, index++));
+      if (images) return { event: { ...event, result_json: images, display: { body_lines: 0 } }, truncated: false };
       const result = cutField(event.result_json);
       return result.cut ? { event: { ...event, result_json: result.value }, truncated: true } : { event, truncated: false };
     }
@@ -399,6 +433,19 @@ export function historyTail(source: readonly Message[], end: number, minimum: nu
   return messages.reverse();
 }
 
+function messageImage(message: Message | undefined, index: number): string | undefined {
+  if (!message) return;
+  const count = message.images?.length ?? 0;
+  if (index < count) return message.images?.[index]?.url;
+  let offset = index - count;
+  for (const block of message.blocks) {
+    if (block.type !== 'tool_result') continue;
+    const images = resultImages(block);
+    if (offset < images.length) return images[offset];
+    offset -= images.length;
+  }
+}
+
 function localImage(url: string | undefined) {
   if (url === undefined) return undefined;
   return isHistoryImageReference(url) ? { historyReference: url } : parseDataUrl(url);
@@ -420,13 +467,14 @@ export function resolveImage(
     case 'base': {
       const base = view.base?.event;
       const index = parsed.message - remoteBaseOffset(view);
-      const url = base?.type === 'session_resumed' ? base.messages[index]?.images?.[parsed.index]?.url : undefined;
+      const url = base?.type === 'session_resumed' ? messageImage(base.messages[index], parsed.index) : undefined;
       return localImage(url);
     }
     case 'event': {
       const envelope = view.events.find((candidate) => candidate.sequence === parsed.sequence);
       const event = envelope?.event;
-      const url = event?.type === 'message_complete' ? event.message?.images?.[parsed.index]?.url : undefined;
+      if (event?.type === 'tool_use_result') return localImage(resultImages(event)[parsed.index]);
+      const url = event?.type === 'message_complete' ? messageImage(event.message, parsed.index) : undefined;
       return localImage(url);
     }
   }

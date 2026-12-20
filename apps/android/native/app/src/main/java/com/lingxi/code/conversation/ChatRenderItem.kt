@@ -135,6 +135,7 @@ fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null):
                     val live = authoritativeTools[call.id]
                     MessageContent.Tool(when {
                         live != null -> call.copy(status = live.status, header = live.header ?: call.header,
+                            images = live.images.ifEmpty { call.images },
                             display = live.display ?: call.display, questionAnswers = live.questionAnswers ?: call.questionAnswers,
                             localApp = live.localApp ?: call.localApp, skillBody = live.skillBody ?: call.skillBody,
                             spawnedAgentId = live.spawnedAgentId ?: call.spawnedAgentId)
@@ -182,6 +183,16 @@ fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null):
         }
         if (isLinkAnchor || message.role == com.lingxi.code.model.Role.User || (run != null && !syntheticInterior)) {
             canMergeTools = false
+        }
+    }
+    // The active run is pinned outside the transcript until settlement.
+    // Keep its captures visible without duplicating a replayed tool row.
+    state.agentRun?.takeIf { it.active }?.tools?.filter { it.images.isNotEmpty() }?.let { captures ->
+        if (captures.isNotEmpty()) {
+            val shown = filterIsInstance<ChatRenderItem.Tools>().flatMap { it.calls }.mapTo(mutableSetOf()) { it.id }
+            for (capture in captures) if (shown.add(capture.id)) {
+                appendTools(listOf(capture.toToolCall()), "capture:${capture.id}")
+            }
         }
     }
     state.streamingMessage?.copy(streamed = true)?.let { live ->

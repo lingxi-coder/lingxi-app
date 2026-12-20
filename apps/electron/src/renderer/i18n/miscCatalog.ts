@@ -1,4 +1,5 @@
 const rows: Record<string, readonly [string, string, string, string, string]> = {
+  viewed_image: ['查看了图片', '查看了圖片', 'Viewed an image', '画像を表示しました', '이미지를 확인했습니다'],
   context_heading: ['上下文窗口：', '上下文視窗：', 'Context window:', 'コンテキストウィンドウ：', '컨텍스트 창:'],
   context_full_fmt: ['已使用 %1$d%%', '已使用 %1$d%%', '%1$d%% full', '%1$d%% 使用中', '%1$d%% 사용'],
   context_unavailable: ['用量不可用', '用量不可用', 'Usage unavailable', '使用量を取得できません', '사용량 확인 불가'],

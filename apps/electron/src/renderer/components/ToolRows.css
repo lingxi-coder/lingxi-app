@@ -67,7 +67,7 @@
 .transcript-tool-row[data-kind='local-app'] .tool-row-argument { direction: ltr !important; text-align: left; }
 
 /* Headers and their detail surfaces share the transcript's leading edge. */
-.transcript-tool-row:not([data-kind='permission']) > .tool-disclosure-trigger[aria-expanded='true'] :is(.tool-row-title, .tool-row-icon) {
+.transcript-tool-row:not([data-kind='permission'], [data-kind='image']) > .tool-disclosure-trigger[aria-expanded='true'] :is(.tool-row-title, .tool-row-icon) {
   color: var(--tool-focus-color);
 }
 .tool-detail-panel {

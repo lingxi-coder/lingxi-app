@@ -1551,6 +1551,7 @@
   "desktop_interaction_open_terminal": "ターミナルを開く",
   "desktop_interaction_shell_exited": "シェルは終了しました",
   "desktop_interaction_restart_shell": "シェルを再起動",
+  "desktop_misc_viewed_image": "画像を表示しました",
   "desktop_misc_context_heading": "コンテキストウィンドウ：",
   "desktop_misc_context_full_fmt": "%1$d%% 使用中",
   "desktop_misc_context_unavailable": "使用量を取得できません",

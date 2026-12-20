@@ -16,6 +16,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -91,6 +96,8 @@ internal fun ToolCallView(
         PlanDocumentCard(call.planMarkdown, call.status == AgentToolStatus.Running)
         return
     }
+    val hasImages = call.status == AgentToolStatus.Completed && call.images.isNotEmpty()
+    val open = if (hasImages) !expanded else expanded
     val t = LingXiTheme.palette
     val display = call.display
     val denial = toolDenialPresentation(call.status == AgentToolStatus.Failed, display?.headline, display?.body)
@@ -100,19 +107,19 @@ internal fun ToolCallView(
     val headline = if (requiresCode) stringResource(R.string.local_app_development_requires_code)
         else display?.let { resultHeadline(it) }
     val statusLabel = toolCallStatusLabel(call.status)
-    val disclosureState = stringResource(if (expanded) R.string.chat_run_collapse else R.string.chat_run_expand)
+    val disclosureState = stringResource(if (open) R.string.chat_run_collapse else R.string.chat_run_expand)
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
-    // Desktop parity: every result starts collapsed; the engine still owns
-    // body/diff truncation and the client owns disclosure presentation.
-    val collapsible = denial != null || (display != null && display.hasExpandableContent)
+    val collapsible = hasImages || denial != null || (display != null && display.hasExpandableContent)
     val headlineInTitle = call.tool == "LocalApp" && call.status != AgentToolStatus.Failed &&
         (call.header?.primary == null || call.header.primary == headline)
-    val rowTitle = if (denial == null && collapsible && !expanded && call.status == AgentToolStatus.Completed && isImageInspectionTool(call.tool)) {
+    val collapsedImage = denial == null && collapsible && !open &&
+        call.status == AgentToolStatus.Completed && isImageInspectionTool(call.tool)
+    val rowTitle = if (hasImages || collapsedImage) {
         stringResource(R.string.chat_tool_group_image_done)
     } else if (denial == null && !collapsible && !requiresCode && headline != null && !headlineInTitle) "$title · $headline" else title
-    val showsContent = collapsible && expanded
+    val showsContent = collapsible && open
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -138,6 +145,8 @@ internal fun ToolCallView(
                 androidx.compose.material3.CircularProgressIndicator(
                     modifier = Modifier.size(18.dp), color = t.text3, strokeWidth = 1.5.dp,
                 )
+            } else if (hasImages) {
+                Icon(Icons.Outlined.Image, contentDescription = null, tint = t.text3, modifier = Modifier.size(18.dp))
             } else {
                 com.lingxi.code.components.LXIcon(if (denial != null) com.lingxi.code.components.LXIconName.ShieldTerminal else toolIconName(call.header?.verb, call.tool),
                     size = 18.dp, color = if (denial != null) (if (t.isDark) Color(0xFFE9A56B) else Color(0xFFA64212)) else if (call.status == AgentToolStatus.Failed) t.danger else t.text3)
@@ -146,7 +155,7 @@ internal fun ToolCallView(
             Column(modifier = Modifier.weight(1f, fill = false)) {
                 Text(
                     text = rowTitle,
-                    color = if (expanded || focused || hovered) t.text else if (isSkill) t.text2 else t.text3,
+                    color = if ((open && !hasImages) || focused || hovered) t.text else if (isSkill) t.text2 else t.text3,
                     fontSize = 13.sp,
                     fontWeight = if (isSkill) FontWeight.Normal else FontWeight.Medium,
                     maxLines = 1,
@@ -164,8 +173,8 @@ internal fun ToolCallView(
             if (collapsible) {
                 Spacer(Modifier.width(9.dp))
                 com.lingxi.code.components.LXIcon(
-                    if (expanded) com.lingxi.code.components.LXIconName.Chevron else com.lingxi.code.components.LXIconName.ChevronR,
-                    modifier = Modifier.alpha(if (expanded || focused || hovered) 1f else 0.75f),
+                    if (open) com.lingxi.code.components.LXIconName.Chevron else com.lingxi.code.components.LXIconName.ChevronR,
+                    modifier = Modifier.alpha(if ((open && !hasImages) || focused || hovered) 1f else 0.75f),
                     size = 16.dp, color = t.text3,
                     contentDescription = null,
                 )
@@ -198,7 +207,13 @@ internal fun ToolCallView(
             }
         }
 
-        if (showsContent) ToolResultContent(call)
+        if (showsContent && hasImages) {
+            Row(Modifier.padding(start = 9.dp).drawBehind {
+                drawLine(t.border, Offset.Zero, Offset(0f, size.height), 1.dp.toPx())
+            }.padding(start = 16.dp)) {
+                ToolImageThumbnails(call)
+            }
+        } else if (showsContent) ToolResultContent(call)
 
     }
 }

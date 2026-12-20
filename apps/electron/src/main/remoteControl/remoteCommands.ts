@@ -39,7 +39,7 @@ import { isPermissionModeId, sanitizeDiagnostic } from '../host-utils.js';
 import { validateImageRefs, validatePrompt } from '../validation.js';
 import type { RemoteViewer } from './gateway.js';
 import type { RemoteRuntime } from './remoteRuntime.js';
-import { historyPage, mapMessage, parseImageRef, remoteBaseOffset, resolveImage } from './snapshot.js';
+import { baseImageRef, historyPage, mapMessage, parseDataUrl, parseImageRef, remoteBaseOffset, resolveImage } from './snapshot.js';
 
 /** The renderer shows this as a user row, marked as sent from another device. */
 export interface RemotePromptEcho {
@@ -180,7 +180,7 @@ export class RemoteCommands {
   private readonly sent = new Map<string, SentPrompt>();
   private readonly originalImages = new Set<OriginalImageTransfer>();
   private readonly archiveTokens = randomBytes(32);
-  private readonly archives = new WeakMap<RemoteRuntime, { epoch: string; cursors: LRUCache<number, TranscriptHistoryCursor> }>();
+  private readonly archives = new WeakMap<RemoteRuntime, { epoch: string; cursors: LRUCache<number, TranscriptHistoryCursor>; toolImages: LRUCache<string, string> }>();
   private readonly randomTurnId: () => number;
 
   constructor(private readonly deps: RemoteCommandsDeps) {
@@ -519,21 +519,31 @@ export class RemoteCommands {
     if (!this.deps.readHistory) throw invalid('Older history is unavailable');
     let archive = this.archives.get(runtime);
     if (archive?.epoch !== view.epoch) {
-      archive = { epoch: view.epoch, cursors: new LRUCache({ max: 512 }) };
+      archive = {
+        epoch: view.epoch, cursors: new LRUCache({ max: 512 }),
+        // Disk pages fall outside the retained base. Keep inline captures in
+        // memory only, bounded independently of the number of pages browsed.
+        toolImages: new LRUCache({ maxSize: 32 * 1024 * 1024, sizeCalculation: url => url.length }),
+      };
       this.archives.set(runtime, archive);
     }
     const cursor = before === baseOffset ? view.historyBefore : archive.cursors.get(before);
     if (!cursor) throw invalid('History cursor expired. Reopen this chat to reload it.');
     const page = await this.deps.readHistory(runtime, cursor, limit).catch(error => { throw refused(error); });
     if (runtime.remoteView().epoch !== view.epoch) throw new RemoteRpcError('closed', 'The transcript changed.');
-    const messages = page.messages.map(message => mapMessage(message, index => {
+    const next = page.before;
+    const start = before - (next ? Math.max(1, page.messages.length) : page.messages.length);
+    const messages = page.messages.map((message, row) => mapMessage(message, (index, toolUrl) => {
+      if (toolUrl) {
+        const ref = baseImageRef(view.sessionId, start + row, index);
+        archive.toolImages.set(ref, toolUrl);
+        return ref;
+      }
       const reference = message.images?.[index]?.url;
       if (!isHistoryImageReference(reference)) return '';
       const token = Buffer.from(reference).toString('base64url');
       return [view.sessionId, 'h', token, this.archiveSignature(view, token)].join(':');
     }, { any: false }));
-    const next = page.before;
-    const start = before - (next ? Math.max(1, messages.length) : messages.length);
     if (next) archive.cursors.set(start, next);
     return { messages, first_index: start, has_more: next !== null };
   }
@@ -563,7 +573,10 @@ export class RemoteCommands {
       || (size !== 'original' && offset !== 0)) throw invalid('invalid image offset');
     if (runtime === undefined) throw invalid('that image is no longer available');
     const view = runtime.remoteView();
-    const image = resolveImage(view, ref, (sequence, index) => runtime.promptImage(sequence, index)) ?? this.archiveImage(view, ref);
+    const archive = this.archives.get(runtime);
+    const capture = archive?.epoch === view.epoch ? archive.toolImages.get(ref) : undefined;
+    const image = capture ? parseDataUrl(capture)
+      : resolveImage(view, ref, (sequence, index) => runtime.promptImage(sequence, index)) ?? this.archiveImage(view, ref);
     if (image === undefined) throw invalid('that image is no longer available');
     const result = (data: { media_type: string; base64: string }, alreadyThumbnail = false): ImageGetResult => {
       if (size !== 'original') return alreadyThumbnail ? data : fitImage(this.deps.codec, data, size === 'thumbnail' ? 320 : undefined);

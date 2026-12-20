@@ -646,3 +646,12 @@
 .rc-session-empty { padding: 12px 8px; font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
 .rc-session-empty p { margin: 0 8px; }
 .rc-session-empty .rc-note { margin-bottom: 4px; color: var(--ink); font-size: .875rem; font-weight: 600; }
+
+.rc-tool-images {
+  margin: 4px 0 4px 9px;
+  padding-inline-start: 15px;
+  border-inline-start: 1px solid var(--line-strong);
+}
+.rc-tool-images .rc-image-ref { flex-basis: 134px; inline-size: 134px; border-radius: 10px; }
+.rc-tool-images .session-image-frame { aspect-ratio: 134 / 80; object-fit: contain; }
+.rc-tool-images .rc-image-ref:active { opacity: .75; }

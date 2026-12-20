@@ -135,3 +135,20 @@
   .image-viewer::backdrop { background: #111; backdrop-filter: none; }
   .image-viewer-control, .image-viewer-zoom { border: 2px solid #1d1d1f; background: #fff; }
 }
+
+.tool-image-previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 4px 9px;
+  padding: 0 0 4px 15px;
+  border-inline-start: 1px solid var(--permission-border);
+}
+.tool-image-previews .image-preview-trigger {
+  width: min(134px, 100%);
+  border-radius: 10px;
+  background: var(--tool-hover-background);
+}
+.tool-image-previews .session-image-frame { aspect-ratio: 134 / 80; }
+.tool-image-previews .image-preview-trigger:focus-visible { outline: none; filter: brightness(.8); }
+.tool-image-previews .image-preview-trigger:active { opacity: .75; }

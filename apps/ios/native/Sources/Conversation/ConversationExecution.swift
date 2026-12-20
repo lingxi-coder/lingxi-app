@@ -46,10 +46,10 @@ enum ConversationRenderLayout {
         items.compactMap { item in
             guard case let .run(run) = item else { return item }
             let questions = run.tools.filter {
-                $0.status == .completed && ($0.questionAnswers != nil || $0.localApp != nil)
+                $0.status == .completed && ($0.questionAnswers != nil || $0.localApp != nil || !$0.images.isEmpty)
             }
             guard !questions.isEmpty else { return nil }
-            // Completed answers and published apps are conversation content.
+            // Completed answers, captures and published apps are conversation content.
             // Reuse their stable activity identities without exposing the rest
             // of the run ledger.
             let ids = Set(questions.map(\.id))
@@ -910,6 +910,7 @@ struct ConversationToolTrace: Identifiable, Equatable {
     var localApp: PublishedLocalApp? = nil
     /// Original body identifies the skill's adjacent injected prompt.
     var skillBody: String? = nil
+    var images: [MessageImage] = []
 }
 
 /// Consecutive activity only; nil keys keep interactive and deliverable rows separate.
@@ -931,7 +932,7 @@ extension ConversationToolTrace {
 
     var groupingKey: String? {
         let name = tool.lowercased()
-        guard spawnedAgentID == nil, planDocument == nil, questionAnswers == nil, localApp == nil,
+        guard images.isEmpty, spawnedAgentID == nil, planDocument == nil, questionAnswers == nil, localApp == nil,
               !["agent", "task", "spawn_agent", "fork_agent", "askuserquestion", "exitplanmode", "enterplanmode", "submitplan"].contains(name),
               !name.contains("permission") else { return nil }
         if name == "skill" || header?.verb == .skill { return "skill" }

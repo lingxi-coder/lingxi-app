@@ -36,7 +36,31 @@ struct ToolCallView: View {
     }
 
     var body: some View {
-        if let rows = trace.questionAnswers, trace.status == .completed {
+        if trace.status == .completed, let first = trace.images.first {
+            VStack(alignment: .leading, spacing: 2) {
+                Button(action: onToggle) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "photo.on.rectangle").frame(width: 20)
+                        Text("chat_tool_group_image_done")
+                        Image(systemName: isExpanded ? "chevron.right" : "chevron.down").font(.caption)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(t.text3)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(isExpanded ? String(localized: "chat_agent_details_expand") : String(localized: "chat_agent_details_collapse"))
+                .accessibilityIdentifier("conversation.tool-call.\(trace.id).toggle")
+                if !isExpanded {
+                    MessageImages(images: trace.images, rowKey: first.id, toolPreview: true)
+                        .padding(.leading, 16)
+                        .overlay(alignment: .leading) { Rectangle().fill(t.border).frame(width: 1) }
+                        .padding(.leading, 9)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let rows = trace.questionAnswers, trace.status == .completed {
             AnsweredQuestionsView(rows: rows, isExpanded: !isExpanded, onToggle: onToggle)
                 .accessibilityIdentifier("conversation.tool-call.\(trace.id)")
         } else if let app = trace.localApp, trace.status == .completed {

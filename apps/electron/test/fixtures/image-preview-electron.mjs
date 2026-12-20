@@ -45,6 +45,26 @@ async function main() {
     await window.loadURL(url);
     await configureFixtureWindow(window, { nativeInput: true });
     for (let n = 0; n < 160 && !await run('!!document.querySelector("#portrait .image-preview-trigger")'); n++) await delay(25);
+    await waitForFixture(wc, `document.querySelector('#computer .tool-image-previews [data-image-phase="ready"] img')?.naturalWidth === 1600`);
+    if (process.env.LINGXI_IMAGE_SCREENSHOTS) {
+      await mkdir(process.env.LINGXI_IMAGE_SCREENSHOTS, { recursive: true });
+      await run(`document.querySelector('#computer img').decode().then(() =>
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))`);
+      const bounds = await run(`(() => {
+        const rect = document.querySelector('#computer .tool-disclosure-trigger').getBoundingClientRect();
+        return { x: Math.round(rect.x) - 20, y: Math.round(rect.y) - 16, width: 240, height: 154 };
+      })()`);
+      await writeFile(`${process.env.LINGXI_IMAGE_SCREENSHOTS}/computer.png`, (await wc.capturePage(bounds)).toPNG());
+    }
+    const toggleCapture = () => run(`document.querySelector('#computer .tool-disclosure-trigger').click()`);
+    await toggleCapture();
+    await waitForFixture(wc, `!document.querySelector('#computer .tool-image-previews')`);
+    await toggleCapture();
+    await waitForFixture(wc, `document.querySelector('#computer .tool-image-previews [data-image-phase="ready"] img')?.naturalWidth === 1600`);
+    await open('computer');
+    await waitForFixture(wc, `document.querySelector('.image-viewer-image')?.naturalWidth === 1600`);
+    await key('Escape');
+    await waitForFixture(wc, `!document.querySelector('.image-viewer')`);
     await open('portrait'); await delay(180);
     const desktop = await inspect(); await screenshot('portrait-desktop');
     for (let n = 0; n < 8; n++) await key('Tab');

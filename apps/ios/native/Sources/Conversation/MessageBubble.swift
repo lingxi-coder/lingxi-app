@@ -28,11 +28,12 @@ extension EnvironmentValues {
     }
 }
 
-private struct MessageImages: View {
+struct MessageImages: View {
     @Environment(\.theme) private var t
     @Environment(\.sessionImageLoader) private var loader
     let images: [MessageImage]
     let rowKey: UUID
+    var toolPreview = false
     @State private var selectedImage: MessageImage?
     @State private var visible = false
 
@@ -59,12 +60,12 @@ private struct MessageImages: View {
     private func imageView(_ image: MessageImage, index: Int) -> some View {
         LazyImage(request: SessionThumbnailRequests.request(for: image, rowKey: rowKey, index: index, loader: loader)) { state in
             if let content = state.image {
-                content.resizable().scaledToFill()
+                content.resizable().aspectRatio(contentMode: toolPreview ? .fit : .fill)
             } else {
                 SessionThumbnailPlaceholder(showProgress: visible && state.isLoading)
             }
         }
-        .frame(width: 116, height: 116)
+        .frame(width: toolPreview ? 134 : 116, height: toolPreview ? 80 : 116)
         .clipped()
         .background(t.surfaceActive)
         .clipShape(RoundedRectangle(cornerRadius: 11))

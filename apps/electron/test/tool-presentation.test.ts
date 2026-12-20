@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { toolGroupSummary, toolRowPresentation } from '../src/renderer/components/toolPresentation';
+import { conversationFromMessages, emptyConversation, reduceEvent } from '../src/renderer/bridge/conversation';
+import { transcriptRows } from '../src/renderer/components/transcriptRows';
+import { transcriptActivities } from '../src/renderer/components/transcriptActivities';
+import { toolImages } from '../src/renderer/components/toolImages';
 import { ToolCall } from '../src/renderer/components/ToolCall';
 import { ToolGroup } from '../src/renderer/components/ToolGroup';
 import { Theme } from '../src/renderer/theme/ThemeContext';
@@ -74,4 +78,36 @@ test('LocalApp has one localized, adjacent summary and keeps failed details insp
     assert.equal(toolRowPresentation(failed)?.argument, '');
     assert.match(render(React.createElement(ToolCall, { item: failed, open: true, onSetOpen() {} })), /Failure details/);
   });
+});
+
+test('computer captures stay visible between actions, including batch and replay', () => {
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const image = { type: 'image', file: { type: 'image/png', base64: data } };
+  const capture = { id: 'capture', tool: 'computer' };
+  const display = { body_lines: 1, body: '[Image content provided in tool result.]' };
+  const start = { ...capture, input_json: '{"action":"screenshot"}', header: tool('generic').view };
+  const state = reduceEvent(emptyConversation(), { type: 'tool_use_started', ...start });
+  const result = reduceEvent(state, { type: 'tool_use_result', ...capture, display, is_error: false, result_json: JSON.stringify(image) });
+  const item = result.items.find(row => row.type === 'tool');
+  assert.ok(item?.type === 'tool');
+  assert.deepEqual(toolImages(item), [`data:image/png;base64,${data}`]);
+  const rows = transcriptActivities(transcriptRows([tool('read'), item, tool('shell')], false), false);
+  assert.equal(rows.length, 3);
+  const html = render(React.createElement(ToolCall, { item, onSetOpen() {} }));
+  assert.match(html, /Viewed an image/);
+  assert.match(html, /aria-expanded="true"/);
+  assert.match(html, /image-preview-trigger/);
+  assert.doesNotMatch(html, /Image content provided/);
+  const batch = { ...item, nativeOutput: { results: [{ result: image }, { result: { ok: true } }, { result: image }] } };
+  assert.equal(toolImages(batch).length, 2);
+  const replay = conversationFromMessages([
+    { role: 'assistant', blocks: [{ type: 'tool_use', ...start }] },
+    { role: 'user', blocks: [{ type: 'tool_result', ...capture, display, is_error: false,
+      result_json: JSON.stringify([{ type: 'text', text: 'zoom' }, { type: 'image', source: { type: 'base64', data, media_type: 'image/png' } }]) }] },
+  ]).items[0];
+  assert.ok(replay?.type === 'tool');
+  assert.deepEqual(toolImages(replay), toolImages(item));
+  assert.deepEqual(toolImages({ ...item, status: 'error' }), []);
+  assert.deepEqual(toolImages({ ...item, nativeOutput: { type: 'image', source: { type: 'url', url: 'https://example.org' } } }), []);
+  assert.deepEqual(toolImages({ ...item, nativeOutput: { type: 'image', file: { type: 'image/jpeg', base64: data } } }), []);
 });

@@ -102,3 +102,24 @@ test('compaction animates and shows elapsed time only while active', async () =>
     assert.equal(view.texts('.rc-compaction-elapsed').length, 0);
   } finally { await view.unmount(); }
 });
+
+test('Computer captures are open by default and remain collapsible when the live result arrives', async () => {
+  const builder = new TranscriptBuilder();
+  const tool = { id: 'capture', tool: 'computer' };
+  builder.apply({ type: 'event', event: { ...tool, type: 'tool_use_started', input_json: '{}',
+    header: { verb: 'generic', label: 'computer', title: 'Screenshot' } } });
+  const render = () => createElement(TranscriptView, { locale: 'en', transcript: builder.snapshot(),
+    running: false, deviceName: 'Test', fetchImage: async () => '' });
+  const view = await Mounted.create(render());
+  try {
+    const ref = '00112233-4455-4677-8899-001122334455:e:41:0';
+    builder.apply({ type: 'event', event: { ...tool, type: 'tool_use_result', is_error: false,
+      result_json: JSON.stringify([{ type: 'image', source: { type: 'remote', media_type: 'image/png', ref } }]),
+      display: { body_lines: 0 } } });
+    await view.update(render());
+    assert.match(view.markup, /Viewed an image/);
+    assert.match(view.markup, /rc-image-ref/);
+    await view.click(view.texts('.rc-tool-head')[0]!);
+    assert.doesNotMatch(view.markup, /rc-image-ref/);
+  } finally { await view.unmount(); }
+});

@@ -321,6 +321,7 @@ data class ToolCallUi(
     /** Original skill body used to identify the adjacent injected prompt. */
     val skillBody: String? = null,
     val spawnedAgentId: String? = null,
+    val images: List<ToolImage> = emptyList(),
 )
 
 /** One ordered piece of a settled transcript message. */

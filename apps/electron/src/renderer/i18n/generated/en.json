@@ -1585,6 +1585,7 @@
   "desktop_interaction_open_terminal": "Open a terminal",
   "desktop_interaction_shell_exited": "Shell exited",
   "desktop_interaction_restart_shell": "Restart shell",
+  "desktop_misc_viewed_image": "Viewed an image",
   "desktop_misc_context_heading": "Context window:",
   "desktop_misc_context_full_fmt": "%1$d%% full",
   "desktop_misc_context_unavailable": "Usage unavailable",

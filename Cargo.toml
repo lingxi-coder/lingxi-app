@@ -313,6 +313,15 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 
+# Opt-in local Desktop builds. Keep optimization for the large async stacks
+# without running ThinLTO separately for each of the four executables.
+[profile.desktop-fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 64
+debug = 0
+
 [patch.crates-io]
 # Official Askama PR #771 replaces unmaintained basic-toml. UniFFI remains
 # pinned to 0.32.2; derive and its path parser dependency stay on one tree.

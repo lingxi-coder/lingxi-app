@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { buildCargoBinaries } from './cargo-binaries.mjs';
 import { repoRoot, readJson, scanTreeForForbiddenContent, walkTree } from './package-support.mjs';
 
 const root = join(repoRoot, 'apps', 'cli', 'channels');
@@ -24,9 +25,8 @@ const files = [
   ]),
 ];
 export function prepareIm() {
-  execFileSync('cargo', ['build', '--locked', '--release', '-p', 'cli', '--bin', 'lingxi-cli'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
+  buildCargoBinaries(['build', '--locked', '--release', '-p', 'cli', '--bin', 'lingxi-cli'], {
+    cwd: repoRoot, directory: resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target', 'release'),
   });
 }
 export function stageIm(

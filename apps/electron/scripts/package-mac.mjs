@@ -53,9 +53,9 @@ import {
 import { stageIm, prepareIm } from './stage-im.mjs';
 import { prepareModBun, sealModBun, stageModBun } from './mod-bun.mjs';
 import { stageCrashlytics, signCrashlytics } from './desktop-crashlytics.mjs';
-import { prepareMacGStreamerRuntime, verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
-import { DATA_HOST_BINARY, resolvePackagedDataHost } from './data-host.mjs';
-import { resolvePackagedTeamBinaries, TEAM_BINARIES } from './team-runtime.mjs';
+import { preflightMacGStreamerRuntime, prepareMacGStreamerRuntime, verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
+import { buildDataHost, DATA_HOST_BINARY, resolvePackagedDataHost } from './data-host.mjs';
+import { buildTeamRuntime, resolvePackagedTeamBinaries, runtimeDirectory, TEAM_BINARIES } from './team-runtime.mjs';
 
 function log(message) {
   process.stdout.write(`[package:mac] ${message}\n`);
@@ -203,6 +203,12 @@ async function main() {
 
   const metadata = readJson(join(packageRoot, 'package.json'));
   const brokerChannel = process.env['LINGXI_CREDENTIAL_BROKER_CHANNEL']?.trim() || 'production';
+  const fast = process.argv.includes('--fast');
+  const buildRuntime = process.argv.includes('--build-runtime');
+  if (fast && (!buildRuntime || brokerChannel !== 'development' || !process.env.LINGXI_PACKAGE_OUTPUT_ROOT
+    || process.env.LINGXI_DATA_HOST_REUSE === '1')) {
+    throw new Error('Fast packaging requires an isolated development build through the Flare wrapper');
+  }
   const identifiers = brokerIdentifiers(brokerChannel);
   const paths = artifactPaths(packageRoot, metadata);
   if (process.env['LINGXI_PACKAGE_OUTPUT_ROOT']) {
@@ -210,19 +216,35 @@ async function main() {
   }
   const electronApp = join(packageRoot, 'node_modules', 'electron', 'dist', 'Electron.app');
   const electronExecutable = join(electronApp, 'Contents', 'MacOS', 'Electron');
-  prepareIm();
-  const cargoTargetDir = resolve(repoRoot, process.env['CARGO_TARGET_DIR'] || 'target');
+  const runtimeRoot = runtimeDirectory(fast);
   const sidecar = resolve(
     process.env['LINGXI_BRIDGE_SERVER_BIN'] ??
-      join(cargoTargetDir, 'release', 'bridge-server'),
+      join(runtimeRoot, 'bridge-server'),
   );
 
-  // Reject the most expensive and most common packaging mistakes before building.
   assertArm64Executable(electronExecutable, 'Electron runtime');
-  assertArm64Executable(sidecar, 'release bridge-server sidecar');
-  const teamBinaries = resolvePackagedTeamBinaries();
+  const reuseTeam = process.env.LINGXI_TEAM_RUNTIME_REUSE === '1';
+  const buildBridge = buildRuntime && !reuseTeam && !process.env.LINGXI_BRIDGE_SERVER_BIN;
+  function checkBridge() {
+    assertArm64Executable(sidecar, 'release bridge-server sidecar');
+    preflightMacGStreamerRuntime(sidecar);
+  }
+  if (!buildBridge) checkBridge();
+  console.time('[package:mac] Rust runtime and IM');
+  // Keep the production CLI's original dependency features separate.
+  const combinedCli = buildRuntime && !reuseTeam && brokerChannel === 'development';
+  if (buildRuntime) buildTeamRuntime({ includeCli: combinedCli, fast });
+  if (buildBridge) checkBridge();
+  // Team provenance covers only host and worker. A reused Team still needs a fresh CLI.
+  if (!combinedCli) prepareIm();
+  assertArm64Executable(join(runtimeRoot, 'lingxi-cli'), 'IM CLI');
+  console.timeEnd('[package:mac] Rust runtime and IM');
+  console.time('[package:mac] pinned Data host');
+  const dataHost = buildRuntime ? buildDataHost() : resolvePackagedDataHost();
+  console.timeEnd('[package:mac] pinned Data host');
+  console.time('[package:mac] validate inputs and build UI');
+  const teamBinaries = resolvePackagedTeamBinaries({ fast });
   for (const path of teamBinaries) { assertArm64Executable(path, 'Team runtime sidecar'); scanTreeForForbiddenContent(path); }
-  const dataHost = resolvePackagedDataHost();
   assertArm64Executable(dataHost, 'LingXi Data host');
   scanTreeForForbiddenContent(dataHost);
   const modCompiler = await prepareModBun({ platform: 'darwin', arch: TARGET_ARCH });
@@ -240,6 +262,8 @@ async function main() {
   run('npm', ['run', 'build'], join(repoRoot, 'packages', 'bridge-client'));
   run('npm', ['run', 'build'], packageRoot);
 
+  console.timeEnd('[package:mac] validate inputs and build UI');
+  console.time('[package:mac] stage app and helpers');
   resetMacPackageArtifacts(paths);
   copyElectronApp(electronApp, paths.appPath);
 
@@ -276,7 +300,7 @@ async function main() {
   const packagedSidecar = join(binDir, 'bridge-server');
   cpSync(join(packageRoot, 'browser-extension'), join(resources, 'browser-extension'), { recursive: true });
   copyFileSync(sidecar, packagedSidecar);
-  stageIm(resources);
+  stageIm(resources, join(runtimeRoot, 'lingxi-cli'));
   chmodSync(packagedSidecar, 0o755);
   for (const [index, path] of teamBinaries.entries()) {
     const target = join(binDir, TEAM_BINARIES[index]);
@@ -324,6 +348,8 @@ async function main() {
 
   assertArm64Executable(mainExecutable, `${APP_NAME} executable`);
   assertArm64Executable(packagedSidecar, 'packaged bridge-server sidecar');
+  console.timeEnd('[package:mac] stage app and helpers');
+  console.time('[package:mac] sign and verify');
   signApplication(
     paths.appPath,
     contents,
@@ -335,11 +361,15 @@ async function main() {
   );
   verifyMacGStreamerRuntime(join(contents, 'Frameworks'), packagedSidecar);
 
+  console.timeEnd('[package:mac] sign and verify');
+  console.time('[package:mac] ZIP and SHA-256');
   normalizeTimestamps(paths.appPath);
   createDeterministicZip(paths.appPath, paths.zipPath);
   const checksum = sha256File(paths.zipPath);
+  console.timeEnd('[package:mac] ZIP and SHA-256');
   const metadataPath = join(paths.appContainer, 'build-metadata.json');
   writeJson(metadataPath, {
+    ...(fast && { rustProfile: 'desktop-fast' }),
     app: `${APP_NAME}.app`,
     architecture: TARGET_ARCH,
     bundleId: identifiers.desktopBundleId,

@@ -94,6 +94,35 @@ npm run dev
 `LINGXI_BRIDGE_SERVER_BIN` is accepted only in development. Packaged builds
 resolve the sidecar exclusively from their signed resources.
 
+## Daily macOS development
+
+After installing the dependencies above, run these commands from `apps/electron`.
+Use `npm run dev:fast` to build the local runtime and launch Electron for UI work.
+Use a signed package for credential persistence, XPC or final integration testing.
+
+```bash
+npm run build:runtime:fast
+out="$(mktemp -d /private/tmp/lingxi-desktop.XXXXXXXX)"
+npm run package:mac:fast -- --output-root "$out"
+```
+
+The signed command runs the Flare wrapper with `--fast`. It requires the development
+channel and a dedicated output directory. It still builds the pinned Data host,
+checks the SDK and native binaries, signs all components, and runs both package checks.
+It rejects prebuilt bridge overrides, Team validation mode and explicit reuse.
+Use the normal Flare command below for release performance and distribution builds.
+
+The four Rust executables use `desktop-fast` (level 1, no LTO) and stay in this
+checkout's `target/desktop-fast`. Cargo shares intermediates only among trusted linked
+worktrees of the same repository. It locks the build directory and separates
+workspace crate fingerprints by the absolute compiler wrapper path. Third-party
+dependencies can be reused across trees while Cargo still checks the pinned graph
+on every build. The default cache lives under `~/Library/Caches/LingXi/desktop-fast`.
+Set `LINGXI_DESKTOP_FAST_CACHE` to a private local directory without spaces to
+choose another base. Use separate bases for untrusted worktrees. Keep the cache
+outside your checkout. A changed toolchain, SDK or compilation flags can require
+recompilation. Never use a fast executable as a release sidecar.
+
 ## Build the internal Beta artifact
 
 Use the repository's Flare packaging wrapper, governed by
@@ -120,7 +149,13 @@ temporary runtime directories and processes.
 
 ### Private executables: Team runtime and LingXi Data host
 
-`package:mac:flare` builds two groups of private executables before packaging, and `package:mac` refuses to run without them:
+In the development channel, `package:mac:flare` builds the Bridge, Team executables and
+IM CLI in one locked Cargo invocation. Production keeps the CLI separate to preserve
+its original dependency features and rejects reuse of a combined Team build.
+Explicit Team reuse without a Bridge override requires the matching Bridge hash.
+Rebuild once if the provenance file predates this check.
+The Data host has a separate lockfile. The standalone
+commands below remain available for testing these components.
 
 - The Team runtime (`harness-team-host`, `harness-team-worker`): `npm run build:team-runtime`, pinned by the `harness-runtime` revision in `Cargo.toml`.
 - The LingXi Data host (`lingxi-data`, which runs the signed-in account's data providers): `npm run build:data-host` (`scripts/data-host.mjs`).

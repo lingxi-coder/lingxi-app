@@ -21,10 +21,11 @@ print_config=false
 auto_register=true
 output_root=''
 reuse_existing=false
+fast=false
 
 usage() {
   cat <<'EOF'
-Usage: package-macos-flare.sh [--channel development|production] [--check] [--launch] [--reuse-existing] [--no-register] [--output-root DIR] [--print-config]
+Usage: package-macos-flare.sh [--fast] [--channel development|production] [--check] [--launch] [--reuse-existing] [--no-register] [--output-root DIR] [--print-config]
 
 Build, sign, and verify the LingXi macOS Electron app with the Flare App, Inc.
 Apple Development identity. The script discovers matching installed macOS
@@ -42,6 +43,7 @@ signs the complete app, and runs static and runtime verification.
 
 Options:
   --channel CHANNEL  Credential namespace to package (default: development)
+  --fast             Development-only Cargo profile, requires an isolated output root
   --check            Validate signing assets without building
   --launch           Launch the verified packaged app
   --no-register      Do not let Xcode create or download missing profiles
@@ -67,6 +69,10 @@ while (($# > 0)); do
       (($# >= 2)) || fail '--channel requires development or production'
       channel="$2"
       shift 2
+      ;;
+    --fast)
+      fast=true
+      shift
       ;;
     --check)
       preflight_only=true
@@ -103,6 +109,14 @@ while (($# > 0)); do
   esac
 done
 
+if [[ "$fast" == true ]]; then
+  [[ "$channel" == development ]] || fail '--fast requires the development signing channel'
+  [[ -n "$output_root" ]] || fail '--fast requires --output-root'
+  [[ "$reuse_existing" == false && -z "${LINGXI_BRIDGE_SERVER_BIN:-}" &&
+     "${LINGXI_TEAM_RUNTIME_REUSE:-}" != 1 && "${LINGXI_DATA_HOST_REUSE:-}" != 1 &&
+     "${LINGXI_TEAM_RUNTIME_VALIDATION:-}" != 1 ]] || fail '--fast cannot reuse external binaries or validation builds'
+fi
+
 case "$channel" in
   development)
     readonly desktop_bundle_id="com.lingxi.code.development"
@@ -137,6 +151,10 @@ fi
 if [[ -n "${LINGXI_BRIDGE_SERVER_BIN:-}" ]]; then
   [[ "$LINGXI_BRIDGE_SERVER_BIN" == /* ]] || fail 'LINGXI_BRIDGE_SERVER_BIN must be an absolute path'
   [[ -f "$LINGXI_BRIDGE_SERVER_BIN" && -x "$LINGXI_BRIDGE_SERVER_BIN" ]] || fail 'LINGXI_BRIDGE_SERVER_BIN must be an existing executable'
+  bridge_path="$(node -p 'require("node:fs").realpathSync(process.env.LINGXI_BRIDGE_SERVER_BIN)')"
+  case "$bridge_path" in
+    */desktop-fast/*) fail 'A desktop-fast sidecar cannot be used as an explicit Release executable' ;;
+  esac
 fi
 
 [[ "$(uname -s)" == "Darwin" ]] || fail 'macOS is required'
@@ -395,17 +413,25 @@ NODE
   )
 fi
 
-repo_cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-repo_cargo_target="${CARGO_TARGET_DIR:-${ENGINE_DIR}/target}"
-case "$repo_cargo_target" in
-  /*) ;;
-  *) repo_cargo_target="${ENGINE_DIR}/${repo_cargo_target}" ;;
-esac
-# Generated Rust sources live under target, which may be outside the checkout.
-remap_flags="--remap-path-prefix=${REPO_ROOT}=. --remap-path-prefix=${repo_cargo_home}=/cargo-home --remap-path-prefix=${HOME}/.rustup=/rustup --remap-path-prefix=${repo_cargo_target}=/cargo-target"
-export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${remap_flags}"
-source "${SCRIPT_DIR}/native-path-remapping.sh"
-configure_native_path_remapping "$REPO_ROOT" "$repo_cargo_home" "${HOME}/.rustup" "$repo_cargo_target"
+runtime_args=(--build-runtime)
+if [[ "$fast" == true ]]; then
+  runtime_args+=(--fast)
+  # The Data host retains its pinned release profile and its own target.
+  export CARGO_TARGET_DIR="$REPO_ROOT/target/desktop-dev-data"
+  unset CARGO_BUILD_BUILD_DIR
+else
+  repo_cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  repo_cargo_target="${CARGO_TARGET_DIR:-${ENGINE_DIR}/target}"
+  case "$repo_cargo_target" in
+    /*) ;;
+    *) repo_cargo_target="${ENGINE_DIR}/${repo_cargo_target}" ;;
+  esac
+  # Generated Rust sources live under target, which may be outside the checkout.
+  remap_flags="--remap-path-prefix=${REPO_ROOT}=. --remap-path-prefix=${repo_cargo_home}=/cargo-home --remap-path-prefix=${HOME}/.rustup=/rustup --remap-path-prefix=${repo_cargo_target}=/cargo-target"
+  export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${remap_flags}"
+  source "${SCRIPT_DIR}/native-path-remapping.sh"
+  configure_native_path_remapping "$REPO_ROOT" "$repo_cargo_home" "${HOME}/.rustup" "$repo_cargo_target"
+fi
 
 if [[ -n "${LINGXI_BRIDGE_SERVER_BIN:-}" ]]; then
   [[ "$LINGXI_BRIDGE_SERVER_BIN" == /* && -f "$LINGXI_BRIDGE_SERVER_BIN" && -x "$LINGXI_BRIDGE_SERVER_BIN" ]] ||
@@ -413,21 +439,13 @@ if [[ -n "${LINGXI_BRIDGE_SERVER_BIN:-}" ]]; then
   # package-mac validates this exact input's architecture and portability before
   # copying it. Do not compile a second binary that packaging will never use.
   log "using explicit release bridge-server: ${LINGXI_BRIDGE_SERVER_BIN}"
-else
-  log 'building portable release bridge-server and private Team executables'
 fi
 
-log 'building private Team host and worker from the authoritative Harness pin'
-node "${SCRIPT_DIR}/team-runtime.mjs"
-
-log 'building the LingXi Data host from the pinned Core revision'
-node "${SCRIPT_DIR}/data-host.mjs"
-
-log 'packaging and signing the Electron app'
+log 'building the pinned Desktop runtime and IM CLI, packaging and signing the Electron app'
 (
   cd "$ELECTRON_DIR"
-  npm run package:mac
-  npm run verify:package
+  npm run package:mac -- "${runtime_args[@]}"
+  time npm run verify:package
 )
 
 package_version="$(node -p "require('${ELECTRON_DIR}/package.json').version")"

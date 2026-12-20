@@ -3,7 +3,9 @@ import test from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseDylibDependencies, relocateCerberoBuildPaths } from '../scripts/gstreamer-macos.mjs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { parseDylibDependencies, preflightMacGStreamerRuntime, relocateCerberoBuildPaths } from '../scripts/gstreamer-macos.mjs';
 
 test('universal Mach-O headers are excluded without losing slice-specific dependencies', () => {
   const path = '/SDK Files/libgstapp.dylib';
@@ -34,4 +36,27 @@ test('only pinned universal SDK paths move and binary offsets stay fixed', t => 
   assert.equal(result.indexOf('x86_64/src'), data.indexOf('x86_64/src'));
   assert.equal(result.split('/var/empty/').length, 3);
   assert.ok(result.endsWith(prefix + 'dist/other/lib'));
+});
+
+test('GStreamer preflight requires an SDK only for dynamic linkage', t => {
+  const sdk = process.env.LINGXI_GSTREAMER_SDK_MACOS;
+  t.after(() => {
+    if (sdk === undefined) delete process.env.LINGXI_GSTREAMER_SDK_MACOS;
+    else process.env.LINGXI_GSTREAMER_SDK_MACOS = sdk;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  delete process.env.LINGXI_GSTREAMER_SDK_MACOS;
+  let dependency = '/usr/lib/libSystem.B.dylib';
+  t.mock.method(childProcess, 'execFileSync', (file, args) => {
+    assert.equal(file, '/usr/bin/otool');
+    assert.deepEqual(args, ['-L', '/sample']);
+    return '/sample:\n\t' + dependency;
+  });
+  syncBuiltinESMExports();
+  assert.equal(preflightMacGStreamerRuntime('/sample'), null);
+  dependency = '@rpath/libgstreamer-1.0.dylib';
+  assert.throws(() => preflightMacGStreamerRuntime('/sample'), /LINGXI_GSTREAMER_SDK_MACOS/);
+  process.env.LINGXI_GSTREAMER_SDK_MACOS = '/';
+  assert.deepEqual(preflightMacGStreamerRuntime('/sample'), { references: [dependency], sdkRoot: '/' });
 });

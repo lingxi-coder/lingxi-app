@@ -179,19 +179,26 @@ function findGStreamerReferences(sidecar) {
   return dylibDependencies(sidecar).filter((dependency) => /(?:gstreamer|gst[a-z]|gst-)/i.test(dependency));
 }
 
-/** Copy and rebase the exact dynamic GStreamer runtime used by the sidecar. */
-export function prepareMacGStreamerRuntime(sidecar, frameworksDirectory, expectedArch) {
+export function preflightMacGStreamerRuntime(sidecar) {
   const references = findGStreamerReferences(sidecar);
-  if (references.length === 0) {
-    rmSync(join(frameworksDirectory, 'GStreamerLibraries'), { recursive: true, force: true });
-    rmSync(join(frameworksDirectory, 'GStreamerPlugins'), { recursive: true, force: true });
-    return { bundled: false, pluginDirectory: null, libraries: [] };
-  }
+  if (!references.length) return null;
   const configured = process.env.LINGXI_GSTREAMER_SDK_MACOS?.trim();
   if (!configured) {
     fail('bridge-server links dynamic GStreamer; set LINGXI_GSTREAMER_SDK_MACOS to the SDK prefix used for the build so its dylibs and plugins can be bundled');
   }
   const sdkRoot = realpathSync(resolve(configured));
+  return { references, sdkRoot };
+}
+
+/** Copy and rebase the exact dynamic GStreamer runtime used by the sidecar. */
+export function prepareMacGStreamerRuntime(sidecar, frameworksDirectory, expectedArch) {
+  const runtime = preflightMacGStreamerRuntime(sidecar);
+  if (!runtime) {
+    rmSync(join(frameworksDirectory, 'GStreamerLibraries'), { recursive: true, force: true });
+    rmSync(join(frameworksDirectory, 'GStreamerPlugins'), { recursive: true, force: true });
+    return { bundled: false, pluginDirectory: null, libraries: [] };
+  }
+  const { references, sdkRoot } = runtime;
   const pluginSource = findPluginDirectory(sdkRoot);
   const searchDirs = sdkSearchDirectories(sdkRoot, pluginSource);
   const libraryDirectory = join(frameworksDirectory, 'GStreamerLibraries');

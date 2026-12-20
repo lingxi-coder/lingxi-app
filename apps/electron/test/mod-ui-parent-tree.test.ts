@@ -143,3 +143,19 @@ test('builds Native ui_press, ui_input, and ui_select request bodies from the pa
     component: 'ToolUse', instance_id: 'tool-row-7', surface: 'desktop',
   });
 });
+
+test('Mod foregrounds follow appearance while explicit colors and independent rows survive', () => {
+  for (const dark of [false, true]) {
+    const t = tokens(dark);
+    const tree = { type: 'Box', props: { flexDirection: 'column' }, children: [
+      { type: 'Text', props: { color: 'yellow' }, children: ['Warning'] },
+      { type: 'Text', props: { dimColor: true }, children: ['Details'] },
+      { type: 'Text', props: { color: '#123456' }, children: ['Custom'] },
+    ] };
+    const html = renderToStaticMarkup(React.createElement(Theme.Provider, { value: t },
+      React.createElement(ModUiParentTree, { tree, site, requestProps, responseProps,
+        renderClient: () => null, onParentControl: () => undefined })));
+    assert.ok(html.includes('flex-direction:column'));
+    for (const color of [t.warn, t.text3, '#123456']) assert.ok(html.includes('color:' + color));
+  }
+});

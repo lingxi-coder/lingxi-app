@@ -22,7 +22,7 @@ import type {
 import { useT } from '../theme/ThemeContext';
 import { highlightCodeForDisplay } from './CodeBlock';
 import { MarkdownContent } from './MarkdownContent';
-import { modUiBoxStyle, modUiTextStyle, type ModUiClientIdentity } from './modUiClientTree';
+import { modUiBoxStyle, modUiForeground, modUiTextStyle, type ModUiClientIdentity } from './modUiClientTree';
 
 export interface ModUiParentClientDescriptor extends ModUiClientIdentity {
   props: Record<string, UiJsonValue>;
@@ -578,20 +578,21 @@ function buttonStyle(props: ParentRecord, theme: ReturnType<typeof useT>): CSSPr
     alignSelf: 'flex-start',
     border: plain ? 0 : `1px solid ${theme.border}`,
     borderRadius: 7,
-    background: plain ? 'transparent' : primary ? theme.accent : theme.surface,
+    background: plain ? 'var(--mod-button-fill, transparent)' : primary ? theme.accent : theme.surface,
     color: props.dimColor === true ? theme.text3 : primary ? '#fff' : theme.text,
     cursor: 'pointer',
     font: 'inherit',
-    padding: plain ? '3px 6px' : '6px 10px',
+    padding: plain ? '3px 6px' : 'var(--mod-button-padding, 6px 10px)',
+    lineHeight: 'var(--mod-button-leading, inherit)',
     opacity: props.dimColor === true ? 0.72 : 1,
   };
 }
 
 function hoverStyles(type: string, props: ParentRecord, hover: ParentHover, theme: ReturnType<typeof useT>): CSSProperties {
-  if (type === 'Box') return modUiBoxStyle({ ...props, ...hover } as Record<string, string | number | boolean>);
-  if (type === 'Text') return modUiTextStyle({ ...props, ...hover } as Record<string, string | number | boolean>);
+  if (type === 'Box') return modUiBoxStyle({ ...props, ...hover } as Record<string, string | number | boolean>, theme);
+  if (type === 'Text') return modUiTextStyle({ ...props, ...hover } as Record<string, string | number | boolean>, theme);
   const style = buttonStyle(props, theme);
-  if (typeof hover.color === 'string') style.color = hover.color;
+  if (typeof hover.color === 'string') style.color = modUiForeground(hover.color, theme);
   if (typeof hover.backgroundColor === 'string') style.backgroundColor = hover.backgroundColor;
   if (hover.dimColor === true) style.opacity = 0.72;
   if (hover.bold === true) style.fontWeight = 600;
@@ -607,8 +608,8 @@ function hoverStyles(type: string, props: ParentRecord, hover: ParentHover, them
 }
 
 function styleForNode(type: string, props: ParentRecord, hover: ParentHover | undefined, hovered: boolean, theme: ReturnType<typeof useT>): CSSProperties | undefined {
-  if (type === 'Box') return modUiBoxStyle((hovered && hover ? { ...props, ...hover } : props) as Record<string, string | number | boolean>);
-  if (type === 'Text') return modUiTextStyle((hovered && hover ? { ...props, ...hover } : props) as Record<string, string | number | boolean>);
+  if (type === 'Box') return modUiBoxStyle((hovered && hover ? { ...props, ...hover } : props) as Record<string, string | number | boolean>, theme);
+  if (type === 'Text') return modUiTextStyle((hovered && hover ? { ...props, ...hover } : props) as Record<string, string | number | boolean>, theme);
   if (type === 'Button') return hovered && hover ? hoverStyles(type, props, hover, theme) : buttonStyle(props, theme);
   return undefined;
 }
@@ -811,6 +812,7 @@ function ParentNodeView({
         key={path}
         type="button"
         className="mod-ui-parent-button"
+        data-plain={props.plain === true || undefined}
         style={style}
         aria-keyshortcuts={typeof props.hotkey === 'string' ? props.hotkey : undefined}
         aria-label={String(props.label)}

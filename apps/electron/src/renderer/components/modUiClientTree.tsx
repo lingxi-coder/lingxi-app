@@ -552,8 +552,8 @@ const SurfaceNode = memo(function SurfaceNode({ node, dispatch, interactionsEnab
   const children = node.children?.map((child, index) => typeof child === 'string'
     ? child
     : <SurfaceNode key={childKey(child, index)} node={child} dispatch={dispatch} interactionsEnabled={interactionsEnabled} />);
-  const style = node.type === 'Box' ? modUiBoxStyle(node.props)
-    : node.type === 'Text' ? modUiTextStyle(node.props) : undefined;
+  const style = node.type === 'Box' ? modUiBoxStyle(node.props, t)
+    : node.type === 'Text' ? modUiTextStyle(node.props, t) : undefined;
 
   switch (node.type) {
     case 'Box':
@@ -565,14 +565,15 @@ const SurfaceNode = memo(function SurfaceNode({ node, dispatch, interactionsEnab
       const buttonStyle: CSSProperties = {
         border: plain ? 0 : `1px solid ${t.border}`,
         borderRadius: 7,
-        background: plain ? 'transparent' : variant === 'primary' ? t.accent : t.surface,
+        background: plain ? 'var(--mod-button-fill, transparent)' : variant === 'primary' ? t.accent : t.surface,
         color: dimColor ? t.text3 : variant === 'primary' ? '#fff' : t.text,
         cursor: 'pointer',
         font: 'inherit',
-        padding: plain ? '3px 6px' : '6px 10px',
+        padding: plain ? '3px 6px' : 'var(--mod-button-padding, 6px 10px)',
+        lineHeight: 'var(--mod-button-leading, inherit)',
         opacity: dimColor ? 0.72 : 1,
       };
-      return <button type="button" className="mod-ui-client-button" style={buttonStyle} autoFocus={autoFocus} disabled={!interactionsEnabled} aria-keyshortcuts={hotkey} aria-label={label} data-action={action} data-role={role} onClick={() => dispatch(node.press, key, { type: 'press' })}>{children?.length ? children : label}</button>;
+      return <button type="button" className="mod-ui-client-button" data-plain={plain} style={buttonStyle} autoFocus={autoFocus} disabled={!interactionsEnabled} aria-keyshortcuts={hotkey} aria-label={label} data-action={action} data-role={role} onClick={() => dispatch(node.press, key, { type: 'press' })}>{children?.length ? children : label}</button>;
     }
     case 'Input':
       return <SurfaceInput node={node} dispatch={dispatch} disabled={!interactionsEnabled} />;
@@ -685,18 +686,34 @@ function childKey(node: ModUiSurfaceNode, index: number): string {
   return `${node.type}:${index}`;
 }
 
-export function modUiBoxStyle(props?: PrimitiveRecord): CSSProperties {
+// Translate terminal foreground names at paint time. Explicit CSS colors remain author-controlled.
+export function modUiForeground(color: string, theme: ReturnType<typeof useT>): string {
+  switch (color.toLowerCase()) {
+    case 'yellow': return theme.warn;
+    case 'green': return theme.ok;
+    case 'red': return theme.danger;
+    case 'blue': return theme.accent2;
+    case 'cyan': return theme.accent3;
+    case 'magenta': return theme.dark ? '#d3afff' : '#7442a3';
+    default: return color;
+  }
+}
+
+export function modUiBoxStyle(props: PrimitiveRecord | undefined, theme: ReturnType<typeof useT>): CSSProperties {
   const style: Record<string, string | number> = { display: 'flex', flexDirection: 'column', minWidth: 0 };
   if (!props) return style as CSSProperties;
   for (const key of ['flexDirection', 'flexGrow', 'flexShrink', 'flexWrap', 'alignItems', 'alignSelf', 'justifyContent', 'gap', 'columnGap', 'rowGap', 'width', 'height', 'minWidth', 'minHeight', 'margin', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'padding', 'paddingTop', 'paddingBottom', 'paddingLeft', 'paddingRight', 'borderColor', 'backgroundColor', 'overflow', 'display', 'position', 'top', 'left', 'right', 'bottom'] as const) {
     const value = props[key];
     if (typeof value === 'string' || typeof value === 'number') style[key] = value;
   }
+  if (typeof props.borderColor === 'string') style.borderColor = modUiForeground(props.borderColor, theme);
   if (typeof props.marginX === 'number') style.marginInline = props.marginX;
   if (typeof props.marginY === 'number') style.marginBlock = props.marginY;
   if (typeof props.paddingX === 'number') style.paddingInline = props.paddingX;
   if (typeof props.paddingY === 'number') style.paddingBlock = props.paddingY;
   if (typeof props.borderStyle === 'string') {
+    style.borderWidth = props.borderStyle === 'double' ? 3 : 1;
+    if (props.borderStyle === 'round') style.borderRadius = 7;
     style.borderStyle = props.borderStyle === 'double' ? 'double'
       : props.borderStyle === 'dashed' ? 'dashed' : 'solid';
   }
@@ -704,14 +721,17 @@ export function modUiBoxStyle(props?: PrimitiveRecord): CSSProperties {
   return style as CSSProperties;
 }
 
-export function modUiTextStyle(props?: PrimitiveRecord): CSSProperties {
+export function modUiTextStyle(props: PrimitiveRecord | undefined, theme: ReturnType<typeof useT>): CSSProperties {
   const style: Record<string, string | number> = { minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
   if (!props) return style as CSSProperties;
-  if (typeof props.color === 'string') style.color = props.color;
+  if (typeof props.color === 'string') style.color = modUiForeground(props.color, theme);
   if (typeof props.backgroundColor === 'string') style.backgroundColor = props.backgroundColor;
   if (props.bold === true) style.fontWeight = 600;
   if (props.italic === true) style.fontStyle = 'italic';
-  if (props.dimColor === true) style.opacity = 0.72;
+  if (props.dimColor === true) {
+    if (props.color || props.backgroundColor) style.opacity = 0.72;
+    else style.color = theme.text3;
+  }
   if (props.inverse === true) {
     style.color = 'var(--mod-ui-inverse-fg, Canvas)';
     style.backgroundColor = 'var(--mod-ui-inverse-bg, CanvasText)';

@@ -2849,3 +2849,20 @@ textarea, input, select { font-family: inherit; }
 }
 
 .desktop-page-sidebar { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+
+/* Prompt Mods keep their own layout and ordering. */
+.mod-ui-above-prompt-content {
+  --mod-button-padding: 2px 8px;
+  --mod-button-leading: 18px;
+  font-size: 12px;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.mod-ui-parent-button, .mod-ui-client-button)[data-plain="true"]:enabled:is(:hover, :focus-visible) {
+  --mod-button-fill: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+:is(.mod-ui-parent-button, .mod-ui-client-button)[data-plain="true"]:enabled:active {
+  --mod-button-fill: color-mix(in srgb, currentColor 14%, transparent);
+}

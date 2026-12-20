@@ -1,3 +1,6 @@
+import { singleApplication } from '../bridge/computerApproval';
+import { desktopHost } from '../bridge/bridgeConnection';
+import { validBundleId } from '../../shared/applicationIcon';
 import { useI18n } from '../i18n/useI18n';
 /**
  * ComputerAccessPrompt — the renderer's approval surface for the `computer`
@@ -12,10 +15,8 @@ import { useI18n } from '../i18n/useI18n';
  *    missing permission, and a "Try again" action that denies (there is no
  *    live re-check from this dialog; the user must re-trigger
  *    `request_access` after fixing permissions).
- *  - Otherwise render the app-allowlist panel: one pre-checked checkbox per
- *    requested app, a checkbox per requested capability flag
- *    (clipboardRead/clipboardWrite/systemKeyCombos), and a submit button
- *    ("Allow for this session").
+ *  - A single app can be approved for this conversation or remembered by
+ *    the device. Mixed requests keep explicit app and capability choices.
  *
  * Escape while this panel is focused denies (matching the TUI and
  * {@link PermissionPrompt}). Local
@@ -36,7 +37,7 @@ export interface ComputerAccessPromptProps {
   /** The head request to render, or `null` to render nothing. */
   request: ComputerAccessRequestDto | null;
   /** Submit the app-allowlist panel's current selection. */
-  onSubmit(requestId: number, response: ComputerAccessResponseDto): void;
+  onSubmit(requestId: number, response: ComputerAccessResponseDto, rememberRevision?: string): void;
   /** Deny the request (Esc, "Try again" on the TCC panel, or the Deny button). */
   onDeny(requestId: number): void;
   /** Open a macOS System Settings pane in the user's default handler. */
@@ -50,6 +51,22 @@ function initialCheckedApps(request: ComputerAccessRequestDto | null): Set<strin
 export function ComputerAccessPrompt({ request, onSubmit, onDeny, onOpenSystemSettings }: ComputerAccessPromptProps) {
   const { tr } = useI18n();
   const t = useT();
+  const single = singleApplication(request);
+  const [expanded, setExpanded] = useState(false);
+  const [application, setApplication] = useState<{ id: string; name: string; revision?: string }>();
+  useEffect(() => {
+    setApplication(undefined);
+    if (!validBundleId(single)) return;
+    let current = true;
+    void desktopHost()?.computerSettings?.execute({ action: 'get', bundleId: single }).then(state => {
+      const app = state.resolvedApplication;
+      if (!current || app?.bundleId !== single) return;
+      const canSave = state.enabled && state.capabilities.computer && !state.error
+        && !state.apps.some(entry => entry.bundleId === single && entry.permission === 'deny');
+      setApplication({ id: single, name: app.displayName, revision: canSave ? state.revision : undefined });
+    }).catch(() => { /* Keep the original identifier and session-only approval. */ });
+    return () => { current = false; };
+  }, [single, request?.request_id]);
   const primaryRef = useRef<HTMLButtonElement>(null);
   const promptHasFocus = useRef(false);
 
@@ -92,7 +109,7 @@ export function ComputerAccessPrompt({ request, onSubmit, onDeny, onOpenSystemSe
     });
   };
 
-  const submit = (): void => {
+  const submit = (revision?: string): void => {
     onSubmit(request.request_id, {
       granted_apps: request.apps.map((app) => app.label).filter((label) => checkedApps.has(label)),
       clipboard_read: clipboardRead,
@@ -100,7 +117,7 @@ export function ComputerAccessPrompt({ request, onSubmit, onDeny, onOpenSystemSe
       system_key_combos: systemKeyCombos,
       preferred_mode: preferredMode,
       ...(request.interaction?.kind === 'teach_access' ? { interaction_action: 'allow' as const } : {}),
-    });
+    }, revision);
   };
 
   const checkboxRowStyle: CSSProperties = {
@@ -113,7 +130,8 @@ export function ComputerAccessPrompt({ request, onSubmit, onDeny, onOpenSystemSe
   }
 
   if (!tcc) {
-    const appName = request.apps.length === 1 ? request.apps[0]!.label : tr('desktop_computer_these_apps');
+    const resolved = application?.id === single ? application : undefined;
+    const appName = resolved?.name ?? (request.apps.length === 1 ? request.apps[0]!.label : tr('desktop_computer_these_apps'));
     const variables = {
       '--dialog-window': t.windowBg,
       '--dialog-surface': t.surface,
@@ -140,47 +158,62 @@ export function ComputerAccessPrompt({ request, onSubmit, onDeny, onOpenSystemSe
         }}
       >
         <div className="computer-access-content">
-          <p className="computer-access-risk-label"><Icon name="shieldAlert" size={19} stroke={1.7} />{tr('desktop_computer_risk')}</p>
+          <button type="button" className="computer-access-heading"
+            aria-expanded={!single || expanded} aria-controls="computer-access-details"
+            title={tr('desktop_computer_risk')} disabled={!single} onClick={() => setExpanded(!expanded)}>
+              <span className="computer-access-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 32 32"><path d="M6 6Q5 4 8 5L27 14Q29 15 26 16L18 18L15 26Q14 29 13 26Z" fill="white" fillOpacity=".8" stroke="white" strokeWidth="1.5" /></svg>
+              </span>
+              {tr('desktop_computer_title')}
+          </button>
           <h2 id="lingxi-computer-access-title">{request.interaction?.kind === 'teach_access'
             ? tr('desktop_computer_teach_access_title') : tr('desktop_computer_allow_prompt', appName)}</h2>
-          <p id="lingxi-computer-access-risk" className="computer-access-copy">
-            {tr('desktop_computer_prompt_risk')}
-          </p>
-          <p id="lingxi-computer-access-detail" className="computer-access-reason">{request.reason}</p>
-          {request.interaction?.explanation ? <p className="computer-access-copy">{request.interaction.explanation}</p> : null}
-          {request.interaction?.next_preview ? <p className="computer-access-copy">{tr('desktop_computer_next_preview')}: {request.interaction.next_preview}</p> : null}
-          <AppAllowlistPanel
-            request={request}
-            checkedApps={checkedApps}
-            onToggleApp={toggleApp}
-            clipboardRead={clipboardRead}
-            onClipboardRead={setClipboardRead}
-            clipboardWrite={clipboardWrite}
-            onClipboardWrite={setClipboardWrite}
-            systemKeyCombos={systemKeyCombos}
-            onSystemKeyCombos={setSystemKeyCombos}
-            checkboxRowStyle={checkboxRowStyle}
-          />
-          <fieldset style={{ border: 0, padding: 0, margin: '14px 0 0' }}>
-            <legend style={{ fontSize: 12, fontWeight: 600 }}>{tr('desktop_computer_mode_title')}</legend>
-            {(['background', 'full_control'] as const).map(mode => (
-              <label key={mode} style={checkboxRowStyle} htmlFor={`computer-mode-${request.request_id}-${mode}`}>
-                <input id={`computer-mode-${request.request_id}-${mode}`} type="radio" name={`computer-mode-${request.request_id}`} checked={preferredMode === mode}
-                  onChange={() => setPreferredMode(mode)} aria-describedby="lingxi-computer-mode-hint" />
-                {tr(mode === 'background' ? 'desktop_computer_mode_background' : 'desktop_computer_mode_full_control')}
-              </label>
-            ))}
-            <p id="lingxi-computer-mode-hint" className="computer-access-copy">{tr('desktop_computer_mode_hint')}</p>
-          </fieldset>
+          <div id="computer-access-details" hidden={!!single && !expanded} className="computer-access-details">
+            <p className="computer-access-risk-label"><Icon name="shieldAlert" size={19} stroke={1.7} />{tr('desktop_computer_risk')}</p>
+            <p id="lingxi-computer-access-risk" className="computer-access-copy">
+              {tr('desktop_computer_prompt_risk')}
+            </p>
+            <p id="lingxi-computer-access-detail" className="computer-access-reason">{request.reason}</p>
+            {request.interaction?.explanation ? <p className="computer-access-copy">{request.interaction.explanation}</p> : null}
+            {request.interaction?.next_preview ? <p className="computer-access-copy">{tr('desktop_computer_next_preview')}: {request.interaction.next_preview}</p> : null}
+            {single ? <p className="computer-access-copy">{single} · {tr(`desktop_computer_tier_${request.tier}`)}</p> : null}
+            <fieldset style={{ border: 0, padding: 0, margin: '14px 0 0' }}>
+              <legend style={{ fontSize: 12, fontWeight: 600 }}>{tr('desktop_computer_mode_title')}</legend>
+              {(['background', 'full_control'] as const).map(mode => (
+                <label key={mode} style={checkboxRowStyle} htmlFor={`computer-mode-${request.request_id}-${mode}`}>
+                  <input id={`computer-mode-${request.request_id}-${mode}`} type="radio" name={`computer-mode-${request.request_id}`} checked={preferredMode === mode}
+                    onChange={() => setPreferredMode(mode)} aria-describedby="lingxi-computer-mode-hint" />
+                  {tr(mode === 'background' ? 'desktop_computer_mode_background' : 'desktop_computer_mode_full_control')}
+                </label>
+              ))}
+              <p id="lingxi-computer-mode-hint" className="computer-access-copy">{tr('desktop_computer_mode_hint')}</p>
+            </fieldset>
+          </div>
+          {!single && <AppAllowlistPanel
+              request={request}
+              checkedApps={checkedApps}
+              onToggleApp={toggleApp}
+              clipboardRead={clipboardRead}
+              onClipboardRead={setClipboardRead}
+              clipboardWrite={clipboardWrite}
+              onClipboardWrite={setClipboardWrite}
+              systemKeyCombos={systemKeyCombos}
+              onSystemKeyCombos={setSystemKeyCombos}
+              checkboxRowStyle={checkboxRowStyle}
+            />}
         </div>
         <footer className="computer-access-footer">
-          <span className="computer-access-scope">{tr('desktop_computer_session_scope')}</span>
+          {resolved?.revision && (
+            <DesktopDialogButton onClick={() => submit(resolved.revision)}>
+              {tr('desktop_computer_allow')}
+            </DesktopDialogButton>
+          )}
           <DesktopDialogActions>
             <DesktopDialogButton variant="cancel" onClick={() => onDeny(request.request_id)}>
-              {tr('permission_deny')} <kbd aria-hidden="true">Esc</kbd>
+              {tr('permission_deny')}
             </DesktopDialogButton>
-            <DesktopDialogButton ref={primaryRef} variant="primary" onClick={submit}>
-              {tr(request.interaction?.kind === 'teach_access' ? 'desktop_computer_teach_allow' : 'desktop_computer_allow_session')} <kbd aria-hidden="true">↵</kbd>
+            <DesktopDialogButton ref={primaryRef} variant="primary" onClick={() => submit()}>
+              {tr(request.interaction?.kind === 'teach_access' ? 'desktop_computer_teach_allow' : 'desktop_computer_allow_session')}
             </DesktopDialogButton>
           </DesktopDialogActions>
         </footer>

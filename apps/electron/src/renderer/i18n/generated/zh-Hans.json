@@ -868,6 +868,7 @@
   "desktop_computer_allow_prompt": "允许灵犀使用 %1$s？",
   "desktop_computer_prompt_risk": "允许灵犀使用应用会带来新的风险，包括提示词注入攻击相关的数据被盗或丢失风险。请在灵犀使用应用时仔细监督。",
   "desktop_computer_session_scope": "仅限本次会话 · 按应用限制访问",
+  "desktop_computer_unconfirmed": "未能确认本次授权，未保存“始终允许”设置。",
   "desktop_computer_allow_session": "允许本次会话",
   "desktop_computer_macos_permissions": "需要 macOS 权限",
   "desktop_computer_try_again": "重试",

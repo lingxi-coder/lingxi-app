@@ -80,7 +80,7 @@ export const computerCatalog: Record<string, Record<string, string>> = {
   "desktop_computer_title": {
     "zh-Hans": "电脑控制",
     "zh-Hant": "電腦控制",
-    "en": "Computer use",
+    "en": "Computer Use",
     "ja": "コンピュータ操作",
     "ko": "컴퓨터 사용"
   },
@@ -623,10 +623,17 @@ export const computerCatalog: Record<string, Record<string, string>> = {
     "ja": "この会話のみ · アプリごとのアクセス制限",
     "ko": "현재 대화에만 적용 · 앱별 접근 제한"
   },
+  "desktop_computer_unconfirmed": {
+    "zh-Hans": "未能确认本次授权，未保存“始终允许”设置。",
+    "zh-Hant": "無法確認本次授權，未儲存「一律允許」設定。",
+    "en": "Could not confirm computer access. Permanent permission was not saved.",
+    "ja": "操作の許可を確認できなかったため、「常に許可」は保存されませんでした。",
+    "ko": "접근 권한을 확인할 수 없어 ‘항상 허용’ 설정을 저장하지 않았습니다."
+  },
   "desktop_computer_allow_session": {
     "zh-Hans": "允许本次会话",
     "zh-Hant": "允許本次對話",
-    "en": "Allow for this session",
+    "en": "Allow this conversation",
     "ja": "この会話で許可",
     "ko": "현재 대화에서 허용"
   },

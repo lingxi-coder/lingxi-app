@@ -196,7 +196,7 @@ export interface UseBridge {
   cancelTrackedPrompt(token: DesktopTurnToken): Promise<void>;
   approve(requestId: number, response?: PermissionResponseDto): Promise<void>;
   deny(requestId: number): Promise<void>;
-  approveComputerAccess(requestId: number, response: ComputerAccessResponseDto): Promise<void>;
+  approveComputerAccess(requestId: number, response: ComputerAccessResponseDto, rememberRevision?: string): Promise<void>;
   denyComputerAccess(requestId: number): Promise<void>;
   answerAskUserQuestion(requestId: number, answers: Record<string, string>): Promise<void>;
   cancelAskUserQuestion(requestId: number): Promise<void>;

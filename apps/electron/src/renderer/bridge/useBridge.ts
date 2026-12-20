@@ -1,3 +1,4 @@
+import { approveAndRemember, type ApprovalListener } from './computerApproval';
 import type { ChatRecording } from '../../shared/realtimeAudio';
 import { FUSION_AVAILABLE, unavailableFusionCommand } from '../../shared/fusionAvailability.js';
 import type { SessionMetadataSelection } from '../../shared/sessionWorkspace.js';
@@ -220,6 +221,8 @@ interface RuntimeSnapshot {
 
 export function useBridge(): UseBridge {
   const hostRef = useRef(getHost());
+  // Use the existing live stream. A fresh preload subscription replays old results.
+  const approvalListeners = useRef(new Set<ApprovalListener>());
   const host = hostRef.current;
   const removedRuntimeIds = useRef(new Set<string>());
   const uiSurfaceClientId = useRef<string | null>(null);
@@ -932,6 +935,7 @@ export function useBridge(): UseBridge {
     const offEvent = host.onEvent((envelope: SequencedRuntimeEventEnvelope<ClientEvent>) => {
       const sessionId = envelope.sessionId;
       if (removedRuntimeIds.current.has(sessionId)) return;
+      for (const listener of approvalListeners.current) listener(envelope);
       const rawEvent = envelope.event;
       const event = rawEvent.type === 'session_resumed'
         ? { ...rawEvent, messages: [...recentTranscript(rawEvent.messages)] } : rawEvent;
@@ -1818,15 +1822,23 @@ export function useBridge(): UseBridge {
     }
   }, [acknowledgeInteraction, activeSessionId, capture, host, permissionQueue, updateRuntime]);
 
-  const approveComputerAccess = useCallback(async (requestId: number, response: ComputerAccessResponseDto) => {
+  const approveComputerAccess = useCallback(async (requestId: number, response: ComputerAccessResponseDto, rememberRevision?: string) => {
     const sessionId = activeSessionId;
     const request = computerAccessQueue.find((entry) => entry.request_id === requestId);
     if (!host || !sessionId || !request || removedRuntimeIds.current.has(sessionId)
       || runtimeStatesRef.current.get(sessionId)?.computerAccessQueue.find((entry) => entry.request_id === requestId) !== request) return;
-    try { await host.approveComputerAccess(sessionId, requestId, response); acknowledgeInteraction(sessionId, requestId, 'computerAccess', request); }
+    try {
+      if (rememberRevision) {
+        await approveAndRemember(host, approvalListeners.current, sessionId, request, response, rememberRevision,
+          () => acknowledgeInteraction(sessionId, requestId, 'computerAccess', request));
+      } else {
+        await host.approveComputerAccess(sessionId, requestId, response);
+        acknowledgeInteraction(sessionId, requestId, 'computerAccess', request);
+      }
+    }
     catch (cause) {
       if (!removedRuntimeIds.current.has(sessionId)
-        && runtimeStatesRef.current.get(sessionId)?.computerAccessQueue.find((entry) => entry.request_id === requestId) === request) {
+        && (rememberRevision || runtimeStatesRef.current.get(sessionId)?.computerAccessQueue.find((entry) => entry.request_id === requestId) === request)) {
         updateRuntime(sessionId, (state) => ({ ...state, error: messageFrom(cause) }));
         if (activeSessionIdRef.current === sessionId) capture(cause);
       }

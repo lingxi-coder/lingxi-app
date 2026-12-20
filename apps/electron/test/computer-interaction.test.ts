@@ -97,3 +97,39 @@ test('takeover and teaching confirmations expose localized choices and inert exp
     }
   }
 });
+
+test('Always allow waits for a matching runtime grant and never persists mixed requests', async () => {
+  const { approveAndRemember } = await import('../src/renderer/bridge/computerApproval');
+  const bundleId = 'com.apple.Preview';
+  const pending = { ...request, apps: [{ label: bundleId }], clipboard_read: false };
+  const response = { ...denied, granted_apps: [bundleId] };
+  const actions: unknown[] = [];
+  const listeners: Parameters<typeof approveAndRemember>[1] = new Set();
+  const emit = (payload: unknown) => { for (const listener of listeners) listener(payload as Parameters<typeof listener>[0]); };
+  const host = {
+    async approveComputerAccess() { actions.push('approve'); },
+    computerSettings: { async execute(command: unknown) { actions.push(command); } },
+  } as unknown as Parameters<typeof approveAndRemember>[0];
+  const approve = (req = pending) => approveAndRemember(host, listeners, 'current', req, response, 'r1', () => actions.push('ack'));
+  await assert.rejects(approve({ ...pending, clipboard_read: true }), /Invalid application/);
+  await assert.rejects(approve({ ...pending, apps: [...pending.apps, { label: 'com.apple.Notes' }] }), /Invalid application/);
+  const saving = approve();
+  const grant = (sessionId: string, id: string) => emit({ sessionId, event: {
+    type: 'tool_use_result', tool: 'mcp__computer-use__request_access', is_error: false,
+    result_json: JSON.stringify({ granted: [{ bundleId: id }] }),
+  } });
+  grant('other', bundleId);
+  grant('current', 'com.apple.Notes');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(actions, ['approve', 'ack']);
+  grant('current', bundleId);
+  await saving;
+  assert.deepEqual(actions.slice(2), [{ action: 'setApplication', bundleId, permission: 'allow', revision: 'r1' }]);
+  assert.equal(listeners.size, 0);
+  actions.length = 0;
+  const cancelled = approve();
+  emit({ sessionId: 'current', event: { type: 'turn_ended' } });
+  await assert.rejects(cancelled, /not saved/);
+  assert.deepEqual(actions, ['approve', 'ack']);
+  assert.equal(listeners.size, 0);
+});

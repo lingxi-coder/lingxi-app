@@ -1199,7 +1199,8 @@ export function App() {
                 {/* Approval surfaces belong above the composer, never below the input. */}
                 <ComputerAccessPrompt
                   request={bridge.pendingComputerAccess}
-                  onSubmit={(requestId, response) => { void bridge.approveComputerAccess(requestId, response).catch(() => undefined); }}
+                  key={JSON.stringify([settledSession?.sessionId, bridge.pendingComputerAccess?.request_id])}
+                  onSubmit={(requestId, response, revision) => { void bridge.approveComputerAccess(requestId, response, revision).catch(() => undefined); }}
                   onDeny={(requestId) => { void bridge.denyComputerAccess(requestId).catch(() => undefined); }}
                   onOpenSystemSettings={(pane) => { void bridge.openSystemSettings(pane).catch(() => undefined); }}
                 />

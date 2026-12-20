@@ -834,6 +834,7 @@
   "desktop_computer_allow_prompt": "LingXiによる%1$sの使用を許可しますか？",
   "desktop_computer_prompt_risk": "LingXiによるアプリの使用には、プロンプトインジェクション攻撃によるデータの盗難や消失など、新たなリスクがあります。操作中はLingXiを注意深く監視してください。",
   "desktop_computer_session_scope": "この会話のみ · アプリごとのアクセス制限",
+  "desktop_computer_unconfirmed": "操作の許可を確認できなかったため、「常に許可」は保存されませんでした。",
   "desktop_computer_allow_session": "この会話で許可",
   "desktop_computer_macos_permissions": "macOSの権限が必要です",
   "desktop_computer_try_again": "再試行",

@@ -868,6 +868,7 @@
   "desktop_computer_allow_prompt": "允許靈犀使用 %1$s？",
   "desktop_computer_prompt_risk": "允許靈犀使用應用程式會帶來新的風險，包括提示詞注入攻擊相關的資料遭竊或遺失風險。請在靈犀使用應用程式時仔細監督。",
   "desktop_computer_session_scope": "僅限本次對話 · 依應用程式限制存取",
+  "desktop_computer_unconfirmed": "無法確認本次授權，未儲存「一律允許」設定。",
   "desktop_computer_allow_session": "允許本次對話",
   "desktop_computer_macos_permissions": "需要 macOS 權限",
   "desktop_computer_try_again": "重試",

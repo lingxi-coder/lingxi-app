@@ -825,8 +825,9 @@ test('session interaction prompts stay inline where requested and do not install
   assert.match(computerHtml, /Allow LingXi to use Preview/);
   assert.match(computerHtml, /Elevated Risk/);
   assert.match(computerHtml, /prompt injection attacks/);
-  assert.match(computerHtml, /Allow for this session/);
-  assert.match(computerHtml, /<kbd aria-hidden="true">Esc<\/kbd>/);
+  assert.match(computerHtml, /Allow this conversation/);
+  assert.match(computerHtml, /id="computer-access-details" hidden/);
+  assert.doesNotMatch(computerHtml, /<kbd|type="checkbox"/);
   assert.doesNotMatch(computerHtml, /Always allow/);
   const tccHtml = render(React.createElement(ComputerAccessPrompt, {
     request: { ...computer, tcc_state: { accessibility: true, screen_recording: false } },

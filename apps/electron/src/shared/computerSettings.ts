@@ -30,12 +30,13 @@ export interface ComputerDevicePolicy {
   browser: BrowserPermissionSettings;
 }
 export interface ComputerSettingsSnapshot extends ComputerDevicePolicy {
+  resolvedApplication?: { bundleId: string; displayName: string };
   error?: string;
   browserStatus: { browserId: BrowserId | null; connected: boolean; installed: boolean; extensionDirectory: string; error?: string };
   capabilities: { computer: boolean; browser: boolean; lockedUse: boolean; excel: boolean };
 }
 export type ComputerSettingsCommand =
-  | { action: 'get' }
+  | { action: 'get'; bundleId?: string }
   | { action: 'setEnabled'; revision: string; enabled: boolean }
   | { action: 'selectBrowser'; revision: string; browserId: BrowserId }
   | { action: 'setApplication'; revision: string; bundleId: string; permission: ComputerPermission }

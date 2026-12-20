@@ -18,3 +18,67 @@
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+.inline-interaction-card.interaction-prompt.computer-access-prompt {
+  border-radius: 20px;
+}
+.computer-access-prompt .computer-access-content {
+  padding: 16px 16px 0;
+}
+.computer-access-heading {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: var(--dialog-text-2);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  border-radius: 5px;
+}
+.computer-access-heading:enabled:hover,
+.computer-access-heading:focus-visible {
+  background: var(--dialog-surface-hover);
+  outline: none;
+}
+.computer-access-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: radial-gradient(at 15% 0%, #00baff, transparent 65%),
+    radial-gradient(at 100% 80%, #ffc0df, transparent 70%), linear-gradient(45deg, #8bf5ff, #9385ff);
+}
+.computer-access-heading:disabled { opacity: 1; cursor: default; }
+.computer-access-details { margin-top: 12px; }
+.inline-interaction-card.interaction-prompt.computer-access-prompt h2 {
+  margin: 8px 0 0;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.inline-interaction-card.interaction-prompt.computer-access-prompt .computer-access-footer {
+  padding: 20px 16px 16px;
+  gap: 8px;
+}
+.inline-interaction-card.interaction-prompt.computer-access-prompt .computer-access-footer .desktop-dialog-actions {
+  gap: 8px;
+}
+.inline-interaction-card.interaction-prompt.computer-access-prompt .computer-access-footer .desktop-dialog-action {
+  min-height: 30px;
+  padding: 5px 9px;
+  font-size: 13px;
+  font-weight: 400;
+}
+.inline-interaction-card.interaction-prompt.computer-access-prompt .computer-access-footer .desktop-dialog-action:focus-visible {
+  outline: none;
+  background: var(--dialog-surface-hover);
+}
+.inline-interaction-card.interaction-prompt.computer-access-prompt .computer-access-footer .desktop-dialog-action--primary:focus-visible {
+  background: color-mix(in srgb, var(--dialog-text) 86%, var(--dialog-window));
+}

@@ -241,3 +241,19 @@ test('a delayed application lookup cannot overwrite externally changed policy', 
     assert.equal(store.policy().enabled, false);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('prompt lookup resolves an installed app without changing grants or revision', async () => {
+  const f = fixture();
+  try {
+    const revision = f.store.snapshot().revision;
+    const bundleId = 'org.example.test';
+    const state = await f.store.execute({ action: 'get', bundleId });
+    assert.deepEqual(state.resolvedApplication, { bundleId, displayName: 'Test Application' });
+    assert.equal(state.revision, revision);
+    assert.deepEqual(state.apps, []);
+    assert.equal(f.changed(), 0);
+    for (const id of ['Preview', 'com.lingxi.code', '/Applications/Preview.app']) {
+      await assert.rejects(f.store.execute({ action: 'get', bundleId: id }), /Invalid application/);
+    }
+  } finally { f.cleanup(); }
+});

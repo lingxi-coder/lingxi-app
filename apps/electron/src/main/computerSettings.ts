@@ -160,7 +160,13 @@ export class ComputerSettingsStore {
   async execute(input: unknown, assertCurrent: () => void = () => {}): Promise<ComputerSettingsSnapshot> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid computer settings request');
     const command = input as ComputerSettingsCommand;
-    if (command.action === 'get') return this.snapshot();
+    if (command.action === 'get') {
+      if (command.bundleId === undefined) return this.snapshot();
+      if (!validBundleId(command.bundleId) || ownApplication(command.bundleId)) throw new Error('Invalid application');
+      const app = await (this.options.resolveApplication ?? resolveApplication)(command.bundleId);
+      if (app.bundleId !== command.bundleId) throw new Error('Application identity changed');
+      return { ...this.snapshot(), resolvedApplication: app };
+    }
     this.refreshSource();
     if (this.error) throw new Error(this.error);
     if (this.busy) throw new Error('Computer settings are being updated. Try again.');

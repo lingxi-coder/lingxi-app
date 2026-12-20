@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
 
 test('/side parsing matches only a full invocation and preserves multiline initial input', () => {
   assert.equal(sideCreationInput('/side'), undefined);
@@ -122,4 +122,46 @@ test('ordinary side prompts clear images locally and recover only into an unchan
   const admitted = admitQueuedPrompt(edited, row);
   assert.equal((admitted.conversation.items[0] as any).images.length, 1);
   assert.equal(admitted.draft, 'new draft');
+});
+
+test('engine interruption settles a Side Chat compact on disconnect and history replay', () => {
+  const active = reduceSideChat(newSideChat('child', 'parent'), { type: 'compaction_status', phase: 'preparing' });
+  const ended = reduceSideChat(active, { type: 'turn_ended', outcome: { type: 'cancelled' } } as any);
+  for (const side of [disconnectSideChat(active), ended]) {
+    assert.equal(side.conversation.activeCompactionId, null);
+    const row = side.conversation.items[0];
+    assert.ok(row.type === 'compaction' && row.status === 'cancelled');
+  }
+  const complete = reduceSideChat(active, { type: 'compaction_status', phase: 'complete' });
+  const row = reduceSideChat(complete, { type: 'turn_ended', outcome: { type: 'cancelled' } } as any).conversation.items[0];
+  assert.ok(row.type === 'compaction' && row.status === 'complete');
+});
+
+test('switching sessions preserves the live compact clock only for the same operation', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const start = { type: 'compaction_status', phase: 'preparing' } as const;
+  const active = replaySideChat('child', 'parent', [start]);
+  t.mock.timers.tick(5000);
+  const replay = replaySideChat('child', 'parent', [start], active);
+  const row = replay.conversation.items[0];
+  assert.ok(row.type === 'compaction' && row.status === 'running');
+  assert.equal(row.startedAt, 1000);
+  assert.equal(row.phaseStartedAt, 1000);
+  const next = replaySideChat('child', 'parent', [start, { type: 'compaction_status', phase: 'complete' }, start], replay);
+  const second = next.conversation.items[1];
+  assert.ok(second.type === 'compaction' && second.startedAt === 6000);
+});
+
+test('repeated snapshots after engine recovery cannot restart an interrupted compact', () => {
+  const events = [
+    { type: 'compaction_status', phase: 'preparing' },
+    { type: 'compaction_status', phase: 'summarizing' },
+    { type: 'turn_ended', outcome: { type: 'cancelled' } },
+    { type: 'system_notice', message: 'Restored', is_error: false },
+  ] as Parameters<typeof replaySideChat>[2];
+  const restored = replaySideChat('child', 'parent', events);
+  const switched = replaySideChat('child', 'parent', events, restored);
+  assert.equal(switched.conversation.activeCompactionId, null);
+  const row = switched.conversation.items[0];
+  assert.ok(row.type === 'compaction' && row.status === 'cancelled');
 });

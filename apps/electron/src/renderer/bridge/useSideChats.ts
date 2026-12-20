@@ -3,7 +3,7 @@ import type { ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge
 import type { AllowedClientCommand } from '../../shared/clientCommands';
 import { appendUserPrompt } from './conversation';
 import type { ImageAttachment } from './imageInput';
-import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
 import { acknowledgeSideSlashPrompt, isSideSlashTerminalError, restoreSideSlashPromptAfterError, type SideSlashSubmissionSnapshot } from './sideSlashDraftRecovery.js';
 
 type SideEnvelope = { type: string; side_id?: string; side_ids?: string[]; request_id?: string; events_json?: string[]; request?: PermissionRequest; event_json?: string; message?: string };
@@ -94,8 +94,7 @@ export function useSideChats(hostId?: string) {
           const events = (event.events_json ?? []).map((json) => JSON.parse(json) as ClientEvent);
           setSides((current) => {
             const previous = current[id];
-            let side = newSideChat(id, sessionId);
-            for (const inner of events) side = reduceSideChat(side, inner);
+            const side = replaySideChat(id, sessionId, events, previous);
             return { ...current, [id]: { ...side, queued: previous?.queued ?? [], draft: previous?.draft ?? '', images: previous?.images ?? [], draftRevision: previous?.draftRevision ?? side.draftRevision, closing: previous?.closing ?? false, ending: previous?.ending ?? false, error: previous?.restoring ? undefined : previous?.error } };
           });
           reportHydration(sessionId, id);

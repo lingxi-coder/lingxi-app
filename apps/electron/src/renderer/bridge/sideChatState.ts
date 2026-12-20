@@ -67,6 +67,30 @@ export function admitQueuedPrompt(side: SideChatState, row: WaitingPrompt): Side
   return { ...side, queued: side.queued.slice(1), awaitingStart: true, error: undefined, conversation: { ...conversation, running: true } };
 }
 
+function cancelActiveCompact(conversation: ConversationState): ConversationState {
+  return conversation.activeCompactionId === null ? conversation
+    : reduceEvent(conversation, { type: 'compaction_status', phase: 'cancelled' });
+}
+
+// Snapshots replay the full ordered event log without timestamps. Match by
+// compact ordinal because optimistic prompt rows can change local item IDs.
+export function replaySideChat(id: string, hostId: string, events: ClientEvent[], previous?: SideChatState): SideChatState {
+  const side = events.reduce(reduceSideChat, newSideChat(id, hostId));
+  const conversation = side.conversation;
+  if (conversation.activeCompactionId === null || !previous || previous.hostId !== hostId
+    || previous.id !== id || previous.conversation.activeCompactionId === null) return side;
+  const before = previous.conversation.items.filter(item => item.type === 'compaction');
+  const after = conversation.items.filter(item => item.type === 'compaction');
+  const active = before[before.length - 1];
+  if (before.length !== after.length || active?.status !== 'running') return side;
+  const items = conversation.items.map(item => {
+    if (item.type !== 'compaction' || item.id !== conversation.activeCompactionId) return item;
+    return { ...item, startedAt: active.startedAt,
+      phaseStartedAt: item.phase === active.phase ? active.phaseStartedAt : item.phaseStartedAt };
+  });
+  return { ...side, conversation: { ...conversation, items } };
+}
+
 export function reduceSideChat(side: SideChatState, event: ClientEvent): SideChatState {
   // Parent history must never become visible in the side transcript.
   if (event.type === 'session_resumed') return side;
@@ -97,6 +121,9 @@ export function reduceSideChat(side: SideChatState, event: ClientEvent): SideCha
     return restoreQueuedDrafts(next);
   }
   if (event.type === 'turn_ended' && event.outcome.type === 'cancelled') {
+    // Recovery emits a cancelled turn even when the engine exited before
+    // publishing a terminal compaction_status.
+    next.conversation = cancelActiveCompact(next.conversation);
     return restoreQueuedDrafts(next);
   }
   return next;
@@ -125,5 +152,5 @@ export function sideCreationInput(text: string, files: string[] = []): string | 
 /** Preserve drafts and visible history while releasing dead process interactions. */
 export function disconnectSideChat(side: SideChatState): SideChatState {
   return { ...restoreQueuedDrafts(side), restoring: true, ending: false, permissions: [], questions: [],
-    conversation: { ...side.conversation, running: false } };
+    conversation: { ...cancelActiveCompact(side.conversation), running: false } };
 }

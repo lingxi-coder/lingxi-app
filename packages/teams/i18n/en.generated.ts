@@ -1228,6 +1228,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   tw_new_bots_note: 'Bots run on their maintainer’s Desktop. The maintainer can read every conversation containing their Bot.',
   tw_notification_cached: 'Saved notification. Reconnect to open the conversation.',
   tw_notification_open_failed: 'Could not open this notification',
+  tw_notification_other_unseen: 'Other unread notifications in this conversation',
   tw_notifications_load_failed: 'Could not load notifications',
   tw_off: 'Off',
   tw_on: 'On',

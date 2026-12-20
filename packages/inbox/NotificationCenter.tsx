@@ -96,6 +96,8 @@ const NotificationRow = memo(function NotificationRow({ notice, session, date, t
   opening: boolean;
   open: (id: string) => Promise<void>;
 }) {
+  const otherUnread = session?.unread && notice.seenAt !== null && notice.seenAt > 0;
+  const dotLabel = otherUnread ? t('tw_notification_other_unseen') : t('notifications_unseen');
   return (
     <li>
       <button type="button" className="lx-notification-row" disabled={opening} onClick={() => { void open(notice.id); }}>
@@ -104,9 +106,10 @@ const NotificationRow = memo(function NotificationRow({ notice, session, date, t
           <span>{[noticeLabel(notice, t), ...(session?.pending ?? []).flatMap(kind =>
             kind !== notice.kind && kinds[kind] ? [t(kinds[kind]!)] : [],
           )].filter(Boolean).join(' · ')}</span>
+          {otherUnread ? <span aria-hidden="true">{dotLabel}</span> : null}
         </span>
         <time dateTime={new Date(notice.lastActivityAt).toISOString()}>{date.format(notice.lastActivityAt)}</time>
-        {(session?.unread ?? notice.seenAt === null) ? <span className="lx-notification-dot" role="img" aria-label={t('notifications_unseen')} /> : null}
+        {(session?.unread ?? notice.seenAt === null) ? <span className="lx-notification-dot" role="img" aria-label={dotLabel} title={dotLabel} /> : null}
       </button>
     </li>
   );

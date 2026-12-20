@@ -103,6 +103,7 @@ export class NotificationsController {
   private headNeeded = false;
   private countNeeded = false;
   private counting = false;
+  private readonly observedDuringCount = new Set<string>();
   private countRetry?: ReturnType<typeof setTimeout>;
   private stopped?: () => void;
   private watchRetry?: ReturnType<typeof setTimeout>;
@@ -125,6 +126,7 @@ export class NotificationsController {
     private readonly watch?: Watch,
     private readonly storage: NotificationStorage = browserNotificationStorage,
     private readonly localPage?: (after?: InboxCursor) => Promise<NotificationPage>,
+    private readonly cloudSessionReceipts = !!localPage,
   ) {}
 
   getSnapshot = () => this.state;
@@ -174,7 +176,7 @@ export class NotificationsController {
       }).sort((a, b) => compare(a, b.lastActivityAt, b.id));
       this.projection = { items, locallySeen };
     }
-    if (!this.sessionProjection && this.localSessions) {
+    if (!this.sessionProjection && (this.localSessions || this.localPage)) {
       const sessions = { ...this.localSessions };
       for (const [key, cloud] of Object.entries(this.cloudSessions ?? {})) {
         const local = sessions[key];
@@ -297,6 +299,10 @@ export class NotificationsController {
         if (cache.countAt + cacheLease > Date.now()) {
           this.countAt = cache.countAt;
           this.cloudSessions = cache.cloudSessions;
+          // Badge revisions and the separately fetched session tally are not an atomic
+          // snapshot. A shutdown between their writes can leave an old count with current
+          // revisions. Revalidate once on Desktop without fetching history.
+          if (this.localPage && this.cloudSessions) this.countNeeded = true;
           this.cloudCount = !this.localPage || this.cloudSessions ? cache.cloudCount : 0;
         }
         this.localCount = cache.localCount;
@@ -610,6 +616,11 @@ export class NotificationsController {
         return;
       }
       if (!Number.isSafeInteger(tally.count) || tally.count < 0) throw new Error('NOTIFICATION_COUNT_INVALID');
+      // Before history loads, an observation may be a pre-receipt for a message
+      // that never generated a notification. Only recheck affected unread keys.
+      for (const key of this.observedDuringCount) {
+        if (tally.cloudSessions?.[key]?.unread) { this.countNeeded = true; break; }
+      }
       this.setCount(tally);
       for (const [id, confirmedAt] of this.confirming) {
         if (confirmedAt <= sequence && (!tally.partialOffline || this.rows.get(id)?.local)) {
@@ -643,6 +654,7 @@ export class NotificationsController {
       this.failures.count = errCode(error);
       this.emit();
     } finally {
+      this.observedDuringCount.clear();
       this.counting = false;
       if (retry && !this.closed && epoch === this.epoch) {
         this.countNeeded = true;
@@ -888,7 +900,9 @@ export class NotificationsController {
       this.verifyOpen(id, epoch, isCurrent);
       if (!item) throw new Error('NOTICE_MISSING');
       const ids = this.readNoticeIds(item);
-      const range: ReceiptPageIntent | undefined = this.cloudSessions && !item.offerId ? {
+      // A signed-in Desktop session can mix a local head with older cloud events.
+      // Its receipt boundary is independent of which source supplied the first row.
+      const range: ReceiptPageIntent | undefined = this.cloudSessionReceipts && !item.offerId ? {
         id: `session/${item.key}/${item.generation}/${item.lastActivityAt}/${item.id}`, action: 'notificationReceiptPage',
         key: item.key, generation: item.generation, through: { lastActivityAt: item.lastActivityAt, key: item.id },
       } : undefined;
@@ -905,6 +919,7 @@ export class NotificationsController {
           while (cursor) {
             const page = await this.receiptPage(cursor);
             this.verifyOpen(id, epoch, isCurrent);
+            if (!page.ids.length && !page.next) this.recheckSession(cursor.key);
             if (page.ids.length) {
               const result = await this.send<NotificationMutationResult>({ action: 'notificationSeen', ids: page.ids });
               this.verifyOpen(id, epoch, isCurrent);
@@ -1005,8 +1020,20 @@ export class NotificationsController {
     }
     return seen;
   }
+  // Exact acknowledgements can arrive before any history (or its first tally).
+  // Reconcile the session rather than deducting one: it may have other unseen events.
+  private recheckSession(key: string) {
+    if (this.closed || !this.cloudSessionReceipts) return;
+    if (this.counting) {
+      this.observedDuringCount.add(key);
+      return;
+    }
+    if (!this.cloudSessions?.[key]?.unread) return;
+    this.countNeeded = true;
+    this.scheduleRefresh();
+  }
   private applyReceipts(seen: ReadonlyMap<string, number>, expected: ReadonlySet<string>) {
-    if (this.cloudSessions && seen.size) this.badgeVersion++;
+    if (this.localPage && seen.size) this.badgeVersion++;
     for (const id of expected) {
       const row = this.rows.get(id), seenAt = seen.get(id);
       if (seenAt === undefined) {
@@ -1080,6 +1107,8 @@ export class NotificationsController {
             break;
           }
           const { ids, next } = page;
+          // A different device may already have acknowledged the whole range.
+          if (!ids.length && !next) this.recheckSession(first.key);
           const intents: NotificationIntent[] = ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId }));
           if (next) intents.push(next);
           await this.admit(intents);
@@ -1096,6 +1125,9 @@ export class NotificationsController {
           const result = await this.send<NotificationMutationResult>(commandFor(batch));
           expected = receiptIds();
           seen = this.seenReceipts(result, expected);
+          if (first.action === 'notificationObserved' && !expected.size &&
+              result.seen.some(entry => entry && Number.isSafeInteger(entry.seenAt) && entry.seenAt >= 0))
+            this.recheckSession(first.key);
         } catch (error) {
           if (this.closed || !denied(error)) {
             if (!this.closed) {

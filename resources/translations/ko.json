@@ -4062,6 +4062,7 @@
   "teams_share_text_fmt": "LingXi에서 “%1$s” 열기",
   "teams_link_unavailable": "이 대화를 열 수 없습니다. 해당 팀의 멤버가 아니거나 더 이상 공유되지 않습니다.",
   "tw_notification_open_failed": "이 알림을 열 수 없어요",
+  "tw_notification_other_unseen": "이 대화에 다른 읽지 않은 알림이 있습니다",
   "tw_notification_cached": "저장된 알림이에요. 대화를 열려면 다시 연결하세요.",
   "tw_notifications_load_failed": "알림을 불러올 수 없어요",
   "inbox_notification_all": "모두",

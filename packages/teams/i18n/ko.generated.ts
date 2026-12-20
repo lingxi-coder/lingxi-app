@@ -1228,6 +1228,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   tw_new_bots_note: 'Bot은 메인테이너의 Desktop에서 실행됩니다. 메인테이너는 자신의 Bot이 포함된 모든 대화를 읽을 수 있습니다.',
   tw_notification_cached: '저장된 알림이에요. 대화를 열려면 다시 연결하세요.',
   tw_notification_open_failed: '이 알림을 열 수 없어요',
+  tw_notification_other_unseen: '이 대화에 다른 읽지 않은 알림이 있습니다',
   tw_notifications_load_failed: '알림을 불러올 수 없어요',
   tw_off: '꺼짐',
   tw_on: '켜짐',

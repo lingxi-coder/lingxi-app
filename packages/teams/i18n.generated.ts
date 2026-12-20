@@ -1229,6 +1229,7 @@ export type TeamsKey =
   | 'tw_new_bots_note'
   | 'tw_notification_cached'
   | 'tw_notification_open_failed'
+  | 'tw_notification_other_unseen'
   | 'tw_notifications_load_failed'
   | 'tw_off'
   | 'tw_on'

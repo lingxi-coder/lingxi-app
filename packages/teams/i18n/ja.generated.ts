@@ -1228,6 +1228,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   tw_new_bots_note: 'Bot はメンテナーの Desktop 上で動作します。メンテナーは自分の Bot を含むすべての会話を読めます。',
   tw_notification_cached: '保存済みの通知です。会話を開くには再接続してください。',
   tw_notification_open_failed: 'この通知を開けませんでした',
+  tw_notification_other_unseen: 'この会話には他に未読の通知があります',
   tw_notifications_load_failed: '通知を読み込めませんでした',
   tw_off: 'オフ',
   tw_on: 'オン',

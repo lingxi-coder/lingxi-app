@@ -1104,3 +1104,177 @@ test('a replacement first page retires the failed cursor without discarding the 
   assert.equal(model.getSnapshot().loadError, '');
   assert.equal(model.getSnapshot().hasMore, true);
 });
+
+for (const local of [false, true]) test(`Desktop opening a resolved ${local ? 'local' : 'cloud'} row before the first summary acknowledges older replies only in its session`, async t => {
+  const key = local ? 'assistant:host:session' : 'team:team1:channel1';
+  const [resolved, reply] = rows(2) as [InboxNotice, InboxNotice];
+  resolved.key = reply.key = key;
+  Object.assign(resolved, { kind: 'approval', result: 'processed', seenAt: 30 });
+  reply.kind = 'reply';
+  const storage = accounts();
+  const pages: InboxCommand[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const model = new NotificationsController('desktop', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') {
+      await slow;
+      return { count: Number(reply.seenAt === null), localSessions: {}, cloudSessions:
+        reply.seenAt === null ? { [key]: { unread: true, pending: [] } } : {} } as T;
+    }
+    if (command.action === 'notices') return { items: [resolved], localIds: local ? [resolved.id] : [] } as T;
+    if (command.action === 'notice') return { item: resolved, local } as T;
+    if (command.action === 'notificationReceiptPage') {
+      pages.push(command);
+      return { ids: [reply.id], next: null } as T;
+    }
+    if (command.action === 'notificationSeen') {
+      assert.deepEqual(command.ids, [reply.id]);
+      reply.seenAt = 101;
+      return { seen: [{ id: reply.id, seenAt: 101 }] } as T;
+    }
+    assert.fail(command.action);
+  }, receive => { receive({ count: 1, localSessions: {}, shards: {} }); return () => {}; },
+  storage, async () => ({ items: [] }));
+  t.after(() => { model.close(); release(); });
+  await model.start();
+  model.setActive(true);
+  await settled(() => model.getSnapshot().loaded);
+  assert.equal(model.getSnapshot().sessionSummaryPending, true);
+  await model.open(resolved.id);
+  release();
+  await settled(() => reply.seenAt === 101 && !model.getSnapshot().sessionSummaryPending && model.getCount() === 0);
+  assert.deepEqual(pages, [{ action: 'notificationReceiptPage', key, generation: 1,
+    through: { key: resolved.id, lastActivityAt: resolved.lastActivityAt } }]);
+  assert.equal(model.getCount(), 0);
+});
+
+test('Desktop exact source receipt refreshes an unloaded session without waiting for a badge broadcast', async t => {
+  const item = rows(1)[0]!;
+  let observed = false;
+  const others = Object.fromEntries(Array.from({ length: 17 }, (_, i) =>
+    ['team:other:room' + i, { unread: true, pending: [] }]));
+  const model = new NotificationsController('desktop', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') return { count: observed ? 17 : 18, localSessions: {},
+      cloudSessions: observed ? others : { ...others, [key]: { unread: true, pending: [] } } } as T;
+    if (command.action === 'notificationObserved') {
+      assert.deepEqual(command, { action: 'notificationObserved', key, generation: 1, messageIds: [item.messageId] });
+      observed = true;
+      return { seen: [{ id: item.id, seenAt: 55 }] } as T;
+    }
+    assert.fail(command.action);
+  }, receive => { receive({ count: 18, localSessions: {}, shards: {} }); return () => {}; },
+  accounts(), async () => ({ items: [] }));
+  t.after(() => model.close());
+  await model.start();
+  await settled(() => model.getCount() === 18);
+  model.observe(key, 1, [item.messageId!]);
+  await settled(() => observed && model.getCount() === 17);
+  assert.equal(model.getSnapshot().items.length, 0);
+  assert.equal(model.getSnapshot().sessions?.[key], undefined);
+});
+
+for (const fallback of [false, true]) test(`an empty session receipt after another device read refreshes stale Desktop dots via ${fallback ? 'online fallback' : 'outbox'}`, async t => {
+  const storage = accounts();
+  if (fallback) storage.admit = async () => { throw new Error('QUOTA'); };
+  const resolved = { ...rows(1)[0]!, kind: 'approval', result: 'processed', seenAt: 21 };
+  let stale = true;
+  const actions: string[] = [];
+  const model = new NotificationsController('desktop', async <T>(command: InboxCommand) => {
+    actions.push(command.action);
+    if (command.action === 'notificationCount') return { count: Number(stale), localSessions: {},
+      cloudSessions: stale ? { [key]: { unread: true, pending: [] } } : {} } as T;
+    if (command.action === 'notice') return { item: resolved } as T;
+    if (command.action === 'notificationReceiptPage') {
+      stale = false;
+      return { ids: [], next: null } as T;
+    }
+    assert.fail(command.action);
+  }, receive => { receive({ count: 1, localSessions: {}, shards: {} }); return () => {}; },
+  storage, async () => ({ items: [] }));
+  t.after(() => model.close());
+  await model.start();
+  await settled(() => model.getCount() === 1);
+  await model.open(resolved.id);
+  await settled(() => model.getCount() === 0);
+  assert.deepEqual(actions, ['notificationCount', 'notice', 'notificationReceiptPage', 'notificationCount']);
+});
+
+test('Desktop restart reconciles a cached session saved after its badge receipt but before the new tally', async t => {
+  const storage = accounts(), time = Date.now();
+  const approval: InboxNotice = { ...rows(1)[0]!, kind: 'approval', result: 'processed', seenAt: time };
+  await storage.seed({ rows: [{ item: approval, verifiedAt: time }], paged: false, countAt: time,
+    cloudSessions: { [key]: { unread: true, pending: [] } }, cloudCount: 1, localCount: 0,
+    localSessions: {}, revisions: { cloud: 9 } });
+  const requests: string[] = [];
+  const model = new NotificationsController('desktop', async <T>(command: InboxCommand) => {
+    requests.push(command.action);
+    return { count: 0, localSessions: {}, cloudSessions: {} } as T;
+  }, receive => { receive({ count: 0, localSessions: {}, shards: { cloud: { revision: 9 } } }); return () => {}; },
+  storage, async () => ({ items: [] }));
+  t.after(() => model.close());
+  await model.start();
+  await settled(() => model.getCount() === 0);
+  assert.deepEqual(requests, ['notificationCount']);
+  assert.equal(model.getSnapshot().items[0]?.seenAt, time);
+});
+
+for (const related of [false, true]) test(`an unloaded ${related ? 'matching' : 'unrelated'} observation during a slow Desktop count only refreshes affected sessions`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = accounts();
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  let counts = 0, observations = 0;
+  const model = new NotificationsController('desktop', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') {
+      if (++counts === 1) {
+        await slow;
+        return { count: 1, localSessions: {}, cloudSessions: { [key]: { unread: true, pending: [] } } } as T;
+      }
+      return { count: 0, localSessions: {}, cloudSessions: {} } as T;
+    }
+    if (command.action === 'notificationObserved') {
+      observations++;
+      return { seen: [{ id: 'a'.repeat(64), seenAt: 200 }] } as T;
+    }
+    assert.fail(command.action);
+  }, receive => { receive({ count: 1, localSessions: {}, shards: {} }); return () => {}; },
+  store, async () => ({ items: [] }));
+  t.after(() => { model.close(); release(); });
+  await model.start();
+  t.mock.timers.tick(55);
+  await flush();
+  assert.equal(counts, 1);
+  model.observe(related ? key : 'team:other:room', 1, ['visible']);
+  await flush();
+  t.mock.timers.tick(55);
+  await flush();
+  assert.equal(observations, 1);
+  release();
+  await flush();
+  t.mock.timers.tick(100);
+  await flush();
+  assert.equal(counts, related ? 2 : 1);
+  assert.equal(model.getCount(), related ? 0 : 1);
+});
+
+for (const mode of ['guest', 'web', 'invitation']) test(`${mode} opens only acknowledge the selected notification`, async t => {
+  const item = rows(1)[0]!;
+  if (mode === 'guest') item.key = 'assistant:host:local';
+  if (mode === 'invitation') Object.assign(item, { kind: 'invite', offerId: 'offer', generation: 0 });
+  const writes: InboxCommand[] = [];
+  const store = accounts();
+  const model = new NotificationsController(mode, async <T>(command: InboxCommand) => {
+    if (command.action === 'notice') return { item, local: mode === 'guest' } as T;
+    if (command.action === 'notificationCount') return { count: 0, localSessions: {}, cloudSessions: {} } as T;
+    writes.push(command);
+    return { seen: [{ id: item.id, seenAt: 300 }] } as T;
+  }, receive => { receive({ count: 1, shards: {} }); return () => {}; }, store,
+  mode === 'web' ? undefined : async () => ({ items: [] }), mode === 'invitation');
+  t.after(() => model.close());
+  await model.start();
+  await model.open(item.id);
+  const queue = (await store.read()).queue;
+  assert.deepEqual(queue.map(intent => intent.action), ['notificationSeen']);
+  await settled(() => model.getSnapshot().items[0]?.seenAt === 300);
+  assert.deepEqual(writes, [{ action: 'notificationSeen', ids: [item.id] }]);
+});

@@ -4062,6 +4062,7 @@
   "teams_share_text_fmt": "LingXi で「%1$s」を開く",
   "teams_link_unavailable": "この会話を開けません。そのチームのメンバーでないか、共有が終了しています。",
   "tw_notification_open_failed": "この通知を開けませんでした",
+  "tw_notification_other_unseen": "この会話には他に未読の通知があります",
   "tw_notification_cached": "保存済みの通知です。会話を開くには再接続してください。",
   "tw_notifications_load_failed": "通知を読み込めませんでした",
   "inbox_notification_all": "すべて",

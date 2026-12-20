@@ -419,3 +419,20 @@ test('Desktop shows the row unread until the first cloud session summary confirm
   assert.equal(dots(), 0);
   assert.equal(controller.getCount(), 0);
 });
+
+test('Desktop labels unread activity elsewhere in the session of an already seen resolved approval', async t => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  const items = [{ ...row(2, 'approval'), result: 'processed', seenAt: 100 }, row(1, 'reply')];
+  const state = { items, sessions: { [key]: { unread: true, pending: [] } } };
+  const controller = {
+    getSnapshot: () => state, setActive() {}, subscribe: () => () => {},
+  } as unknown as NotificationsController;
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'en', onOpen() {} }));
+  t.after(() => screen.unmount());
+  await act(() => {});
+  const dot = screen.root.findByProps({ className: 'lx-notification-dot' });
+  assert.equal(dot.props['aria-label'], 'Other unread notifications in this conversation');
+  assert.equal(dot.props.title, dot.props['aria-label']);
+  assert.equal(screen.root.findAllByProps({ className: 'lx-notification-row' }).length, 1);
+});

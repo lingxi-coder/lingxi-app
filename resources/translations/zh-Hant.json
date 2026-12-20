@@ -4062,6 +4062,7 @@
   "teams_share_text_fmt": "在靈犀中開啟「%1$s」",
   "teams_link_unavailable": "無法開啟這個對話：你可能不在它所屬的團隊中，或它已不再共享。",
   "tw_notification_open_failed": "無法開啟這則通知",
+  "tw_notification_other_unseen": "此對話還有其他未讀通知",
   "tw_notification_cached": "這是已儲存的通知。重新連線後可開啟對話。",
   "tw_notifications_load_failed": "無法載入通知",
   "inbox_notification_all": "全部",

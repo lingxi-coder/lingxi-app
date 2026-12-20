@@ -26,7 +26,7 @@ export function useDesktopInbox() {
     const refreshProjects = () => { for (const listen of projectListeners.current) listen(); };
     const assistantVersions = new Map<string, number>();
     const notifications = new NotificationsController(JSON.stringify(uid), command => api.request(uid, command),
-      (change, error) => api.watchNotifications(uid, change, error), undefined, after => api.localNotificationPage(uid, after));
+      (change, error) => api.watchNotifications(uid, change, error), undefined, after => api.localNotificationPage(uid, after), uid !== null);
     const controller = new InboxController({ uid: uid ?? 'local', scope: 'messages', request: command => api.request(uid, command),
       watch: (dirty, badge, error, messageBadge, connection) => api.watch(uid, signals => {
         dirty(signals);

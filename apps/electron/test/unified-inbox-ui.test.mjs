@@ -57,4 +57,4 @@ async function runFixture(args = []) {
 }
 
 test('Desktop Inbox filters and routes conversations and reads visible Assistant results', () => runFixture());
-test('Desktop Inbox notification dismisses or opens the conversation preview', () => runFixture(['--inbox-toast']));
+test('Desktop Inbox notification dismisses or opens the full conversation', () => runFixture(['--inbox-toast']));

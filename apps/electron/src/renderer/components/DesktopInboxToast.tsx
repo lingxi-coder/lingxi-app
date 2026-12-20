@@ -74,15 +74,14 @@ export function DesktopInboxToast({ notice, api, uid, locale, onOpen, onDismiss,
       {notice && `${title}. ${body}`}
     </div>
     {notice && <InboxToastCard notice={notice} title={title ?? notice.title} body={body ?? notice.body}
-      viewLabel={chinese ? '查看' : 'View'} onOpen={onOpen} onDismiss={onDismiss} onPresented={onPresented} />}
+      onOpen={onOpen} onDismiss={onDismiss} onPresented={onPresented} />}
   </>;
 }
 
-function InboxToastCard({ notice, title, body, viewLabel, onOpen, onDismiss, onPresented }: {
+function InboxToastCard({ notice, title, body, onOpen, onDismiss, onPresented }: {
   notice: InboxNotification;
   title: string;
   body: string;
-  viewLabel: string;
   onOpen: Props['onOpen'];
   onDismiss: Props['onDismiss'];
   onPresented: Props['onPresented'];
@@ -138,12 +137,13 @@ function InboxToastCard({ notice, title, body, viewLabel, onOpen, onDismiss, onP
     onBlurCapture={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
     }}>
-    <span className="desktop-inbox-toast-icon" aria-hidden="true"><Icon name="bell" size={16} /></span>
-    <div className="desktop-inbox-toast-copy">
-      <strong>{title}</strong>
-      <p>{body}</p>
-    </div>
-    <button type="button" className="desktop-inbox-toast-view" onClick={() => onOpen(notice)}>{viewLabel}</button>
+    <button type="button" className="desktop-inbox-toast-open" onClick={() => onOpen(notice)}>
+      <span className="desktop-inbox-toast-icon" aria-hidden="true"><Icon name="bell" size={16} /></span>
+      <span className="desktop-inbox-toast-copy">
+        <strong>{title}</strong>
+        <span>{body}</span>
+      </span>
+    </button>
     <button type="button" className="desktop-inbox-toast-dismiss" aria-label={tr('desktop_ui_dismiss_notification')} onClick={() => onDismiss(notice)}>
       <span aria-hidden="true"><Icon name="x" size={14} /></span>
     </button>

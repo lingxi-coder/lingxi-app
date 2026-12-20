@@ -67,8 +67,14 @@ async function main() {
     await wait(rowCount(1));
     await wait(`${messagesBadge}?.textContent === '4'`);
     assert.equal(await run("Boolean(document.querySelector('.desktop-stage')?.offsetHeight)"), false);
+    const assistantOpen = "window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-stage')?.offsetHeight";
     if (process.argv.includes('--inbox-toast')) {
       const toast = "document.querySelector('.desktop-inbox-toast')";
+      const clickToast = selector => run(`(() => {
+        const element = ${toast}.querySelector('${selector}');
+        const rect = element.getBoundingClientRect();
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2).closest('button').click();
+      })()`);
       const shown = id => wait(`window.inboxFixture.presentationShown(${JSON.stringify(id)})`);
       const show = async expression => shown(await run(expression));
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (2)'`);
@@ -81,7 +87,7 @@ async function main() {
       await clickRail('chats');
       await waitChats();
       await show('window.inboxFixture.notifyAssistant(false)');
-      await wait(`${toast}?.querySelector('p')?.textContent === 'Task completed · The compatibility report is ready.'`);
+      await wait(`${toast}?.querySelector('.desktop-inbox-toast-copy > span')?.textContent === 'Task completed · The compatibility report is ready.'`);
       assert.equal(await run("document.querySelector('.desktop-inbox-toast-announcement[role=status]')?.textContent"),
         'Release checklist. Task completed · The compatibility report is ready.');
       if (process.env.LINGXI_INBOX_TOAST_SCREENSHOT) {
@@ -93,13 +99,14 @@ async function main() {
         })()`);
         writeFileSync(process.env.LINGXI_INBOX_TOAST_SCREENSHOT, (await contents.capturePage(frame)).toPNG());
       }
-      await run(`${toast}.querySelector('button[aria-label="Dismiss notification"]').click()`);
+      assert.equal(await run(`${toast}.textContent.includes('View')`), false);
+      await clickToast('.desktop-inbox-toast-dismiss');
       await wait(`!${toast}`);
       assert.equal(await run("window.inboxFixture.opens.includes('assistant-result')"), false, 'dismissing the toast must not open the conversation');
 
       const advance = ms => run(`window.inboxFixture.advanceToastTime(${ms})`);
       await show('window.inboxFixture.notifyFriend()');
-      await wait(`${toast}?.querySelector('p')?.textContent === 'New direct message · The design is ready for your review.'`);
+      await wait(`${toast}?.querySelector('.desktop-inbox-toast-copy > span')?.textContent === 'New direct message · The design is ready for your review.'`);
       assert.equal(await run(`${toast}.querySelector('strong').textContent`), 'Bob');
       await wait('window.inboxFixture.toastRunning()');
       await advance(1250);
@@ -121,15 +128,15 @@ async function main() {
 
       await show('window.inboxFixture.notifyAssistant(false)');
       await wait(toast);
-      await run(`${toast}.querySelector('.desktop-inbox-toast-view').click()`);
+      await clickToast('strong');
       await wait(`!${toast}`);
-      await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
+      await wait(assistantOpen);
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (1)'`);
       await wait("window.inboxFixture.noticeRows[0].seenAt !== null");
       assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false, true]);
       assert.equal(await run(`${messagesBadge}?.textContent`), '4');
-      await delay(450);
-      assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');
+      await run('window.inboxFixture.resumeAssistant()');
+      await wait(hasMainText('Earlier discussion, before the latest result.'));
       const [firstPresentation, secondPresentation] = await run('[window.inboxFixture.notifyFriend(), window.inboxFixture.notifyAssistant(false)]');
       await shown(firstPresentation);
       assert.equal(await run(`window.inboxFixture.presentationPending(${JSON.stringify(secondPresentation)})`), true);
@@ -139,12 +146,12 @@ async function main() {
       await wait(`${toast}?.querySelector('strong')?.textContent === 'Release checklist'`);
       await run(`${toast}.querySelector('button[aria-label="Dismiss notification"]').click()`);
       await wait(`!${toast}`);
+      await show('window.inboxFixture.notifyFriend()');
+      await clickToast('.desktop-inbox-toast-copy');
+      await wait(visible('friend', 1));
       await show('window.inboxFixture.notifyFailure()');
-      await wait(toast);
-      await run(`${toast}.querySelector('.desktop-inbox-toast-view').click()`);
-      const preview = "document.querySelector('.desktop-assistant-notice-preview')";
-      await wait(`${preview}?.querySelector('[role=status]')?.textContent === 'Task failed'`);
-      assert.equal(await run(`${preview}.textContent.includes('The compatibility report is ready.')`), false);
+      await clickToast('.desktop-inbox-toast-icon');
+      await wait(assistantOpen);
       const activationId = await run('window.inboxFixture.clickAcceptedInvitation()');
       const pending = `window.inboxFixture.activationPending(${JSON.stringify(activationId)})`;
       await wait('window.inboxFixture.invitationDirectoryRequested()');
@@ -279,13 +286,12 @@ async function main() {
     await run("document.querySelector('#presence-modal').close(); document.querySelector('#presence-modal').remove()");
     await wait(visible('friend', 1));
 
-    // Notification activation can show a committed result but is a preview.
+    // Activation opens the session. Reading still requires a visible result.
     console.error('Checking Assistant route and reading');
     await run('window.inboxFixture.notifyAssistant()');
-    await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
+    await wait(assistantOpen);
     await delay(450);
-    assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');
-    assert.equal(await run('window.inboxFixture.visible.at(-1)?.key'), null, 'a notification preview is not conversation presence');
+    assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'unloaded history must preserve unread');
 
     await wait(selectedView('projects'));
     const projectRow = "document.querySelector('[data-session-id=assistant-result]')";

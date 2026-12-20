@@ -19,7 +19,7 @@
   inset-inline-end: .75rem;
   z-index: 30;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: .5rem;
   box-sizing: border-box;
@@ -52,7 +52,7 @@
 
 .desktop-inbox-toast-copy { overflow-wrap: anywhere; }
 .desktop-inbox-toast-copy strong { display: block; font-size: .875rem; font-weight: 600; line-height: 1.35; }
-.desktop-inbox-toast-copy p { margin: .125rem 0 0; color: var(--text3); font-size: .8125rem; line-height: 1.4; }
+.desktop-inbox-toast-copy > span { display: block; margin: .125rem 0 0; color: var(--text3); font-size: .8125rem; line-height: 1.4; }
 
 .desktop-inbox-toast button {
   display: grid;
@@ -68,17 +68,19 @@
   cursor: pointer;
 }
 
-.desktop-inbox-toast .desktop-inbox-toast-view {
-  color: var(--desktop-accent);
-  background: color-mix(in srgb, var(--desktop-accent) 12%, transparent);
-  font-weight: 600;
+.desktop-inbox-toast .desktop-inbox-toast-open {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .5rem;
+  justify-items: start;
+  text-align: start;
+  padding: 0;
 }
-
-.desktop-inbox-toast .desktop-inbox-toast-dismiss { inline-size: 2rem; padding: 0; color: var(--text3); }
+.desktop-inbox-toast-open::after { content: ""; position: absolute; inset: 0; border-radius: 1rem; }
+.desktop-inbox-toast-open:is(:hover, :focus-visible)::after { background: color-mix(in srgb, var(--desktop-accent) 7%, transparent); }
+.desktop-inbox-toast-open:active::after { background: color-mix(in srgb, var(--desktop-accent) 12%, transparent); }
+.desktop-inbox-toast .desktop-inbox-toast-dismiss { position: relative; inline-size: 2rem; padding: 0; color: var(--text3); }
 .desktop-inbox-toast-dismiss svg { display: block; }
-.desktop-inbox-toast .desktop-inbox-toast-view:hover { background: color-mix(in srgb, var(--desktop-accent) 18%, transparent); }
-.desktop-inbox-toast .desktop-inbox-toast-view:active { background: color-mix(in srgb, var(--desktop-accent) 24%, transparent); }
-.desktop-inbox-toast .desktop-inbox-toast-dismiss:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.desktop-inbox-toast .desktop-inbox-toast-dismiss:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .desktop-inbox-toast .desktop-inbox-toast-dismiss:active { background: color-mix(in srgb, var(--text) 14%, transparent); }
 .desktop-inbox-toast button:focus-visible { outline: none; }
 
@@ -97,9 +99,8 @@
 
 @media (prefers-contrast: more) {
   .desktop-inbox-toast { border-color: var(--text); }
-  .desktop-inbox-toast-copy p,
+  .desktop-inbox-toast-copy > span,
   .desktop-inbox-toast .desktop-inbox-toast-dismiss { color: var(--text); }
-  .desktop-inbox-toast .desktop-inbox-toast-view { border: 1px solid currentColor; }
 }
 
 .desktop-assistant-notice-preview { flex:1; min-width:0; min-height:0; overflow:auto; padding:24px; color:var(--text); }

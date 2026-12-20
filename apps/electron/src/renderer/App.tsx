@@ -471,7 +471,7 @@ export function App() {
       setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     }
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, dismissTeamSurfaces]);
-  const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean) => {
+  const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean, destination: 'preview' | 'conversation') => {
     if (!current()) return;
     if (notice.offerId) {
       if (notice.result === 'pending') {
@@ -494,30 +494,32 @@ export function App() {
       }
       return;
     }
-    if (notice.route) {
-      if (notice.route.key !== notice.key || inboxKey(notice.route.ref) !== notice.key || notice.route.ref.generation !== notice.generation)
-        throw new Error('STALE_MEMBERSHIP');
-      await routeInboxItem(notice.route, current, { ...notice, noticeId: notice.id });
-      return;
+    let route = notice.route;
+    if (!route) {
+      if (!inbox.api) throw new Error('SOURCE_UNAVAILABLE');
+      const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
+      route = item;
     }
-    if (!inbox.api) throw new Error('SOURCE_UNAVAILABLE');
-    const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
-    await routeInboxItem(item, current, { ...notice, noticeId: notice.id });
+    if (route.key !== notice.key || inboxKey(route.ref) !== notice.key || route.ref.generation !== notice.generation)
+      throw new Error('STALE_MEMBERSHIP');
+    await routeInboxItem(route, current, destination === 'preview' ? { ...notice, noticeId: notice.id } : undefined);
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, routeInboxItem, openPage, setSidebarMode]);
   const openInboxItem = useCallback((item: InboxRoute) => navigateInbox(current => routeInboxItem(item, current)), [navigateInbox, routeInboxItem]);
-  const openNoticeItem = useCallback((notice: InboxNotice) => navigateInbox(current => routeNoticeItem(notice, current)), [navigateInbox, routeNoticeItem]);
+  const openNoticeItem = useCallback((notice: InboxNotice) => navigateInbox(current => routeNoticeItem(notice, current, 'preview')), [navigateInbox, routeNoticeItem]);
   const openInboxNotification = useCallback((notice: InboxNotification) => navigateInbox(async current => {
     if (notice.recipient !== undefined && notice.recipient !== inbox.uid) throw new Error('INVALID_SESSION');
     if (notice.id) {
       if (!inbox.notifications) throw new Error('SOURCE_UNAVAILABLE');
-      await routeNoticeItem(await inbox.notifications.open(notice.id), current);
+      await routeNoticeItem(await inbox.notifications.open(notice.id), current, 'conversation');
     } else if (notice.ref) {
-      setInboxSourceTarget(undefined);
-      setNotifiedSession({ ...notice.ref, uid: inbox.uid });
-      setProjectBrowser(true); setPage('chat'); setSidebarMode('home');
-      await localAppBridge.current.openSession(notice.ref.projectPath, notice.ref.sessionId, undefined, notice.ref.mode);
+      const opened = await localAppBridge.current.openSession(notice.ref.projectPath, notice.ref.sessionId, undefined, notice.ref.mode);
+      if (!current()) return;
+      if (!opened) throw new Error('SOURCE_UNAVAILABLE');
+      clearInboxPreview();
+      setMessageTarget(null);
+      setProjectBrowser(true); setPage('chat'); setSidebarMode('home'); setActivityView(false);
     }
-  }), [inbox.notifications, inbox.uid, routeNoticeItem, navigateInbox, setSidebarMode]);
+  }), [inbox.notifications, inbox.uid, routeNoticeItem, navigateInbox, setSidebarMode, clearInboxPreview]);
   const pair = page === 'friends' && friends.snapshot?.page === 'chat' ? friends.snapshot.chat?.workspace : undefined;
   const pairSnapshot = useSyncExternalStore(pair?.subscribe ?? noPairSubscription, pair?.getSnapshot ?? noPairSnapshot);
   const activeTeam = page === 'teams' && !botServices ? teams.snapshot : pairSnapshot;

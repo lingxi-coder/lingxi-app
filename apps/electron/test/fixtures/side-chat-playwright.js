@@ -22,6 +22,7 @@ try {
   await run(`document.querySelector('[aria-label="Send pending message"]').click()`);
   await wait(`document.querySelector('.side-chat-panel')?.innerText.includes('A Side Chat keeps')`);
   await wait(`!document.querySelector('.side-chat-panel .composer-toolbar .composer-model-control > button').disabled && !document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').disabled`);
+  await check(`${theme}: side composer omits parent clock`, `!document.querySelector(".side-chat-panel .composer-toolbar .side-chat-context")`);
   await check(`${theme}: creation requests actual model controls and slash hydration`, `['list_models','get_conversation_controls','refresh_listings'].every(type => sideFixture.state.commands.some(command => command.sideId === 'side-1' && command.type === type))`);
   await check(`${theme}: no duplicate first send`, 'sideFixture.state.creates === 1 && sideFixture.state.promptSubmits === 0');
   await check(`${theme}: created ack clears main draft`, `document.querySelector('[contenteditable="true"]').textContent === ''`);

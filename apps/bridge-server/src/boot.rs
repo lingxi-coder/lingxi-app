@@ -958,6 +958,7 @@ pub fn resolve_desktop_config(args: &BridgeArgs) -> Result<DesktopConfig, String
         // `fire_instructions_loaded()` fire over those files. Tests inject a
         // controlled provider (or `None`); only this real-host path reads the FS.
         __desktop_config.memory_provider = trusted.then(orchestrator::prompt::real_provider);
+        __desktop_config.idle_compaction_enabled = trusted;
         // Trusted desktop sessions share the engine Auto default. Workspace
         // trust is still required before granting autonomous permissions.
         __desktop_config.permission_mode = if trusted {
@@ -5066,6 +5067,7 @@ mod tests {
         assert!(cfg.customization_gates.safe_mode);
         assert!(cfg.memory_provider.is_none());
         assert_eq!(cfg.permission_mode, permission::PermissionMode::Default);
+        assert!(!cfg.idle_compaction_enabled);
         assert!(!cfg.allow_dangerously_skip_permissions);
     }
 
@@ -5089,6 +5091,7 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.host_workspace_trusted, Some(true));
         assert_eq!(cfg.permission_mode, permission::PermissionMode::Auto);
+        assert!(cfg.idle_compaction_enabled);
         assert!(!cfg.permission_mode_cli_explicit);
         assert_eq!(cfg.setting_source_scope, (true, true));
         assert_eq!(
@@ -5136,6 +5139,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cfg.permission_mode, permission::PermissionMode::Auto);
+        assert!(cfg.idle_compaction_enabled);
         assert!(!cfg.permission_mode_cli_explicit);
         assert_eq!(cfg.setting_source_scope, (true, true));
         assert_eq!(

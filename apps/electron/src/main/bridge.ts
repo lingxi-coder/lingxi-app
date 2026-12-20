@@ -2489,6 +2489,9 @@ export class SessionRuntime {
       generation,
       phase: 'launch_config',
     });
+    this.usageStoreScope = launch.providerAccounts?.storeScope;
+    // Boot-owned drafts may never emit session_started.
+    this.usageBaseline = Boolean(this.ownedTranscriptPath || this.sessionHasHistory || this.ownedSessionResumeRequired);
     this.accountBindings = new Set(launch.providerAccounts?.accounts.map(a => a.executionBindingId) ?? []);
     // An engine receives only the access token; this host refreshes the session.
     if (this.disposed) throw new Error('SessionRuntime is disposed');
@@ -3103,6 +3106,13 @@ export class SessionRuntime {
           this.diagnostics.add('warn', 'bridge', `native audio cancellation failed: ${sanitizeDiagnostic(error)}`);
         });
         return;
+      }
+      if (event.type === 'session_resumed') this.usageBaseline = true;
+      if (event.type === 'session_started') this.usageBaseline = false;
+      if (this.usageStoreScope && (event.type === 'turn_ended' || event.type === 'cost_update')) {
+        const cost = event.type === 'turn_ended' ? event.cost : event;
+        this.opts.onDailyUsage?.(this.usageStoreScope, this.sessionId, cost.by_account ?? [], this.usageBaseline);
+        this.usageBaseline = false;
       }
       const resumedUsage = event.type === 'usage_update' && event.is_snapshot === true;
       if (event.type === 'turn_ended') this.lastKnownCost = event.cost;
@@ -4342,6 +4352,8 @@ export class SessionRuntime {
   }
 
   private nextProviderAccountsOperation = Date.now();
+  private usageStoreScope?: string;
+  private usageBaseline = false;
   private accountBindings = new Set<string>();
   private providerAccountsRefresh?: { client: BridgeClient; generation: number; promise: Promise<void> };
   refreshProviderAccounts(force = false): Promise<void> {
@@ -4376,6 +4388,14 @@ export class SessionRuntime {
       const onEvent = (event: ClientEvent) => {
         if (event.type !== 'provider_accounts_updated' || event.operation_id !== operationId) return;
         if (generation !== this.generation || client !== this.client) { finish(new Error('Account update interrupted.')); return; }
+        if (!event.error) {
+          const nextScope = launch.providerAccounts.storeScope;
+          // The engine retains cumulative costs across credential store changes.
+          if (this.usageStoreScope && this.usageStoreScope !== nextScope && this.lastKnownCost?.by_account) {
+            this.opts.onDailyUsage?.(nextScope, this.sessionId, this.lastKnownCost.by_account, 'seed');
+          }
+          this.usageStoreScope = nextScope;
+        }
         finish(event.error ? new Error('Provider account runtime update failed.') : undefined);
       };
       const timer = setTimeout(() => finish(new Error('Provider account runtime update timed out.')), 30_000);

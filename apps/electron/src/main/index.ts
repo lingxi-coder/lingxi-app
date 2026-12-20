@@ -1,3 +1,4 @@
+import { DailyUsage } from './dailyUsage.js';
 import { DesktopProviderUsage } from './provider-usage.js';
 import { DatasetTaskHost } from './teams/datasetTasks.js';
 import { BotMarketHost } from './bots/marketHost.js';
@@ -168,6 +169,7 @@ let notificationAccountEpoch = 0;
 let shutdownState: 'running' | 'draining' | 'drained' = 'running';
 let shutdownDiagnostics: DiagnosticBuffer | undefined;
 let disposeProviderAccounts: (() => Promise<void>) | undefined;
+let dailyUsageStore: DailyUsage | undefined;
 let flushConversationSpaces: (() => Promise<void>) | undefined;
 const marketplaceSeed = new AbortController();
 let marketplaceSeedStopped: Promise<void> | undefined;
@@ -681,7 +683,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     token: () => account.getIdToken(),
   }, app.getVersion(), counts => diagnostics.add('info', 'host', diagnosticEvent('telemetry_delivery', { ...counts })));
   let accountSkills: AccountSkillsService | undefined;
+  const dailyUsage = new DailyUsage(join(userData, 'daily-usage.json'), () =>
+    host?.sendToWindows('lingxi:usage:changed', undefined));
+  dailyUsageStore = dailyUsage;
   bridge = new SessionRuntimeManager({
+    onDailyUsage: (scope, session, rows, baseline) => {
+      void dailyUsage.record(scope, session, rows, baseline).catch(() =>
+        diagnostics.add('warn', 'host', 'Unable to save daily token usage.'));
+    },
     sideChatStorage: {
       root: join(userData, 'side-chats'), vault: safeStorage,
       ready: () => account.execute({ type: 'status' }),
@@ -861,6 +870,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     nativeAudio ?? undefined,
   );
   flushConversationSpaces = host.flushConversationSpaces.bind(host);
+  host.attachDailyUsage(dailyUsage);
   host.attachDecision(decisionHost);
   if (providerAccounts) host.attachProviderAccounts(providerAccounts);
   else host.attachUsageService(new DesktopProviderUsage({
@@ -1588,7 +1598,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     ['git', () => currentGit?.dispose() ?? Promise.resolve()],
     ['terminals', () => currentTerminals?.dispose() ?? Promise.resolve()],
     ['audio', () => currentAudio?.dispose() ?? Promise.resolve()],
-    ['bridge', () => currentBridge?.dispose() ?? Promise.resolve()],
+    ['bridge', async () => { try { await currentBridge?.dispose(); } finally { await dailyUsageStore?.flush(); } }],
     ['remote', () => currentRemote?.dispose() ?? Promise.resolve()],
   ];
   void Promise.allSettled(shutdownPhases.map(async ([phase, dispose]) => {

@@ -670,6 +670,8 @@ export class HostController {
 
   private decision?: DecisionHost;
   attachDecision(service: DecisionHost): void { this.decision = service; }
+  private dailyUsage?: import('./dailyUsage.js').DailyUsage;
+  attachDailyUsage(service: import('./dailyUsage.js').DailyUsage) { this.dailyUsage = service; }
   private pendingUsage?: Promise<UsageReport>;
   private usageReport(): Promise<UsageReport> {
     return this.pendingUsage ??= this.readUsageReport().finally(() => { this.pendingUsage = undefined; });
@@ -1793,6 +1795,14 @@ export class HostController {
       this.assertSender(event);
       if (!this.usageService?.accountWeek) throw new Error('Limits unavailable.');
       return this.usageService.accountWeek(key);
+    });
+    this.ipc.handle('lingxi:usage:daily', (event: IpcMainInvokeEvent, key: UsageAccountKey) => {
+      this.assertSender(event);
+      const directory = this.providerAccounts?.latestSnapshot;
+      if (!this.dailyUsage || !directory || directory.storeScope !== key?.scope ||
+        !directory.accounts.some(a => a.authKind === 'api_key' && a.enabled && a.accountId === key.id &&
+          a.identityGeneration === key.generation)) throw new Error('Usage account unavailable');
+      return this.dailyUsage.read(key);
     });
     this.ipc.handle(CH_USAGE_REPORT, (event: IpcMainInvokeEvent) => { this.assertSender(event); return this.usageReport(); });
     this.ipc.handle(CH_USAGE_QUERY, (event: IpcMainInvokeEvent, query: ReportQuery) => {
@@ -4098,7 +4108,7 @@ export class HostController {
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,
       CH_WORKSPACE_FILES_SEARCH, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
-      CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
+      CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:usage:daily', 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,
       CH_BRIDGE_RESTART, CH_DIAGNOSTICS_GET, CH_MICROPHONE_ACCESS_GET,

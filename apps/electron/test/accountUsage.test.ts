@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AccountUsageRowDto } from '@lingxi/bridge-client';
-import { accountSessionUsage, formatSessionTokens, formatSessionUsd } from '../src/shared/accountUsage';
+import { preferredUsageKey, accountSessionUsage, formatSessionTokens, formatSessionUsd } from '../src/shared/accountUsage';
 
 function row(input: {
   provider: string; account: string; generation: number; auth: string; model: string;
@@ -69,4 +69,21 @@ test('session cost and token formatters stay compact', () => {
   assert.equal(formatSessionUsd(0), '$0.0000');
   assert.equal(formatSessionUsd(1_500_000_000), '$1.50');
   assert.equal(formatSessionUsd(123_000), '$0.0001');
+});
+
+test('usage follows the selected key generation, with a model and priority fallback', () => {
+  const base = {
+    accountId: 'one', providerId: 'openai', executionBindingId: 'openai', displayName: 'A',
+    authKind: 'api_key' as const, enabled: true, userPriority: 2, identityGeneration: 3,
+    credentialRef: { storeScope: 'test', secretRef: 'ref' }, configRevision: 1,
+  };
+  const route = { status: 'selected' as const, selectedAccountId: 'one', identityGeneration: 3,
+    configRevision: 1, logicalCallId: 'call', attempt: 1, model: 'model' };
+  const second = { ...base, accountId: 'two', userPriority: 1 };
+  const custom = { ...base, accountId: 'custom', executionBindingId: 'custom' };
+  const keys = [base, second, custom];
+  assert.equal(preferredUsageKey(keys, route, 'openai'), base);
+  assert.equal(preferredUsageKey(keys, { ...route, identityGeneration: 2 }, 'openai'), second);
+  assert.equal(preferredUsageKey(keys, undefined, 'custom'), custom);
+  assert.equal(preferredUsageKey([{ ...base, enabled: false }, { ...second, authKind: 'oauth' }], route, 'openai'), undefined);
 });

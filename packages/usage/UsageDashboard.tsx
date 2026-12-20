@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, type ReactNode, useMemo, useRef, useState } from 'react';
 import { usageCopy } from './strings';
 import { providerCopy } from './providerCopy';
 import { ProviderReport, type QueryHistory } from './ProviderReport';
@@ -17,6 +17,7 @@ interface Props {
   locale: string;
   source: 'desktop' | 'web';
   load(): Promise<UsageReport>;
+  sessionKeys?: ReactNode;
   query?: QueryHistory;
   sync?(): Promise<void>;
 }
@@ -35,7 +36,7 @@ function AccountRows({ account, locale, now }: { account: AccountLimits; locale:
     <article className="usage-account">
       <div className="usage-account-name">
         <strong>{account.name}</strong>
-        <span>{account.provider}</span>
+        {account.name !== account.provider && <span>{account.provider}</span>}
         {account.observedAt != null && (
           <small className="usage-note">
             {t.updated} {dateTime.format(account.observedAt)}
@@ -98,7 +99,23 @@ function exportRows(rows: Parameters<typeof usageCsv>[0]) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function UsageDashboard({ locale, source, load, query, sync }: Props) {
+export function UsageLoading({ label }: { label: string }) {
+  return (
+    <div role="status" className="usage-loading">
+      <span className="usage-note">{label}</span>
+      <div aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
+    </div>
+  );
+}
+
+export function UsageDashboard({ locale, source, load, query, sync, sessionKeys }: Props) {
+  const id = useId();
+  const [tab, setTab] = useState(0);
+  const desktop = source === 'desktop' && !!sessionKeys;
   const t = usageCopy(locale);
   const labels = providerCopy(locale);
   const [report, setReport] = useState<UsageReport>();
@@ -253,62 +270,74 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
   );
   const controls = (
     <div className="usage-actions">
-      <button type="button" disabled={loading} onClick={refresh}>
-        {failed ? t.retry : t.refresh}
+      <button type="button" disabled={loading || syncState === 'pending'} onClick={refresh}>
+        {loading && report ? t.loading : failed ? t.retry : t.refresh}
       </button>
-      {sync && report && (
-        <button type="button" disabled={syncState === 'pending' || loading} onClick={() => void syncNow()}>
-          {t.sync}
+      {sync && (
+        <button
+          type="button"
+          disabled={!report || syncState === 'pending' || loading}
+          onClick={() => void syncNow()}
+        >
+          {syncState === 'pending' ? t.syncing : t.sync}
         </button>
       )}
     </div>
   );
-  return (
-    <div className="usage-dashboard">
-      <section className="usage-section">
-        <div className="usage-section-head">
-          <h2>{t.accounts}</h2>
-          {controls}
+  const status = (
+    <>
+      {failed && (
+        <p role="alert" className="usage-note">
+          {t.error}
+        </p>
+      )}
+      {loading && !report && <UsageLoading label={t.loading} />}
+    </>
+  );
+  const accounts = (
+    <>
+      {syncState === 'done' && (
+        <p role="status" className="usage-note">
+          {t.synced}
+        </p>
+      )}
+      {syncState === 'failed' && (
+        <p role="alert" className="usage-note">
+          {t.syncError}
+        </p>
+      )}
+      {report &&
+        (report.accounts.length ? (
+          report.accounts.map((account) => (
+            <AccountRows key={account.id} account={account} locale={locale} now={now} />
+          ))
+        ) : (
+          <p className="usage-note">
+            {report.accountsUnavailable ? t.unavailable : source === 'web' ? t.noneWeb : t.none}
+          </p>
+        ))}
+    </>
+  );
+  const reports = (
+    <>
+      <div className="usage-section-head">
+        <div>
+          {!desktop && <h2>{t.api}</h2>}
+          <p className="usage-note">{t.official}</p>
         </div>
-        {failed && (
-          <p role="alert" className="usage-note">
-            {t.error}
-          </p>
+        {source === 'web' && data.details.length > 0 && (
+          <button type="button" className="usage-text-action" onClick={() => exportRows(data.details)}>
+            {t.csv}
+          </button>
         )}
-        {syncState === 'done' && (
-          <p role="status" className="usage-note">
-            {t.synced}
-          </p>
-        )}
-        {syncState === 'failed' && (
-          <p role="alert" className="usage-note">
-            {t.syncError}
-          </p>
-        )}
-        {loading && !report && <p className="usage-note">{t.loading}</p>}
-        {report &&
-          (report.accounts.length ? (
-            report.accounts.map((account) => (
-              <AccountRows key={account.id} account={account} locale={locale} now={now} />
-            ))
-          ) : (
-            <p className="usage-note">
-              {report.accountsUnavailable ? t.unavailable : source === 'web' ? t.noneWeb : t.none}
-            </p>
-          ))}
-      </section>
-      <section className="usage-section">
-        <div className="usage-section-head">
-          <div>
-            <h2>{t.api}</h2>
-            <p className="usage-note">{t.official}</p>
-          </div>
-          {source === 'web' && data.details.length > 0 && (
-            <button type="button" className="usage-text-action" onClick={() => exportRows(data.details)}>
-              {t.csv}
-            </button>
-          )}
-        </div>
+      </div>
+      {desktop && status}
+      {desktop && failed && (
+        <button type="button" onClick={refresh}>
+          {t.retry}
+        </button>
+      )}
+      {(report || !desktop) && (
         <div className="usage-toolbar">
           <div className="usage-segments" role="group" aria-label={t.period}>
             {([7, 30] as const).map((n) => (
@@ -328,133 +357,188 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
               ))}
           </select>
         </div>
-        {visible.length > 0 &&
-          (available && !selected ? (
-            <details className="usage-report-list">
-              <summary>
-                {labels.reports} · {available}/{visible.length}
-              </summary>
-              {providerRows}
-            </details>
-          ) : (
-            <div className="usage-report-list">{providerRows}</div>
-          ))}
-        {available > 0 && (
-          <p className="usage-note">
-            {coverageLabel}
-            {incomplete.some(Boolean) ? ' · ' + t.pendingDays : ''}
-          </p>
-        )}
-        {report &&
-          (data.details.length ? (
-            <>
-              <figure className="usage-figure" aria-label={t.dateRange}>
-                <figcaption>
-                  <strong>
-                    {formatDay(data.days[0]!.day)} – {formatDay(data.days[period - 1]!.day)}
-                  </strong>
-                  <span>{t.tokens}</span>
-                </figcaption>
-                <div className="usage-plot" aria-hidden="true">
-                  <div className="usage-scale">
-                    <span>{compact.format(max)}</span>
-                    <span>0</span>
-                  </div>
-                  <div className="usage-bars">
-                    {data.days.map((row, index) => (
-                      <div
-                        className={incomplete[index] ? 'usage-slot usage-incomplete' : 'usage-slot'}
-                        key={row.day}
-                        title={[
-                          formatDay(row.day),
-                          t.input + ' ' + number(row.input),
-                          t.output + ' ' + number(row.output),
-                          t.read + ' ' + number(row.cacheRead),
-                          t.write + ' ' + number(row.cacheWrite),
-                        ].join(' · ')}
-                      >
-                        <div className="usage-stack">
-                          {row.bars.map((value, i) => (
-                            <i
-                              className={'usage-color-' + chartKeys[i]}
-                              key={i}
-                              style={{ height: (value / max) * 100 + '%' }}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+      )}
+      {visible.length > 0 &&
+        (available && !selected ? (
+          <details className="usage-report-list">
+            <summary>
+              {labels.reports} · {available}/{visible.length}
+            </summary>
+            {providerRows}
+          </details>
+        ) : (
+          <div className="usage-report-list">{providerRows}</div>
+        ))}
+      {available > 0 && (
+        <p className="usage-note">
+          {coverageLabel}
+          {incomplete.some(Boolean) ? ' · ' + t.pendingDays : ''}
+        </p>
+      )}
+      {report &&
+        (data.details.length ? (
+          <>
+            <figure className="usage-figure" aria-label={t.dateRange}>
+              <figcaption>
+                <strong>
+                  {formatDay(data.days[0]!.day)} – {formatDay(data.days[period - 1]!.day)}
+                </strong>
+                <span>{t.tokens}</span>
+              </figcaption>
+              <div className="usage-plot" aria-hidden="true">
+                <div className="usage-scale">
+                  <span>{compact.format(max)}</span>
+                  <span>0</span>
                 </div>
-                <div className="usage-axis" aria-hidden="true">
-                  {[0, Math.floor(period / 2), period - 1].map((i) => (
-                    <span key={i}>{formatDay(data.days[i]!.day)}</span>
-                  ))}
-                </div>
-                <div className="usage-legend">
-                  {chartKeys.map((key) => (
-                    <span key={key}>
-                      <i className={'usage-color-' + key} />
-                      {t[key]}
-                    </span>
-                  ))}
-                </div>
-              </figure>
-              <div className="usage-totals">
-                {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((key) => (
-                  <div key={key}>
-                    <span>{t[key === 'cacheRead' ? 'read' : key === 'cacheWrite' ? 'write' : key]}</span>
-                    <strong title={number(data.total[key])}>
-                      {data.total[key] === null ? '—' : compact.format(data.total[key]!)}
-                    </strong>
-                  </div>
-                ))}
-                <div>
-                  <span>{t.share}</span>
-                  <strong>{share(data.total)}</strong>
-                </div>
-              </div>
-              <h3>{t.history}</h3>
-              <div className="usage-table-scroll" tabIndex={0} role="region" aria-label={t.history}>
-                <table aria-label={t.history}>
-                  <thead>
-                    <tr>
-                      {(['day', 'provider', 'input', 'output', 'read', 'write', 'share'] as const).map(
-                        (key) => (
-                          <th scope="col" key={key}>
-                            {t[key]}
-                          </th>
-                        ),
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.details.map((row) => (
-                      <tr key={row.day + '/' + row.provider}>
-                        <th scope="row">
-                          <time dateTime={row.day}>{formatDay(row.day)}</time>
-                        </th>
-                        <td>{names.get(row.provider)}</td>
-                        {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((key) => (
-                          <td key={key}>{number(row[key])}</td>
+                <div className="usage-bars">
+                  {data.days.map((row, index) => (
+                    <div
+                      className={incomplete[index] ? 'usage-slot usage-incomplete' : 'usage-slot'}
+                      key={row.day}
+                      title={[
+                        formatDay(row.day),
+                        t.input + ' ' + number(row.input),
+                        t.output + ' ' + number(row.output),
+                        t.read + ' ' + number(row.cacheRead),
+                        t.write + ' ' + number(row.cacheWrite),
+                      ].join(' · ')}
+                    >
+                      <div className="usage-stack">
+                        {row.bars.map((value, i) => (
+                          <i
+                            className={'usage-color-' + chartKeys[i]}
+                            key={i}
+                            style={{ height: (value / max) * 100 + '%' }}
+                          />
                         ))}
-                        <td>{share(row)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
-              {data.details.some((row) =>
-                [row.input, row.output, row.cacheRead, row.cacheWrite].includes(null),
-              ) && <p className="usage-note">{t.partial}</p>}
-            </>
-          ) : (
-            (available > 0 || !visible.length) && (
-              <p className="usage-empty">
-                {report.providersUnavailable ? t.error : visible.length ? t.noData : labels.noKeys}
-              </p>
-            )
+              <div className="usage-axis" aria-hidden="true">
+                {[0, Math.floor(period / 2), period - 1].map((i) => (
+                  <span key={i}>{formatDay(data.days[i]!.day)}</span>
+                ))}
+              </div>
+              <div className="usage-legend">
+                {chartKeys.map((key) => (
+                  <span key={key}>
+                    <i className={'usage-color-' + key} />
+                    {t[key]}
+                  </span>
+                ))}
+              </div>
+            </figure>
+            <div className="usage-totals">
+              {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((key) => (
+                <div key={key}>
+                  <span>{t[key === 'cacheRead' ? 'read' : key === 'cacheWrite' ? 'write' : key]}</span>
+                  <strong title={number(data.total[key])}>
+                    {data.total[key] === null ? '—' : compact.format(data.total[key]!)}
+                  </strong>
+                </div>
+              ))}
+              <div>
+                <span>{t.share}</span>
+                <strong>{share(data.total)}</strong>
+              </div>
+            </div>
+            <h3>{t.history}</h3>
+            <div className="usage-table-scroll" tabIndex={0} role="region" aria-label={t.history}>
+              <table aria-label={t.history}>
+                <thead>
+                  <tr>
+                    {(['day', 'provider', 'input', 'output', 'read', 'write', 'share'] as const).map(
+                      (key) => (
+                        <th scope="col" key={key}>
+                          {t[key]}
+                        </th>
+                      ),
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.details.map((row) => (
+                    <tr key={row.day + '/' + row.provider}>
+                      <th scope="row">
+                        <time dateTime={row.day}>{formatDay(row.day)}</time>
+                      </th>
+                      <td>{names.get(row.provider)}</td>
+                      {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((key) => (
+                        <td key={key}>{number(row[key])}</td>
+                      ))}
+                      <td>{share(row)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {data.details.some((row) =>
+              [row.input, row.output, row.cacheRead, row.cacheWrite].includes(null),
+            ) && <p className="usage-note">{t.partial}</p>}
+          </>
+        ) : (
+          (available > 0 || !visible.length) && (
+            <p className="usage-empty">
+              {report.providersUnavailable ? t.error : visible.length ? t.noData : labels.noKeys}
+            </p>
+          )
+        ))}
+    </>
+  );
+  if (!desktop)
+    return (
+      <div className="usage-dashboard">
+        <section className="usage-section">
+          <div className="usage-section-head">
+            <h2>{t.accounts}</h2>
+            {controls}
+          </div>
+          {status}
+          {accounts}
+        </section>
+        <section className="usage-section">{reports}</section>
+      </div>
+    );
+  return (
+    <div className="usage-dashboard usage-desktop">
+      <div className="usage-section-head">
+        <div className="usage-segments usage-tabs" role="tablist" aria-label={t.title}>
+          {[t.accounts, t.api].map((name, index) => (
+            <button
+              key={index}
+              type="button"
+              role="tab"
+              id={id + '-tab-' + index}
+              aria-controls={id + '-panel-' + index}
+              aria-selected={tab === index}
+              tabIndex={tab === index ? 0 : -1}
+              onClick={() => setTab(index)}
+              onKeyDown={(event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
+                setTab(next);
+                document.getElementById(id + '-tab-' + next)?.focus();
+              }}
+            >
+              {name}
+            </button>
           ))}
+        </div>
+        {tab === 0 && controls}
+      </div>
+      <section role="tabpanel" id={id + '-panel-0'} aria-labelledby={id + '-tab-0'} hidden={tab !== 0}>
+        {status}
+        {accounts}
+      </section>
+      <section role="tabpanel" id={id + '-panel-1'} aria-labelledby={id + '-tab-1'} hidden={tab !== 1}>
+        {sessionKeys}
+        <details className="usage-official">
+          <summary>{labels.reports}</summary>
+          {reports}
+        </details>
       </section>
     </div>
   );

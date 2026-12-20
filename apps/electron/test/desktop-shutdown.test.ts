@@ -33,12 +33,15 @@ test('a cancelled quit keeps IPC alive and repeated quit requests wait for the s
     return prevented;
   };
   let disposals = 0, quits = 0;
+  let finishUsage!: () => void;
+  const usageDrain = new Promise<void>(resolve => { finishUsage = resolve; });
   let release!: () => void;
   const drain = new Promise<void>(resolve => { release = resolve; });
   runInNewContext(ts.transpileModule(registration.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText, {
     app: Object.assign(app, { quit() { if (!emitQuit('will-quit')) quits++; } }),
+    dailyUsageStore: { flush: () => usageDrain },
     shutdownState: 'running', host: { dispose() { disposals++; return drain; } },
     marketplaceSeed: new AbortController(), clearInterval, sanitizeDiagnostic,
     stopTeams: undefined, teamConnector: undefined, desktopUpdates: undefined,
@@ -54,6 +57,9 @@ test('a cancelled quit keeps IPC alive and repeated quit requests wait for the s
   assert.equal(disposals, 1);
   assert.equal(quits, 0);
   release();
+  await setImmediate();
+  assert.equal(quits, 0, 'pending usage writes must finish before exit');
+  finishUsage();
   await setImmediate();
   assert.equal(quits, 1);
 });

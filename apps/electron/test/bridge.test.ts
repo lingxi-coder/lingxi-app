@@ -3011,3 +3011,27 @@ test('account-only bridge launch writes the canonical private envelope even with
   assert.ok(deferred.args.includes('--credential-stdin'));
   assert.deepEqual(deferred.input, { provider_account_home: '/canonical/account-home', provider_account_backend: 'desktop-broker:development', plugin_secrets: {} });
 });
+
+test('daily usage captures the first draft turn and identifies the first restored snapshot', () => {
+  const sessionId = '12121212-3434-4567-8899-aaaaaaaaaaaa';
+  const client = audioContextEventClient();
+  const seen: (boolean | 'seed')[] = [];
+  const runtime = new SessionRuntime({
+    sessionId, projectPath: '/workspace',
+    launchConfig: () => ({ workspace: '/workspace', sessionId, trusted: true }),
+    onDailyUsage: (scope, session, _rows, baseline) => {
+      assert.equal(session, sessionId);
+      assert.equal(scope, 'fixture');
+      seen.push(baseline);
+    },
+  });
+  const internal = runtime as any;
+  internal.usageStoreScope = 'fixture';
+  internal.wireClient(client, internal.generation);
+  const cost = { type: 'cost_update', by_account: [], total_usd: 0, api_calls: 1 };
+  client.emit('event', cost);
+  client.emit('event', { type: 'session_resumed', session_id: sessionId, messages: [] });
+  client.emit('event', cost);
+  client.emit('event', cost);
+  assert.deepEqual(seen, [false, true, false]);
+});

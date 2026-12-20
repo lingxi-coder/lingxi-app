@@ -100,6 +100,8 @@ export const CH_USAGE_QUERY = 'lingxi:usage:query';
 export const CH_USAGE_SYNC = 'lingxi:usage:sync';
 export interface ProviderAccountsApi {
   accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
+  onDailyUsageChanged?(callback: () => void): () => void;
+  dailyUsage?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').ProviderDay[]>;
   usage?(): Promise<import('../../../../packages/usage/model.js').UsageReport>;
   queryUsage?(query: import('../../../../packages/usage/model.js').ReportQuery): Promise<import('../../../../packages/usage/model.js').ProviderHistory>;
   syncUsage?(expectedUid: string): Promise<void>;

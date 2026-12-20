@@ -731,6 +731,8 @@ const api: LingxiApi = {
   getSessionUsageContext: revision => ipcRenderer.invoke(CH_SESSION_USAGE_CONTEXT, revision),
   providerAccounts: {
     accountWeek: key => ipcRenderer.invoke('lingxi:usage:account-week', key),
+    onDailyUsageChanged: callback => subscribe('lingxi:usage:changed', callback),
+    dailyUsage: key => ipcRenderer.invoke('lingxi:usage:daily', key),
     usage: () => ipcRenderer.invoke('lingxi:usage:report'),
     queryUsage: query => ipcRenderer.invoke('lingxi:usage:query', query),
     syncUsage: expectedUid => ipcRenderer.invoke('lingxi:usage:sync', expectedUid),

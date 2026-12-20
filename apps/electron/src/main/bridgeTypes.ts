@@ -101,6 +101,7 @@ export interface BridgeRuntimeVersions {
 
 export interface BridgeManagerOptions {
   sideChatStorage?: import('./sideChatStore.js').SideChatStorage;
+  onDailyUsage?: (scope: string, session: string, rows: readonly import('@lingxi/bridge-client').AccountUsageRowDto[], baseline: boolean | 'seed') => void;
   onProviderAccountRouting?: (event: ProviderAccountRouting) => void;
   renewProviderAccount?: (accountId: string, identityGeneration: number, credentialRevision: number) => Promise<void>;
   resolveProviderAccounts?: () => Promise<{providerAccounts: ProviderAccountSnapshot; providerAccountCredentials: Record<string, RuntimeProviderAccountCredential>;providerAccountHome?: string} | undefined>;

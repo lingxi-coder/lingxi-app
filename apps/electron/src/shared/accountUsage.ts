@@ -203,3 +203,17 @@ export function accountSessionUsage(
 ): AccountSessionUsage {
   return sessionUsageFromIndex(accountUsageByAccount(rows, providerId), account);
 }
+
+/** Follow a live route only while its credential generation is still configured. */
+export function preferredUsageKey(
+  accounts: readonly import('./providerAccounts').ProviderAccountMetadata[],
+  route: import('./providerAccounts').ProviderAccountRouting | undefined,
+  modelProvider: string,
+) {
+  const keys = accounts.filter(a => a.enabled && a.authKind === 'api_key')
+    .sort((a, b) => a.userPriority - b.userPriority || a.accountId.localeCompare(b.accountId));
+  const routed = route?.status === 'selected' && keys.find(a =>
+    a.accountId === route.selectedAccountId && a.identityGeneration === route.identityGeneration);
+  return routed || keys.find(a => a.executionBindingId === modelProvider)
+    || keys.find(a => a.providerId === logicalProviderId(modelProvider)) || keys[0];
+}

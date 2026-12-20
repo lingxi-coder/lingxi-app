@@ -3,6 +3,7 @@ import { createContext, useEffect, useState } from 'react';
 import type { AccountApi, AccountState } from '../../shared/account';
 import { tr } from '../i18n/locale';
 
+export const AccountStateContext = createContext<AccountState | null>(null);
 export const AccountSignInContext = createContext<(() => void) | null>(null);
 
 export function useAccountState(api: AccountApi | undefined = typeof window === 'undefined' ? undefined : window[DESKTOP_BRIDGE_GLOBAL]?.account) {

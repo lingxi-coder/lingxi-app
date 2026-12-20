@@ -54,7 +54,24 @@ async function main() {
     await run('window.accountGateFixture.succeed()');
     await wait(`!${login} && ${draft}.getClientRects().length > 0`);
     result.draftPreserved = await run(`${draft}.value === 'Retain this local draft'`);
-    await run('window.accountGateFixture.signOut()');
+    const trigger = `document.querySelector('.desktop-rail-settings')`;
+    const menu = `document.querySelector('.sidebar-account-menu:popover-open')`;
+    await wait(`${trigger}?.textContent === 'FO'`);
+    await click(trigger);
+    await wait(menu + ' !== null');
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await wait(`!${menu} && document.activeElement === ${trigger}`);
+    for (const [index, page] of ['account', 'usage', 'appearance', 'settings', 'about'].entries()) {
+      await click(trigger);
+      await wait(`${menu}?.innerText.includes('owner@example.test') && ${menu}.getBoundingClientRect().bottom <= ${trigger}.getBoundingClientRect().top`);
+      await click(`${menu}.querySelectorAll('button')[${index}]`);
+      await wait(`!${menu} && document.body.dataset.settings === '${page}' && document.activeElement === ${trigger}`);
+    }
+    await click(trigger);
+    await wait(menu + ' !== null');
+    await click(`${menu}.querySelector('button:last-of-type')`);
+    await wait(`!${menu} && ${trigger}.getAttribute('aria-label') === 'Sign In'`);
     await click(`document.querySelector('[aria-label="Workspace"] button')`);
     await wait(`${google} && !${google}.disabled`);
     result.manualSignInFullScreen = await run(`${draft}.getClientRects().length === 0`);

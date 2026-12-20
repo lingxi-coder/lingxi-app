@@ -1,6 +1,7 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { SidebarAccountMenu } from '../../src/renderer/components/SidebarAccountMenu';
 import { AccountGate } from '../../src/renderer/components/AccountGate';
 import { LingxiAccount } from '../../src/renderer/components/settings/pages/LingxiAccount';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
@@ -8,7 +9,7 @@ import { tokens } from '../../src/renderer/theme/tokens';
 import type { AccountApi, AccountState } from '../../src/shared/account';
 import '../../src/renderer/global.css';
 
-const user = { uid: 'fixture-owner', displayName: 'Fixture owner', email: null, emailVerified: true };
+const user = { uid: 'fixture-owner', displayName: 'Fixture owner', email: 'owner@example.test', emailVerified: true };
 let state: AccountState = { user, busy: false, error: null, persistence: 'secure' };
 const listeners = new Set<(state: AccountState) => void>();
 const pending: Array<(state: AccountState) => void> = [];
@@ -27,6 +28,7 @@ const fixture = {
 const account: AccountApi = {
   onChanged(callback) { listeners.add(callback); return () => listeners.delete(callback); },
   async request(command) {
+    if (command.type === 'signOut') fixture.signOut();
     if (command.type === 'oauth') {
       fixture.oauthCalls++;
       publish({ ...state, busy: true, error: null });
@@ -43,7 +45,10 @@ document.addEventListener('keydown', event => {
 });
 function Workspace() {
   const [accountOpen, setAccountOpen] = useState(false);
-  return <><nav aria-label="Workspace"><button onClick={() => setAccountOpen(true)}>Account</button></nav>
+  return <><nav style={{ marginLeft: 56 }} aria-label="Workspace"><button onClick={() => setAccountOpen(true)}>Account</button></nav>
+    <div className="desktop-nav-rail" style={{ position: 'fixed', bottom: 0, left: 0, width: 48, height: '100%' }}>
+      <SidebarAccountMenu onOpenSettings={page => { document.body.dataset.settings = page ?? 'settings'; }} />
+    </div>
     <input aria-label="Workspace draft" defaultValue="Retain this local draft" />
     {accountOpen && <LingxiAccount />}</>;
 }

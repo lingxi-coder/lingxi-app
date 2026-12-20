@@ -12,6 +12,7 @@ import { assistantInboxActivity } from '../bridge/inboxAssistantReading';
 import type { useProjectAssistantReads } from '../bridge/useDesktopInbox';
 import type { InboxItem } from '../../../../../packages/inbox/contracts';
 import { AgentAvatar } from './AgentAvatar';
+import { SidebarAccountMenu } from './SidebarAccountMenu';
 import { DesktopIcon } from './DesktopIcon';
 import { DatasetGlyph } from './LocalAppsSidebar';
 import './HomeViews.css';
@@ -480,7 +481,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
 
 export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, projectReads, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
   bridge: UseBridge;
-  onOpenSettings(): void;
+  onOpenSettings(pageId?: string): void;
   scheduled?: boolean;
   onOpenScheduled?(): void;
   apps?: boolean;
@@ -1045,7 +1046,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
         <span className="desktop-rail-divider" aria-hidden="true" />
         <button type="button" className="desktop-rail-button" data-active={scheduled || undefined} aria-current={scheduled ? 'page' : undefined} aria-label={tr('desktop_chat_scheduled_tasks')} title={tr('desktop_chat_scheduled_tasks')} onClick={onOpenScheduled}><DesktopIcon name="clock" size={20} /></button>
         <GitChangesButton active={changes} />
-        <button type="button" className="desktop-rail-button desktop-rail-settings" aria-label={tr('settings_title_main')} title={tr('settings_title_main')} onClick={onOpenSettings}><DesktopIcon name="cog" size={20} /></button>
+        <SidebarAccountMenu onOpenSettings={onOpenSettings} />
         <DesktopUpdateReminder />
       </nav>
     <div className="desktop-surface">

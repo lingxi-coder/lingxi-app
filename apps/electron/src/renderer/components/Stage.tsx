@@ -311,7 +311,7 @@ import { foldOwners, visibleRows } from './loopFold';
 
 // ─── STAGE (the agent run scrollback) ────────────────────────
 interface StageProps {
-  history?: TranscriptHistoryState;
+  history?: TranscriptHistoryState | { before: boolean; loading: false; error?: never };
   onLoadMoreHistory?(): Promise<void>;
   messageTarget?: string | null;
   onMessageLocated?(found: boolean): void;

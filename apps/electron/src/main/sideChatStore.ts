@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SideCheckpoint } from './sideChatRecovery.js';
 
@@ -95,11 +96,11 @@ export class SideChatStore {
     }
   }
 
-  load(): Map<string, SideCheckpoint> {
+  async load(): Promise<Map<string, SideCheckpoint>> {
     const result = new Map<string, SideCheckpoint>();
     let names: string[];
     try {
-      names = readdirSync(this.directory);
+      names = await readdir(this.directory);
     } catch (error) {
       if (!missing(error)) this.warn('read');
       return result;
@@ -109,7 +110,8 @@ export class SideChatStore {
       let phase: 'read' | 'decrypt' | 'validate' = 'read';
       try {
         const file = join(this.directory, name);
-        const bytes = readFileSync(file);
+        // One file at a time bounds outstanding ciphertext and yields between decryptions.
+        const bytes = await readFile(file);
         phase = 'decrypt';
         const plaintext = this.secureVault().decryptString(bytes);
         phase = 'validate';

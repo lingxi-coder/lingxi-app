@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge-client';
 import type { AllowedClientCommand } from '../../shared/clientCommands';
+import { SideChatSync } from './sideChatSync';
 import { appendUserPrompt } from './conversation';
 import type { ImageAttachment } from './imageInput';
-import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideEvents, reconcileSideChat, sidePageStart, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
 import { acknowledgeSideSlashPrompt, isSideSlashTerminalError, restoreSideSlashPromptAfterError, type SideSlashSubmissionSnapshot } from './sideSlashDraftRecovery.js';
 
 type SideEnvelope = { type: string; side_id?: string; side_ids?: string[]; request_id?: string; events_json?: string[]; request?: PermissionRequest; event_json?: string; message?: string };
@@ -30,6 +31,7 @@ export function useSideChats(hostId?: string) {
   const pendingSlash = useRef(new Map<string, SideSlashSubmissionSnapshot>());
   const nextSlashTurn = useRef(Date.now());
   const ended = useRef(new Set<string>());
+  const disconnected = useRef(new Set<string>());
   const sequences = useRef(new Map<string, number>());
   const submitting = useRef(new Set<string>());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -39,6 +41,12 @@ export function useSideChats(hostId?: string) {
     if (!host) return Promise.reject(new Error('Host is unavailable'));
     return host.command(sessionId, command as AllowedClientCommand);
   }, []);
+  // The subscription covers background hosts too. Switching tabs does not
+  // invalidate a synchronized child or its live model/control subscriptions.
+  const [sync] = useState(() => new SideChatSync(send, sessionId => {
+    setFailedHosts(current => new Set(current).add(sessionId));
+  }));
+  useEffect(() => () => sync.clear(), [sync]);
   const request = useCallback((sessionId: string, command: object, sideId?: string, submission: SideSubmission = {}) => {
     const { slash } = submission;
     const requestId = crypto.randomUUID();
@@ -66,17 +74,22 @@ export function useSideChats(hostId?: string) {
     return host.onEvent(({ sessionId, sequence, event: raw }) => {
       const event = raw as unknown as SideEnvelope;
       if (event.type === 'session_ended') {
+        sync.reset(sessionId);
+        disconnected.current.delete(sessionId);
+        sequences.current.delete(sessionId);
         setFailedHosts(current => { const next = new Set(current); next.delete(sessionId); return next; });
         setSides((current) => Object.fromEntries(Object.entries(current).filter(([, side]) => side.hostId !== sessionId)));
         for (const [id, request] of pending.current) if (request.hostId === sessionId) { request.reject(new Error('Host ended')); pending.current.delete(id); }
         for (const [key, slash] of pendingSlash.current) if (slash.hostId === sessionId) pendingSlash.current.delete(key);
         return;
       }
-      if (!event.type.startsWith('side_chat_')) return;
       if (Number.isFinite(sequence)) {
         if (sequence <= (sequences.current.get(sessionId) ?? -1)) return;
+        const last = sequences.current.get(sessionId);
+        if (last !== undefined && sequence > last + 1) sync.invalidate(sessionId);
         sequences.current.set(sessionId, sequence);
       }
+      if (!event.type.startsWith('side_chat_')) return;
       const id = event.side_id;
       if (id && ended.current.has(`${sessionId}:${id}`)) return;
       const request = event.request_id ? pending.current.get(event.request_id) : undefined;
@@ -84,21 +97,25 @@ export function useSideChats(hostId?: string) {
         // Replayed acknowledgements never reopen ended or abandoned creations.
         if (!request || request.hostId !== sessionId) return;
         setSides((current) => current[id] ? current : ({ ...current, [id]: request?.text ? acknowledgeSidePrompt(newSideChat(id, sessionId), request.text) : newSideChat(id, sessionId) }));
+        sync.received(sessionId, id);
         setSelectedId(id); setOpen(true);
         request?.resolve(id);
         reportHydration(sessionId, id);
       } else if (event.type === 'side_chat_list') {
-        for (const sideId of event.side_ids ?? []) void send(sessionId, { type: 'side_chat_get', side_id: sideId });
+        sync.listed(sessionId, event.side_ids ?? []);
       } else if (event.type === 'side_chat_snapshot' && id) {
         try {
-          const events = (event.events_json ?? []).map((json) => JSON.parse(json) as ClientEvent);
+          if (!Array.isArray(event.events_json)) throw new Error('Missing Side Chat snapshot');
+          const events = event.events_json.map(json => JSON.parse(json) as ClientEvent);
+          const restored = replaySideEvents(id, sessionId, events);
+          sync.received(sessionId, id);
           setSides((current) => {
             const previous = current[id];
-            const side = replaySideChat(id, sessionId, events, previous);
+            const side = reconcileSideChat(restored, previous);
             return { ...current, [id]: { ...side, queued: previous?.queued ?? [], draft: previous?.draft ?? '', images: previous?.images ?? [], draftRevision: previous?.draftRevision ?? side.draftRevision, closing: previous?.closing ?? false, ending: previous?.ending ?? false, error: previous?.restoring ? undefined : previous?.error } };
           });
           reportHydration(sessionId, id);
-        } catch { /* A malformed snapshot cannot alter the existing draft. */ }
+        } catch { sync.failed(sessionId, id); }
       } else if (event.type === 'side_chat_event' && id) {
         try {
           const inner = JSON.parse(event.event_json ?? '{}') as ClientEvent;
@@ -128,7 +145,7 @@ export function useSideChats(hostId?: string) {
             if (restoreAfterError && slash) next = restoreSideSlashPromptAfterError(next, slash);
             return { ...current, [id]: next };
           });
-        } catch { /* Preserve the last valid RAM state. */ }
+        } catch { sync.failed(sessionId, id); }
       } else if (event.type === 'side_chat_permission' && id && event.request) {
         const permission = event.request;
         setSides((current) => {
@@ -160,6 +177,7 @@ export function useSideChats(hostId?: string) {
           } catch { /* Optional UI preference only. */ }
           setSelectedId(current => current === id ? undefined : current);
         }
+        sync.forget(sessionId, id);
         ended.current.add(`${sessionId}:${id}`);
         for (const [key, slash] of pendingSlash.current) if (slash.hostId === sessionId && slash.sideId === id) pendingSlash.current.delete(key);
         for (const [requestId, admission] of pending.current) if (admission.sideId === id && admission.hostId === sessionId) {
@@ -168,6 +186,7 @@ export function useSideChats(hostId?: string) {
         }
         setSides((current) => { const next = { ...current }; delete next[id]; return next; });
       } else if (event.type === 'side_chat_error') {
+        if (!event.request_id && id && sync.waiting(sessionId, id)) sync.failed(sessionId, id);
         if (!id && !event.request_id && event.message === 'side_chat_local_recovery_retrying') {
           setFailedHosts(current => { const next = new Set(current); next.delete(sessionId); return next; });
           return;
@@ -187,13 +206,20 @@ export function useSideChats(hostId?: string) {
       }
       if (request && event.request_id && ['side_chat_created', 'side_chat_submitted', 'side_chat_error'].includes(event.type)) pending.current.delete(event.request_id);
     });
-  }, [send, reportHydration]);
+  }, [sync, reportHydration]);
   useEffect(() => {
     const host = window.lingxi;
     if (!host) return;
     return host.onConnectionStateChanged(({ sessionId, event }) => {
-      if (event.status === 'connected') void send(sessionId, { type: 'side_chat_list' }).catch(() => undefined);
-      if (event.status === 'disconnected' || event.status === 'error') {
+      if (event.status === 'connected') {
+        // Engine recovery can publish authoritative snapshots before connected.
+        if (!disconnected.current.delete(sessionId)) sync.invalidate(sessionId);
+        sync.list(sessionId);
+      }
+      if (event.status === 'disconnected' || event.status === 'error' || event.status === 'restarting') {
+        disconnected.current.add(sessionId);
+        sync.reset(sessionId);
+        sequences.current.delete(sessionId);
         for (const [id, request] of pending.current) if (request.hostId === sessionId) {
           request.reject(new Error('The engine disconnected. This Side Chat request will not be replayed.'));
           pending.current.delete(id);
@@ -202,15 +228,14 @@ export function useSideChats(hostId?: string) {
         setSides((current) => Object.fromEntries(Object.entries(current).map(([id, side]) => [id, side.hostId === sessionId ? disconnectSideChat(side) : side])));
       }
     });
-  }, [send]);
+  }, [sync]);
   const retryRecovery = useCallback(() => {
     if (!hostId) return;
     setFailedHosts(current => { const next = new Set(current); next.delete(hostId); return next; });
-    void send(hostId, { type: 'side_chat_list' }).catch(() => {
-      setFailedHosts(current => new Set(current).add(hostId));
-    });
-  }, [hostId, send]);
-  useEffect(() => { if (hostId) void send(hostId, { type: 'side_chat_list' }).catch(() => undefined); }, [hostId, send]);
+    sync.reset(hostId);
+    sync.list(hostId);
+  }, [hostId, sync]);
+  useEffect(() => { if (hostId) sync.list(hostId); }, [hostId, sync]);
   useEffect(() => () => { for (const request of pending.current.values()) request.reject(new Error('Side Chat closed')); pending.current.clear(); pendingSlash.current.clear(); }, []);
   const create = useCallback(async (text?: string) => {
     if (!hostId) throw new Error('Select a session first');
@@ -290,7 +315,16 @@ export function useSideChats(hostId?: string) {
       localStorage.setItem('side-chat-view:' + hostId, JSON.stringify({ id: selected.id, open }));
     } catch { /* Private windows can still recover from the native snapshot. */ }
   }, [hostId, selected?.id, selectedId, restoredFor, open]);
-  return { recoveryFailed: !!hostId && failedHosts.has(hostId), retryRecovery, sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
+  const historyId = selected?.id;
+  const loadMoreHistory = useCallback(async () => {
+    if (!historyId) return;
+    setSides(current => {
+      const side = current[historyId];
+      if (!side?.historyStart || side.hostId !== hostId) return current;
+      return { ...current, [side.id]: { ...side, historyStart: sidePageStart(side.conversation.items, side.historyStart) } };
+    });
+  }, [historyId, hostId]);
+  return { loadMoreHistory, recoveryFailed: !!hostId && failedHosts.has(hostId), retryRecovery, sides: visibleSides, selected, busy: !!selected && busyIds.has(selected.id), open, setOpen, select: setSelectedId, create,
     draft(id: string, draft: string) { setSides((current) => {
       const side = current[id];
       if (!side || side.draft === draft) return current;

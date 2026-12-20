@@ -24,7 +24,7 @@ export interface TranscriptHistoryCursor { uuid: string; offset?: number | null;
 export interface TranscriptHistoryPage { messages: MessageDto[]; before: TranscriptHistoryCursor | null }
 export interface TranscriptHistoryState { before: TranscriptHistoryCursor | null; loading: boolean; error?: string }
 export const EMPTY_TRANSCRIPT_HISTORY: TranscriptHistoryState = { before: null, loading: false };
-const INITIAL_HISTORY_ROWS = 60;
+export const INITIAL_HISTORY_ROWS = 60;
 
 export function recentTranscript(messages: readonly MessageDto[]): readonly MessageDto[] {
   for (let index = messages.length - 1; index >= 0; index--) {

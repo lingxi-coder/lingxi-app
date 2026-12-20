@@ -13,6 +13,16 @@ if (restoredId) records.set(restoredId, [
   JSON.stringify({ type: 'text_delta', text: 'Recovered child reply' }),
   JSON.stringify({ type: 'turn_ended', outcome: { type: 'completed' } }),
 ]);
+if (restoredId && new URLSearchParams(location.search).has('long')) {
+  const events = records.get(restoredId)!;
+  for (let i = 0; i < 35; i++) {
+    events.push(JSON.stringify({ type: 'message_complete', message: { role: 'user', blocks: [{ type: 'text', text: 'Question ' + i }] } }),
+      JSON.stringify({ type: 'text_delta', text: 'Answer ' + i }),
+      JSON.stringify({ type: 'turn_ended', outcome: { type: 'end_turn' } }));
+  }
+  events.push(JSON.stringify({ type: 'compaction_status', phase: 'preparing' }),
+    JSON.stringify({ type: 'turn_ended', outcome: { type: 'cancelled' } }));
+}
 const callbacks = new Set<(envelope: any) => void>();
 const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, busyOnce: false, rejectNext: false, delayAck: false, failCleanup: false };
 const emit = (event: any) => { const envelope = { sessionId: 'parent', sequence: ++state.sequence, event }; callbacks.forEach((callback) => callback(envelope)); };

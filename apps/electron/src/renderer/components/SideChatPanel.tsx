@@ -17,7 +17,12 @@ export function SideChatPanel({ controller, bridge, onOpenSettingsPage, onOpenPr
   const side = controller.selected;
   const items = side?.conversation.items;
   const queued = side?.queued;
-  const liveItems = useMemo(() => items && queued?.length ? [...items, ...queued] : items ?? [], [items, queued]);
+  const start = side?.historyStart ?? 0;
+  const history = useMemo(() => ({ before: start > 0, loading: false as const }), [start]);
+  const liveItems = useMemo(() => {
+    const visible = start ? items?.slice(start) : items;
+    return visible && queued?.length ? [...visible, ...queued] : visible ?? [];
+  }, [items, queued, start]);
   if (!controller.open || !side) return null;
   const empty = !side.conversation.items.length && !side.conversation.running && !side.queued.length;
   const act = (operation: Promise<unknown>) => { void operation.catch((error: Error) => setNotice(error.message)); };
@@ -36,7 +41,7 @@ export function SideChatPanel({ controller, bridge, onOpenSettingsPage, onOpenPr
         <Icon name="chatPlus" size={32} stroke={1.65} />
         <h2>{tr('desktop_navigation_side_chat')}</h2>
         <p>{tr('desktop_navigation_side_temporary')}</p>
-      </div> : <Stage liveItems={liveItems} running={side.conversation.running} apiRetry={side.desktop.apiRetry} sessionKey={`side:${side.id}`} emptyMessage={tr('desktop_navigation_side_empty')} />}
+      </div> : <Stage history={history} onLoadMoreHistory={controller.loadMoreHistory} liveItems={liveItems} running={side.conversation.running} apiRetry={side.desktop.apiRetry} sessionKey={`side:${side.id}`} emptyMessage={tr('desktop_navigation_side_empty')} />}
       <div className="side-chat-interactions">
         <PermissionPrompt allowPersistentRules={false} request={side.permissions[0] ?? null} onApprove={(request_id, response) => act(controller.submit(side, { type: 'approve_permission', request_id, response }))} onDeny={(request_id) => act(controller.submit(side, { type: 'deny_permission', request_id }))} />
         {side.questions[0] ? <AskUserQuestionPrompt request={side.questions[0]} onSubmit={(request_id, answers) => act(controller.submit(side, { type: 'answer_ask_user_question', request_id, answers }))} onCancel={(request_id) => act(controller.submit(side, { type: 'cancel_ask_user_question', request_id }))} /> : null}

@@ -1,4 +1,5 @@
-import type { NarrationRunItem } from '../model/runItem';
+import { INITIAL_HISTORY_ROWS } from '../../shared/sessionHistory';
+import type { NarrationRunItem, RunItem } from '../model/runItem';
 import type { AskUserQuestionRequestDto, ClientEvent, PermissionRequest, ImageRefDto } from '@lingxi/bridge-client';
 import type { ImageAttachment } from './imageInput';
 import { promptWithFileMentions } from '../../shared/fileMentions';
@@ -17,6 +18,8 @@ export interface SideChatState {
   desktop: DesktopState;
   queued: WaitingPrompt[];
   awaitingStart?: boolean;
+  historyStart?: number;
+  compactCount?: number;
   draft: string;
   images: ImageAttachment[];
   draftRevision: number;
@@ -72,23 +75,99 @@ function cancelActiveCompact(conversation: ConversationState): ConversationState
     : reduceEvent(conversation, { type: 'compaction_status', phase: 'cancelled' });
 }
 
-// Snapshots replay the full ordered event log without timestamps. Match by
-// compact ordinal because optimistic prompt rows can change local item IDs.
+// Side Chat snapshots carry events, not persisted main-chat message cursors.
+// Page at user boundaries so an answer and its tool activity stay together.
+export function sidePageStart(items: readonly RunItem[], end = items.length): number {
+  for (let i = end - INITIAL_HISTORY_ROWS; i > 0; i--) {
+    const row = items[i];
+    if (row?.type === 'narration' && row.role === 'user') return i;
+  }
+  return 0;
+}
+
+// Keep sealed turns outside the streaming reducer. Events that can address
+// older rows (retractions, delayed tools, compaction, etc.) get the full log.
+export function replaySideEvents(id: string, hostId: string, events: ClientEvent[]): SideChatState {
+  let side = newSideChat(id, hostId);
+  let sealed: RunItem[] = [];
+  let tools: Record<string, number> = Object.create(null);
+  function joinHistory() {
+    if (!sealed.length) return;
+    const c = side.conversation;
+    const offset = sealed.length;
+    for (const [key, index] of Object.entries(c.toolIndex)) tools[key] = offset + index;
+    side.conversation = { ...c, items: sealed.concat(c.items), toolIndex: { ...tools },
+      openAssistantIndex: c.openAssistantIndex < 0 ? -1 : offset + c.openAssistantIndex,
+      openThinkingIndex: c.openThinkingIndex < 0 ? -1 : offset + c.openThinkingIndex };
+    sealed = [];
+    tools = Object.create(null);
+  }
+  for (let i = 0; i < events.length; i++) {
+    let event = events[i]!;
+    if (typeof event?.type !== 'string') throw new Error('Invalid Side Chat event');
+    switch (event.type) {
+      case 'text_delta': {
+        let text = event.text;
+        while (events[i + 1]?.type === 'text_delta') {
+          const delta = events[++i] as typeof event;
+          text += delta.text;
+        }
+        if (text !== event.text) event = { ...event, text };
+        break;
+      }
+      case 'tool_use_result':
+      case 'tool_heartbeat':
+        if (Object.prototype.hasOwnProperty.call(tools, event.id)) joinHistory();
+        break;
+      case 'tool_use_started':
+      case 'thinking_delta':
+      case 'message_complete':
+      case 'turn_started':
+      case 'turn_ended':
+      case 'assistant_block_start':
+      case 'usage_update':
+      case 'message_identity':
+      case 'query_model_change':
+      case 'system_notice':
+        break;
+      default:
+        joinHistory();
+    }
+    side = reduceSideChat(side, event);
+    const c = side.conversation;
+    if (event.type !== 'turn_ended' || c.activeCompactionId !== null || !c.items.length) continue;
+    if (c.items.some(row => (row.type === 'page' || row.type === 'visualization') && row.status === 'pending')) continue;
+    for (const [key, index] of Object.entries(c.toolIndex)) tools[key] = sealed.length + index;
+    for (const item of c.items) sealed.push(item);
+    side.conversation = { ...c, items: [], toolIndex: {} };
+  }
+  joinHistory();
+  return side;
+}
+
 export function replaySideChat(id: string, hostId: string, events: ClientEvent[], previous?: SideChatState): SideChatState {
-  const side = events.reduce(reduceSideChat, newSideChat(id, hostId));
-  const conversation = side.conversation;
-  if (conversation.activeCompactionId === null || !previous || previous.hostId !== hostId
-    || previous.id !== id || previous.conversation.activeCompactionId === null) return side;
-  const before = previous.conversation.items.filter(item => item.type === 'compaction');
-  const after = conversation.items.filter(item => item.type === 'compaction');
-  const active = before[before.length - 1];
-  if (before.length !== after.length || active?.status !== 'running') return side;
-  const items = conversation.items.map(item => {
-    if (item.type !== 'compaction' || item.id !== conversation.activeCompactionId) return item;
-    return { ...item, startedAt: active.startedAt,
-      phaseStartedAt: item.phase === active.phase ? active.phaseStartedAt : item.phaseStartedAt };
-  });
-  return { ...side, conversation: { ...conversation, items } };
+  return reconcileSideChat(replaySideEvents(id, hostId, events), previous);
+}
+
+export function reconcileSideChat(restored: SideChatState, previous?: SideChatState): SideChatState {
+  const side = { ...restored };
+  const { id, hostId, conversation: c } = side;
+  const same = previous?.hostId === hostId && previous.id === id;
+  const start = sidePageStart(c.items);
+  side.historyStart = same ? Math.min(previous.historyStart ?? start, start) : start;
+  // Local item IDs may change after optimistic prompt reconciliation.
+  if (!same || !c.activeCompactionId || !previous.conversation.activeCompactionId ||
+      side.compactCount !== previous.compactCount) return side;
+  const active = previous.conversation.items.find(item => item.id === previous.conversation.activeCompactionId);
+  if (active?.type !== 'compaction' || active.status !== 'running') return side;
+  const index = c.items.findIndex(item => item.id === c.activeCompactionId);
+  const row = c.items[index];
+  if (row?.type !== 'compaction') return side;
+  const items = c.items.slice();
+  items[index] = { ...row, startedAt: active.startedAt,
+    phaseStartedAt: row.phase === active.phase ? active.phaseStartedAt : row.phaseStartedAt };
+  side.conversation = { ...c, items };
+  return side;
 }
 
 export function reduceSideChat(side: SideChatState, event: ClientEvent): SideChatState {
@@ -107,6 +186,9 @@ export function reduceSideChat(side: SideChatState, event: ClientEvent): SideCha
   }
   const permission = event as unknown as { type: string; request?: PermissionRequest; payload?: PermissionRequest };
   const next = { ...side, conversation: reduceEvent(side.conversation, event), desktop: reduceDesktopEvent(side.desktop, event) };
+  if (event.type === 'compaction_status' && !side.conversation.activeCompactionId && next.conversation.activeCompactionId) {
+    next.compactCount = (side.compactCount ?? 0) + 1;
+  }
   if (permission.type === 'permission_request') {
     const request = permission.request ?? permission.payload;
     if (request) next.permissions = [...side.permissions.filter((entry) => entry.request_id !== request.request_id), request];

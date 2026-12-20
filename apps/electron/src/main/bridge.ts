@@ -2229,6 +2229,14 @@ export class SessionRuntime {
   private readonly sideChatRecovery = new SideChatRecovery();
   private savedSidesOwner?: string;
   private savedSidesFailed = false;
+  private savedSidesLoading?: Promise<void>;
+
+  private clearSavedSides(): void {
+    this.savedSidesLoading = undefined;
+    this.savedSidesOwner = undefined;
+    this.savedSidesFailed = false;
+    this.sideChatRecovery.clear();
+  }
 
   private async openSavedSides(): Promise<void> {
     const storage = this.opts.sideChatStorage;
@@ -2239,12 +2247,13 @@ export class SessionRuntime {
     if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
       !this.opts.accessState?.().trusted) return;
     const account = storage.account();
+    if (this.savedSidesOwner === account && this.savedSidesLoading) return this.savedSidesLoading;
     if (this.savedSidesOwner === account && !this.savedSidesFailed) return;
     if (this.savedSidesOwner !== undefined && this.savedSidesOwner !== account) {
       if (this.liveSideChats.size || this.pendingSideCreates.size || this.sideChatRecovery.size) {
         throw new Error('Reopen the conversation after switching Side Chat accounts.');
       }
-      this.sideChatRecovery.clear();
+      this.clearSavedSides();
     }
     this.savedSidesOwner = account;
     if (this.savedSidesFailed) this.broadcastClientEvent({ type: 'side_chat_error', message: 'side_chat_local_recovery_retrying' });
@@ -2256,12 +2265,26 @@ export class SessionRuntime {
       this.savedSidesFailed = true;
       this.broadcastClientEvent({ type: 'side_chat_error', message: 'side_chat_local_recovery_failed' });
     };
-    this.sideChatRecovery.attach(new SideChatStore(storage, account, this.sessionId, this.projectPath, this.sessionMode, warn));
-    void this.sideChatRecovery.resumeSaved(command => {
+    const store = new SideChatStore(storage, account, this.sessionId, this.projectPath, this.sessionMode, warn);
+    this.sideChatRecovery.attach(store);
+    // Wait for disk enumeration, never for engine acknowledgements inside dispatch.
+    const loading = store.load().then(entries => {
+      if (this.savedSidesLoading !== loading) return;
       if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
-        !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
-      client.sendCommand(command);
-    }, warn).catch(() => warn('load'));
+        storage.account() !== account || !this.opts.accessState?.().trusted) {
+        this.savedSidesFailed = true;
+        return;
+      }
+      void this.sideChatRecovery.resumeSaved(command => {
+        if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
+          !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
+        client.sendCommand(command);
+      }, warn, entries).catch(() => warn('load'));
+    }).finally(() => {
+      if (this.savedSidesLoading === loading) this.savedSidesLoading = undefined;
+    });
+    this.savedSidesLoading = loading;
+    return loading;
   }
   private readonly sideCommands = new Map<string, Set<string>>();
   private readonly liveSideChats = new Set<string>();
@@ -2327,7 +2350,7 @@ export class SessionRuntime {
       if (this.hasActiveMetadata) throw new Error('Wait for the session metadata operation before stopping this chat.');
       this.desiredRunning = false;
       this.cancelAutomaticRecovery();
-      this.sideChatRecovery.clear();
+      this.clearSavedSides();
       await this.stopBridge();
       this.setState({ status: 'idle' });
     });
@@ -2336,7 +2359,7 @@ export class SessionRuntime {
 
   /** Security revocation cannot wait for the user to close Side Chats. */
   stopForComputerPolicyFailure(): Promise<void> {
-    this.sideChatRecovery.clear();
+    this.clearSavedSides();
     this.desiredRunning = false;
     this.cancelAutomaticRecovery();
     try { this.revokeComputerAccess(); }
@@ -4750,6 +4773,10 @@ export class SessionRuntime {
     if (mediaStopTimer) clearTimeout(mediaStopTimer);
     if (!mediaStopped) this.diagnostics.add('warn', 'bridge', 'native media cleanup is still awaiting confirmation');
     await this.oauthPersistence;
+    if (this.savedSidesLoading) {
+      this.savedSidesLoading = undefined;
+      this.savedSidesFailed = true;
+    }
     this.sideChatRecovery.interrupt();
     this.liveSideChats.clear();
     this.sideCommands.clear();
@@ -4871,7 +4898,7 @@ export class SessionRuntime {
   dispose(options?: { replacing?: boolean }): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
-    this.sideChatRecovery.clear();
+    this.clearSavedSides();
     this.desiredRunning = false;
     this.cancelAutomaticRecovery();
     this.metadataAdmissionBlocked = true;

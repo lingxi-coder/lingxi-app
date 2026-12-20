@@ -285,6 +285,19 @@ try {
   await check(`${theme}: child Goal cannot control parent execution`, `!sideFixture.state.parentPrompts.length && !sideFixture.state.promptSubmits && document.querySelector('.side-chat-panel [aria-label="Clear goal"]').disabled`);
   await run(`sideFixture.inner('${selected}', {type:'message_complete',message:{role:'user',blocks:[{type:'text',text:'/goal clear'}]}})`);
   await wait(`!document.querySelector('.goal-status')`);
+  await window.loadURL(`${url}?theme=${theme}&restored=${selected}&long=1`);
+  await wait(`document.querySelector('.side-chat-panel .transcript-history-loader button')`);
+  await check(`${theme}: recovered compact is terminal and only recent turns are visible`,
+    `!document.querySelector('.side-chat-panel .compact-status-elapsed') && document.querySelector('.side-chat-panel').innerText.includes('Compaction cancelled') && !document.querySelector('.side-chat-panel').innerText.includes('Recovered child prompt')`);
+  await run(`document.querySelector('.side-chat-panel .transcript-history-loader button').click()`);
+  await wait(`!document.querySelector('.side-chat-panel .transcript-history-loader')`);
+  await check(`${theme}: earlier Side Chat turns load without resending a prompt`,
+    `document.querySelector('.side-chat-panel').innerText.includes('Recovered child prompt') && !sideFixture.state.promptSubmits`);
+  await sideDraft('draft before invalid snapshot');
+  await run(`sideFixture.emit({ type: 'side_chat_snapshot', side_id: '${selected}', events_json: ['{'] })`);
+  await delay(100);
+  await check(`${theme}: invalid recovery preserves the draft and existing rows`,
+    `document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === 'draft before invalid snapshot' && document.querySelector('.side-chat-panel').innerText.includes('Recovered child prompt') && !sideFixture.state.promptSubmits`);
 
  }
 } catch (error) { errors.push(String(error)); }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
+import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sidePageStart, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
 
 test('/side parsing matches only a full invocation and preserves multiline initial input', () => {
   assert.equal(sideCreationInput('/side'), undefined);
@@ -164,4 +164,32 @@ test('repeated snapshots after engine recovery cannot restart an interrupted com
   assert.equal(switched.conversation.activeCompactionId, null);
   const row = switched.conversation.items[0];
   assert.ok(row.type === 'compaction' && row.status === 'cancelled');
+});
+
+test('paged replay matches sequential reduction across turns, delayed tools and active streams', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 12345 });
+  const events: Parameters<typeof replaySideChat>[2] = [];
+  for (let i = 0; i < 80; i++) {
+    events.push({ type: 'message_complete', message: { role: 'user', blocks: [{ type: 'text', text: 'prompt ' + i }] } } as any,
+      { type: 'turn_started', turn_id: i }, { type: 'text_delta', text: 'a' }, { type: 'text_delta', text: 'b' });
+    if (i === 1) events.push({ type: 'tool_use_started', id: 'late', tool: 'Read', input_json: '{}' } as any);
+    if (i === 75) events.push({ type: 'tool_use_result', id: 'late', tool: 'Read', result_json: '{}', is_error: false } as any);
+    if (i < 79) events.push({ type: 'message_complete' }, { type: 'turn_ended', outcome: { type: 'end_turn' } } as any);
+  }
+  const expected = events.reduce(reduceSideChat, newSideChat('child', 'parent'));
+  const actual = replaySideChat('child', 'parent', events);
+  assert.deepEqual(actual.conversation, expected.conversation);
+  assert.deepEqual(actual.desktop, expected.desktop);
+  const rows = actual.conversation.items;
+  let start = actual.historyStart!;
+  assert.equal(rows.length - start, 60);
+  const pages = rows.slice(start);
+  while (start) {
+    const next = sidePageStart(rows, start);
+    assert.ok(next < start);
+    pages.unshift(...rows.slice(next, start));
+    start = next;
+  }
+  assert.deepEqual(pages, rows);
+  assert.equal(replaySideChat('child', 'parent', events, { ...actual, historyStart: 0 }).historyStart, 0);
 });

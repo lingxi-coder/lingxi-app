@@ -65,11 +65,11 @@ test('quit flushes a pending save, cold startup restores only the same owner, ex
   assert.equal(first.size, 0);
   const folder = join(storage.root, readdirSync(storage.root)[0]!);
   assert.equal(readFileSync(join(folder, readdirSync(folder)[0]!), 'utf8'), '0');
-  assert.equal(store('foreign').load().size, 0);
-  assert.equal(store(session, '/other').load().size, 0);
-  assert.equal(store(session, '/project', 'chat').load().size, 0);
+  assert.equal((await store('foreign').load()).size, 0);
+  assert.equal((await store(session, '/other').load()).size, 0);
+  assert.equal((await store(session, '/project', 'chat').load()).size, 0);
   storage.account = () => 'bob';
-  assert.equal(store().load().size, 0);
+  assert.equal((await store().load()).size, 0);
   storage.account = () => 'alice';
   const next = new SideChatRecovery();
   next.attach(store());
@@ -89,10 +89,10 @@ test('quit flushes a pending save, cold startup restores only the same owner, ex
   next.requestEnd(child);
   next.observe({ type: 'side_chat_ended', side_id: child });
   next.clear();
-  assert.equal(store().load().size, 0);
+  assert.equal((await store().load()).size, 0);
 });
 
-test('idle expiry retains history, a damaged sibling does not block recovery, insecure storage never writes', (t) => {
+test('idle expiry retains history, a damaged sibling does not block recovery, insecure storage never writes', async (t) => {
   const { storage, store, warnings } = environment(t);
   const recovery = new SideChatRecovery();
   recovery.attach(store());
@@ -100,7 +100,7 @@ test('idle expiry retains history, a damaged sibling does not block recovery, in
   recovery.observe({ type: 'side_chat_ended', side_id: child });
   const folder = join(storage.root, readdirSync(storage.root)[0]!);
   writeFileSync(join(folder, 'a'.repeat(64) + '.enc'), 'invalid');
-  assert.ok(store().load().has(child));
+  assert.ok((await store().load()).has(child));
   assert.equal(warnings.length, 1);
   storage.vault.isEncryptionAvailable = () => false;
   recovery.observe(checkpoint('other'));
@@ -164,7 +164,7 @@ test('two desktop runtime owners can recover without a new prompt or broadcastin
   assert.deepEqual(readdirSync(join(storage.root, readdirSync(storage.root)[0]!)), []);
 });
 
-test('transient storage failure retries on quit and preserves sibling ordering across restart', (t) => {
+test('transient storage failure retries on quit and preserves sibling ordering across restart', async (t) => {
   const { storage, store, warnings } = environment(t);
   const recovery = new SideChatRecovery();
   const owner = store();
@@ -176,11 +176,11 @@ test('transient storage failure retries on quit and preserves sibling ordering a
   assert.equal(warnings.length, ids.length);
   storage.vault.isEncryptionAvailable = () => true;
   recovery.clear();
-  assert.deepEqual([...store().load().keys()], ids);
+  assert.deepEqual([...(await store().load()).keys()], ids);
   storage.account = () => 'another';
   assert.equal(owner.remove(ids[0]!), false);
   storage.account = () => 'alice';
-  assert.deepEqual([...store().load().keys()], ids);
+  assert.deepEqual([...(await store().load()).keys()], ids);
 });
 
 test('a pending local account read cannot prematurely bind side storage to anonymous', async (t) => {
@@ -260,4 +260,52 @@ test('a failed restore remains retriable in the same account and preserves raw h
   assert.equal(renderer.filter(e => e.type === 'side_chat_snapshot').length, 1);
   host.client = null;
   await runtime.dispose();
+});
+
+test('transient saves, idle expiry and explicit removal retry without a new checkpoint', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { storage, store } = environment(t);
+  const recovery = new SideChatRecovery();
+  recovery.attach(store());
+  storage.vault.isEncryptionAvailable = () => false;
+  recovery.observe(checkpoint());
+  recovery.observe(checkpoint('idle'));
+  recovery.observe({ type: 'side_chat_ended', side_id: 'idle' });
+  t.mock.timers.tick(500);
+  storage.vault.isEncryptionAvailable = () => true;
+  t.mock.timers.tick(1000);
+  assert.equal((await store().load()).size, 2);
+  storage.account = () => 'foreign';
+  recovery.requestEnd(child);
+  recovery.observe({ type: 'side_chat_ended', side_id: child });
+  storage.account = () => 'alice';
+  t.mock.timers.tick(500);
+  assert.deepEqual([...(await store().load()).keys()], ['idle']);
+  recovery.clear();
+});
+
+test('permanent failure has bounded backoff and disposal stops timers', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { storage, store, warnings } = environment(t);
+  const recovery = new SideChatRecovery();
+  recovery.attach(store());
+  storage.vault.isEncryptionAvailable = () => false;
+  recovery.observe(checkpoint());
+  for (const delay of [500, 1000, 2000, 4000, 8000, 16000]) t.mock.timers.tick(delay);
+  assert.equal(warnings.length, 5);
+  recovery.clear();
+  t.mock.timers.tick(60_000);
+  assert.equal(warnings.length, 6);
+});
+
+test('clearing a session while encrypted files are loading cannot restore the old owner', async t => {
+  const { store } = environment(t);
+  const recovery = new SideChatRecovery();
+  recovery.attach(store());
+  recovery.observe(checkpoint());
+  recovery.flush();
+  const pending = recovery.resumeSaved(() => assert.fail('obsolete owner'), () => assert.fail('unexpected failure'));
+  recovery.clear();
+  await pending;
+  assert.equal(recovery.size, 0);
 });

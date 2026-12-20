@@ -34,6 +34,10 @@ export class SideChatRecovery {
   private store?: SideChatStore;
   private readonly dirty = new Set<string>();
   private timer?: NodeJS.Timeout;
+  private retries = 0;
+  private retryTimer = false;
+  private readonly expired = new Map<string, SideCheckpoint>();
+  private generation = 0;
   private readonly changed = new Set<string>();
   private readonly failedRemovals = new Set<string>();
   private readonly ending = new Set<string>();
@@ -49,10 +53,12 @@ export class SideChatRecovery {
     this.store = store;
   }
 
-  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void): Promise<void> {
+  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void, loaded?: Map<string, SideCheckpoint>): Promise<void> {
     if (!this.store) return;
-    const entries = this.store.load();
+    const generation = this.generation;
+    const entries = loaded ?? await this.store.load();
     for (const [id, checkpoint] of entries) {
+      if (generation !== this.generation) return;
       if (this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
       this.checkpoints.set(id, checkpoint);
       try {
@@ -69,20 +75,39 @@ export class SideChatRecovery {
   private schedule(id: string): void {
     if (!this.store || !this.checkpoints.has(id)) return;
     this.dirty.add(id);
-    this.timer ??= setTimeout(() => this.flush(), 500).unref();
+    this.retries = 0;
+    this.scheduleFlush();
   }
 
-  flush(): void {
+  private scheduleFlush(): void {
+    // New work should never wait behind a previous failure's long backoff.
+    if (this.retries === 0 && this.retryTimer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    this.retryTimer = this.retries > 0;
+    this.timer ??= setTimeout(() => this.flush(), 500 * 2 ** this.retries).unref();
+  }
+
+  flush(final = false): void {
     clearTimeout(this.timer);
     this.timer = undefined;
     for (const id of this.failedRemovals) {
       if (this.store?.remove(id)) this.failedRemovals.delete(id);
+    }
+    for (const [id, checkpoint] of this.expired) {
+      if (this.store?.save(id, checkpoint)) this.expired.delete(id);
     }
     for (const id of this.dirty) {
       const checkpoint = this.checkpoints.get(id);
       if (checkpoint && this.store && !this.store.save(id, checkpoint)) continue;
       this.dirty.delete(id);
       this.changed.delete(id);
+    }
+    if (!this.dirty.size && !this.failedRemovals.size && !this.expired.size) this.retries = 0;
+    else if (!final && this.retries < 4) {
+      this.retries++;
+      this.scheduleFlush();
     }
   }
 
@@ -92,6 +117,7 @@ export class SideChatRecovery {
 
   observe(event: ClientEvent): boolean {
     if (event.type === 'side_chat_checkpoint') {
+      this.expired.delete(event.side_id);
       this.checkpoints.set(event.side_id, {
         context: event.checkpoint_json,
         events: event.events_json,
@@ -123,10 +149,19 @@ export class SideChatRecovery {
       // The engine also emits ended on idle expiry. Only an acknowledged
       // user action deletes the durable copy, never an idle eviction.
       if (this.ending.delete(event.side_id)) {
-        if (this.store && !this.store.remove(event.side_id)) this.failedRemovals.add(event.side_id);
+        this.expired.delete(event.side_id);
+        if (this.store && !this.store.remove(event.side_id)) {
+          this.failedRemovals.add(event.side_id);
+          this.retries = 0;
+          this.scheduleFlush();
+        }
       } else {
         const last = this.checkpoints.get(event.side_id);
-        if (last) this.store?.save(event.side_id, last);
+        if (last && this.store && !this.store.save(event.side_id, last)) {
+          this.expired.set(event.side_id, last);
+          this.retries = 0;
+          this.scheduleFlush();
+        }
       }
       this.checkpoints.delete(event.side_id);
       this.pending.get(event.side_id)?.reject(new Error('Side Chat ended during recovery.'));
@@ -161,6 +196,7 @@ export class SideChatRecovery {
   }
 
   interrupt(): void {
+    this.generation++;
     for (const pending of this.pending.values())
       pending.reject(new Error('Side Chat recovery was interrupted.'));
     this.pending.clear();
@@ -169,7 +205,11 @@ export class SideChatRecovery {
   clear(): void {
     this.interrupt();
     for (const id of this.changed) this.dirty.add(id);
-    this.flush();
+    this.flush(true);
+    this.failedRemovals.clear();
+    this.expired.clear();
+    this.retries = 0;
+    this.store = undefined;
     this.dirty.clear();
     this.changed.clear();
     this.ending.clear();

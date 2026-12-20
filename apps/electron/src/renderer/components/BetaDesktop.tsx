@@ -105,7 +105,7 @@ import {
   accountModelAvailability,
 } from '../bridge/modelCatalog';
 import { formatSessionMetadata, sidebarSessionTimestamp } from '../bridge/sessionPresentation';
-import { sessionsInLogicalScope } from '../bridge/conversationCatalog';
+import { groupSessionsByProject } from '../bridge/conversationCatalog';
 import { ALL_DESKTOP_COMMANDS } from '../bridge/desktopCommands';
 import {
   isSessionRemote,
@@ -541,17 +541,18 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     [scheduledWorkspace, settings?.projects, spaces?.projects, currentSpace, localAppProjects],
   );
   const generalPaths = useMemo(() => [...new Set([globalWorkspace, scheduledWorkspace].filter((path): path is string => Boolean(path)))], [globalWorkspace, scheduledWorkspace]);
+  const projectIds = useMemo(() => new Set(projects), [projects]);
   const ownedPaths = useMemo(() => [...new Set((spaces?.sessions ?? []).filter((owner) => owner.mode === currentSpace
-    && (owner.projectId === null || projects.includes(owner.projectId))).map((owner) => owner.projectPath))], [spaces?.sessions, currentSpace, projects]);
+    && (owner.projectId === null || projectIds.has(owner.projectId))).map((owner) => owner.projectPath))], [spaces?.sessions, currentSpace, projectIds]);
   const allPinnedSessions = settings?.pinnedSessions ?? [];
   const pinnedSessions = allPinnedSessions.filter((pin) => {
     const owner = spaces?.sessions.find((entry) => entry.projectPath === pin.projectPath && entry.sessionId === pin.sessionId);
     const row = bridge.bootstrap?.projectCatalogs?.[pin.projectPath]?.sessions.find((entry) => entry.uuid === pin.sessionId);
     return (owner?.mode ?? row?.mode) === currentSpace
-      && (!owner || owner.projectId === null || projects.includes(owner.projectId));
+      && (!owner || owner.projectId === null || projectIds.has(owner.projectId));
   });
   const archivedSessions = (settings?.archivedSessions ?? []).filter((session) => session.mode === currentSpace
-    && (session.projectId == null || projects.includes(session.projectId)));
+    && (session.projectId == null || projectIds.has(session.projectId)));
   // A Bot's folder is not a project: new chats started from the sidebar go to the selected project instead.
   const selectedProject = bridge.activeBotId !== undefined
     ? spaces?.navigation[currentSpace].projectId ?? undefined
@@ -858,7 +859,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
       .finally(() => setEditingProject((current) => current === projectPath ? null : current));
   }, [bridge.newSession, bridge.projectCreationOpen, bridge.resumeApprovalPending, onOpenChat]);
   const pinInput = (projectPath: string, sessionId: string, title: string) => ({ projectPath, sessionId, title });
-  const manualSessionOrder = settings?.sidebar?.manualSessionOrder ?? {};
+  const manualSessionOrder = useMemo(() => settings?.sidebar?.manualSessionOrder ?? {}, [settings?.sidebar?.manualSessionOrder]);
   const sortedSessions = useCallback((projectPath: string, sessions: readonly SessionRowDto[]) => {
     sessions = sessions.filter((session) => session.mode === currentSpace);
     if (chatSort === 'manual') {
@@ -886,15 +887,23 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
       return sidebarSessionTimestamp(right) - sidebarSessionTimestamp(left);
     });
   }, [chatSort, currentSpace, manualSessionOrder, visibleSession]);
-  const rowsForProject = useCallback((projectId: string) => {
-    const rows = sessionsInLogicalScope(bridge.bootstrap?.projectCatalogs, spaces?.sessions ?? [], currentSpace, projectId);
-    const paths = new Map(rows.map((row) => [row.session.uuid, row.projectPath]));
-    return sortedSessions(projectId, rows.map((row) => row.session))
-      .map((session) => ({ projectPath: paths.get(session.uuid)!, projectId, session }));
-  }, [bridge.bootstrap?.projectCatalogs, spaces?.sessions, currentSpace, sortedSessions]);
-  const globalSessions = useMemo(() => sessionsInLogicalScope(bridge.bootstrap?.projectCatalogs, spaces?.sessions ?? [],
-    currentSpace, null).sort((left, right) => sidebarSessionTimestamp(right.session) - sidebarSessionTimestamp(left.session)),
-  [bridge.bootstrap?.projectCatalogs, spaces?.sessions, currentSpace]);
+  const groupedSessions = useMemo(() => groupSessionsByProject(
+    bridge.bootstrap?.projectCatalogs, spaces?.sessions ?? [], currentSpace,
+  ), [bridge.bootstrap?.projectCatalogs, spaces?.sessions, currentSpace]);
+  // The flat list, search and project sections all consume the same sorted rows.
+  const projectRows = useMemo(() => {
+    const result = new Map<string, { projectPath: string; projectId: string; session: SessionRowDto }[]>();
+    for (const [projectId, rows] of groupedSessions) {
+      if (projectId === null) continue;
+      const paths = new Map(rows.map(row => [row.session.uuid, row.projectPath]));
+      result.set(projectId, sortedSessions(projectId, rows.map(row => row.session))
+        .map(session => ({ projectPath: paths.get(session.uuid)!, projectId, session })));
+    }
+    return result;
+  }, [groupedSessions, sortedSessions]);
+  const rowsForProject = useCallback((projectId: string) => projectRows.get(projectId) ?? [], [projectRows]);
+  const globalSessions = useMemo(() => [...(groupedSessions.get(null) ?? [])]
+    .sort((left, right) => sidebarSessionTimestamp(right.session) - sidebarSessionTimestamp(left.session)), [groupedSessions]);
   const allProjectSessions = useMemo(() => projects.flatMap((projectPath) => (
     rowsForProject(projectPath)
   )).sort((left, right) => {
@@ -3742,7 +3751,8 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
           <CommandResultPanel
             key={`${bridge.conversation.sessionKey}:${bridge.conversation.commandResult.id}`}
             item={bridge.conversation.commandResult}
-            usageSource={{ sessionId: activeSessionId ?? '', title: bridge.desktop.sessions.find(s => s.uuid === activeSessionId)?.title,
+            usageSource={{ sessionId: activeSessionId ?? '', title: bridge.bootstrap?.projectCatalogs?.[bridge.activeSession?.projectPath ?? '']?.sessions
+              .find(s => s.uuid === activeSessionId)?.title ?? bridge.desktop.sessions.find(s => s.uuid === activeSessionId)?.title,
               version: bridge.bootstrap?.versions?.app, accountWeek: bridge.providerAccounts?.accountWeek,
               loadContext: bridge.getSessionUsageContext }}
             onClose={() => { bridge.dismissCommandResult(); focusPrompt(); }}

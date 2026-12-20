@@ -1431,9 +1431,8 @@ export function useBridge(): UseBridge {
     const trusted = bootstrap?.workspace.trusted;
     if (!trusted) return;
     let cancelled = false;
-    // A runtime answers one command at a time, and a cold session listing
-    // parses every transcript of the project. Ask for it last so it never
-    // holds the controls this view needs first behind it.
+    // The host already supplies projectCatalogs. A second list_sessions here
+    // would scan every transcript on the same queue as the first user prompt.
     void Promise.all([
       host.command(activeSessionId, { type: 'list_models' }),
       host.command(activeSessionId, { type: 'get_conversation_controls' }),
@@ -1449,7 +1448,6 @@ export function useBridge(): UseBridge {
       FUSION_AVAILABLE && host.command(activeSessionId, { type: 'fusion_admin', command: { action: 'get_catalog' } }),
       host.command(activeSessionId, { type: 'plugin_admin', command: { action: 'get_catalog' } }),
       host.command(activeSessionId, { type: 'hook_admin', command: { action: 'get_document' } }),
-      host.command(activeSessionId, { type: 'list_sessions', limit: 100 }),
     ]).catch((cause) => {
       if (!cancelled && activeSessionIdRef.current === activeSessionId
         && !sessionLoadingRef.current && !removedRuntimeIds.current.has(activeSessionId)) setError(messageFrom(cause));
@@ -2433,7 +2431,6 @@ export function useBridge(): UseBridge {
 
   const refresh = useCallback(async () => {
     await Promise.all([
-      command({ type: 'list_sessions', limit: 100 }),
       command({ type: 'list_models' }),
       command({ type: 'get_conversation_controls' }),
       requestTaskList(),
@@ -2448,6 +2445,7 @@ export function useBridge(): UseBridge {
       FUSION_AVAILABLE && command({ type: 'fusion_admin', command: { action: 'get_catalog' } }),
       command({ type: 'plugin_admin', command: { action: 'get_catalog' } }),
       command({ type: 'hook_admin', command: { action: 'get_document' } }),
+      command({ type: 'list_sessions', limit: 100 }),
     ]);
   }, [command, requestTaskList]);
 

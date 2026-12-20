@@ -2229,6 +2229,7 @@ export class SessionRuntime {
   private readonly sideChatRecovery = new SideChatRecovery();
   private savedSidesOwner?: string;
   private savedSidesFailed = false;
+  private loadingSavedSides?: Promise<void>;
 
   private async openSavedSides(): Promise<void> {
     const storage = this.opts.sideChatStorage;
@@ -2239,6 +2240,7 @@ export class SessionRuntime {
     if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
       !this.opts.accessState?.().trusted) return;
     const account = storage.account();
+    if (this.savedSidesOwner === account && this.loadingSavedSides) return this.loadingSavedSides;
     if (this.savedSidesOwner === account && !this.savedSidesFailed) return;
     if (this.savedSidesOwner !== undefined && this.savedSidesOwner !== account) {
       if (this.liveSideChats.size || this.pendingSideCreates.size || this.sideChatRecovery.size) {
@@ -2257,11 +2259,18 @@ export class SessionRuntime {
       this.broadcastClientEvent({ type: 'side_chat_error', message: 'side_chat_local_recovery_failed' });
     };
     this.sideChatRecovery.attach(new SideChatStore(storage, account, this.sessionId, this.projectPath, this.sessionMode, warn));
-    void this.sideChatRecovery.resumeSaved(command => {
-      if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
-        !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
-      client.sendCommand(command);
-    }, warn).catch(() => warn('load'));
+    // Share the disk read with concurrent list/create requests. Do not make them
+    // wait up to 15 seconds per child for unrelated engine acknowledgements.
+    const loading = new Promise<void>(resolve => {
+      void this.sideChatRecovery.resumeSaved(command => {
+        if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
+          !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
+        client.sendCommand(command);
+      }, warn, resolve).catch(() => warn('load')).finally(resolve);
+    });
+    this.loadingSavedSides = loading;
+    try { await loading; }
+    finally { if (this.loadingSavedSides === loading) this.loadingSavedSides = undefined; }
   }
   private readonly sideCommands = new Map<string, Set<string>>();
   private readonly liveSideChats = new Set<string>();
@@ -4141,9 +4150,14 @@ export class SessionRuntime {
       }
     }
     if (validated.type.startsWith('side_chat_')) {
+      const ownerClient = this.client;
       if ((!this.ownedTranscriptPath || this.sessionHasHistory || this.recoveredLiveConnection) &&
         !this.needsSessionResume && !this.resumeOperationInProgress &&
-        (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) await this.openSavedSides();
+        (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) {
+        await this.openSavedSides();
+        if (ownerClient !== this.client || this.disposed || this.disposing) throw new Error('Side Chat owner changed');
+        authorize?.();
+      }
       if (this.savedSidesOwner !== undefined && this.opts.sideChatStorage?.account() !== this.savedSidesOwner)
         throw new Error('Side Chat account changed. Reopen this conversation.');
       const client = this.requireClient();
@@ -4750,6 +4764,10 @@ export class SessionRuntime {
     if (mediaStopTimer) clearTimeout(mediaStopTimer);
     if (!mediaStopped) this.diagnostics.add('warn', 'bridge', 'native media cleanup is still awaiting confirmation');
     await this.oauthPersistence;
+    if (this.loadingSavedSides) {
+      this.loadingSavedSides = undefined;
+      this.savedSidesFailed = true;
+    }
     this.sideChatRecovery.interrupt();
     this.liveSideChats.clear();
     this.sideCommands.clear();

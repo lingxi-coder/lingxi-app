@@ -91,7 +91,7 @@ async function run(phase: number) {
         event_json: JSON.stringify({ type: 'text_delta', text: 'cold restart marker' }),
       });
       recovery.clear();
-      assert.equal(store().load().size, 1);
+      assert.equal((await store().load()).size, 1);
       writeFileSync(join(root, 'expected-id'), id);
       const folder = join(root, 'saved', readdirSync(join(root, 'saved'))[0]!);
       const blob = readFileSync(join(folder, readdirSync(folder)[0]!));
@@ -134,7 +134,7 @@ async function run(phase: number) {
       recovery.requestEnd(id);
       client.sendCommand({ type: 'side_chat_end', side_id: id });
       await until(() => events.find((e) => e.type === 'side_chat_ended'));
-      assert.equal(store().load().size, 0);
+      assert.equal((await store().load()).size, 0);
     }
     console.log('phase', phase, 'pid', p.pid, 'OK');
   } finally {

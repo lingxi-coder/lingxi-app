@@ -32,6 +32,7 @@ export class SideChatRecovery {
   private readonly pending = new Map<string, PendingRestore>();
 
   private store?: SideChatStore;
+  private loading?: Set<string>;
   private readonly dirty = new Set<string>();
   private timer?: NodeJS.Timeout;
   private readonly changed = new Set<string>();
@@ -49,20 +50,33 @@ export class SideChatRecovery {
     this.store = store;
   }
 
-  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void): Promise<void> {
+  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void,
+    onRead?: () => void): Promise<void> {
     if (!this.store) return;
-    const entries = this.store.load();
-    for (const [id, checkpoint] of entries) {
-      if (this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
-      this.checkpoints.set(id, checkpoint);
-      try {
-        await this.restore(send, [[id, checkpoint]]);
-      } catch (error) {
-        if (this.checkpoints.get(id) === checkpoint) this.checkpoints.delete(id);
-        const message = error instanceof Error ? error.message : '';
-        warn(message === 'Side Chat recovery timed out.' ? 'timeout'
-          : message === 'invalid appended system prompt' ? 'append_prompt' : 'restore');
+    // Ignore a disk snapshot if its owner changed or a newer lifecycle event
+    // arrived while reading a file or awaiting an earlier sibling's snapshot.
+    const store = this.store;
+    const superseded = new Set<string>();
+    this.loading = superseded;
+    const current = () => store === this.store && this.loading === superseded;
+    try {
+      const entries = await store.load(current);
+      onRead?.();
+      for (const [id, checkpoint] of entries) {
+        if (!current()) return;
+        if (superseded.has(id) || this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
+        this.checkpoints.set(id, checkpoint);
+        try {
+          await this.restore(send, [[id, checkpoint]]);
+        } catch (error) {
+          if (this.checkpoints.get(id) === checkpoint) this.checkpoints.delete(id);
+          const message = error instanceof Error ? error.message : '';
+          warn(message === 'Side Chat recovery timed out.' ? 'timeout'
+            : message === 'invalid appended system prompt' ? 'append_prompt' : 'restore');
+        }
       }
+    } finally {
+      if (current()) this.loading = undefined;
     }
   }
 
@@ -118,6 +132,7 @@ export class SideChatRecovery {
       this.pending.get(event.side_id)?.reject(new Error(event.message));
     }
     if (event.type === 'side_chat_ended') {
+      this.loading?.add(event.side_id);
       this.dirty.delete(event.side_id);
       this.changed.delete(event.side_id);
       // The engine also emits ended on idle expiry. Only an acknowledged
@@ -161,6 +176,7 @@ export class SideChatRecovery {
   }
 
   interrupt(): void {
+    this.loading = undefined;
     for (const pending of this.pending.values())
       pending.reject(new Error('Side Chat recovery was interrupted.'));
     this.pending.clear();

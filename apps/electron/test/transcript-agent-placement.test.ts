@@ -198,3 +198,21 @@ test('Stage renders one named agent with its task and current status instead of 
   assert.ok(html.indexOf('Introduction') < html.indexOf('data-agent-id="agent:guide"'));
   assert.ok(html.indexOf('data-agent-id="agent:guide"') < html.indexOf('Final reply'));
 });
+
+test('main-only transcripts keep their grouped tools without rebuilding groups', () => {
+  const items = [tool('one'), tool('two'), message('reply')];
+  const agents = [agent('main')];
+  const rows = transcriptRows(items, false);
+  const anchors = anchorTranscriptAgents(new Map(), items, agents);
+  assert.equal(anchors.size, 0);
+  const result = placeTranscriptAgents(rows, items, agents, anchors);
+  assert.deepEqual(result, rows);
+  assert.equal(result[0], rows[0]);
+});
+
+test('repeated agent IDs keep the first matching card', () => {
+  const agents = [agent('a', 'completed'), agent('a')];
+  const [row] = placeTranscriptAgents([], [], agents, new Map([['a', null]]));
+  assert.ok(row?.type === 'agents');
+  assert.deepEqual(row.agents, [agents[0]]);
+});

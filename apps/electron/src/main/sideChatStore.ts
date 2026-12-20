@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SideCheckpoint } from './sideChatRecovery.js';
 
@@ -95,21 +96,25 @@ export class SideChatStore {
     }
   }
 
-  load(): Map<string, SideCheckpoint> {
+  // Keep a single encrypted file in flight. Each asynchronous read yields to
+  // the main loop before the next safeStorage and JSON operation.
+  async load(current: () => boolean = () => true): Promise<Map<string, SideCheckpoint>> {
     const result = new Map<string, SideCheckpoint>();
     let names: string[];
     try {
-      names = readdirSync(this.directory);
+      names = await readdir(this.directory);
     } catch (error) {
       if (!missing(error)) this.warn('read');
       return result;
     }
     for (const name of names) {
+      if (!current()) break;
       if (!/^[a-f0-9]{64}\.enc$/.test(name)) continue;
       let phase: 'read' | 'decrypt' | 'validate' = 'read';
       try {
         const file = join(this.directory, name);
-        const bytes = readFileSync(file);
+        const bytes = await readFile(file);
+        if (!current()) break;
         phase = 'decrypt';
         const plaintext = this.secureVault().decryptString(bytes);
         phase = 'validate';

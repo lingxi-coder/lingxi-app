@@ -135,8 +135,16 @@ async function main() {
       await wait("window.inboxFixture.noticeRows[0].seenAt !== null");
       assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false, true]);
       assert.equal(await run(`${messagesBadge}?.textContent`), '4');
-      await run('window.inboxFixture.resumeAssistant()');
+      await run('window.inboxFixture.resumeAssistant(60)');
       await wait(hasMainText('Earlier discussion, before the latest result.'));
+      await wait(hasMainText('Later message 59'));
+      await delay(450);
+      const { top, gap } = await run(`(() => {
+        const stage = document.querySelector('.desktop-stage');
+        return { top: stage.scrollTop, gap: stage.scrollHeight - stage.clientHeight - stage.scrollTop };
+      })()`);
+      assert.ok(top > 0 && Math.abs(gap) <= 1, `unread activity moved the session away from the end: top=${top}, gap=${gap}`);
+      assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'opening at the end preserves offscreen unread results');
       const [firstPresentation, secondPresentation] = await run('[window.inboxFixture.notifyFriend(), window.inboxFixture.notifyAssistant(false)]');
       await shown(firstPresentation);
       assert.equal(await run(`window.inboxFixture.presentationPending(${JSON.stringify(secondPresentation)})`), true);

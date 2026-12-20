@@ -148,11 +148,14 @@ function emit(type: string, properties: object) {
   const event = { sessionId: selected.sessionId, sequence: ++sequence, event: { type, ...properties } };
   for (const callback of eventListeners) callback(event);
 }
-function resumeAssistant() {
+function resumeAssistant(laterTurns = 0) {
   emit('session_resumed', { session_id: assistantId, mode: 'code', messages: [
     { role: 'user', blocks: [{ type: 'text', text: 'Check compatibility before the release.' }] },
     { role: 'assistant', blocks: [{ type: 'text', text: 'Earlier discussion, before the latest result.' }] },
     { role: 'assistant', transcript_uuid: resultUuid, blocks: [{ type: 'text', text: assistant.preview }] },
+    ...Array.from({ length: laterTurns }, (_, index) => ({
+      role: index % 2 ? 'assistant' : 'user', blocks: [{ type: 'text', text: `Later message ${index}` }],
+    })),
   ] });
 }
 function serve(uid: string | null, command: InboxCommand): unknown {

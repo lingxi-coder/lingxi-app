@@ -116,8 +116,8 @@ const noPairSnapshot = () => undefined;
 export function App() {
   const { locale, preference } = useI18n();
   useEffect(() => { void window.lingxi?.setInterfaceLocale?.(locale, preference === '').catch(() => undefined); }, [locale, preference]);
-  const [messageTarget, setMessageTarget] = useState<string | null>(null);
   const [messageRequest, setMessageRequest] = useState<{ projectPath: string; sessionId: string; uuid: string } | null>(null);
+  const [locatedTarget, setMessageTarget] = useState<typeof messageRequest>(null);
   const messageCompletion = useRef<((found: boolean) => void) | null>(null);
   const [terminalLinkScope, setTerminalLinkScope] = useState<TerminalScope | null>(null);
   const [scheduledTarget, setScheduledTarget] = useState<ScheduledLinkRequest | undefined>();
@@ -518,6 +518,15 @@ export function App() {
     || (sessionPicker !== null && !sessionPickerSuspended);
   const activeActivity = bridge.activeSession ? bridge.bootstrap?.projectCatalogs?.[bridge.activeSession.projectPath]?.sessions.find(row => row.uuid === bridge.activeSession!.sessionId)?.activity_json : undefined;
   const assistantVisible = page === 'chat' && !bridge.sessionLoading && !conversationCovered;
+  // Only an explicit message link owns the viewport. Inbox activity can arrive
+  // after resume and must never move the reader to an older result.
+  const messageTarget = locatedTarget && !bridge.sessionLoading
+    && bridge.activeSession?.projectPath === locatedTarget.projectPath
+    && bridge.activeSession.sessionId === locatedTarget.sessionId
+    && bridge.conversation.sessionKey === locatedTarget.sessionId ? locatedTarget.uuid : null;
+  useEffect(() => {
+    if (locatedTarget && !messageTarget) setMessageTarget(null);
+  }, [locatedTarget, messageTarget]);
   const assistantPreview = Boolean(messageTarget);
   const inboxReading = useAssistantInboxReading(inbox, bridge.activeSession?.sessionId,
     activeActivity, assistantVisible, assistantPreview);
@@ -970,7 +979,7 @@ export function App() {
       return;
     }
     if (bridge.conversation.sessionKey !== messageRequest.sessionId) return;
-    setMessageTarget(messageRequest.uuid);
+    setMessageTarget(messageRequest);
   }, [messageRequest, bridge.sessionLoading, bridge.activeSession?.sessionId, bridge.activeSession?.projectPath, bridge.conversation.sessionKey]);
   const onMessageLocated = useCallback((found: boolean) => {
     if (!messageCompletion.current) return;
@@ -1160,7 +1169,7 @@ export function App() {
                 <BotProposalAction.Provider value={botsAvailable && !bridge.sessionLoading ? reviewBotProposal : undefined}><Stage
                   history={bridge.sessionLoading ? undefined : bridge.history}
                   onLoadMoreHistory={bridge.sessionLoading ? undefined : bridge.loadMoreHistory}
-                  messageTarget={!bridge.sessionLoading && (!messageRequest || bridge.conversation.sessionKey === messageRequest.sessionId) ? messageTarget ?? inboxReading.firstUnreadUuid : null}
+                  messageTarget={messageTarget}
                   readingPreview={assistantPreview}
                   readingOwner={inbox.uid}
                   onReadingPosition={bridge.sessionLoading ? undefined : inboxReading.onReadingPosition}

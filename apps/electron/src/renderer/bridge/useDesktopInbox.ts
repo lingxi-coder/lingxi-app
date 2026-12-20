@@ -141,7 +141,6 @@ export function useAssistantInboxReading(inbox: ReturnType<typeof useDesktopInbo
     return () => { current = false; };
   }, [key, candidate, inbox.api, inbox.uid, inbox.snapshot.items]);
   const [page, setPage] = useState<{ key: string; cursor: number; baselineCursor: number; entries: AssistantReadingEntry[] }>();
-  const [target, setTarget] = useState<{ key: string; uuid: string }>();
   const [foreground, setForeground] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
   const [error, setError] = useState('');
   const latest = useRef({ item, page, foreground, visible, preview });
@@ -175,7 +174,7 @@ export function useAssistantInboxReading(inbox: ReturnType<typeof useDesktopInbo
   }, [observe]);
   useEffect(() => { observe(); }, [observe, item, page, foreground, visible, preview]);
   useEffect(() => () => reader?.leave(), [reader, sessionId, key]);
-  useEffect(() => { setTarget(undefined); setPage(undefined); position.current = undefined; setError(''); }, [key, inbox.uid]);
+  useEffect(() => { setPage(undefined); position.current = undefined; setError(''); }, [key, inbox.uid]);
   useEffect(() => {
     if (!item || !inbox.api) return;
     let current = true;
@@ -187,10 +186,9 @@ export function useAssistantInboxReading(inbox: ReturnType<typeof useDesktopInbo
         return { key: item.key, cursor: value.cursor, baselineCursor: value.baselineCursor,
           entries: [...rows.values()].sort((a, b) => a.cursor - b.cursor).slice(-200) };
       });
-      if (!preview && value.items[0]?.resultUuids[0]) setTarget(previous => previous?.key === item.key ? previous : { key: item.key, uuid: value.items[0]!.resultUuids[0]! });
     }).catch(() => { if (current) setError('READ_POSITION_UNAVAILABLE'); });
     return () => { current = false; };
-  }, [inbox.api, item?.key, item?.ref.generation, item?.sourceCursor, item?.readThrough, preview]);
+  }, [inbox.api, item?.key, item?.ref.generation, item?.sourceCursor, item?.readThrough]);
   const onReadingPosition = useCallback((value: AssistantReadingPosition) => {
     position.current = value;
     observe();
@@ -205,5 +203,5 @@ export function useAssistantInboxReading(inbox: ReturnType<typeof useDesktopInbo
       }).catch(() => setError('READ_POSITION_UNAVAILABLE'));
     }
   }, [observe, inbox.api]);
-  return { onReadingPosition, firstUnreadUuid: key && target?.key === key && !preview ? target.uuid : undefined, item, error };
+  return { onReadingPosition, item, error };
 }

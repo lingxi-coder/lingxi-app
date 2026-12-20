@@ -81,7 +81,7 @@ export function submittedSessionCatalogs(
       // Match sequential prepends: first positive row wins, later pending rows
       // precede earlier ones, and metadata-only duplicates move to the front.
       pending.delete(row.uuid);
-      pending.set(row.uuid, { ...saved, ...row });
+      pending.set(row.uuid, { ...saved, ...row, path: row.path || saved?.path || '' });
     }
     if (!pending.size) continue;
     if (result === catalogs) result = { ...catalogs };

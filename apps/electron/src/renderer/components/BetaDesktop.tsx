@@ -838,7 +838,8 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     const key = `${projectPath}\0${sessionId}`;
     setOpeningSessionKey(key);
     const row = bridge.bootstrap?.projectCatalogs?.[projectPath]?.sessions.find((session) => session.uuid === sessionId);
-    const opening = row
+    // First-message rows can precede the transcript. Let the host reopen the live session in that case.
+    const opening = row?.path
       ? bridge.openSession(projectPath, sessionId, { scope: 'current', transcriptPath: row.path })
       : bridge.openSession(projectPath, sessionId);
     void opening

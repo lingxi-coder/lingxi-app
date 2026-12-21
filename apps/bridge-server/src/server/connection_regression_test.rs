@@ -490,6 +490,22 @@ async fn editing_only_withdraws_the_requested_waiting_turn() {
             .handle_send_prompt("same text".into(), Vec::new(), Some(id))
             .await;
     }
+    connection
+        .on_frame(
+            Frame::Request(BridgeRequest {
+                trace_context: None,
+                id: 9,
+                method: "withdraw_queued_prompt".into(),
+                params: serialize_source(&serde_json::json!({"action": "capabilities"})).unwrap(),
+            }),
+            sink.clone(),
+        )
+        .await;
+    let Frame::Response(support) = next_frame(&mut socket).await else {
+        panic!("expected capability response")
+    };
+    assert!(deserialize_source::<bool>(&support.result.unwrap()).unwrap());
+    assert_eq!(connection.queued_prompt_payloads.lock().await.len(), 2);
     for (id, expected) in [(3, true), (3, false), (1, false)] {
         withdraw(id).await;
         let Frame::Response(reply) = next_frame(&mut socket).await else {

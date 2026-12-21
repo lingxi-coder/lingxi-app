@@ -5921,6 +5921,20 @@ impl FramePump for BridgeConnection {
                     struct Withdrawal {
                         turn_id: u64,
                     }
+                    // An older bridge may ignore unknown methods. Let the client
+                    // probe this socket before it waits for a definitive receipt.
+                    if params.string_at("/action") == Some("capabilities")
+                        && params
+                            .object_entries()
+                            .is_some_and(|entries| entries.len() == 1)
+                    {
+                        let _ = out.send(Frame::Response(BridgeResponse {
+                            id,
+                            result: Some(serialize_source(&true).expect("boolean response")),
+                            error: None,
+                        }));
+                        return;
+                    }
                     let response = match deserialize_source::<Withdrawal>(&params) {
                         Ok(Withdrawal { turn_id }) if turn_id > 0 => {
                             let _handoff = self.turn_handoff.lock().await;
@@ -5933,9 +5947,7 @@ impl FramePump for BridgeConnection {
                         }
                         _ => Self::error_response(id, "invalid queued turn id"),
                     };
-                    if let Some(sink) = self.out.lock().await.as_ref() {
-                        let _ = sink.send(response);
-                    }
+                    let _ = out.send(response);
                     return;
                 }
                 if method == "telemetry_disable" {

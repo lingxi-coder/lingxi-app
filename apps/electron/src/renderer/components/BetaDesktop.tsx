@@ -3442,9 +3442,17 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
 
   const editPendingPrompt = async (sessionId: string, prompt: NarrationRunItem) => {
     if (withdrawing.current.has(sessionId)) return;
+    const generation = draftGenerationFor(sessionId);
     withdrawing.current.add(sessionId);
     try {
-      const token = await bridge.withdrawPendingPrompt(sessionId, prompt);
+      // Once a newer draft owns the editor, leave the withdrawn message as
+      // an unsent history row. Never splice the two messages together.
+      const token = await bridge.withdrawPendingPrompt(sessionId, prompt, () => {
+        if (draftGenerationFor(sessionId) !== generation || !input.current) return false;
+        if (draftSessionId.current !== sessionId) return !draftsBySession.current.has(sessionId);
+        return !imageAttachmentsRef.current.length && !input.current.querySelector('[data-file-mention], [data-context-mention]')
+          && !(input.current.textContent ?? '').split(ZERO_WIDTH_SPACE).join('').length;
+      });
       if (!token) return;
       const original = submittedDrafts.current.get(token);
       const restored = document.createElement('div');
@@ -3456,18 +3464,12 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       })) ?? [];
       const editor = input.current;
       if (!editor || draftSessionId.current !== sessionId) {
-        const saved = draftsBySession.current.get(sessionId);
-        if (saved) restored.insertAdjacentHTML('beforeend', '\n\n' + saved.html);
-        draftsBySession.current.set(sessionId, { ...richPromptSnapshot(restored), html: restored.innerHTML,
-          images: [...images, ...(saved?.images ?? [])] });
+        draftsBySession.current.set(sessionId, { ...richPromptSnapshot(restored), html: restored.innerHTML, images });
         bumpDraftGeneration(sessionId);
         return;
       }
-      // Keep any typing that arrived while the engine confirmed withdrawal.
-      if (editor.textContent || editor.querySelector('[data-file-mention], [data-context-mention]')) {
-        editor.prepend(...restored.childNodes, '\n\n');
-      } else editor.replaceChildren(...restored.childNodes);
-      if (images.length) setImageAttachments(current => [...images, ...current]);
+      editor.replaceChildren(...restored.childNodes);
+      if (images.length) setImageAttachments(images);
       if (prompt.visualizationContext) setVisualizationChip(prompt.visualizationContext);
       setSendFailure(null);
       placeRecalledCaret(editor);
@@ -3511,7 +3513,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
         if (!sideChat && item.delivery === 'pending') pending = item;
         else entries.push(item.text);
       }
-      if (pending) {
+      if (pending?.transcriptRowToken && bridge.canWithdrawPendingPrompt(activeSessionId, pending.transcriptRowToken)) {
         event.preventDefault();
         if (!imageReads && !visualizationChip && !event.repeat) void editPendingPrompt(activeSessionId, pending);
         return true;

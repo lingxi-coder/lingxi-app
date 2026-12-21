@@ -101,6 +101,9 @@ test('editing takes only the latest waiting row and never overwrites a newer sid
   assert.equal(editQueuedPrompt(both, first.queued[0]!), both);
   const typing = { ...both, draft: 'newer typing' };
   assert.equal(editQueuedPrompt(typing, row), typing);
+  const placeholder = editQueuedPrompt({ ...both, draft: '\n' }, row);
+  assert.deepEqual(placeholder.queued, first.queued);
+  assert.equal(placeholder.draft, row.text);
   const edited = editQueuedPrompt(both, row);
   assert.deepEqual(edited.queued, first.queued);
   assert.equal(edited.draft, 'same');

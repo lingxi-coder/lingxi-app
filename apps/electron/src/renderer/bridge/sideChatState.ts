@@ -47,7 +47,9 @@ export function queueSidePrompt(side: SideChatState, sentAt: number): SideChatSt
 }
 
 export function editQueuedPrompt(side: SideChatState, row: WaitingPrompt): SideChatState {
-  if (side.closing || side.restoring || side.draft || side.images.length || side.queued.at(-1) !== row) return side;
+  // A contenteditable placeholder <br> serializes to one newline after Backspace.
+  if (side.closing || side.restoring || (side.draft && side.draft !== '\n')
+    || side.images.length || side.queued.at(-1) !== row) return side;
   return { ...side, queued: side.queued.slice(0, -1), draft: row.text,
     images: row.attachments, draftRevision: side.draftRevision + 1 };
 }

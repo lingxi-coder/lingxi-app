@@ -225,6 +225,7 @@ export class BridgeClient extends EventEmitter {
   private readonly opts: BridgeClientOptions;
   private ws: WebSocket | null = null;
   private desktopSocket?: WebSocket | null;
+  private withdrawalSocket?: WebSocket;
   private lockfile: Lockfile | null = null;
   private serverHello: ServerHello | null = null;
 
@@ -444,6 +445,7 @@ export class BridgeClient extends EventEmitter {
       this.streamClosed = false;
     }
     this.desktopSocket = undefined;
+    this.withdrawalSocket = undefined;
     this.ws = ws;
 
     await new Promise<void>((resolve, reject) => {
@@ -958,7 +960,16 @@ export class BridgeClient extends EventEmitter {
   /** True only if the prompt was still queued and was removed before it started. */
   async withdrawQueuedPrompt(turnId: number): Promise<boolean> {
     if (!Number.isSafeInteger(turnId) || turnId <= 0) throw new Error('invalid queued turn id');
-    const removed = await this.request('withdraw_queued_prompt', { turn_id: turnId });
+    const socket = this.ws;
+    if (!socket) throw new Error('Prompt withdrawal requires a connection');
+    if (this.withdrawalSocket !== socket) {
+      const supported = await this.request('withdraw_queued_prompt', { action: 'capabilities' }, 3000);
+      if (supported !== true || this.ws !== socket) throw new Error('Prompt withdrawal unavailable');
+      this.withdrawalSocket = socket;
+    }
+    // The server may have already removed the prompt. Keep the correlation
+    // until the receipt arrives or onClose retires this socket's requests.
+    const removed = await this.request('withdraw_queued_prompt', { turn_id: turnId }, null);
     if (typeof removed !== 'boolean') throw new Error('invalid queued prompt withdrawal response');
     return removed;
   }
@@ -1093,6 +1104,7 @@ export class BridgeClient extends EventEmitter {
 
   private onClose(code: number, reason: string, socket = this.ws): void {
     if (this.desktopSocket === socket) this.desktopSocket = undefined;
+    if (this.withdrawalSocket === socket) this.withdrawalSocket = undefined;
     for (const [id, pending] of this.pendingResponses) {
       if (pending.socket !== socket) continue;
       this.pendingResponses.delete(id);

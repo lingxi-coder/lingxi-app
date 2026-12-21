@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { app, BrowserWindow } from 'electron';
+
+app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
+app.commandLine.appendSwitch('disable-gpu');
+async function runTests() {
+  await app.whenReady();
+  const window = new BrowserWindow({ show: false, width: 1440, height: 940, webPreferences: { sandbox: true, backgroundThrottling: false } });
+  const web = window.webContents;
+  const run = script => web.executeJavaScript(script);
+  const main = '.beta-composer:not(.side-chat-composer) .beta-rich-prompt';
+  const side = '.side-chat-panel .beta-rich-prompt';
+  const value = (selector = main) => run(`document.querySelector('${selector}').textContent`);
+  const wait = async condition => {
+    for (let i = 0; i < 300; i++) {
+      if (await run(`Boolean(${condition})`)) return;
+      await delay(25);
+    }
+    throw new Error(`Timed out waiting for ${condition}\n${await run('document.body.innerText')}`);
+  };
+  const load = async () => {
+    await window.loadURL(process.argv.find(arg => arg.startsWith('http://')));
+    await wait("document.body.innerText.includes('The main task is running')");
+  };
+  const draft = async (text, selector = main) => {
+    await run(`(() => {
+      const editor = document.querySelector('${selector}');
+      editor.focus();
+      editor.textContent = ${JSON.stringify(text)};
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    })()`);
+    await delay(40);
+  };
+  const key = async (keyCode, modifiers = []) => {
+    web.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    web.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+    await delay(50);
+  };
+  const send = async (text, selector = main) => {
+    await draft(text, selector);
+    await key('Enter');
+    await wait(`document.querySelector('${selector}').textContent === ''`);
+  };
+  const focusEmpty = async () => {
+    assert.equal(await value(), '');
+    await run(`(() => {
+      const editor = document.querySelector('${main}');
+      editor.focus();
+      getSelection().collapse(editor, 0);
+    })()`);
+  };
+  const end = "sideFixture.emit({type:'turn_ended',outcome:{type:'cancelled'},cost:{formatted:''}})";
+  const failed = 'document.querySelector(\'[data-delivery="failed"]\')';
+  const pending = 'document.querySelector(\'[data-delivery="pending"]\')';
+  const busy = 'document.querySelector(\'[aria-label="Send pending message"]\')';
+
+  await load();
+  await send('withdrawn text');
+  await wait(pending);
+  await run(`(() => {
+    const withdraw = window.lingxi.withdrawPendingPrompt;
+    window.lingxi.withdrawPendingPrompt = (...args) => new Promise(resolve => {
+      window.confirmWithdrawal = () => resolve(withdraw(...args));
+    });
+  })()`);
+  await key('Up', ['shift']);
+  assert.equal(await run('typeof window.confirmWithdrawal'), 'undefined');
+  await focusEmpty();
+  await key('Up');
+  await wait('!!window.confirmWithdrawal');
+  await draft('new draft');
+  await run('window.confirmWithdrawal()');
+  await wait(`${failed}?.innerText.includes('withdrawn text') && !${pending}`);
+  assert.equal(await value(), 'new draft');
+  await key('Enter');
+  await wait('sideFixture.parentQueue.size === 1');
+  assert.deepEqual(await run('[...sideFixture.parentQueue.values()]'), ['new draft']);
+
+  await load();
+  await send('lost follow-up');
+  await wait(pending);
+  await run(`sideFixture.disconnect(); ${end}; sideFixture.refresh(false); sideFixture.reconnect()`);
+  await wait(`${failed}?.innerText.includes('lost follow-up') && !${pending}`);
+  await run(`window.withdrawals = 0;
+    window.lingxi.withdrawPendingPrompt = async () => { window.withdrawals++; return null; }; void 0`);
+  await focusEmpty();
+  await key('Up');
+  assert.equal(await value(), 'lost follow-up');
+  await key('Down');
+  assert.equal(await value(), '');
+  await send('after reconnect');
+  await run("sideFixture.emit({type:'turn_started', turn_id:[...sideFixture.parentQueue.keys()][0]})");
+  await focusEmpty();
+  await key('Up');
+  assert.equal(await value(), 'after reconnect');
+  await key('Up');
+  assert.equal(await value(), 'lost follow-up');
+  assert.equal(await run('window.withdrawals'), 0);
+
+  for (const command of ['/compact', '/local']) {
+    await load();
+    await run(`${end}; sideFixture.refresh(false)`);
+    await wait(`!${busy}`);
+    await run(`(() => {
+      const original = window.lingxi.command;
+      window.lingxi.command = (session, command) => {
+        if (['run_slash_command', 'force_compact'].includes(command.type)) window.issued = command;
+        return original(session, command);
+      };
+    })()`);
+    await send(command);
+    await wait('!!window.issued');
+    if (command === '/compact') {
+      await run(`sideFixture.emit({type:'compaction_status', phase:'preparing'});
+        window.lingxi.sendPrompt = (_session, text, _images, id) => {
+          sideFixture.parentQueue.set(id, text);
+          return new Promise(resolve => { window.finish = () => resolve('withdrawn'); });
+        }; void 0`);
+    }
+    await send('queued during command');
+    await wait(pending);
+    if (command === '/compact') await run('sideFixture.refresh(true)');
+    await focusEmpty();
+    await key('Up');
+    await wait(`!${pending}`);
+    assert.equal(await value(), 'queued during command');
+    if (command === '/compact') {
+      await run(`window.finish(); sideFixture.emit({type:'compaction_status',phase:'complete'});
+        sideFixture.emit({type:'compaction_completed',messages_before:8,messages_after:2,summary:'summary'})`);
+    } else {
+      await run("sideFixture.emit({type:'slash_command_result',turn_id:window.issued.turn_id,display:'local result',is_error:false})");
+    }
+    await wait(`!${busy}`);
+    await draft('');
+    assert.equal(await run('!!document.querySelector(\'[aria-label="Stop current turn"]:enabled\')'), false);
+  }
+
+  await load();
+  await send('/side question');
+  await wait("document.querySelector('.side-chat-panel')?.innerText.includes('A Side Chat keeps')");
+  await run('sideFixture.state.holdNextTurn=true');
+  await send('running', side);
+  await wait('!!document.querySelector(\'[aria-label="Stop Side Chat"]:enabled\')');
+  await send('waiting', side);
+  await wait(pending);
+  await draft('x', side);
+  await key('Backspace');
+  assert.equal(await value(side), '');
+  await key('Up');
+  await wait(`!${pending}`);
+  assert.equal(await value(side), 'waiting');
+  assert.equal(await value(), '');
+  window.destroy();
+}
+
+runTests().then(() => app.exit(0), error => {
+  console.error(error);
+  app.exit(1);
+});

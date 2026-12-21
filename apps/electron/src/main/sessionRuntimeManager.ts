@@ -1016,9 +1016,11 @@ export class SessionRuntimeManager {
       }
       return runtime.sendComposerPrompt(ready, text, images, turnId, visualizationContext);
     });
-    ipcMain.handle(CH_WITHDRAW_PROMPT, (event: IpcMainInvokeEvent, sessionId: unknown, turnId: unknown) => {
+    ipcMain.handle(CH_WITHDRAW_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, turnId: unknown) => {
       this.assertSender(event);
-      return this.requireById(sessionId).withdrawPendingPrompt(turnId);
+      const runtime = this.requireById(sessionId);
+      if (!await runtime.withdrawPendingPrompt(turnId)) return null;
+      return { foregroundActive: runtime.foregroundTurnActive };
     });
     ipcMain.handle(CH_VISUALIZATION_MOUNT, (event: IpcMainInvokeEvent, sessionId: unknown, reference: unknown, theme: unknown, locale: unknown, expanded: unknown) => {
       this.assertSender(event);

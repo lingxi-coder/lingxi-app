@@ -6,6 +6,8 @@ import '../../src/renderer/global.css';
 const projectPath = '/fixture/LingXi';
 const activeSession = { mode: 'code' as const, projectId: projectPath, projectPath, sessionId: 'parent' };
 const connectionCallbacks = new Set<(envelope: any) => void>();
+const shownCallbacks = new Set<(snapshot: unknown) => void>();
+let foregroundActive = false;
 const records = new Map<string, string[]>();
 const restoredId = new URLSearchParams(location.search).get('restored');
 if (restoredId) records.set(restoredId, [
@@ -26,11 +28,26 @@ if (restoredId && new URLSearchParams(location.search).has('long')) {
 const callbacks = new Set<(envelope: any) => void>();
 const parentQueue = new Map<number, string>();
 const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, busyOnce: false, rejectNext: false, delayAck: false, failCleanup: false };
-const emit = (event: any) => { const envelope = { sessionId: 'parent', sequence: ++state.sequence, event }; callbacks.forEach((callback) => callback(envelope)); };
+const emit = (event: any) => {
+  if (event.type === 'turn_started') {
+    foregroundActive = true;
+    parentQueue.delete(event.turn_id);
+  }
+  if (event.type === 'turn_ended') foregroundActive = false;
+  const envelope = { sessionId: 'parent', sequence: ++state.sequence, event };
+  callbacks.forEach(callback => callback(envelope));
+};
 const models = { type: 'model_list', models: ['openai/gpt-6.1-sol', 'openai/gpt-6-sol'], current: 'openai/gpt-6.1-sol' };
 const controls = { type: 'conversation_controls_changed', controls: { qualified_model: 'openai/gpt-6.1-sol', permission: { requested: 'default', effective: 'default', options: [] }, reasoning: { requested: { type: 'level', id: 'xhigh' }, effective: { type: 'level', id: 'xhigh' }, spec: { options: [{ selection: { type: 'level', id: 'high' }, persistable: true }, { selection: { type: 'level', id: 'xhigh' }, persistable: true }], provider_default: { type: 'level', id: 'high' }, forced_reasoning: false, editable: true } } } };
 const inner = (side_id: string, event: any) => { records.get(side_id)?.push(JSON.stringify(event)); emit({ type: 'side_chat_event', side_id, event_json: JSON.stringify(event) }); };
-(window as any).sideFixture = { state, emit, inner, parentQueue, reconnect: () => connectionCallbacks.forEach((callback) => callback({ sessionId: 'parent', event: { status: 'connected' } })) };
+const connection = (status: string) => connectionCallbacks.forEach(callback => callback({ sessionId: 'parent', event: { status } }));
+const refresh = (turnActive: boolean) => {
+  snapshot.revision++;
+  snapshot.runtimes[0]!.turnActive = turnActive;
+  shownCallbacks.forEach(callback => callback(structuredClone(snapshot)));
+};
+(window as any).sideFixture = { state, emit, inner, parentQueue, refresh, reconnect: () => connection('connected'),
+  disconnect: () => { parentQueue.clear(); connection('disconnected'); } };
 const snapshot = {
   revision: 1,
   conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: [projectPath], selectedProject: projectPath, activeSession }),
@@ -43,11 +60,13 @@ const snapshot = {
   platform: 'darwin', isElectron: true,
   onEvent: (callback: any) => { callbacks.add(callback); return () => callbacks.delete(callback); }, onConnectionStateChanged: (callback: any) => { connectionCallbacks.add(callback); return () => connectionCallbacks.delete(callback); }, onPermission: () => () => {}, onComputerAccess: () => () => {},
   bootstrap: async () => snapshot,
+  onConversationShown: (callback: (snapshot: unknown) => void) => { shownCallbacks.add(callback); return () => shownCallbacks.delete(callback); },
   sendPrompt: async (_session: string, text: string, _images: unknown, turnId: number) => {
     state.parentPrompts.push(text);
     parentQueue.set(turnId, text);
   },
-  withdrawPendingPrompt: async (session: string, turnId: number) => session === 'parent' && parentQueue.delete(turnId),
+  withdrawPendingPrompt: async (session: string, turnId: number) => session === 'parent' && parentQueue.delete(turnId)
+    ? { foregroundActive } : null,
   listProjectSessions: async () => ({ projectPath, sessions: [] }),
   command: async (_session: string, command: any) => {
     if (command.type === 'side_chat_create') {

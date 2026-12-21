@@ -303,6 +303,19 @@ export function removePendingUserPrompt(state: ConversationState, prompt: RunIte
   return reindexAfterRemoval(state, state.items.filter(item => item !== prompt), new Set([prompt.id]), new Set());
 }
 
+/** Keep interrupted prompts available to ordinary history without claiming a live queue entry. */
+export function failPendingUserPrompts(state: ConversationState, tokens: ReadonlySet<string>): ConversationState {
+  if (!tokens.size) return state;
+  let changed = false;
+  const items = state.items.map(item => {
+    if (item.type !== 'narration' || item.role !== 'user' || item.delivery !== 'pending'
+      || !item.transcriptRowToken || !tokens.has(item.transcriptRowToken)) return item;
+    changed = true;
+    return { ...item, delivery: 'failed' as const };
+  });
+  return changed ? { ...state, items } : state;
+}
+
 function reindexAfterRemoval(state: ConversationState, items: RunItem[], removedIds: Set<string>, removedUuids: Set<string>): ConversationState {
   const indexById = firstIndexById(items);
   const toolIndex: Record<string, number> = {};

@@ -61,9 +61,65 @@ test('a stale targeted cancel does not clear another pending prompt hydration', 
   assert.deepEqual(h.prompts, [{ text: 'current voice prompt', turnId: 456 }]);
 });
 
+test('withdrawal before readiness or during compact prevents dispatch without a send failure', async t => {
+  const h = fixture(); t.after(() => h.runtime.dispose());
+  const starting = h.runtime.sendComposerPrompt(Promise.resolve(), 'during startup', [], 20, undefined);
+  assert.equal(await h.runtime.withdrawPendingPrompt(20), true);
+  assert.equal(await starting, 'withdrawn');
+  h.internal.setCompactionActive(true);
+  const waiting = h.runtime.sendComposerPrompt(Promise.resolve(), 'during compact', [], 21, undefined);
+  const other = h.runtime.sendComposerPrompt(Promise.resolve(), 'keep this one', [], 22, undefined);
+  await Promise.resolve();
+  assert.equal(h.internal.pendingPromptHydrations.size, 2);
+  assert.equal(await h.runtime.withdrawPendingPrompt(21), true);
+  assert.equal(h.internal.pendingPromptHydrations.size, 1);
+  assert.equal(await h.runtime.withdrawPendingPrompt(21), false);
+  h.internal.setCompactionActive(false);
+  assert.equal(await waiting, 'withdrawn');
+  await other;
+  assert.deepEqual(h.prompts, [{ text: 'keep this one', turnId: 22 }]);
+  assert.deepEqual(h.cancels, []);
+});
+
+test('only a confirmed queued withdrawal drops its journal entry and leaves the foreground running', async t => {
+  const h = fixture(); t.after(() => h.runtime.dispose());
+  const requests: number[] = [];
+  h.internal.client.withdrawQueuedPrompt = async (id: number) => { requests.push(id); return id === 43; };
+  h.runtime.sendPrompt('active', [], 41);
+  h.client.emit('event', { type: 'turn_started', turn_id: 41 });
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'same', [], 42, undefined);
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'same', [], 43, undefined);
+  assert.equal(await h.runtime.withdrawPendingPrompt(41), false);
+  assert.equal(await h.runtime.withdrawPendingPrompt(43), true);
+  assert.equal(await h.runtime.withdrawPendingPrompt(43), false);
+  assert.equal(await h.runtime.withdrawPendingPrompt(42), false);
+  assert.deepEqual(requests, [43, 42]);
+  assert.deepEqual(h.runtime.remoteView().prompts.map(row => row.turnId), [41, 42]);
+  assert.deepEqual([...h.internal.unconsumedReplayPrompts.values()].map(prompt => prompt.turnId), [42]);
+  assert.equal(h.internal.activeTurnId, 41);
+  assert.equal(h.internal.cancellingTurn, false);
+  assert.deepEqual(h.cancels, []);
+});
+
+test('a display-only slash terminal releases the slot after its waiting prompt was withdrawn', async t => {
+  const h = fixture(); t.after(() => h.runtime.dispose());
+  h.internal.client.sendCommand = () => {};
+  h.internal.client.withdrawQueuedPrompt = async (id: number) => id === 82;
+  await h.runtime.dispatchCommand({ type: 'run_slash_command', raw: '/local', images: [], turn_id: 81 });
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'intervening input', [], 82, undefined);
+  assert.equal(h.internal.activeTurnId, 82);
+  assert.equal(await h.runtime.withdrawPendingPrompt(82), true);
+  assert.equal(h.internal.activeTurnId, undefined);
+  assert.equal(h.runtime.foregroundTurnActive, false);
+  assert.equal(h.runtime.hasActiveWork, true, 'the slash command still owns its own work');
+  h.client.emit('event', { type: 'slash_command_result', turn_id: 81, display: 'local result', is_error: false });
+  assert.equal(h.runtime.hasActiveWork, false);
+  assert.deepEqual(h.cancels, []);
+});
+
 test('manager IPC forwards the captured session and admission turn identity', async (t) => {
   const { SessionRuntimeManager } = await import('../src/main/sessionRuntimeManager.js');
-  const { ipcMain, CH_SEND_PROMPT, CH_CANCEL } = await import('../src/main/bridgeIpc.js');
+  const { ipcMain, CH_SEND_PROMPT, CH_WITHDRAW_PROMPT, CH_CANCEL } = await import('../src/main/bridgeIpc.js');
   const handles = new Map<string, (...args: any[]) => any>();
   const previousHandle = ipcMain.handle;
   const previousRemove = ipcMain.removeHandler;
@@ -83,6 +139,17 @@ test('manager IPC forwards the captured session and admission turn identity', as
   manager.registerWindow(window, window.mainFrame.url);
   manager.registerIpc();
   const event = { sender: window, senderFrame: window.mainFrame };
+  const preparing = handles.get(CH_SEND_PROMPT)!(event, ref.sessionId, 'edit during startup', [], 986);
+  assert.deepEqual(await handles.get(CH_WITHDRAW_PROMPT)!(event, ref.sessionId, 986), { foregroundActive: false });
+  assert.equal(await preparing, 'withdrawn');
+  internal.setCompactionActive(true);
+  const compactWait = handles.get(CH_SEND_PROMPT)!(event, ref.sessionId, 'edit while compacting', [], 988);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runtime.summary.turnActive, true);
+  assert.deepEqual(await handles.get(CH_WITHDRAW_PROMPT)!(event, ref.sessionId, 988), { foregroundActive: false });
+  internal.setCompactionActive(false);
+  assert.equal(await compactWait, 'withdrawn');
+  assert.equal(runtime.turnActive, false);
   await handles.get(CH_SEND_PROMPT)!(event, ref.sessionId, 'owned voice prompt', [], 987);
   handles.get(CH_CANCEL)!(event, ref.sessionId, 987);
   assert.deepEqual(calls, [{ text: 'owned voice prompt', options: { images: [], turnId: 987 } }, { cancel: 987 }]);

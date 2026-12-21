@@ -364,12 +364,13 @@ export class SessionRuntime {
   private replayCheckpointRequest: Promise<void> | undefined;
   private replayCheckpointAttempt: { client: BridgeClient; generation: number; sequence: number } | undefined;
   /** Only confirmed engine starts consume a journaled prompt, including queued sends. */
-  private readonly unconsumedReplayPrompts = new Map<number, number>();
+  private readonly unconsumedReplayPrompts = new Map<number, { turnId: number; composer: boolean }>();
   private replayPromptOverflow = false;
   private replayStartedTurn: { turnId: number | undefined } | undefined;
   /** Names this instance, so that a recreated runtime for the same session never reuses an epoch. */
   readonly runtimeId = randomBytes(6).toString('hex');
   private remoteBaseSequence = 0;
+  private remotePromptRevision = 0;
   private readonly remoteObservers = new Set<RemoteObserver>();
   private promptJournal: PromptJournalEntry[] = [];
   private interactionRecords: InteractionRecord[] = [];
@@ -628,6 +629,7 @@ export class SessionRuntime {
   }
 
   private readonly pendingPromptHydrations = new Map<symbol, number | undefined>();
+  private readonly preparingComposerPrompts = new Map<number, { withdrawn: boolean }>();
   private verifiedRealtimeAudio = false;
   get realtimeAudioSupported(): boolean { return this.verifiedRealtimeAudio && this.connectionState.status === 'connected'; }
   private readonly realtimeAudioSubscribers = new Set<(eventJson: string) => void>();
@@ -1336,8 +1338,11 @@ export class SessionRuntime {
   }
 
   get turnActive(): boolean {
-    return this.activeTurn || !!this.desktopTurn || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
+    return this.foregroundTurnActive || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
   }
+
+  /** Local preparation can keep a session busy without an engine turn. */
+  get foregroundTurnActive(): boolean { return this.activeTurn || !!this.desktopTurn; }
 
   get hasActiveAudio(): boolean { return this.audioOperations > 0; }
   get hasActiveMetadata(): boolean { return this.metadataOperations > 0; }
@@ -1526,7 +1531,7 @@ export class SessionRuntime {
   /** Read the state a snapshot is built from. Synchronous, so it can be paired with {@link observeRemote} without a gap. */
   remoteView(resume?: SessionAttachParams['resume']): RemoteRuntimeView {
     const position = {
-      epoch: `${this.runtimeId}:${this.remoteBaseSequence}`,
+      epoch: `${this.runtimeId}:${Math.max(this.remoteBaseSequence, this.remotePromptRevision)}`,
       baseSequence: this.remoteBaseSequence,
       droppedThroughSequence: Math.max(this.droppedThroughSequence, this.replayEvents.compactedThroughSequence),
       lastSequence: this.eventSequence,
@@ -1621,7 +1626,7 @@ export class SessionRuntime {
   }
 
   /** Remember a prompt the renderer shows as a user row. */
-  private journalPrompt(text: string, images: readonly ImageRefDto[], turnId: number, source: PromptSource | undefined): void {
+  private journalPrompt(text: string, images: readonly ImageRefDto[], turnId: number, source: PromptSource | undefined, composer = false): void {
     const entry: PromptJournalEntry = {
       sequence: ++this.eventSequence,
       turnId,
@@ -1640,7 +1645,7 @@ export class SessionRuntime {
       if (!kept.images.some((image) => image.base64 !== undefined) || ++withBytes <= MAX_JOURNAL_ENTRIES_WITH_IMAGES) return kept;
       return { ...kept, images: kept.images.map((image) => ({ media_type: image.media_type })) };
     }).reverse();
-    this.unconsumedReplayPrompts.set(entry.sequence, entry.turnId);
+    this.unconsumedReplayPrompts.set(entry.sequence, { turnId, composer });
     const firstKept = this.promptJournal[0]?.sequence ?? entry.sequence;
     for (const sequence of this.unconsumedReplayPrompts.keys()) {
       if (sequence < firstKept) {
@@ -1650,6 +1655,17 @@ export class SessionRuntime {
       }
     }
     this.notifyRemote({ type: 'prompt', entry: this.promptJournal[this.promptJournal.length - 1]! });
+  }
+
+  private removeJournalPrompts(sequences: ReadonlySet<number>): void {
+    if (!sequences.size) return;
+    for (const seq of sequences) this.unconsumedReplayPrompts.delete(seq);
+    this.promptJournal = this.promptJournal.filter(prompt => !sequences.has(prompt.sequence));
+    // Delta replay is append-only. Invalidate prior cursors without moving
+    // the base past earlier messages that still belong in a fresh snapshot.
+    this.remotePromptRevision = ++this.eventSequence;
+    this.notifyRemote({ type: 'prompts_removed' });
+    this.queueReplayCheckpoint();
   }
 
   /** The slash commands that make a user row in the renderer are journaled like prompts. */
@@ -1703,7 +1719,7 @@ export class SessionRuntime {
     this.noteRemoteEvent(envelope);
     if (event.type === 'turn_started') {
       if (!this.replayStartedTurn || this.replayStartedTurn.turnId !== event.turn_id) {
-        const prompt = [...this.unconsumedReplayPrompts].find(([, turnId]) =>
+        const prompt = [...this.unconsumedReplayPrompts].find(([, { turnId }]) =>
           event.turn_id === undefined ? turnId === 0 : turnId === event.turn_id);
         if (prompt) this.unconsumedReplayPrompts.delete(prompt[0]);
       }
@@ -3810,6 +3826,58 @@ export class SessionRuntime {
     this.audioCleanupGenerations.delete(generation);
   }
 
+  /** Keep the prompt withdrawable through session startup, compact and credential loading. */
+  async sendComposerPrompt(ready: Promise<void>, text: unknown, images: unknown, turnId: unknown, context: unknown): Promise<void | 'withdrawn'> {
+    if (typeof turnId !== 'number' || !Number.isSafeInteger(turnId) || turnId <= 0) {
+      await ready;
+      return this.sendPrompt(text, images, turnId, context);
+    }
+    const pending = { withdrawn: false };
+    const release = () => {
+      if (this.preparingComposerPrompts.get(turnId) === pending) this.preparingComposerPrompts.delete(turnId);
+    };
+    this.preparingComposerPrompts.set(turnId, pending);
+    try {
+      await ready;
+      if (pending.withdrawn) return 'withdrawn';
+      // authorize runs immediately before the synchronous bridge send. After
+      // that point only the engine can confirm that this turn is still queued.
+      await this.sendPrompt(text, images, turnId, context, undefined, { composer: true, authorize: release });
+    } catch (error) {
+      if (pending.withdrawn) return 'withdrawn';
+      throw error;
+    } finally {
+      release();
+    }
+  }
+
+  async withdrawPendingPrompt(turnId: unknown): Promise<boolean> {
+    const id = validateOptionalTurnId(turnId);
+    if (!id) return false;
+    const pending = this.preparingComposerPrompts.get(id);
+    if (pending) {
+      this.preparingComposerPrompts.delete(id);
+      pending.withdrawn = true;
+      this.cancelPromptHydrations(id);
+      return true;
+    }
+    const entry = this.promptJournal.find(prompt => prompt.turnId === id && prompt.origin === 'desktop'
+      && this.unconsumedReplayPrompts.get(prompt.sequence)?.composer);
+    if (!entry || !await this.requireClient().withdrawQueuedPrompt(id)) return false;
+    // A display-only slash command may have owned the engine while this
+    // prompt provisionally claimed the host slot. It will never start.
+    if (this.activeTurnId === id) {
+      this.activeTurn = false;
+      this.activeTurnGeneration = undefined;
+      this.activeTurnId = undefined;
+      this.cancellingTurn = false;
+      this.notifyActivityChanged();
+    }
+    this.removeJournalPrompts(new Set([entry.sequence]));
+    this.telemetry?.withdrawTurn(id);
+    return true;
+  }
+
   sendPrompt(text: unknown, images: unknown = [], turnId?: unknown, visualizationContext?: unknown, source?: PromptSource, admission?: PromptAdmission): void | Promise<void> {
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
@@ -3893,7 +3961,7 @@ export class SessionRuntime {
         try { this.opts.onPromptAdmitted?.(); }
         catch (error) { this.diagnostics.add('warn', 'host', `prompt admission callback: ${sanitizeDiagnostic(error)}`); }
       }
-      this.journalPrompt(prompt, validatedImages, turnId ?? 0, source);
+      this.journalPrompt(prompt, validatedImages, turnId ?? 0, source, admission?.composer);
       this.sessionHasHistory = true;
       if (needsIdentityCommit && this.opts.onFirstPromptSent?.() !== false) {
         this.sessionIdentityCommitted = true;
@@ -3978,6 +4046,16 @@ export class SessionRuntime {
     if (bound && bound.client === this.client && bound.id === this.activeTurnId && (id === undefined || id === bound.id)) bound.client.cancel(bound.id);
     else this.requireClient().cancel(id);
     if (id === undefined || this.pendingModelSwitch?.turnId === id) this.pendingModelSwitch?.fail(new Error('Model switch was cancelled.'));
+    this.cancelPromptHydrations(id);
+    if (this.activeTurn && (id === undefined || id === this.activeTurnId)) {
+      this.cancellingTurn = true;
+      this.clearTurnInteractions();
+      this.replayBackgroundPermissions();
+      this.notifyActivityChanged();
+    }
+  }
+
+  private cancelPromptHydrations(id: number | undefined): void {
     let cancelledHydration = false;
     for (const [token, owner] of this.pendingPromptHydrations) {
       if (id === undefined || owner === id) {
@@ -3986,12 +4064,6 @@ export class SessionRuntime {
       }
     }
     if (cancelledHydration) this.notifyActivityChanged();
-    if (this.activeTurn && (id === undefined || id === this.activeTurnId)) {
-      this.cancellingTurn = true;
-      this.clearTurnInteractions();
-      this.replayBackgroundPermissions();
-      this.notifyActivityChanged();
-    }
   }
 
   approvePermission(requestId: number, response?: unknown): void {
@@ -4814,6 +4886,15 @@ export class SessionRuntime {
 
   private setState(next: ConnectionState): void {
     this.state = next;
+    if (next.status === 'disconnected' || next.status === 'idle') {
+      // The server drops its queue on socket close, even when the same
+      // process reconnects. Already started turns have left this map.
+      const lost = new Set<number>();
+      for (const [sequence, prompt] of this.unconsumedReplayPrompts) {
+        if (prompt.composer) lost.add(sequence);
+      }
+      this.removeJournalPrompts(lost);
+    }
     if (next.status === 'connected') {
       try { this.refreshAccountSkills(); }
       catch { this.diagnostics.add('warn', 'bridge', 'Account skills could not be loaded.'); }

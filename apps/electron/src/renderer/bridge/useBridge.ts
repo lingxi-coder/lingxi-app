@@ -116,8 +116,10 @@ import {
   beginSlashCommand,
   conversationFromMessages,
   emptyConversation,
+  failPendingUserPrompts,
   failSlashCommand,
   isPendingFusionSessionRestore,
+  removePendingUserPrompt,
   reduceEvent,
   reduceEventWithPendingFusion,
   slashCommandEchoesRequest,
@@ -331,7 +333,6 @@ export function useBridge(): UseBridge {
   const catalogRequestGenerations = useRef(new Map<string, number>());
   const pendingCatalogMutations = useRef(new Map<string, PendingCatalogMutation>());
   const [catalogMutationRevision, setCatalogMutationRevision] = useState(0);
-  const runtimeResourceSendSequence = useRef(0);
   const providerAccountSourceGeneration = useRef(0);
   const providerAccountSourceMounted = useRef(true);
   const [providerAccountsRefreshing, setProviderAccountsRefreshing] = useState(false);
@@ -985,9 +986,10 @@ export function useBridge(): UseBridge {
         turnActiveRefs.current.set(sessionId, false);
         engineTurnActiveRefs.current.set(sessionId, false);
       }
+      let startedPrompt: DesktopTurnToken | undefined;
       if (event.type === 'turn_started') {
         if (activeTrackedTurns.current.has(sessionId)) completeTrackedSpeech(sessionId, 'stale');
-        bindTrackedTurn(pendingTrackedTurns.current, activeTrackedTurns.current, sessionId, event);
+        startedPrompt = bindTrackedTurn(pendingTrackedTurns.current, activeTrackedTurns.current, sessionId, event)?.token;
         clearSlashTurnClaim(slashPendingRefs.current, sessionId);
       }
       // The reducer resets `pendingSlashName` to null on every one of these
@@ -1071,6 +1073,7 @@ export function useBridge(): UseBridge {
           ? { ...event, messages: [...envelope.historyOverview, ...event.messages] }
           : event;
         let next: RuntimeState = { ...state, conversation: reduceEventWithPendingFusion(state.conversation, event, sessionId, restoringFusion ? pendingFusion?.raw : undefined), desktop: reduceDesktopEvent(state.desktop, event), runtimeCenter: reduceRuntimeCenterEvent(state.runtimeCenter, overviewEvent, sessionId) };
+        if (startedPrompt) next.runtimeCenter = commitRuntimeResources(next.runtimeCenter, startedPrompt.clientTurnId);
         if (event.type === 'session_started' || event.type === 'session_ended') next.history = undefined;
         if (event.type === 'session_resumed') {
           next = {
@@ -1267,6 +1270,10 @@ export function useBridge(): UseBridge {
           ? pendingSessionRef.current.projectPath
           : pendingSessionRef.current?.sessionId === sessionId ? pendingSessionRef.current.projectPath : undefined);
       const cachedDesktop = stateProjectPath ? sharedDesktopCacheRef.current.get(stateProjectPath) : undefined;
+      // Capture ownership before completeTrackedSpeech clears the tracking maps.
+      const interrupted = shouldClearPendingPermissions(state)
+        ? pendingTrackedTurns.current.get(sessionId)?.filter(token => token.purpose === 'composer')
+        : undefined;
       updateRuntime(sessionId, (current) => {
         const next: RuntimeState = {
           ...current,
@@ -1291,6 +1298,13 @@ export function useBridge(): UseBridge {
             type: 'compaction_status', phase: 'error',
             error: 'Connection lost during compaction',
           });
+          if (interrupted?.length) {
+            next.conversation = failPendingUserPrompts(next.conversation,
+              new Set(interrupted.map(token => `client-turn:${token.turnId}`)));
+            for (const token of interrupted) {
+              next.runtimeCenter = rollbackRuntimeResources(next.runtimeCenter, token.clientTurnId);
+            }
+          }
           next.permissionQueue = [];
           next.computerAccessQueue = [];
           next.askUserQuestionQueue = [];
@@ -1486,17 +1500,25 @@ export function useBridge(): UseBridge {
     const sessionId = boundFlow ? options.sessionId : activeSessionIdRef.current;
     if ((!boundFlow && sessionLoadingRef.current) || !trimmed || !host || !sessionId
       || removedRuntimeIds.current.has(sessionId)) return null;
+    const followup = options.purpose !== 'flow' && !options.recording &&
+      (turnActiveRefs.current.get(sessionId) === true || Boolean(pendingTrackedTurns.current.get(sessionId)?.length));
+    const waitingForSlash = followup && slashPendingRefs.current.get(sessionId) === true;
     turnActiveRefs.current.set(sessionId, true);
-    runtimeResourceSendSequence.current += 1;
     trackedTurnSequence.current += 1;
     const token = createDesktopTurnToken(sessionId, trackedTurnSequence.current, options.purpose ?? 'composer', allocateTrackedTurnId());
     enqueueTrackedTurn(pendingTrackedTurns.current, token);
-    const sendToken = `${sessionId}:${runtimeResourceSendSequence.current}`;
+    const sendToken = token.clientTurnId;
     const resources = promptRuntimeResources(sessionId, sendToken, images, imageNames, filePaths);
     const submittedSession = submittedSessionFor(sessionId, trimmed);
     let promptItem: ConversationState['items'][number] | undefined;
     updateRuntime(sessionId, (state) => {
       let conversation = appendPendingUserPrompt(state.conversation, trimmed, images, Date.now(), token.turnId === undefined ? undefined : `client-turn:${token.turnId}`);
+      // An outstanding command still needs its display-only terminal. A bare
+      // picker has no live claim and keeps the normal stale-claim cleanup.
+      if (waitingForSlash && state.conversation.pendingSlashName) {
+        conversation = { ...conversation, pendingSlashName: state.conversation.pendingSlashName,
+          pendingSlashPrompt: state.conversation.pendingSlashPrompt };
+      }
       promptItem = conversation.items.at(-1);
       // A widget follow-up shows its chip from the first frame, exactly as
       // the replayed `visualization_context` will.
@@ -1515,10 +1537,11 @@ export function useBridge(): UseBridge {
     pendingTrackedDispatches.current.add(token.clientTurnId);
     const context = options.visualizationContext;
     const queued = host.sendPrompt(sessionId, trimmed, images, token.turnId,
-      context ? { id: context.id, revision: context.revision } : undefined, options.recording).then(() => {
+      context ? { id: context.id, revision: context.revision } : undefined, options.recording).then((result) => {
       pendingTrackedDispatches.current.delete(token.clientTurnId);
       cancelledTrackedTokens.current.delete(token.clientTurnId);
-      if (removedRuntimeIds.current.has(sessionId)) return;
+      // A follow-up stays editable in the engine queue until its own turn_started.
+      if (result === 'withdrawn' || followup || removedRuntimeIds.current.has(sessionId)) return;
       updateRuntime(sessionId, (state) => ({
         ...state,
         conversation: acknowledgePromptDispatch(state.conversation, promptItem),
@@ -1550,6 +1573,42 @@ export function useBridge(): UseBridge {
     });
     return { token, queued };
   }, [capture, host, submittedSessionFor, updateRuntime]);
+
+  const pendingComposerToken = useCallback((sessionId: string, rowToken: string) =>
+    pendingTrackedTurns.current.get(sessionId)?.find(entry => entry.purpose === 'composer'
+      && entry.turnId !== undefined && rowToken === `client-turn:${entry.turnId}`), []);
+
+  const withdrawPendingPrompt = useCallback<UseBridge['withdrawPendingPrompt']>(async (sessionId, prompt, canRestore) => {
+    if (!host || sessionLoadingRef.current || sessionId !== activeSessionIdRef.current
+      || prompt.type !== 'narration' || prompt.role !== 'user' || prompt.delivery !== 'pending'
+      || !prompt.transcriptRowToken || !runtimeStatesRef.current.get(sessionId)?.conversation.items.includes(prompt)) return null;
+    const token = pendingComposerToken(sessionId, prompt.transcriptRowToken);
+    if (!token?.turnId) return null;
+    const receipt = await host.withdrawPendingPrompt(sessionId, token.turnId);
+    if (!receipt) return null;
+    dequeueTrackedTurn(pendingTrackedTurns.current, token);
+    trackedSpeechListeners.current.delete(trackedListenerKey(token));
+    if (removedRuntimeIds.current.has(sessionId)) return null;
+    // A bootstrap may have counted this very prompt's preparation as active.
+    // The receipt reports the foreground owner after removing the prompt.
+    const foreground = receipt.foregroundActive || activeTrackedTurns.current.has(sessionId);
+    engineTurnActiveRefs.current.set(sessionId, foreground);
+    const running = foreground
+      || Boolean(pendingTrackedTurns.current.get(sessionId)?.length) || slashPendingRefs.current.get(sessionId) === true;
+    turnActiveRefs.current.set(sessionId, running);
+    const restore = canRestore();
+    const rowToken = prompt.transcriptRowToken;
+    updateRuntime(sessionId, state => {
+      const conversation = restore ? removePendingUserPrompt(state.conversation, prompt)
+        : failPendingUserPrompts(state.conversation, new Set([rowToken]));
+      if (conversation === state.conversation) return state;
+      return { ...state, conversation: { ...conversation, running },
+        submittedSession: conversation.items.some(item => item.type === 'narration' && item.role === 'user')
+          ? state.submittedSession : undefined,
+        runtimeCenter: rollbackRuntimeResources(state.runtimeCenter, token.clientTurnId) };
+    });
+    return restore ? token : null;
+  }, [host, pendingComposerToken, updateRuntime]);
 
   const offerVisualizationFollowup = useCallback((followup: VisualizationFollowup) => {
     const sessionId = activeSessionIdRef.current;
@@ -3130,6 +3189,8 @@ export function useBridge(): UseBridge {
     clearVisualizationFollowup,
     subscribeTrackedSpeech,
     cancelTrackedPrompt,
+    canWithdrawPendingPrompt: (sessionId, rowToken) => !!pendingComposerToken(sessionId, rowToken),
+    withdrawPendingPrompt,
     sendPrompt,
     runSlashCommand,
     beginLocalCommand,

@@ -88,6 +88,63 @@ test('a real runtime: a viewer attaches, prompts as a device, and sees the turn;
   await runtime.dispose();
 });
 
+test('a withdrawn prompt disappears from live and resumed viewers without losing older history', async t => {
+  const { runtime, client } = connectedRuntime();
+  const clock = newClock(), channel = new RecordingChannel();
+  const attachment = new SessionAttachment({ runtime, channel, clock });
+  t.after(async () => { attachment.close(); await runtime.dispose(); });
+  Object.assign(client, { withdrawQueuedPrompt: async (id: number) => id === 72 || id === 73 });
+  client.emitEvent({ type: 'session_resumed', session_id: SESSION_A, messages: [] });
+  attachment.attach(undefined);
+  channel.clear();
+  await runtime.sendComposerPrompt(Promise.resolve(), 'keep', [], 71, undefined);
+  client.emitEvent({ type: 'turn_started', turn_id: 71 });
+  await runtime.sendComposerPrompt(Promise.resolve(), 'old version', [], 72, undefined);
+  clock.advance(LIVE_BATCH_MS);
+  assert.equal(channel.records().at(-1)?.record.text, 'old version');
+  const view = runtime.remoteView();
+  channel.clear();
+  assert.equal(await runtime.withdrawPendingPrompt(71), false);
+  assert.equal(runtime.remoteView().epoch, view.epoch);
+  assert.deepEqual(channel.methods(), []);
+  assert.equal(await runtime.withdrawPendingPrompt(72), true);
+  assert.deepEqual(channel.methods(), ['session.reset']);
+  await runtime.sendComposerPrompt(Promise.resolve(), 'revised', [], 74, undefined);
+  clock.advance(LIVE_BATCH_MS);
+  const prompts = (sink: RecordingChannel) => sink.of('session.snapshot').flatMap(frame => frame.records ?? [])
+    .filter(item => item.record.type === 'prompt').map(item => item.record.text);
+  assert.deepEqual(prompts(channel), ['keep', 'revised']);
+  const resumedChannel = new RecordingChannel();
+  const resumed = new SessionAttachment({ runtime, channel: resumedChannel, clock });
+  const reply = resumed.attach({ epoch: view.epoch, after_seq: view.lastSequence });
+  assert.equal(reply.mode, 'snapshot');
+  assert.notEqual(reply.epoch, view.epoch);
+  assert.deepEqual(prompts(resumedChannel), ['keep', 'revised']);
+  resumed.close();
+  channel.clear();
+  await runtime.sendComposerPrompt(Promise.resolve(), 'before flush', [], 73, undefined);
+  assert.equal(await runtime.withdrawPendingPrompt(73), true);
+  clock.advance(LIVE_BATCH_MS);
+  assert.deepEqual(channel.records(), []);
+  assert.deepEqual(prompts(channel), ['keep', 'revised']);
+});
+
+test('socket close retires queued composer entries but preserves started turns and their history', async t => {
+  const { runtime, client } = connectedRuntime();
+  t.after(() => runtime.dispose());
+  await runtime.sendComposerPrompt(Promise.resolve(), 'started', [], 80, undefined);
+  client.emitEvent({ type: 'turn_started', turn_id: 80 });
+  await runtime.sendComposerPrompt(Promise.resolve(), 'interrupted', [], 81, undefined);
+  await runtime.sendComposerPrompt(Promise.resolve(), 'also interrupted', [], 82, undefined);
+  const before = runtime.remoteView();
+  client.emit('close', 1006, 'disconnected');
+  const after = runtime.remoteView();
+  assert.notEqual(after.epoch, before.epoch);
+  assert.deepEqual(after.prompts.map(row => row.text), ['started']);
+  assert.equal((runtime as any).unconsumedReplayPrompts.size, 0);
+  assert.equal(await runtime.withdrawPendingPrompt(81), false);
+});
+
 test('submitted and queued turns each publish one correlated remote start before output', async () => {
   const { runtime, client } = connectedRuntime();
   client.emitEvent({ type: 'session_resumed', session_id: SESSION_A, messages: [] });

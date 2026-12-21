@@ -5442,6 +5442,28 @@ impl BridgeConnection {
         cancelled
     }
 
+    /// Called under turn_handoff, the same lock that promotes queued input.
+    /// Editing must never follow a prompt into a running turn like Cancel can.
+    async fn remove_queued_prompt(&self, turn_id: u64) -> bool {
+        let mut payloads = self.queued_prompt_payloads.lock().await;
+        let queued = payloads
+            .iter()
+            .filter(|(_, payload)| payload.turn_id == Some(turn_id))
+            .map(|(uuid, _)| uuid.clone())
+            .collect::<Vec<_>>();
+        if queued.is_empty() {
+            return false;
+        }
+        for uuid in &queued {
+            payloads.remove(uuid);
+        }
+        drop(payloads);
+        self.queue
+            .remove(&queued, "queued client turn cancelled")
+            .await;
+        true
+    }
+
     async fn cancel_active_turn(&self, turn_id: Option<u64>) {
         if turn_id.is_none() && self.resume_interactions.cancel(None) {
             // The private resume keeps its durable owner until its callback
@@ -5459,19 +5481,7 @@ impl BridgeConnection {
                 let _handoff = self.turn_handoff.lock().await;
                 target = self.active_turn.cancellation_target(Some(turn_id));
                 if target.is_none() {
-                    let mut payloads = self.queued_prompt_payloads.lock().await;
-                    let queued = payloads
-                        .iter()
-                        .filter(|(_, payload)| payload.turn_id == Some(turn_id))
-                        .map(|(uuid, _)| uuid.clone())
-                        .collect::<Vec<_>>();
-                    for uuid in &queued {
-                        payloads.remove(uuid);
-                    }
-                    drop(payloads);
-                    self.queue
-                        .remove(&queued, "queued client turn cancelled")
-                        .await;
+                    self.remove_queued_prompt(turn_id).await;
                 }
             }
         }
@@ -5903,6 +5913,41 @@ impl FramePump for BridgeConnection {
                     } else {
                         self.desktop_request(id, params).await;
                     }
+                    return;
+                }
+                if method == "withdraw_queued_prompt" {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Withdrawal {
+                        turn_id: u64,
+                    }
+                    // An older bridge may ignore unknown methods. Let the client
+                    // probe this socket before it waits for a definitive receipt.
+                    if params.string_at("/action") == Some("capabilities")
+                        && params
+                            .object_entries()
+                            .is_some_and(|entries| entries.len() == 1)
+                    {
+                        let _ = out.send(Frame::Response(BridgeResponse {
+                            id,
+                            result: Some(serialize_source(&true).expect("boolean response")),
+                            error: None,
+                        }));
+                        return;
+                    }
+                    let response = match deserialize_source::<Withdrawal>(&params) {
+                        Ok(Withdrawal { turn_id }) if turn_id > 0 => {
+                            let _handoff = self.turn_handoff.lock().await;
+                            let removed = self.remove_queued_prompt(turn_id).await;
+                            Frame::Response(BridgeResponse {
+                                id,
+                                result: Some(serialize_source(&removed).expect("boolean response")),
+                                error: None,
+                            })
+                        }
+                        _ => Self::error_response(id, "invalid queued turn id"),
+                    };
+                    let _ = out.send(response);
                     return;
                 }
                 if method == "telemetry_disable" {

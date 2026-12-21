@@ -671,6 +671,7 @@
   "desktop_chat_side_chat_images": "サイドチャットを開いてから画像を送信してください。",
   "desktop_chat_side_main_required": "長時間のタスクはメインチャットで実行してください。サイドチャットでは質問、確認、小さな変更ができます。",
   "desktop_chat_slash_wait": "実行中のタスクが完了してから/コマンドを実行してください。",
+  "desktop_chat_withdraw_failed": "メッセージの取り消しを確認できませんでした。送信状態を確認してから再試行してください。",
   "desktop_chat_pending_images": "送信待ちメッセージは画像に未対応です。現在のタスクの完了をお待ちください。",
   "desktop_chat_command_unavailable": "このコマンドは使用できません。",
   "desktop_chat_select_fusion": "Fusion戦略を選ぶか、設定で既定の戦略を指定してください。",

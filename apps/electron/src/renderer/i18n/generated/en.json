@@ -705,6 +705,7 @@
   "desktop_chat_side_chat_images": "Send images from the Side Chat after opening it.",
   "desktop_chat_side_main_required": "Run long-running tasks in the main chat. Use Side Chat for questions, checks and small edits.",
   "desktop_chat_slash_wait": "Wait for the current task to finish before running a / command.",
+  "desktop_chat_withdraw_failed": "Could not confirm withdrawal. Check the message status before trying again.",
   "desktop_chat_pending_images": "Pending messages do not support images yet. Wait for the current task to finish.",
   "desktop_chat_command_unavailable": "This command is unavailable.",
   "desktop_chat_select_fusion": "Choose a Fusion strategy or set a default in Settings.",

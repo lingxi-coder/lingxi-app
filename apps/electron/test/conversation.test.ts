@@ -27,6 +27,7 @@ import {
   appendPendingUserPrompt,
   appendRemoteUserPrompt,
   acknowledgePromptDispatch,
+  removePendingUserPrompt,
   appendUserPrompt,
   type ConversationState,
 } from '../src/renderer/bridge/conversation';
@@ -1190,6 +1191,24 @@ test('pending prompt stays distinct during streaming and settles at turn boundar
   assert.deepEqual(delivery(), [undefined, 'pending', 'pending']);
   state = reduceEvent(state, { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: COST });
   assert.deepEqual(delivery(), [undefined, undefined, undefined]);
+});
+
+test('removing a pending row preserves identical prompts, open assistant deltas and live tool indexes', () => {
+  let state = appendPendingUserPrompt(emptyConversation(), 'same', [], 10, 'client-turn:11');
+  const earlier = state.items.at(-1)!;
+  state = appendPendingUserPrompt(state, 'same', [], 11, 'client-turn:12');
+  const pending = state.items.at(-1)!;
+  state = reduceEvent(state, { type: 'tool_use_started', id: 'tool', tool: 'Read', input_json: '{}', header: READ_HEADER });
+  state = reduceEvent(state, { type: 'text_delta', text: 'before ' });
+  state = removePendingUserPrompt(state, pending);
+  assert.equal(removePendingUserPrompt(state, pending), state);
+  assert.equal(state.items[0], earlier);
+  assert.equal(state.items[state.toolIndex.tool!]?.type, 'tool');
+  assert.equal(state.running, true);
+  state = reduceEvent(state, { type: 'text_delta', text: 'after' });
+  assert.equal((state.items[state.openAssistantIndex] as Narration).text, 'before after');
+  state = reduceEvent(state, { type: 'turn_started', turn_id: 11 });
+  assert.equal(removePendingUserPrompt(state, earlier), state);
 });
 
 test('successful dispatch clears only its prompt before turn lifecycle events arrive', () => {

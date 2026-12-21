@@ -41,7 +41,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 function eventHarness(purpose: 'flow' | 'composer' = 'flow') {
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...tracked, useCallback: (fn: any) => fn,
     activeTrackedTurns: { current: new Map() }, pendingTrackedTurns: { current: new Map() }, trackedSpeechListeners: { current: new Map() },
-    removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: null }, pendingSessionRef: { current: null }, sharedDesktopCacheRef: { current: new Map() },
+    approvalListeners: { current: new Set() }, removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: null }, pendingSessionRef: { current: null }, sharedDesktopCacheRef: { current: new Map() },
     turnActiveRefs: { current: new Map() }, engineTurnActiveRefs: { current: new Map() }, slashPendingRefs: { current: new Map() }, pendingFusionDispatches: { current: new Map() }, sideQuestionTurns: { current: new Map() },
     cancellingRefs: { current: new Map() }, cancellationTasks: { current: new Map() }, activeSessionIdRef: { current: 'A' },
     cancelledTrackedTokens: { current: new Set() }, pendingTrackedDispatches: { current: new Set() },
@@ -144,7 +144,7 @@ function composerHarness() {
   const editor = { innerHTML: 'First prompt', replaceChildren() { this.innerHTML = ''; } };
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ready: true, flowModeRef: { current: false }, voiceState: 'idle', text: 'First prompt', selectedFiles: [], imageAttachments: images,
     draftSessionId: { current: 'A' }, draftsBySession: { current: new Map() }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageAttachmentsRef: { current: images },
-    input: { current: editor }, promptHistory: { current: { entries: ['First prompt'], index: 0, html: 'First prompt' } },
+    input: { current: editor }, submittedDrafts: { current: new WeakMap() }, promptHistory: { current: { entries: ['First prompt'], index: 0, html: 'First prompt' } },
     richPromptSnapshot: () => ({ text: editor.innerHTML, files: [] }), promptWithFileMentions: (text: string) => text,
     isGoalClearCommand, sideCreationInput, onCreateSide: undefined,
     bridge: { running: false, desktop: { slashCommands: [] }, sendTrackedPrompt: (...args: any[]) => {

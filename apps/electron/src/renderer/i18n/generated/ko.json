@@ -671,6 +671,7 @@
   "desktop_chat_side_chat_images": "사이드 채팅을 연 다음 이미지를 보내세요.",
   "desktop_chat_side_main_required": "장기 작업은 기본 채팅에서 실행하세요. 사이드 채팅에서는 질문, 확인, 간단한 수정이 가능합니다.",
   "desktop_chat_slash_wait": "현재 작업이 끝난 후 / 명령을 실행하세요.",
+  "desktop_chat_withdraw_failed": "메시지 회수를 확인할 수 없습니다. 전송 상태를 확인한 후 다시 시도하세요.",
   "desktop_chat_pending_images": "대기 중인 메시지는 아직 이미지를 지원하지 않습니다. 현재 작업이 끝날 때까지 기다리세요.",
   "desktop_chat_command_unavailable": "이 명령을 사용할 수 없습니다.",
   "desktop_chat_select_fusion": "Fusion 전략을 선택하거나 설정에서 기본 전략을 지정하세요.",

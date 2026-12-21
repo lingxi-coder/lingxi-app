@@ -705,6 +705,7 @@
   "desktop_chat_side_chat_images": "請先開啟側邊對話，再從中傳送圖片。",
   "desktop_chat_side_main_required": "請在主對話中執行長期任務。側邊對話適合提問、檢查和小範圍修改。",
   "desktop_chat_slash_wait": "目前任務完成後才能執行 / 命令。",
+  "desktop_chat_withdraw_failed": "無法確認訊息已撤回，請先檢查傳送狀態再試。",
   "desktop_chat_pending_images": "待傳送訊息暫不支援圖片，請等待目前任務完成後傳送。",
   "desktop_chat_command_unavailable": "此指令無法使用。",
   "desktop_chat_select_fusion": "請選擇一個 Fusion 策略，或在設定中指定預設策略。",

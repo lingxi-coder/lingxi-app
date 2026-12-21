@@ -27,6 +27,58 @@ function wireClient(reply: (frame: Extract<Frame, { type: 'request' }>, deliver:
   return { client, internal };
 }
 
+test('queued prompt withdrawal waits for its own explicit result and never sends cancel', async () => {
+  for (const result of [true, false, 'true']) {
+    const { client, internal } = wireClient((frame, deliver) => {
+      assert.equal(frame.payload.method, 'withdraw_queued_prompt');
+      if ((frame.payload.params as { action?: string }).action === 'capabilities') {
+        return deliver({ type: 'response', payload: { id: frame.payload.id, result: true } });
+      }
+      assert.deepEqual(frame.payload.params, { turn_id: 15 });
+      deliver({ type: 'response', payload: { id: frame.payload.id + 100, result: false } });
+      deliver({ type: 'response', payload: { id: frame.payload.id, result } });
+    });
+    if (typeof result === 'boolean') assert.equal(await client.withdrawQueuedPrompt(15), result);
+    else await assert.rejects(client.withdrawQueuedPrompt(15), /invalid queued prompt/);
+    assert.equal(internal.pendingResponses.size, 0);
+  }
+});
+
+test('late withdrawal receipt stays correlated beyond 30 seconds and disconnect releases the next request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let acknowledge!: () => void;
+  let probes = 0;
+  const { client, internal } = wireClient((frame, deliver) => {
+    const ok = () => deliver({ type: 'response', payload: { id: frame.payload.id, result: true } });
+    if ((frame.payload.params as { action?: string }).action === 'capabilities') {
+      probes++;
+      ok();
+    } else acknowledge = ok;
+  });
+  const first = client.withdrawQueuedPrompt(51);
+  await Promise.resolve();
+  t.mock.timers.tick(31_000);
+  assert.equal(internal.pendingResponses.size, 1);
+  acknowledge();
+  assert.equal(await first, true);
+  const second = client.withdrawQueuedPrompt(52);
+  internal.onClose(1006, 'lost');
+  await assert.rejects(second, /connection closed/);
+  assert.equal(probes, 1);
+  assert.equal(internal.pendingResponses.size, 0);
+});
+
+test('an unresponsive older bridge receives only a bounded, read-only capability probe', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests: unknown[] = [];
+  const { client, internal } = wireClient(frame => { requests.push(frame.payload.params); });
+  const pending = client.withdrawQueuedPrompt(53);
+  t.mock.timers.tick(3100);
+  await assert.rejects(pending, /timed out/);
+  assert.deepEqual(requests, [{ action: 'capabilities' }]);
+  assert.equal(internal.pendingResponses.size, 0);
+});
+
 test('runtime snapshot correlates and accepts before subsequent live events', async () => {
   const order: string[] = [];
   const { client, internal } = wireClient((frame, deliver) => {

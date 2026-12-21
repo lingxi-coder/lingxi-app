@@ -125,6 +125,9 @@ export class SessionAttachment {
       case 'prompt':
         this.push(recordForPrompt(this.sessionId, observation.entry, this.botAware));
         return;
+      case 'prompts_removed':
+        this.baseChanged();
+        return;
       case 'interaction':
         this.push(recordForInteraction(observation.interaction));
         return;

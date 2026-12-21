@@ -17,6 +17,12 @@ const run = (script) => window.webContents.executeJavaScript(script);
 const wait = async (expression) => { const deadline = Date.now() + 10000; while (Date.now() < deadline) { if (await run(expression)) return; await delay(30); } throw new Error(`Timed out ${expression}\n${await run('document.body.innerText')}`); };
 const check = async (name, expression) => { const passed = Boolean(await run(expression)); checks.push({ name, passed }); if (!passed) throw new Error(`Failed: ${name}`); };
 const mainDraft = async (text) => { await run(`(() => { const input = document.querySelector('[contenteditable="true"]'); input.focus(); input.textContent = ${JSON.stringify(text)}; input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })); })()`); await delay(40); };
+const up = async selector => {
+  await run(`(() => { const editor = document.querySelector('${selector}'); editor.focus(); const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(range); })()`);
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Up' });
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Up' });
+  await delay(60);
+};
 const sideDraft = async (text) => { await run(`(() => { const input = document.querySelector('.side-chat-panel .beta-rich-prompt'); input.focus(); input.textContent = ${JSON.stringify(text)}; const range = document.createRange(); range.selectNodeContents(input.firstChild ?? input); range.collapse(false); window.getSelection().removeAllRanges(); window.getSelection().addRange(range); input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })); })()`); await delay(40); };
 try {
  for (const theme of ['light', 'dark']) {
@@ -121,11 +127,20 @@ try {
   await run(`document.querySelector('.side-chat-panel .beta-rich-prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   await wait(`document.querySelector('[aria-label="Stop Side Chat"]:enabled')`);
   await check(`${theme}: running side accepts pending text without interrupting`, `sideFixture.state.promptSubmits === ${beforeQueue} && document.querySelector('.side-chat-panel').innerText.includes('second waiting message')`);
+  await up('.side-chat-panel .beta-rich-prompt');
+  await check(`${theme}: Up edits only the last waiting side message`, `
+    document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === 'second waiting message' &&
+    document.querySelectorAll('.side-chat-panel [data-delivery="pending"]').length === 1 &&
+    document.querySelector('.side-chat-panel [data-delivery="pending"]').innerText.includes('first waiting message') &&
+    sideFixture.state.promptSubmits === ${beforeQueue}`);
+  await window.webContents.insertText(' edited');
+  await run(`document.querySelector('.side-chat-panel [aria-label="Send pending message"]').click()`);
+  await wait(`document.querySelectorAll('.side-chat-panel [data-delivery="pending"]').length === 2`);
   await run(`sideFixture.state.busyOnce = true; sideFixture.state.holdNextTurn = true; sideFixture.inner('side-1', {type:'turn_ended', outcome:{type:'end_turn'}})`);
   await wait(`sideFixture.state.promptSubmits === ${beforeQueue + 1} && document.querySelector('[aria-label="Stop Side Chat"]:enabled') && !document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').disabled`);
   await run(`sideFixture.state.holdNextTurn = true; sideFixture.inner('side-1', {type:'turn_ended', outcome:{type:'end_turn'}})`);
   await wait(`sideFixture.state.promptSubmits === ${beforeQueue + 2} && document.querySelector('[aria-label="Stop Side Chat"]:enabled') && !document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').disabled`);
-  await check(`${theme}: pending prompts stay ordered and appear once`, `(() => { const text = document.querySelector('.side-chat-panel').innerText; return text.split('first waiting message').length === 2 && text.split('second waiting message').length === 2 && text.indexOf('first waiting message') < text.indexOf('second waiting message') && !sideFixture.state.parentPrompts.length; })()`);
+  await check(`${theme}: pending prompts stay ordered and appear once`, `(() => { const text = document.querySelector('.side-chat-panel').innerText; return text.split('first waiting message').length === 2 && text.split('second waiting message').length === 2 && text.indexOf('first waiting message') < text.indexOf('second waiting message edited') && !sideFixture.state.parentPrompts.length; })()`);
   await run(`document.querySelector('[aria-label="Stop Side Chat"]:enabled').click()`);
   await wait(`document.querySelector('[aria-label="Send Side Chat message"]')`);
   await sideDraft('send after cancel acknowledgement');
@@ -263,6 +278,39 @@ try {
   await run(`document.querySelector('[aria-label="Send pending message"]').click()`);
   await wait(`sideFixture.state.parentPrompts.length === 1`);
   await check(`${theme}: sideways rich-file prompt stays parent`, `sideFixture.state.creates === sideFixture.state.beforeMentionCreates + 1 && sideFixture.state.parentPrompts[0].includes('/sideways explain') && sideFixture.state.parentPrompts[0].includes('@src/app.ts')`);
+  await mainDraft('edit this follow-up');
+  await run(`document.querySelector('[aria-label="Send pending message"]').click()`);
+  await wait(`sideFixture.parentQueue.size === 2 && document.querySelectorAll('[data-delivery="pending"]').length === 2`);
+  const parentEditor = '.beta-composer:not(.side-chat-composer) .beta-rich-prompt';
+  await up(parentEditor);
+  await check(`${theme}: Up withdraws only the newest main prompt after host ACK`, `
+    document.querySelector('${parentEditor}').textContent === 'edit this follow-up' &&
+    sideFixture.parentQueue.size === 1 && !document.querySelector('.desktop-message-list-view .desktop-stage').innerText.includes('edit this follow-up')`);
+  await up(parentEditor);
+  await check(`${theme}: an editable draft protects the previous waiting prompt`, `sideFixture.parentQueue.size === 1 && document.querySelector('${parentEditor}').textContent === 'edit this follow-up'`);
+  await mainDraft('revised follow-up');
+  await run(`document.querySelector('[aria-label="Send pending message"]').click()`);
+  await wait(`sideFixture.parentQueue.size === 2`);
+  await check(`${theme}: only the revised main prompt is queued for delivery`, `[...sideFixture.parentQueue.values()].slice(1).join() === 'revised follow-up'`);
+  await up(parentEditor);
+  await wait(`document.querySelector('${parentEditor}').textContent === 'revised follow-up'`);
+  await mainDraft('');
+  await up(parentEditor);
+  await check(`${theme}: withdrawal restores the original file token`, `!sideFixture.parentQueue.size && !document.querySelector('[data-delivery="pending"]') && document.querySelector('${parentEditor} [data-file-mention]')?.dataset.fileMention === 'src/app.ts'`);
+  await mainDraft('already starting');
+  await run(`document.querySelector('[aria-label="Send pending message"]').click()`);
+  await wait(`sideFixture.parentQueue.size === 1`);
+  const promoted = await run(`(() => { const [id] = sideFixture.parentQueue.keys(); sideFixture.parentQueue.delete(id); return id; })()`);
+  await up(parentEditor);
+  await check(`${theme}: a lost race to engine start leaves both transcript and editor intact`, `
+    document.querySelector('${parentEditor}').textContent === '' &&
+    document.querySelector('.desktop-message-list-view [data-delivery="pending"]').innerText.includes('already starting')`);
+  await run(`sideFixture.emit({type:'turn_started',turn_id:${promoted}})`);
+  await wait(`!document.querySelector('[data-delivery="pending"]')`);
+  await up(parentEditor);
+  await check(`${theme}: the started prompt returns to ordinary history`, `
+    document.querySelector('${parentEditor}').textContent === 'already starting' &&
+    document.querySelector('.desktop-message-list-view .desktop-stage').innerText.includes('already starting')`);
 
   const selected = await run(`document.querySelector('[aria-label="Select Side Chat"]').value`);
   await window.loadURL(`${url}?theme=${theme}&restored=${selected}`);

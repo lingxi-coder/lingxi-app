@@ -92,8 +92,19 @@ export class DesktopTelemetry {
 
   endTurn(outcome: 'completed' | 'error' | 'cancelled' | 'interrupted', context?: BridgeTraceContext): void {
     const spanId = context?.traceparent.split('-')[2] ?? this.activeSpanId;
-    const turn = spanId ? this.turns.get(spanId) : undefined;
-    if (!spanId || !turn) return;
+    if (spanId) this.finishSpan(spanId, outcome);
+  }
+
+  /** A withdrawn prompt never emits a turn_ended event. */
+  withdrawTurn(turnId: number): void {
+    for (const [id, turn] of this.turns) {
+      if (turn.turnId === turnId) return this.finishSpan(id, 'cancelled');
+    }
+  }
+
+  private finishSpan(spanId: string, outcome: 'completed' | 'error' | 'cancelled' | 'interrupted'): void {
+    const turn = this.turns.get(spanId);
+    if (!turn) return;
     this.turns.delete(spanId);
     if (this.activeSpanId === spanId) this.activeSpanId = undefined;
     turn.span.setAttribute('outcome', outcome);

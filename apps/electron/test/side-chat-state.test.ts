@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sidePageStart, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
+import { admitQueuedPrompt, editQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideChat, sidePageStart, sideCommandInput, sideCreationInput } from '../src/renderer/bridge/sideChatState';
 
 test('/side parsing matches only a full invocation and preserves multiline initial input', () => {
   assert.equal(sideCreationInput('/side'), undefined);
@@ -92,6 +92,24 @@ test('queued side prompts preserve streaming, ACK order and a newer identical dr
   const failed = reduceSideChat(admitted, { type: 'error', message: 'failed before start' } as any);
   assert.equal(failed.conversation.running, false);
   assert.equal(failed.draft, 'next\n\nfollow up');
+});
+
+test('editing takes only the latest waiting row and never overwrites a newer side draft', () => {
+  const first = queueSidePrompt({ ...newSideChat('child', 'host'), draft: 'same' }, 100);
+  const both = queueSidePrompt({ ...first, draft: 'same' }, 200);
+  const row = both.queued[1]!;
+  assert.equal(editQueuedPrompt(both, first.queued[0]!), both);
+  const typing = { ...both, draft: 'newer typing' };
+  assert.equal(editQueuedPrompt(typing, row), typing);
+  const placeholder = editQueuedPrompt({ ...both, draft: '\n' }, row);
+  assert.deepEqual(placeholder.queued, first.queued);
+  assert.equal(placeholder.draft, row.text);
+  const edited = editQueuedPrompt(both, row);
+  assert.deepEqual(edited.queued, first.queued);
+  assert.equal(edited.draft, 'same');
+  assert.equal(edited.draftRevision, both.draftRevision + 1);
+  assert.equal(admitQueuedPrompt(edited, row), edited);
+  assert.equal(admitQueuedPrompt(edited, first.queued[0]!).draft, 'same');
 });
 
 test('cancel and disconnect return unsent side messages to the draft without replay', () => {

@@ -201,6 +201,20 @@ test('queued turn roots retain their own lifetime and first-token events', async
   await telemetry.shutdown();
 });
 
+test('withdrawing a queued prompt retires its span without closing the active turn', async () => {
+  const output = recorder();
+  const telemetry = new DesktopTelemetry(enabled, undefined, output.exporter);
+  telemetry.beginTurn(11);
+  telemetry.onEvent({ type: 'turn_started', turn_id: 11 });
+  const second = telemetry.beginTurn(12)!;
+  telemetry.withdrawTurn(12);
+  telemetry.onEvent({ type: 'turn_ended', outcome: { type: 'end_turn' }, cost: {} } as never);
+  await telemetry.forceFlush();
+  assert.deepEqual(output.spans.map(span => span.attributes.outcome), ['cancelled', 'completed']);
+  assert.equal(output.spans[0]!.spanContext().spanId, second.traceparent.split('-')[2]);
+  await telemetry.shutdown();
+});
+
 test('transport interruption retires active and queued roots before a new request', async () => {
   const output = recorder();
   const telemetry = new DesktopTelemetry(enabled, undefined, output.exporter);

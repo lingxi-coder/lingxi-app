@@ -194,6 +194,7 @@ export interface UseBridge {
   emitCommandOutput(output: string, isError: boolean, sessionId?: string): void;
   cancel(turnId?: number): Promise<void>;
   cancelTrackedPrompt(token: DesktopTurnToken): Promise<void>;
+  withdrawPendingPrompt(sessionId: string, prompt: ConversationState['items'][number]): Promise<DesktopTurnToken | null>;
   approve(requestId: number, response?: PermissionResponseDto): Promise<void>;
   deny(requestId: number): Promise<void>;
   approveComputerAccess(requestId: number, response: ComputerAccessResponseDto, rememberRevision?: string): Promise<void>;

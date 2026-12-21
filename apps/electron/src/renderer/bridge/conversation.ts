@@ -293,6 +293,17 @@ function removeTranscriptRows(state: ConversationState, uuids: readonly string[]
     const remaining = uuids.filter(uuid => !removedUuids.has(uuid));
     return remaining.length === uuids.length ? item : { ...item, transcriptUuid: remaining[0], transcriptUuids: remaining.slice(1) };
   });
+  return reindexAfterRemoval(state, items, removedIds, removedUuids);
+}
+
+/** A queued row can precede new assistant deltas and tool cards. */
+export function removePendingUserPrompt(state: ConversationState, prompt: RunItem): ConversationState {
+  if (prompt.type !== 'narration' || prompt.role !== 'user' || prompt.delivery !== 'pending'
+    || !state.items.includes(prompt)) return state;
+  return reindexAfterRemoval(state, state.items.filter(item => item !== prompt), new Set([prompt.id]), new Set());
+}
+
+function reindexAfterRemoval(state: ConversationState, items: RunItem[], removedIds: Set<string>, removedUuids: Set<string>): ConversationState {
   const indexById = firstIndexById(items);
   const toolIndex: Record<string, number> = {};
   for (const [toolId, index] of Object.entries(state.toolIndex)) {

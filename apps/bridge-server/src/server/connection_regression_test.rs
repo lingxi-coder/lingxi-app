@@ -466,6 +466,57 @@ async fn cancelling_queued_identity_removes_only_that_prompt() {
 }
 
 #[tokio::test]
+async fn editing_only_withdraws_the_requested_waiting_turn() {
+    let (connection, driver, mut entries) = input_connection();
+    let (_endpoint, mut socket, sink) = captured_sink().await;
+    connection.handshaken.store(true, Ordering::SeqCst);
+    let withdraw = |turn_id: u64| {
+        connection.on_frame(
+            Frame::Request(BridgeRequest {
+                trace_context: None,
+                id: turn_id,
+                method: "withdraw_queued_prompt".into(),
+                params: serialize_source(&serde_json::json!({"turn_id": turn_id})).unwrap(),
+            }),
+            sink.clone(),
+        )
+    };
+    connection
+        .handle_send_prompt("seed".into(), Vec::new(), Some(1))
+        .await;
+    let (_, _, seed) = input_started(&mut entries).await;
+    for id in [2, 3] {
+        connection
+            .handle_send_prompt("same text".into(), Vec::new(), Some(id))
+            .await;
+    }
+    for (id, expected) in [(3, true), (3, false), (1, false)] {
+        withdraw(id).await;
+        let Frame::Response(reply) = next_frame(&mut socket).await else {
+            panic!("expected withdrawal response")
+        };
+        assert_eq!(reply.id, id);
+        assert_eq!(
+            deserialize_source::<bool>(&reply.result.unwrap()).unwrap(),
+            expected
+        );
+    }
+    assert!(!seed.is_cancelled());
+    driver.release_seed.notify_one();
+    let (_, _, follow) = input_started(&mut entries).await;
+    assert_eq!(connection.active_turn.turn_id(), Some(2));
+    withdraw(2).await;
+    let Frame::Response(reply) = next_frame(&mut socket).await else {
+        panic!("expected withdrawal response")
+    };
+    assert!(!deserialize_source::<bool>(&reply.result.unwrap()).unwrap());
+    assert!(!follow.is_cancelled());
+    assert!(connection.queue.is_empty().await);
+    connection.cancel_active_turn(Some(2)).await;
+    join_turn(&connection).await;
+}
+
+#[tokio::test]
 async fn uncorrelated_text_keeps_legacy_mid_turn_delivery() {
     let (connection, driver, mut entries) = input_connection();
     connection

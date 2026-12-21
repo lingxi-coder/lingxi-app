@@ -4,7 +4,7 @@ import type { AllowedClientCommand } from '../../shared/clientCommands';
 import { SideChatSync } from './sideChatSync';
 import { appendUserPrompt } from './conversation';
 import type { ImageAttachment } from './imageInput';
-import { admitQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideEvents, reconcileSideChat, sidePageStart, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
+import { admitQueuedPrompt, editQueuedPrompt, queueSidePrompt, rejectQueuedPrompt, acknowledgeSidePrompt, disconnectSideChat, newSideChat, reduceSideChat, replaySideEvents, reconcileSideChat, sidePageStart, sideCommandInput, sidePlanPrompt, type SideChatState } from './sideChatState';
 import { acknowledgeSideSlashPrompt, isSideSlashTerminalError, restoreSideSlashPromptAfterError, type SideSlashSubmissionSnapshot } from './sideSlashDraftRecovery.js';
 
 type SideEnvelope = { type: string; side_id?: string; side_ids?: string[]; request_id?: string; events_json?: string[]; request?: PermissionRequest; event_json?: string; message?: string };
@@ -338,6 +338,18 @@ export function useSideChats(hostId?: string) {
       if (unchanged) return current;
       return { ...current, [id]: { ...side, images, draftRevision: side.draftRevision + 1 } };
     }); },
+    editLastQueuedPrompt(side: SideChatState) {
+      const row = side.queued.at(-1);
+      // The head remains visible while native admission is in flight.
+      if (!row || side.closing || side.restoring || (row === side.queued[0] && submitting.current.has(side.id))) return false;
+      setSides(current => {
+        const latest = current[side.id];
+        if (!latest || latest.hostId !== side.hostId || latest.draftRevision !== side.draftRevision) return current;
+        const next = editQueuedPrompt(latest, row);
+        return next === latest ? current : { ...current, [side.id]: next };
+      });
+      return true;
+    },
     sendPrompt(side: SideChatState) {
       if (!side.draft.trimStart().startsWith('/')) {
         const now = Date.now();

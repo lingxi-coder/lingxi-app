@@ -24,12 +24,13 @@ if (restoredId && new URLSearchParams(location.search).has('long')) {
     JSON.stringify({ type: 'turn_ended', outcome: { type: 'cancelled' } }));
 }
 const callbacks = new Set<(envelope: any) => void>();
+const parentQueue = new Map<number, string>();
 const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, busyOnce: false, rejectNext: false, delayAck: false, failCleanup: false };
 const emit = (event: any) => { const envelope = { sessionId: 'parent', sequence: ++state.sequence, event }; callbacks.forEach((callback) => callback(envelope)); };
 const models = { type: 'model_list', models: ['openai/gpt-6.1-sol', 'openai/gpt-6-sol'], current: 'openai/gpt-6.1-sol' };
 const controls = { type: 'conversation_controls_changed', controls: { qualified_model: 'openai/gpt-6.1-sol', permission: { requested: 'default', effective: 'default', options: [] }, reasoning: { requested: { type: 'level', id: 'xhigh' }, effective: { type: 'level', id: 'xhigh' }, spec: { options: [{ selection: { type: 'level', id: 'high' }, persistable: true }, { selection: { type: 'level', id: 'xhigh' }, persistable: true }], provider_default: { type: 'level', id: 'high' }, forced_reasoning: false, editable: true } } } };
 const inner = (side_id: string, event: any) => { records.get(side_id)?.push(JSON.stringify(event)); emit({ type: 'side_chat_event', side_id, event_json: JSON.stringify(event) }); };
-(window as any).sideFixture = { state, emit, inner, reconnect: () => connectionCallbacks.forEach((callback) => callback({ sessionId: 'parent', event: { status: 'connected' } })) };
+(window as any).sideFixture = { state, emit, inner, parentQueue, reconnect: () => connectionCallbacks.forEach((callback) => callback({ sessionId: 'parent', event: { status: 'connected' } })) };
 const snapshot = {
   revision: 1,
   conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: [projectPath], selectedProject: projectPath, activeSession }),
@@ -42,7 +43,11 @@ const snapshot = {
   platform: 'darwin', isElectron: true,
   onEvent: (callback: any) => { callbacks.add(callback); return () => callbacks.delete(callback); }, onConnectionStateChanged: (callback: any) => { connectionCallbacks.add(callback); return () => connectionCallbacks.delete(callback); }, onPermission: () => () => {}, onComputerAccess: () => () => {},
   bootstrap: async () => snapshot,
-  sendPrompt: async (_session: string, text: string) => { state.parentPrompts.push(text); },
+  sendPrompt: async (_session: string, text: string, _images: unknown, turnId: number) => {
+    state.parentPrompts.push(text);
+    parentQueue.set(turnId, text);
+  },
+  withdrawPendingPrompt: async (session: string, turnId: number) => session === 'parent' && parentQueue.delete(turnId),
   listProjectSessions: async () => ({ projectPath, sessions: [] }),
   command: async (_session: string, command: any) => {
     if (command.type === 'side_chat_create') {
@@ -107,4 +112,4 @@ const snapshot = {
   },
 };
 createRoot(document.getElementById('root')!).render(<App />);
-setTimeout(() => { emit(models); emit({ type: 'turn_started', turn_id: 1 }); emit({ type: 'text_delta', text: 'The main task is running. This timeline must stay independent of Side Chat.' }); }, 100);
+setTimeout(() => { emit({ type: 'session_started', session_id: 'parent' }); emit(models); emit({ type: 'turn_started', turn_id: 1 }); emit({ type: 'text_delta', text: 'The main task is running. This timeline must stay independent of Side Chat.' }); }, 100);

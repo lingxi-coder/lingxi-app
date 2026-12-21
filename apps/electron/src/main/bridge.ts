@@ -628,6 +628,7 @@ export class SessionRuntime {
   }
 
   private readonly pendingPromptHydrations = new Map<symbol, number | undefined>();
+  private readonly preparingComposerPrompts = new Map<number, { withdrawn: boolean }>();
   private verifiedRealtimeAudio = false;
   get realtimeAudioSupported(): boolean { return this.verifiedRealtimeAudio && this.connectionState.status === 'connected'; }
   private readonly realtimeAudioSubscribers = new Set<(eventJson: string) => void>();
@@ -3810,6 +3811,51 @@ export class SessionRuntime {
     this.audioCleanupGenerations.delete(generation);
   }
 
+  /** Keep the prompt withdrawable through session startup, compact and credential loading. */
+  async sendComposerPrompt(ready: Promise<void>, text: unknown, images: unknown, turnId: unknown, context: unknown): Promise<void | 'withdrawn'> {
+    if (typeof turnId !== 'number' || !Number.isSafeInteger(turnId) || turnId <= 0) {
+      await ready;
+      return this.sendPrompt(text, images, turnId, context);
+    }
+    const pending = { withdrawn: false };
+    const release = () => {
+      if (this.preparingComposerPrompts.get(turnId) === pending) this.preparingComposerPrompts.delete(turnId);
+    };
+    this.preparingComposerPrompts.set(turnId, pending);
+    try {
+      await ready;
+      if (pending.withdrawn) return 'withdrawn';
+      // authorize runs immediately before the synchronous bridge send. After
+      // that point only the engine can confirm that this turn is still queued.
+      await this.sendPrompt(text, images, turnId, context, undefined, { authorize: release });
+    } catch (error) {
+      if (pending.withdrawn) return 'withdrawn';
+      throw error;
+    } finally {
+      release();
+    }
+  }
+
+  async withdrawPendingPrompt(turnId: unknown): Promise<boolean> {
+    const id = validateOptionalTurnId(turnId);
+    if (!id) return false;
+    const pending = this.preparingComposerPrompts.get(id);
+    if (pending) {
+      this.preparingComposerPrompts.delete(id);
+      pending.withdrawn = true;
+      this.cancelPromptHydrations(id);
+      return true;
+    }
+    const entry = this.promptJournal.find(prompt => prompt.turnId === id && prompt.origin === 'desktop'
+      && this.unconsumedReplayPrompts.get(prompt.sequence) === id);
+    if (!entry || !await this.requireClient().withdrawQueuedPrompt(id)) return false;
+    this.unconsumedReplayPrompts.delete(entry.sequence);
+    this.promptJournal = this.promptJournal.filter(prompt => prompt.sequence !== entry.sequence);
+    this.telemetry?.withdrawTurn(id);
+    this.queueReplayCheckpoint();
+    return true;
+  }
+
   sendPrompt(text: unknown, images: unknown = [], turnId?: unknown, visualizationContext?: unknown, source?: PromptSource, admission?: PromptAdmission): void | Promise<void> {
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
@@ -3978,6 +4024,16 @@ export class SessionRuntime {
     if (bound && bound.client === this.client && bound.id === this.activeTurnId && (id === undefined || id === bound.id)) bound.client.cancel(bound.id);
     else this.requireClient().cancel(id);
     if (id === undefined || this.pendingModelSwitch?.turnId === id) this.pendingModelSwitch?.fail(new Error('Model switch was cancelled.'));
+    this.cancelPromptHydrations(id);
+    if (this.activeTurn && (id === undefined || id === this.activeTurnId)) {
+      this.cancellingTurn = true;
+      this.clearTurnInteractions();
+      this.replayBackgroundPermissions();
+      this.notifyActivityChanged();
+    }
+  }
+
+  private cancelPromptHydrations(id: number | undefined): void {
     let cancelledHydration = false;
     for (const [token, owner] of this.pendingPromptHydrations) {
       if (id === undefined || owner === id) {
@@ -3986,12 +4042,6 @@ export class SessionRuntime {
       }
     }
     if (cancelledHydration) this.notifyActivityChanged();
-    if (this.activeTurn && (id === undefined || id === this.activeTurnId)) {
-      this.cancellingTurn = true;
-      this.clearTurnInteractions();
-      this.replayBackgroundPermissions();
-      this.notifyActivityChanged();
-    }
   }
 
   approvePermission(requestId: number, response?: unknown): void {

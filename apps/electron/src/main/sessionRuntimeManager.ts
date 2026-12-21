@@ -20,6 +20,7 @@ import {
   CH_DENY_COMPUTER_ACCESS,
   CH_EVENT_REPLAY,
   CH_SEND_PROMPT,
+  CH_WITHDRAW_PROMPT,
   ipcMain,
   require,
 } from './bridgeIpc.js';
@@ -1004,15 +1005,20 @@ export class SessionRuntimeManager {
     ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown, recording?: unknown) => {
       this.assertSender(event);
       const runtime = this.requireById(sessionId);
-      await this.waitForRuntimeReadiness(runtime, event, sessionId);
+      const ready = this.waitForRuntimeReadiness(runtime, event, sessionId);
       if (recording !== undefined) {
+        await ready;
         if (!isRecordedTurn(recording) || !('question' in recording) || typeof recording.question !== 'string'
           || recording.question.length > 4096 || recording.sessionId !== sessionId || !Array.isArray(images)
           || images.length || visualizationContext || !Number.isSafeInteger(turnId)) throw new Error('Invalid audio prompt');
         return runtime.sendPrompt(text, [], turnId, undefined, undefined,
           { requireIdleFor: 'audio', recording: { ...recording, question: recording.question } });
       }
-      return runtime.sendPrompt(text, images, turnId, visualizationContext);
+      return runtime.sendComposerPrompt(ready, text, images, turnId, visualizationContext);
+    });
+    ipcMain.handle(CH_WITHDRAW_PROMPT, (event: IpcMainInvokeEvent, sessionId: unknown, turnId: unknown) => {
+      this.assertSender(event);
+      return this.requireById(sessionId).withdrawPendingPrompt(turnId);
     });
     ipcMain.handle(CH_VISUALIZATION_MOUNT, (event: IpcMainInvokeEvent, sessionId: unknown, reference: unknown, theme: unknown, locale: unknown, expanded: unknown) => {
       this.assertSender(event);
@@ -1288,7 +1294,7 @@ export class SessionRuntimeManager {
     this.removeRecoveryListener = undefined;
     for (const channel of [
       CH_EVENT_REPLAY,
-      CH_SEND_PROMPT, CH_APPROVE, CH_DENY, CH_APPROVE_COMPUTER_ACCESS, CH_DENY_COMPUTER_ACCESS,
+      CH_SEND_PROMPT, CH_WITHDRAW_PROMPT, CH_APPROVE, CH_DENY, CH_APPROVE_COMPUTER_ACCESS, CH_DENY_COMPUTER_ACCESS,
       CH_ANSWER_ASK_USER_QUESTION, CH_CANCEL_ASK_USER_QUESTION, CH_CANCEL, CH_COMMAND, CH_CONNECTION_STATE,
       CH_MOD_UI_CONTROL, CH_MOD_UI_OPERATION,
       CH_VISUALIZATION_MOUNT, CH_VISUALIZATION_SOURCE, CH_VISUALIZATION_WRITE_STATE, CH_VISUALIZATION_UNMOUNT,

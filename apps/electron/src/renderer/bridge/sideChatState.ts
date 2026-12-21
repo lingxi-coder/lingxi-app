@@ -46,6 +46,12 @@ export function queueSidePrompt(side: SideChatState, sentAt: number): SideChatSt
   return { ...side, draft: '', images: [], draftRevision: row.clearedRevision, queued: [...side.queued, row], error: undefined };
 }
 
+export function editQueuedPrompt(side: SideChatState, row: WaitingPrompt): SideChatState {
+  if (side.closing || side.restoring || side.draft || side.images.length || side.queued.at(-1) !== row) return side;
+  return { ...side, queued: side.queued.slice(0, -1), draft: row.text,
+    images: row.attachments, draftRevision: side.draftRevision + 1 };
+}
+
 // A failed dispatch must never replace text entered after local acceptance.
 export function rejectQueuedPrompt(side: SideChatState, row: WaitingPrompt): SideChatState {
   if (side.queued[0] !== row) return side;

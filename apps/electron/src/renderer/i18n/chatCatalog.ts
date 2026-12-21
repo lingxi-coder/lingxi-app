@@ -589,6 +589,13 @@ export const chatCatalog: Record<string, Record<string, string>> = {
     "ja": "実行中のタスクが完了してから/コマンドを実行してください。",
     "ko": "현재 작업이 끝난 후 / 명령을 실행하세요."
   },
+  "desktop_chat_withdraw_failed": {
+    "zh-Hans": "未能确认消息已撤回，请检查发送状态后再试。",
+    "zh-Hant": "無法確認訊息已撤回，請先檢查傳送狀態再試。",
+    "en": "Could not confirm withdrawal. Check the message status before trying again.",
+    "ja": "メッセージの取り消しを確認できませんでした。送信状態を確認してから再試行してください。",
+    "ko": "메시지 회수를 확인할 수 없습니다. 전송 상태를 확인한 후 다시 시도하세요."
+  },
   "desktop_chat_pending_images": {
     "zh-Hans": "待发送消息暂不支持图片，请等待当前任务完成后发送。",
     "zh-Hant": "待傳送訊息暫不支援圖片，請等待目前任務完成後傳送。",

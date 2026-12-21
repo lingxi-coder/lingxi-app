@@ -705,6 +705,7 @@
   "desktop_chat_side_chat_images": "请先打开侧边会话，再从中发送图片。",
   "desktop_chat_side_main_required": "请在主对话中执行长期任务。侧边对话适合提问、检查和小范围修改。",
   "desktop_chat_slash_wait": "当前任务完成后才能运行 / 命令。",
+  "desktop_chat_withdraw_failed": "未能确认消息已撤回，请检查发送状态后再试。",
   "desktop_chat_pending_images": "待发送消息暂不支持图片，请等待当前任务完成后发送。",
   "desktop_chat_command_unavailable": "此命令不可用。",
   "desktop_chat_select_fusion": "请选择一个 Fusion 策略，或在设置中指定默认策略。",

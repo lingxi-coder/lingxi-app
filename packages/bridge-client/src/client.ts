@@ -955,6 +955,14 @@ export class BridgeClient extends EventEmitter {
     return notices;
   }
 
+  /** True only if the prompt was still queued and was removed before it started. */
+  async withdrawQueuedPrompt(turnId: number): Promise<boolean> {
+    if (!Number.isSafeInteger(turnId) || turnId <= 0) throw new Error('invalid queued turn id');
+    const removed = await this.request('withdraw_queued_prompt', { turn_id: turnId });
+    if (typeof removed !== 'boolean') throw new Error('invalid queued prompt withdrawal response');
+    return removed;
+  }
+
   /** Cancel the in-flight turn (optionally a specific `turnId`). */
   cancel(turnId?: number): void {
     const command: ClientCommand = { type: 'cancel' };

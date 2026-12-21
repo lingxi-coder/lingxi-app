@@ -27,6 +27,20 @@ function wireClient(reply: (frame: Extract<Frame, { type: 'request' }>, deliver:
   return { client, internal };
 }
 
+test('queued prompt withdrawal waits for its own explicit result and never sends cancel', async () => {
+  for (const result of [true, false, 'true']) {
+    const { client, internal } = wireClient((frame, deliver) => {
+      assert.equal(frame.payload.method, 'withdraw_queued_prompt');
+      assert.deepEqual(frame.payload.params, { turn_id: 15 });
+      deliver({ type: 'response', payload: { id: frame.payload.id + 100, result: false } });
+      deliver({ type: 'response', payload: { id: frame.payload.id, result } });
+    });
+    if (typeof result === 'boolean') assert.equal(await client.withdrawQueuedPrompt(15), result);
+    else await assert.rejects(client.withdrawQueuedPrompt(15), /invalid queued prompt/);
+    assert.equal(internal.pendingResponses.size, 0);
+  }
+});
+
 test('runtime snapshot correlates and accepts before subsequent live events', async () => {
   const order: string[] = [];
   const { client, internal } = wireClient((frame, deliver) => {

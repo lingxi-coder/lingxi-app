@@ -63,7 +63,7 @@ import type {
   SessionRowDto,
 } from '@lingxi/bridge-client';
 
-import type { UseBridge } from '../bridge/bridgeTypes.js';
+import type { DesktopTurnToken, UseBridge } from '../bridge/bridgeTypes.js';
 import { requiresMainChat } from '../../shared/sideTask';
 import type { SideChatsController } from '../bridge/useSideChats';
 import { PERMISSION_MODE_OPTIONS } from '../model/permissionModes';
@@ -163,7 +163,7 @@ import {
   type ModelPickerSubmenuPlacement,
 } from '../../../../../packages/chat-ui/modelPickerPlacement';
 import { permissionModeOptions } from '../model/permissionModes';
-import type { RunItem, VisualizationContextChip } from '../model/runItem';
+import type { NarrationRunItem, RunItem, VisualizationContextChip } from '../model/runItem';
 import { VisualizationContextBadge } from './VisualizationCard';
 import type { SidebarMode, SidebarPreferences } from '../../shared/settings';
 
@@ -1902,6 +1902,9 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
   const [visualizationChip, setVisualizationChip] = useState<VisualizationContextChip | null>(null);
   const input = useRef<HTMLDivElement>(null);
   const promptHistory = useRef<{ entries: string[]; index: number; html: string } | null>(null);
+  const submittedDrafts = useRef(new WeakMap<DesktopTurnToken, ComposerDraft>());
+  const withdrawing = useRef(new Set<string>());
+  const editingSideRevision = useRef<number | null>(null);
   const commandMirror = useRef<HTMLDivElement>(null);
   const fileControl = useRef<HTMLDivElement>(null);
   const fileButton = useRef<HTMLButtonElement>(null);
@@ -2326,6 +2329,8 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       setFilePicker(null);
       savedEditorSelection.current = null;
       promptHistory.current = null;
+      if (editingSideRevision.current === child.draftRevision) placeRecalledCaret(editor);
+      editingSideRevision.current = null;
     }
   }, [child?.draft]);
 
@@ -3162,6 +3167,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       }
       // The bridge has already appended the pending bubble. A slow host ACK
       // must never clear the next draft, even if it has identical content.
+      if (tracked) submittedDrafts.current.set(tracked.token, submittedDraft);
       clearComposer(submittingSessionId);
       imageAttachmentsRef.current = [];
       bumpDraftGeneration(submittingSessionId);
@@ -3418,6 +3424,61 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       }
     }
   };
+  function placeRecalledCaret(editor: HTMLDivElement) {
+    const caret = document.createRange();
+    caret.selectNodeContents(editor);
+    caret.collapse(false);
+    if (document.activeElement === editor) applyEditorSelection(caret);
+    savedEditorSelection.current = caret.cloneRange();
+    // Recall is literal text, even when the message starts with / or @.
+    slashDismissed.current = true;
+    mentionDismissed.current = true;
+    setSlashQuery(null);
+    setFilePicker(null);
+    activeSlashRange.current = null;
+    activeSlashQuery.current = null;
+    activeMentionRange.current = null;
+  }
+
+  const editPendingPrompt = async (sessionId: string, prompt: NarrationRunItem) => {
+    if (withdrawing.current.has(sessionId)) return;
+    withdrawing.current.add(sessionId);
+    try {
+      const token = await bridge.withdrawPendingPrompt(sessionId, prompt);
+      if (!token) return;
+      const original = submittedDrafts.current.get(token);
+      const restored = document.createElement('div');
+      // Only local composer snapshots carry markup. Transcript text stays literal.
+      if (original) restored.innerHTML = original.html;
+      else restored.textContent = prompt.text;
+      const images = original?.images.map(image => ({
+        ...image, previewUrl: `data:${image.media_type};base64,${image.base64}`,
+      })) ?? [];
+      const editor = input.current;
+      if (!editor || draftSessionId.current !== sessionId) {
+        const saved = draftsBySession.current.get(sessionId);
+        if (saved) restored.insertAdjacentHTML('beforeend', '\n\n' + saved.html);
+        draftsBySession.current.set(sessionId, { ...richPromptSnapshot(restored), html: restored.innerHTML,
+          images: [...images, ...(saved?.images ?? [])] });
+        bumpDraftGeneration(sessionId);
+        return;
+      }
+      // Keep any typing that arrived while the engine confirmed withdrawal.
+      if (editor.textContent || editor.querySelector('[data-file-mention], [data-context-mention]')) {
+        editor.prepend(...restored.childNodes, '\n\n');
+      } else editor.replaceChildren(...restored.childNodes);
+      if (images.length) setImageAttachments(current => [...images, ...current]);
+      if (prompt.visualizationContext) setVisualizationChip(prompt.visualizationContext);
+      setSendFailure(null);
+      placeRecalledCaret(editor);
+      syncPromptState();
+    } catch {
+      notifySendFailure(tr('desktop_chat_withdraw_failed'), sessionId);
+    } finally {
+      withdrawing.current.delete(sessionId);
+    }
+  };
+
   const recallPromptHistory = (event: KeyboardEvent<HTMLDivElement>): boolean => {
     if ((event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
       || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
@@ -3434,11 +3495,28 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       // Begin recall only from an empty editor; a browser placeholder <br> is empty too.
       if (event.key !== 'ArrowUp' || (editor.textContent ?? '').split(ZERO_WIDTH_SPACE).join('').length
         || editor.querySelector('[data-file-mention], [data-context-mention]') || imageAttachmentsRef.current.length) return false;
-      if (!activeSessionId || bridge.conversation.sessionKey !== activeSessionId) return false;
-      const entries = bridge.conversation.items.flatMap((item) => (
-        item.type === 'narration' && item.role === 'user' && item.text.trim() ? [item.text] : []
-      ));
-      if (!entries.length) return false;
+      // A local send may still be waiting for session_started to set the history key.
+      if (!activeSessionId || (bridge.conversation.sessionKey && bridge.conversation.sessionKey !== activeSessionId)) return false;
+      if (sideChat?.side.queued.length) {
+        event.preventDefault();
+        if (!imageReads && !event.repeat && sideChat.controller.editLastQueuedPrompt(sideChat.side)) {
+          editingSideRevision.current = sideChat.side.draftRevision + 1;
+        }
+        return true;
+      }
+      const entries: string[] = [];
+      let pending: NarrationRunItem | undefined;
+      for (const item of bridge.conversation.items) {
+        if (item.type !== 'narration' || item.role !== 'user' || !item.text.trim()) continue;
+        if (!sideChat && item.delivery === 'pending') pending = item;
+        else entries.push(item.text);
+      }
+      if (pending) {
+        event.preventDefault();
+        if (!imageReads && !visualizationChip && !event.repeat) void editPendingPrompt(activeSessionId, pending);
+        return true;
+      }
+      if (!entries.length || !bridge.conversation.sessionKey) return false;
       history = { entries, index: entries.length, html: editor.innerHTML };
     } else {
       // Within recalled text, keep normal multiline cursor movement until its boundary.
@@ -3455,21 +3533,9 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
     history.index = Math.max(0, Math.min(history.entries.length,
       history.index + (event.key === 'ArrowUp' ? -1 : 1)));
     editor.textContent = history.entries[history.index] ?? '';
-    const caret = document.createRange();
-    caret.selectNodeContents(editor);
-    caret.collapse(false);
-    applyEditorSelection(caret);
-    savedEditorSelection.current = caret.cloneRange();
+    placeRecalledCaret(editor);
     syncPromptState();
     if (history.index < history.entries.length) promptHistory.current = { ...history, html: editor.innerHTML };
-    // Recall is literal text, even when the historical message starts with / or @.
-    slashDismissed.current = true;
-    mentionDismissed.current = true;
-    setSlashQuery(null);
-    setFilePicker(null);
-    activeSlashRange.current = null;
-    activeSlashQuery.current = null;
-    activeMentionRange.current = null;
     return true;
   };
 

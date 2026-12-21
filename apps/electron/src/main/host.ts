@@ -36,6 +36,9 @@ import type { HostNotifier } from './notifications.js';
 import type { GitService } from './git.js';
 import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest } from '../shared/git.js';
 import type { RemoteControlUi } from './remoteControl/rendererIpc.js';
+import { audioConfigurationDefaults, resolveAudioLanguage } from '../shared/generatedAudioConfiguration.js';
+import { defaultBotVoice, resolveBotVoice } from '../shared/botVoice.js';
+import type { NativeBotReplyLease } from '../shared/nativeAudio.js';
 import { CH_BOTS_DELETE, CH_BOTS_SESSION_OPEN, CH_BOTS_SESSION_SHOWN, type BotSessionRefUi } from '../shared/bots.js';
 import type { KeepAwake } from './bots/keepAwake.js';
 import type { BotsUi } from './bots/rendererIpc.js';
@@ -102,6 +105,10 @@ import {
 import { validateClipboardText, validateClientCommand } from './validation.js';
 import { readMicrophoneAccess, type MediaAccessReader } from './microphoneAccess.js';
 import type { NativeAudioManager } from './audio/nativeAudioManager.js';
+import { AccountCalls } from './audio/accountCalls.js';
+import { BotLiveRelay, botLiveTarget } from './audio/botLiveRelay.js';
+import { BotSpeechGrants } from '../../../../packages/teams/speech-grants.js';
+import { CH_BOT_SPEECH_INPUT } from '../../../../packages/teams/voice-input.js';
 import {
   CH_NATIVE_AUDIO_CANCEL,
   CH_NATIVE_AUDIO_EVENT,
@@ -591,6 +598,50 @@ export class HostController {
   private offGit?: () => void;
   private remoteControlUi?: RemoteControlUi;
   private remoteControlChannels: string[] = [];
+  private readonly botSpeechGrants = new BotSpeechGrants();
+  readonly liveVoice = new AccountCalls(new BotLiveRelay(async endpoint => {
+    const runtime = this.bridge.get(endpoint.session);
+    const ref = runtime && { sessionId: runtime.sessionId, projectPath: runtime.projectPath };
+    const bot = ref && this.botsUi?.botIdOfSession(ref);
+    const settings = this.settings.getPublic();
+    const config = settings.voice;
+    const audio = this.nativeAudio;
+    if (!runtime?.realtimeAudioSupported || !ref || !bot || !config || !audio || !this.botsUi ||
+        this.settings.getAudioConfigurationError() || this.account?.snapshot().user?.uid !== endpoint.uid) return;
+    const epoch = this.account.sessionEpoch();
+    const saved = this.botsUi.replyPreferences(bot);
+    const revision = settings.voiceRevision ?? 0;
+    if (saved.voice?.reply === 'text') return;
+    const ready = (await audio.request({type:'get_snapshot'})).snapshot.realtimeReadiness;
+    const target = botLiveTarget({sessionContext:runtime.audioSessionContext, realtimeReadiness:ready},config,
+      endpoint.session, revision, bot, saved.revision);
+    const voice = config.conversation.voice;
+    if (!target || (voice && (voice.source !== 'provider' || voice.profileId !== target.profileId ||
+        (voice.modelId ?? null) !== (config.conversation.cloud.modelId ?? ready?.defaultModelId ?? null)))) return;
+    const current = () => {
+      if (this.account?.snapshot().user?.uid !== endpoint.uid || this.account.sessionEpoch() !== epoch ||
+          this.bridge.get(endpoint.session) !== runtime || !runtime.realtimeAudioSupported ||
+          this.botsUi?.botIdOfSession(ref) !== bot || this.botsUi.replyPreferences(bot).revision !== target.botRevision ||
+          this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession || this.audioFlowLeases.size ||
+          this.botSpeechGrants.activeInput || this.settings.getAudioConfigurationError()) return false;
+      const context = runtime.audioSessionContext;
+      return context?.profileId === target.profileId && context.accountScope === target.accountScope &&
+        context.sessionId === target.sessionId && (this.settings.getPublic().voiceRevision ?? 0) === target.revision;
+    };
+    return { runtime, target, current, botName:saved.name, start(operationId) {
+      if (!current() || runtime.turnActive) throw new Error('VOICE_UNAVAILABLE');
+      runtime.startRealtimeAudio(JSON.stringify({ operationId, kind: 'realtime', cloud: config.conversation.cloud,
+        language: config.language, rate: config.rate, interaction:'interruptible', ...(voice && {voice:voice.id}),
+        maxPayloadBytes:8 * 1024 * 1024, timeoutMs:120000 }));
+    } };
+  }, async (endpoint, target, signal) => this.voiceApproval?.(
+    endpoint.windowId, nativeTr('native_bot_live_access', endpoint.label),
+    nativeTr('native_bot_live_detail', target.model) + '\n' + target.botId, signal,
+  ) ?? false));
+
+  private voiceApproval?: (windowId: number | undefined, message: string, detail: string, signal: AbortSignal) => Promise<boolean>;
+  attachVoiceApproval(approve: NonNullable<HostController['voiceApproval']>) { this.voiceApproval = approve; }
+  private readonly botPlayback = new WeakMap<WebContents, { id: string; released: boolean }>();
   private botsUi?: BotsUi;
   private botsChannels: string[] = [];
   private desktopWatches = new Map<WebContents, Map<number, () => void>>();
@@ -904,6 +955,8 @@ export class HostController {
       this.terminalDeliveries.delete(webContents);
     };
     const detachAudio = () => {
+      this.botSpeechGrants.close(webContents.id);
+      this.liveVoice.close('desktop-' + webContents.id);
       this.decision?.cancelOwner(webContents.id);
       const lease = this.audioFlowLeases.get(webContents);
       this.audioFlowLeases.delete(webContents);
@@ -915,6 +968,7 @@ export class HostController {
       const cancelled = Promise.all([
         this.nativeAudio?.cancelUiAudioOperations(String(webContents.id), true),
         this.nativeAudio?.cancelUiAudioOperations(`settings-${webContents.id}`, true),
+        this.nativeAudio?.cancelUiAudioOperations(`bot-reply-${webContents.id}`, true),
       ]);
       void cancelled.then(() => {
         if (lease) { this.detachedAudioLeases.delete(lease); lease.release(); }
@@ -2035,6 +2089,37 @@ export class HostController {
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
       return this.nativeAudio.request(command);
     });
+    this.ipc.handle('lingxi:audio:bot-live', async (event: IpcMainInvokeEvent, session: string, command: unknown) => {
+      this.assertSender(event);
+      const sender = event.sender;
+      const uid = this.account?.snapshot().user?.uid;
+      const current = () => !sender.isDestroyed() && this.targets.has(sender) && sender.isFocused() &&
+        this.settings.getPublic().activeSession?.sessionId === session && this.account?.snapshot().user?.uid === uid;
+      if (!uid || typeof session !== 'string') throw new Error('VOICE_UNAVAILABLE');
+      return this.liveVoice.receive({uid, session, device:'desktop', windowId:sender.id, label:'LingXi Desktop',
+        connection:'desktop-' + sender.id, current,
+        publish: packet => { if (!sender.isDestroyed()) sender.send('lingxi:audio:bot-live-event',packet); } },command);
+    });
+    this.ipc.handle(CH_BOT_SPEECH_INPUT, async (event: IpcMainInvokeEvent, input: unknown) => {
+      this.assertSender(event);
+      const audio = this.nativeAudio;
+      if (!audio) return { status: 'denied' };
+      const sender = event.sender;
+      return this.botSpeechGrants.handle(sender.id, input, {
+        scope: () => {
+          if (sender.isDestroyed() || !this.targets.has(sender) || this.settings.getAudioConfigurationError()
+            || this.liveVoice.active || this.audioFlowLeases.size || this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession
+            || audio.getSnapshot().activeRecordingCount > 0) return;
+          const settings = this.settings.getPublic();
+          return JSON.stringify([this.account?.sessionEpoch(), settings.activeSession?.sessionId, settings.voiceRevision ?? 0]);
+        },
+        allow: async (kind, seconds, signal) => this.voiceApproval?.(
+          sender.id, nativeTr(kind === 'file' ? 'native_bot_speech_file' : 'native_bot_speech_call', seconds),
+          nativeTr('native_bot_speech_private'), signal,
+        ) ?? false,
+        recognize: (samples, signal) => audio.recognizeBotSegment(samples, signal),
+      });
+    });
     this.ipc.handle(CH_NATIVE_AUDIO_OPERATION, async (
       event: IpcMainInvokeEvent,
       operation: unknown,
@@ -2044,6 +2129,43 @@ export class HostController {
     ) => {
       this.assertSender(event);
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
+      if (this.botSpeechGrants.activeInput && operation && typeof operation === 'object' && 'type' in operation
+        && ['listen', 'capture', 'start_recording'].includes(String(operation.type))) throw new Error('Audio input busy');
+      if (flow && typeof flow === 'object' && 'kind' in flow && flow.kind === 'bot-reply') {
+        this.requireAudioFlowAccess(event.sender, undefined);
+        const lease = flow as NativeBotReplyLease;
+        const saved = this.settings.getPublic();
+        const active = saved.activeSession;
+        if (!active || !this.botsUi || active.sessionId !== lease.sessionId || this.botsUi.botIdOfSession(active) !== lease.botId
+          || typeof lease.botId !== 'string' || typeof lease.playbackId !== 'string' || !/^[a-z0-9-]{1,64}$/i.test(lease.playbackId)
+          || this.botPlayback.get(event.sender)?.released === false || this.settings.getAudioConfigurationError()
+          || configurationOverride !== undefined || configurationRevision !== undefined
+          || (saved.voiceRevision ?? 0) !== lease.voiceRevision
+          || !operation || typeof operation !== 'object' || !('type' in operation) || operation.type !== 'speak'
+          || !('text' in operation) || typeof operation.text !== 'string') throw new Error('Bot playback unavailable');
+        const { revision, voice } = this.botsUi.replyPreferences(lease.botId);
+        const runtime = this.bridge.get(active.sessionId);
+        const session = runtime?.audioSessionContext;
+        if (!runtime || revision !== lease.botRevision || session?.accountScope !== lease.accountScope
+          || session?.profileId !== lease.profileId) throw new Error('Bot playback context changed');
+        const { configuration, issue } = resolveBotVoice(saved.voice ?? audioConfigurationDefaults(), voice ?? defaultBotVoice, session?.accountScope);
+        if (issue) throw new Error('Bot voice unavailable');
+        const language = resolveAudioLanguage(configuration.language, this.nativeAudio.getSnapshot().localeTag);
+        const release = this.retainAudioRuntime(runtime);
+        const playback = { id: lease.playbackId, released: false };
+        this.botPlayback.set(event.sender, playback);
+        // A timeout can settle the promise before the helper closes. Keep
+        // ownership until the manager retires this operation's identities.
+        const response = await this.nativeAudio.executeUiAudioOperation(
+          { type: 'speak', text: operation.text, rate: configuration.rate, language },
+          `bot-reply-${event.sender.id}`, undefined, configuration, { session: session ? { ...session } : undefined },
+          () => { playback.released = true; release(); },
+        );
+        if (playback.released && response.result.type === 'failed') {
+          return { ...response, result: { ...response.result, type: 'failed_without_resource' } };
+        }
+        return response;
+      }
       const preview = flow === 'settings';
       if (preview && (!operation || typeof operation !== 'object' ||
         !['listen', 'speak'].includes(String((operation as { type?: unknown }).type)))) {
@@ -2084,12 +2206,16 @@ export class HostController {
         publish: (state) => { if (this.realtimeAudioWindow && !this.realtimeAudioWindow.isDestroyed()) this.realtimeAudioWindow.send(CH_REALTIME_AUDIO_STATE, state); },
       });
       if (command === 'start' || recording) {
+        if (this.liveVoice.active || this.botSpeechGrants.activeInput) throw new Error('Audio input busy');
         const error = this.settings.getAudioConfigurationError();
         if (error) throw new Error(error);
         if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw new Error('another desktop window owns realtime audio');
         const session = this.settings.getPublic().activeSession;
         const runtime = session ? this.bridge.get(session.sessionId) : undefined;
         if (!session || !runtime) throw new Error('open a session before starting realtime audio');
+        const botId = this.botsUi?.botIdOfSession(session);
+        if (!recording && (botId || this.audioFlowLeases.has(event.sender)
+          || this.botPlayback.get(event.sender)?.released === false)) throw new Error('Invalid realtime audio target');
         if (this.realtimeAudioStartingSession) throw new Error('realtime audio is already starting');
         if (this.realtimeAudioController.sessionId && this.realtimeAudioController.sessionId !== session.sessionId) {
           throw new Error('another conversation owns realtime audio');
@@ -2125,6 +2251,12 @@ export class HostController {
         if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== (configuration.conversation.cloud.modelId ?? capability.defaultModelId ?? null))) throw new Error('实时音色属于其他 profile 或音频模型，请重新选择。');
         const context = runtime.audioSessionContext;
         const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
+        if (!recording) {
+          const active = this.settings.getPublic().activeSession;
+          if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
+            || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
+            || this.botSpeechGrants.activeInput || this.liveVoice.active) throw new Error('Realtime audio context changed');
+        }
         if (recording && (!target || recording.isolated !== target.isolated ||
             this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
             this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
@@ -2140,20 +2272,24 @@ export class HostController {
           if (!this.realtimeAudioController.sessionId) this.realtimeAudioWindow = undefined;
         }
       } else if (this.realtimeAudioWindow === event.sender) {
-        if (command === 'stop' && this.realtimeAudioStartingSession === this.settings.getPublic().activeSession?.sessionId) {
+        if (command === 'stop') {
+          // Closing belongs to the capturing window, even if the active tab
+          // has since changed. A late preflight may never start the mic.
           this.realtimeAudioStartToken = undefined;
-          return;
+          await this.realtimeAudioController.stop();
+          this.realtimeAudioWindow = undefined;
+        } else {
+          if (this.realtimeAudioController.sessionId !== this.settings.getPublic().activeSession?.sessionId) {
+            throw new Error('realtime audio belongs to another conversation');
+          }
+          await this.realtimeAudioController.commit();
         }
-        if (this.realtimeAudioController.sessionId !== this.settings.getPublic().activeSession?.sessionId) {
-          throw new Error('realtime audio belongs to another conversation');
-        }
-        if (command === 'commit') await this.realtimeAudioController.commit();
-        else { await this.realtimeAudioController.stop(); this.realtimeAudioWindow = undefined; }
       }
     });
     this.ipc.handle(CH_NATIVE_AUDIO_FLOW_LEASE, (event: IpcMainInvokeEvent, sessionId: unknown, leaseId: unknown, retain: unknown) => {
       this.assertSender(event);
       if (!isSessionId(sessionId) || !isSessionId(leaseId) || typeof retain !== 'boolean') throw new Error('invalid audio flow session');
+      if (retain && this.botSpeechGrants.activeInput) throw new Error('Audio input busy');
       const previous = this.audioFlowLeases.get(event.sender);
       if (!retain) {
         if (previous?.sessionId === sessionId && previous.leaseId === leaseId) {
@@ -2171,6 +2307,16 @@ export class HostController {
     });
     this.ipc.handle(CH_NATIVE_AUDIO_CANCEL, async (event: IpcMainInvokeEvent, flow?: unknown) => {
       this.assertSender(event);
+      if (flow && typeof flow === 'object' && 'kind' in flow && flow.kind === 'bot-reply') {
+        const playback = this.botPlayback.get(event.sender);
+        if (!('playbackId' in flow) || !this.nativeAudio || !playback || playback.id !== flow.playbackId) {
+          throw new Error('Bot playback no longer owned');
+        }
+        if (playback.released) return;
+        await this.nativeAudio.cancelUiAudioOperations(`bot-reply-${event.sender.id}`, true);
+        if (!playback.released) throw new Error('Bot playback release unconfirmed');
+        return;
+      }
       if (flow !== 'settings') this.requireAudioFlowAccess(event.sender, flow);
       await this.nativeAudio?.cancelUiAudioOperations(flow === 'settings' ? `settings-${event.sender.id}` : String(event.sender.id));
     });
@@ -4097,6 +4243,7 @@ export class HostController {
     this.realtimeAudioStartToken = undefined;
     for (const lease of this.audioFlowLeases.values()) lease.release();
     this.audioFlowLeases.clear();
+    this.botSpeechGrants.dispose();
     for (const lease of this.detachedAudioLeases) lease.release();
     this.detachedAudioLeases.clear();
     void this.realtimeAudioController?.stop().catch((error) => {
@@ -4142,7 +4289,7 @@ export class HostController {
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,
       CH_BRIDGE_RESTART, CH_DIAGNOSTICS_GET, CH_MICROPHONE_ACCESS_GET,
       CH_DIAGNOSTICS_COPY, CH_DIAGNOSTICS_EXPORT, CH_CLIPBOARD_WRITE_TEXT, CH_INTERFACE_LOCALE, CH_OPEN_SYSTEM_SETTINGS,
-      CH_REALTIME_AUDIO_COMMAND, CH_NATIVE_AUDIO_REQUEST, CH_NATIVE_AUDIO_OPERATION, CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FINISH_LISTEN,
+      CH_REALTIME_AUDIO_COMMAND, CH_BOT_SPEECH_INPUT, CH_NATIVE_AUDIO_REQUEST, CH_NATIVE_AUDIO_OPERATION, CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FINISH_LISTEN,
     ]) this.ipc.removeHandler(channel);
     this.offNativeAudio?.();
     this.offNativeAudio = undefined;

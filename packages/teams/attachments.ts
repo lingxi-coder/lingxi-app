@@ -137,7 +137,7 @@ async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => 
   }
 }
 type Api = Pick<MessageApi, 'messages'>;
-export interface UploadOptions { channelGeneration?: number; signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
+export interface UploadOptions { voiceMessage?: true; channelGeneration?: number; signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
 
 /**
  * Upload one file for one conversation and have it checked. Each step has its own stable command id, so a step repeated after a lost
@@ -148,11 +148,13 @@ export async function uploadAttachment(api: Api, scope: ExecutionScope, conversa
   file: { name: string; mime: AttachmentType; bytes: Uint8Array }, options: UploadOptions = {}): Promise<void> {
   const { signal, onCreated, onProgress } = options, wait = options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   signal?.throwIfAborted();
+  if (options.voiceMessage && file.mime !== 'audio/wav') throw new Error('ATTACHMENT_VOICE_FORMAT');
   if (file.mime === 'audio/wav' && !isTeamVoiceWav(file.bytes)) throw new Error('ATTACHMENT_VOICE_FORMAT');
   const sha256 = await sha256Hex(file.bytes);
   // A cancellation waits for the creation acknowledgement before releasing the draft on the server.
   const created = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'createUpload',
     { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: file.bytes.length, sha256,
+      ...(options.voiceMessage === true ? { voiceMessage: true as const } : {}),
       ...(options.channelGeneration === undefined ? {} : { channelGeneration: options.channelGeneration }) }, `${uploadId}_c`)));
   onCreated?.();
   signal?.throwIfAborted();

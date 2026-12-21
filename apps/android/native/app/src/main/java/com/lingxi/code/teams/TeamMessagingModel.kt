@@ -1244,6 +1244,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                         if (admission != null) command.put("attachmentDrafts", JSONArray(files.map { file ->
                             JSONObject().put("id", file.uploadId).put("name", file.name)
                                 .put("mime", file.mime).put("byteLength", file.byteLength)
+                                .apply { if (file.voiceMessage) put("voiceMessage", true) }
                         }))
                     }
                 }
@@ -1294,7 +1295,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (files.map { it.getString("id") } != uploads) throw TeamMessageFailure("UPLOAD_FAILED")
         val restored = withContext(Dispatchers.IO) {
             files.map { file -> TeamChosenFile(file.getString("name"), file.getString("mime"),
-                storage.loadDraftFile(owner, team, epoch, file.getString("id"), file.getInt("byteLength"))) }
+                storage.loadDraftFile(owner, team, epoch, file.getString("id"), file.getInt("byteLength")),
+                voiceMessage = file.getString("mime") == "audio/wav" && file.opt("voiceMessage") == true) }
         }
         if (!selectionCurrent(life, selection, conversationId)) throw CancellationException()
         return restored
@@ -1389,7 +1391,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * `UPLOAD_DIGEST_MISMATCH`, `UPLOAD_QUOTA_EXCEEDED`, …) and `INVALID_SESSION` when this team was closed or the account changed
      * meanwhile: nothing more is sent then.
      */
-    suspend fun upload(conversationId: String, uploadId: String, name: String, mime: String, bytes: ByteArray, expectedChannelGeneration: Long? = null, onProgress: (Int) -> Unit) = onModel {
+    suspend fun upload(conversationId: String, uploadId: String, name: String, mime: String, bytes: ByteArray, expectedChannelGeneration: Long? = null, voiceMessage: Boolean = false, onProgress: (Int) -> Unit) = onModel {
         val life = lifecycle
         if (!sessionCurrent(life)) throw TeamMessageFailure("INVALID_SESSION")
         val admission = channelAdmission(conversationId)
@@ -1398,6 +1400,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val payload = JSONObject().put("conversationId", conversationId).put("uploadId", uploadId)
             .put("name", name).put("mime", mime).put("byteLength", bytes.size).put("sha256", digest)
         admission?.let { payload.put("channelGeneration", it) }
+        if (voiceMessage) payload.put("voiceMessage", true)
         val created = insist { call(executionCommand("createUpload", payload, "${uploadId}_c"), life) }
         if (created.optString("state") == "verified") { onProgress(bytes.size); return@onModel }
         if (created.optString("state") != "uploading") throw TeamMessageFailure(created.optString("code").ifEmpty { "UPLOAD_FAILED" })
@@ -1462,7 +1465,45 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         while (!download.complete) readPage(download.nextIndex)
         withContext(Dispatchers.Default) { download.finish() }
     }
-    /** The sender takes a file of their message back: its bytes are deleted and the message says so. */
+    /** Reuse verified local bytes only after the service confirms the same message, audience and file. */
+    suspend fun submitVoice(id: String, bot: String, text: String): String = onModel {
+        val state = mutable.value
+        val conversation = state.cache?.conversations?.singleOrNull { it.id == id && it.kind == "bot_dm" }
+        check(validCallText(text) && !state.offline && !state.revoked && state.selected == id &&
+            conversation?.sharedBotIds?.singleOrNull() == bot && state.bots.any { it.sharedBotId == bot && it.selectable && it.ready })
+        val key = UUID.randomUUID().toString()
+        val payload = JSONObject().put("messageId", key).put("changeId", key).put("conversationId", id)
+            .put("targets", JSONArray().put(bot)).put("voiceTurn", true).put("text", text.trim())
+        val receipts = call(executionCommand("submit", payload, key), lifecycle, sourceConversation = id).getJSONArray("tasks")
+        check(receipts.length() == 1)
+        receipts.getJSONObject(0).getString("taskId").also { check(it.isNotBlank()) }
+    }
+
+    suspend fun cancelVoice(id: String, task: String) = onModel {
+        check(!mutable.value.offline && !mutable.value.revoked && mutable.value.selected == id)
+        call(executionCommand("cancelTask", JSONObject().put("taskId", task)), lifecycle, sourceConversation = id)
+        Unit
+    }
+
+    suspend fun authorizeVoicePlayback(file: TeamMessageAttachment, messageId: String) = onModel {
+        val life = lifecycle
+        val epoch = selectionEpoch
+        val id = mutable.value.selected
+        if (id.isEmpty() || mutable.value.offline || !selectionCurrent(life, epoch, id)) throw TeamMessageFailure("INVALID_SESSION")
+        val payload = JSONObject().put("attachmentId", file.attachmentId).put("index", 0).put("metadataOnly", true)
+        val grant = call(executionCommand("readAttachmentParts", payload), life, sourceConversation = id)
+        if (!selectionCurrent(life, epoch, id) || mutable.value.offline ||
+            grant.optString("attachmentId") != file.attachmentId || grant.optString("messageId") != messageId ||
+            grant.optString("conversationId") != id || grant.optString("sha256") != file.sha256 ||
+            grant.optInt("byteLength") != file.byteLength) throw TeamMessageFailure("ATTACHMENT_REVOKED")
+    }
+
+    suspend fun retryReplyVoice(taskId: String, changeId: String, conversationId: String) = onModel {
+        if (mutable.value.selected != conversationId || mutable.value.offline) throw TeamMessageFailure("INVALID_SESSION")
+        execute("retryReplyVoice", JSONObject().put("taskId", taskId).put("changeId", changeId), lifecycle)
+        Unit
+    }
+
     suspend fun revokeAttachment(attachmentId: String, conversationId: String = mutable.value.selected) = onModel {
         val payload = JSONObject().put("attachmentId", attachmentId).put("changeId", UUID.randomUUID().toString())
         channelAdmission(conversationId)?.let { payload.put("channelGeneration", it) }
@@ -1532,8 +1573,15 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     fun datasetShareDestination(conversationId: String): Pair<JSONObject, Long> =
         JSONObject().put("team", teamId).put("conversation", conversationId) to generation
 
+    suspend fun roomRequest(id: String, channel: Long?, join: Boolean): JSONObject {
+        val request = JSONObject().put("action", if (join) "joinRoom" else "capabilities")
+        if (join) request.put("teamId", teamId).put("generation", generation)
+            .put("conversationId", id).put("channelGeneration", channel)
+        return call(request, lifecycle, sourceConversation = id, room = true)
+    }
+
     private suspend fun call(input: JSONObject, life: Long, seconds: Long = 20, dataConversation: String? = null,
-        visualization: Boolean = false, sourceConversation: String? = dataConversation,
+        visualization: Boolean = false, sourceConversation: String? = dataConversation, room: Boolean = false,
     ): JSONObject {
         val owner = uid
         val dataSelection = selectionEpoch
@@ -1545,7 +1593,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val body = JSONObject(input.toString())
         if (visualization) {
             body.put("teamId", teamId).put("generation", generation).put("conversationId", dataConversation)
-        } else if (dataConversation == null) {
+        } else if (!room && dataConversation == null) {
             body.put("teamId", teamId).put("generation", generation)
         }
         if (body.has("schemaVersion")) TeamExecutionContract.validate(body)
@@ -1553,6 +1601,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val waitForChanges = bindingRequest != null && bindingRequest.optString("action") == "changes" && bindingRequest.optBoolean("wait")
         val path = when {
             // A waiting `changes` check is held open by the server, so it has its own route and function.
+            room -> "voice"
             waitForChanges -> "visualization-watch"
             visualization -> "visualizations"
             dataConversation != null -> "datasets"

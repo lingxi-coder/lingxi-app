@@ -1,4 +1,10 @@
 const rows: Record<string, readonly [string, string, string, string, string]> = {
+  room_review: ['允许 %s 在团队通话中说出以下内容？','允許 %s 在團隊通話中說出以下內容？','Allow %s to say this in the team call?','チーム通話で %s がこの内容を話すことを許可しますか？','팀 통화에서 %s의 다음 발언을 허용할까요?'],
+  bot_live_access: ['允许 %s 使用此 Bot 原声通话？','允許 %s 使用這個 Bot 原聲通話？','Allow %s to join a live Bot call?','%s の Bot 音声通話を許可しますか？','%s의 Bot 음성 통화를 허용할까요?'],
+  bot_live_detail: ['麦克风原声和当前会话上下文将发送给 %s。工具操作仍需遵守原会话审批。','麥克風原聲與目前對話內容會傳給 %s。工具操作仍依原會話審批。','Microphone audio and the conversation context go to %s. Existing tool approvals still apply.','マイク音声と会話の内容を %s に送信します。ツールの承認は引き続き必要です。','마이크 원음과 대화 내용을 %s에 전송합니다. 기존 도구 승인 규칙이 적용됩니다.'],
+  bot_speech_file: ['允许在本机转写这段 %d 秒的音频？', '允許在本機轉寫這段 %d 秒的音訊？', 'Transcribe this %d-second clip on this Mac?', 'この Mac で %d 秒の音声を文字起こししますか？', '이 Mac에서 %d초 분량의 오디오를 텍스트로 변환할까요?'],
+  bot_speech_call: ['允许本次通话使用麦克风和本机语音识别？', '允許本次通話使用麥克風和本機語音辨識？', 'Allow microphone capture and on-device recognition for this call?', 'この通話でマイクと端末上の音声認識を許可しますか？', '이 통화에서 마이크와 기기 내 음성 인식을 허용할까요?'],
+  bot_speech_private: ['仅使用 Apple 设备端识别或已安装的离线模型。原音不会上传。只有确认发送的文字会进入会话。', '僅使用 Apple 裝置端辨識或已安裝的離線模型。原音不會上傳。只有確認傳送的文字會進入對話。', 'Uses on-device Apple Speech or an installed offline model. Audio stays on this Mac. Only text you confirm and send enters the chat.', '端末上の Apple 音声認識かインストール済みのオフラインモデルを使います。音声はアップロードされず、送信を確認した文章だけがチャットに残ります。', '기기 내 Apple 음성 인식 또는 설치된 오프라인 모델을 사용합니다. 오디오는 업로드하지 않으며 확인하고 보낸 텍스트만 대화에 남습니다.'],
   settings: ['设置…', '設定…', 'Settings…', '設定…', '설정…'],
   file: ['文件', '檔案', 'File', 'ファイル', '파일'],
   links: ['链接', '連結', 'Links', 'リンク', '링크'],

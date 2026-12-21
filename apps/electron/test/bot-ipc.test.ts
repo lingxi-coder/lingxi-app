@@ -113,6 +113,20 @@ test('a Bot reaches the window as plain data: no record fields, no audiences, no
   assert.deepEqual(botUi(s.store.get(bare.botId)), bare);
 });
 
+test('voice preferences round-trip through the owner IPC with no service credentials or unrelated changes', async t => {
+  const s = setup(t);
+  const voice = { version: 1, reply: 'voice', service: { source: 'system' }, rate: 1.25 };
+  const bot = await s.call(CH_BOTS_CREATE, { name: 'Audio fixture', voice });
+  assert.deepEqual(bot.voice, voice);
+  await assert.rejects(s.call(CH_BOTS_UPDATE, bot.botId, 1, { voice: { ...voice, apiKey: 'fixture' } }), /invalid Bot voice/);
+  const changed = await s.call(CH_BOTS_UPDATE, bot.botId, 1, { voice: { ...voice, rate: 1.5 } });
+  assert.deepEqual(changed.autoReply, bot.autoReply);
+  assert.deepEqual((await s.call(CH_BOTS_GET, bot.botId)).voice, { ...voice, rate: 1.5 });
+  await assert.rejects(s.call(CH_BOTS_UPDATE, bot.botId, 1, { voice }), BotConflictError);
+  const reset = await s.call(CH_BOTS_UPDATE, bot.botId, 2, { voice: { version: 1, reply: 'follow' } });
+  assert.equal('voice' in reset, false);
+});
+
 test('updating takes the revision and a patch, and a stale revision comes back as a conflict', async (t) => {
   const s = setup(t);
   const bot = await s.call(CH_BOTS_CREATE, { name: 'Original', model: 'a/b' });

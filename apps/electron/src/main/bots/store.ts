@@ -1,3 +1,4 @@
+import { parseBotVoice, sameBotVoice, type BotVoice } from '../../shared/botVoice.js';
 import { windowsPrivateStorage } from './windowsIsolation.js';
 /**
  * The Bots of this computer, on disk. Free of Electron.
@@ -142,6 +143,7 @@ export interface BotRecord {
   sandbox: BotSandbox;
   scope: BotScope;
   autoReply: BotAutoReply;
+  voice?: BotVoice;
   /** Only the owner exists in this version. */
   audiences: Array<{ id: 'owner'; kind: 'owner' }>;
 }
@@ -169,6 +171,7 @@ export interface BotCreateInput {
   sandbox?: BotSandbox;
   scope?: BotScope;
   autoReply?: BotAutoReply;
+  voice?: BotVoice;
 }
 
 export interface BotPatch {
@@ -189,6 +192,7 @@ export interface BotPatch {
   sandbox?: BotSandbox;
   scope?: BotScope;
   autoReply?: BotAutoReply;
+  voice?: BotVoice;
 }
 
 export interface BotStoreOptions {
@@ -480,7 +484,7 @@ function parseCommon(input: Record<string, unknown>, expectedId: string): Omit<B
 }
 
 const COMMON_REQUIRED = ['v', 'bot_id', 'name', 'description', 'created_at', 'updated_at', 'revision', 'workspaces', 'audiences'] as const;
-const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'marketOrigin', 'skillProfile'] as const;
+const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'marketOrigin', 'skillProfile', 'voice'] as const;
 
 /** Read `bot.json` strictly: the one version, the exact fields, nothing else. */
 export function parseRecord(text: string, expectedId: string): BotRecord {
@@ -510,6 +514,7 @@ export function parseRecord(text: string, expectedId: string): BotRecord {
     sandbox: parseSandbox(input['sandbox']),
     scope: parseScope(input['scope']),
     autoReply: parseAutoReply(input['autoReply']),
+    ...(input['voice'] !== undefined ? { voice: parseBotVoice(input['voice']) } : {}),
     audiences: parseAudiences(input['audiences']),
   };
 }
@@ -871,6 +876,7 @@ export class BotStore {
         sandbox,
         scope,
         autoReply,
+        ...(input.voice !== undefined && !sameBotVoice(input.voice) ? { voice: parseBotVoice(input.voice) } : {}),
         audiences: [{ id: 'owner', kind: 'owner' }],
       };
       prepare?.(record);
@@ -936,6 +942,11 @@ export class BotStore {
       ...(patch.autoReply !== undefined ? { autoReply: parseAutoReply(patch.autoReply) } : {}),
       ...(patch.skillProfile !== undefined ? { skillProfile: parseSkillProfile(patch.skillProfile) } : {}),
     };
+    if (patch.voice !== undefined) {
+      const voice = parseBotVoice(patch.voice);
+      if (sameBotVoice(voice)) delete next.voice;
+      else next.voice = voice;
+    }
     if (patch.model === null) delete next.model;
     else if (patch.model !== undefined) next.model = botModel(patch.model);
     if (patch.permissionMode === null) delete next.permission_mode;
@@ -951,7 +962,7 @@ export class BotStore {
     }
     const unchanged = (['name', 'description', 'model', 'permission_mode', 'remote'] as const).every((key) => next[key] === current[key])
       && sameBotIds(next.accept_from, current.accept_from)
-      && (['workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile'] as const).every((key) => JSON.stringify(next[key]) === JSON.stringify(current[key]));
+      && (['workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile', 'voice'] as const).every((key) => JSON.stringify(next[key]) === JSON.stringify(current[key]));
     if (unchanged && !publishSkills) return current;
     next.revision = current.revision + 1;
     next.updated_at = Math.max(this.now(), current.updated_at);

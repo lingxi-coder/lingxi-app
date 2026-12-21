@@ -443,6 +443,7 @@ export interface GatewayFixture {
 }
 
 export function gatewayFixture(options: {
+  liveVoice?: ConstructorParameters<typeof SessionGateway>[0]['liveVoice'];
   codec?: ImageCodec;
   turnIds?: number[];
   files?: RemoteFileStore;
@@ -470,6 +471,7 @@ export function gatewayFixture(options: {
     randomTurnId: () => (turnIds && turnIds.length > 0 ? turnIds.shift()! : ++turn),
   });
   const gateway = new SessionGateway({
+    liveVoice: options.liveVoice,
     runtimes,
     policy,
     ...(options.bots ? { bots: options.bots } : {}),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { bidTiers } from './bot-reply-policy.mjs';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
 import { mentionEntitiesSchema, validMentionEntities } from './team-mentions.mjs';
 import { botComputer, deploymentRecord, memberRef, usePolicy } from './team-execution-contract.mjs';
@@ -103,7 +104,7 @@ export const triageLogPage = 50;
  * `packages/teams/execution.ts` (`BID_TIERS`, `ROUND_OUTCOMES`), which `test/reply-rounds.test.mjs` checks against. `addressed` is the service's own tier: a host
  * only sends it for a task the service itself marked as spoken to. `decline` is an abstention.
  */
-export const bidTiers = ['addressed', 'rule', 'run', 'may_decline', 'decline'];
+export { bidTiers };
 export const roundOutcomes = ['won', 'lost', 'abstained', 'promoted', 'superseded'];
 /** How many Bots of one message a Chat may let answer, and what a message that mentions only people does to its Bots: nothing (`quiet`), or what any message does (`judge`). */
 export const maxRepliesLimit = 5;
@@ -115,6 +116,7 @@ export const humanMentionModes = ['quiet', 'judge'];
 export const approvalOutcomes = ['held', 'approved', 'rejected', 'timeout', 'superseded'];
 /** What a host sends of a run's result: `completeTask` and, for a run that completed, `holdReply`. */
 const result = { ...host, ...task, permitId: executionId, text: replyText, finishedAt: cursor, inputGrantIds: grantIds, outputAudience,
+  voiceReply: z.object({ mode: z.enum(['follow', 'voice']), preset: digest }).strict().optional(),
   mediaUnsupported: z.literal(true).optional(),
   fileInputLimited: z.literal(true).optional(),
   document: artifactDocument.optional(),
@@ -183,15 +185,18 @@ const payloads = {
     expectedAccountEpoch: positive, newAccountEpoch: positive }).strict()
     .refine(value => value.newAccountEpoch > value.expectedAccountEpoch, 'Account epoch must advance'),
   // A message that asks Bots, carries files, or both. A message with neither is an ordinary message and is not sent here.
-  submit: z.object({ ...thread, channelMode: z.enum(['chat', 'posts']).optional(), channelGeneration: positive.optional(), messageId: executionId, changeId: executionId, text: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 8192),
+  submit: z.object({ ...thread, voiceTurn: z.literal(true).optional(), channelMode: z.enum(['chat', 'posts']).optional(), channelGeneration: positive.optional(), messageId: executionId, changeId: executionId, text: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 8192),
     targets: z.array(executionId).max(8).refine(unique), replyTo: executionId.optional(), timeZone: scheduleZone.optional(),
     mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional(),
     attachments: z.array(executionId).min(1).max(attachmentLimits.messageFiles).refine(unique).optional() }).strict()
+    .refine(value => !value.voiceTurn || (value.targets.length === 1 && value.text.trim().length > 0 && !value.text.trim().startsWith('/') &&
+      Object.keys(value).every(key => ['voiceTurn', 'conversationId', 'messageId', 'changeId', 'text', 'targets'].includes(key))))
     .refine(value => value.targets.length > 0 || value.attachments !== undefined).refine(value => value.text.length > 0 || value.attachments !== undefined)
     .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats)),
   // Files in a message (detailed design 19): uploaded for one Chat in parts of at most 700 KiB, checked as a whole, then carried by a message.
-  createUpload: z.object({ ...thread, channelGeneration: positive.optional(), uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
-    byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict(),
+  createUpload: z.object({ ...thread, voiceMessage: z.literal(true).optional(), channelGeneration: positive.optional(), uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
+    byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict()
+      .refine(p => !p.voiceMessage || p.mime === 'audio/wav'),
   putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
   finalizeUpload: z.object({ uploadId: executionId }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
@@ -207,6 +212,10 @@ const payloads = {
       && unique([p, ...p.siblings].map(x => x.deploymentId)) && p.siblings.every(x => x.hostId === p.hostId))),
   startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, expectedMessageSeq: positive.optional(),
     expectedSessionPartition: z.string().regex(/^[a-f0-9]{64}$/u).optional(), permitNonce: permitNonce.optional() }).strict(),
+  retryReplyVoice: z.object({ ...task, changeId: executionId }).strict(),
+  claimReplyVoice: z.object({ ...host, ...task, attemptId: executionId, preset: digest }).strict(),
+  finishReplyVoice: z.object({ ...host, ...task, attemptId: executionId, version: digest,
+    wav: z.string().min(64).max(4 * Math.ceil((60 * 32_000 + 44) / 3)).optional() }).strict(),
   prepareTask: z.object({ ...host, ...task }).strict(),
   validateTask: z.object({ ...host, ...task, permitId: executionId, expectedLastChangeSeq: cursor }).strict(),
   checkTask: z.object({ ...host, ...task, permitId: executionId }).strict(),

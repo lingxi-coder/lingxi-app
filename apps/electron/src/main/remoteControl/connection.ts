@@ -551,7 +551,7 @@ export class HostConnection {
     const { viewer } = this;
     if (this.closed || this.disconnecting || !this.approved || viewer === undefined) return;
     // Only host-to-viewer state notifications are allowed. Commands always require a request.
-    if (viewer.desktopOnly) return;
+    if (viewer.desktopOnly || method === 'bot.voice') return;
     return Promise.resolve().then(() => {
       if (this.closed || this.disconnecting || !this.approved) return;
       return this.deps.gateway.handle(viewer, method, params, this.channel);
@@ -580,6 +580,7 @@ export class HostConnection {
     this.deps.clock.clearTimeout(this.initializeTimer);
     this.viewer = {
       account_uid: uid,
+      ...(this.kind === 'webrtc' ? { directAudio: true as const } : {}),
       host_id: this.deps.identity.hostId,
       device_id: offer.device.id,
       device_name: offer.device.name,

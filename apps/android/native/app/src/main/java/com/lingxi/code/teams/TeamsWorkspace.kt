@@ -330,7 +330,7 @@ internal class TeamsWorkspace(
             }
             val mime = TeamAttachments.type(item.name, item.type) ?: continue
             val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), name, mime, item.bytes.size,
-                voicePreview = item.bytes.takeIf { mime == "audio/wav" }, channelGeneration = admission)
+                voicePreview = item.bytes.takeIf { mime == "audio/wav" }, channelGeneration = admission, voiceMessage = item.voiceMessage)
             mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
             startUpload(key, conversationId, file, item.bytes)
         }
@@ -378,7 +378,7 @@ internal class TeamsWorkspace(
                     catch (_: java.io.IOException) { throw TeamMessageFailure("UPLOAD_EXPIRED") }
                 }
                 if (messagingModel !== model || draftKey(conversationId) != key || model.state.value.revoked) return@launch
-                model.upload(conversationId, id, file.name, file.mime, bytes, file.channelGeneration) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
+                model.upload(conversationId, id, file.name, file.mime, bytes, file.channelGeneration, voiceMessage = file.voiceMessage) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
                 if (file.channelGeneration != null && source == null) {
                     withContext(NonCancellable + Dispatchers.IO) { source = retryFiles.save(key, id, bytes) }
                 }

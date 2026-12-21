@@ -170,7 +170,7 @@ class RemoteSessionHolder : ViewModel() {
 }
 
 /**
- * One session of a computer, with the conversation UI of the app. Side chat and voice are off.
+ * One session of a computer, with the conversation UI of the app. Bot voice requires a known thread.
  * [botName] is the Bot the session is a chat of, if it is one; it is only named under the title. Back leads to
  * what the page was opened from: the tree of computers and Bots, or the Computer page.
  */
@@ -355,6 +355,33 @@ internal fun RemoteSessionScreen(
                 Text(listOfNotNull(botName, hostName, modeLabel).joinToString(" · "), color = t.text3, fontSize = 12.sp, maxLines = 1)
                 if (!reattaching && !approvalOnly && meta.sessionMode != null && meta.phase != RemoteSessionPhaseFfi.LIVE) {
                     state.statusLine?.let { Text(it, color = t.text3, fontSize = 12.sp, maxLines = 2) }
+                }
+            }
+            val bot = manager.botOfThread(hostId, sessionId)
+            if (bot != null && botName != null && !approvalOnly && meta.phase == RemoteSessionPhaseFfi.LIVE &&
+                meta.sessionMode != null && !reattaching && meta.preview == null) androidx.compose.runtime.key(key, bot, meta.imageRevision) {
+                val admittedUid = ownerUid
+                val admittedRevision = meta.imageRevision
+                fun current() = manager.uid.value == admittedUid && manager.botOfThread(hostId, sessionId) == bot &&
+                    remote.source.meta.value.let { it.phase == RemoteSessionPhaseFfi.LIVE && it.imageRevision == admittedRevision }
+                val port = com.lingxi.code.teams.BotVoicePort(::current, meta.voiceRunning || meta.voiceWaiting, meta.voiceRevision,
+                    { body -> check(current()); manager.port(admittedUid, hostId).submitVoice(sessionId, body).toString() },
+                    { id -> check(current()); manager.port(admittedUid, hostId).cancelVoice(sessionId, id.toULong()) },
+                    { id ->
+                        check(current())
+                        val reply = manager.port(admittedUid, hostId).voiceResult(sessionId, id.toULong())
+                        when {
+                            reply == null && meta.voiceWaiting -> com.lingxi.code.teams.BotVoiceReply.Approval
+                            reply == null -> com.lingxi.code.teams.BotVoiceReply.Thinking
+                            reply.isEmpty() -> com.lingxi.code.teams.BotVoiceReply.Finished
+                            else -> com.lingxi.code.teams.BotVoiceReply.Personal(reply)
+                        }
+                    }, raw = { command ->
+                        check(current())
+                        manager.port(admittedUid, hostId).botVoice(sessionId, command)
+                    })
+                com.lingxi.code.teams.BotSpeechButton(botName, true, 8192 - draft.toByteArray().size - 1, port) { body ->
+                    if (current()) remote.updateDraft(if (draft.isBlank()) body else draft + "\n" + body)
                 }
             }
         }

@@ -183,7 +183,7 @@ function adopt(peer: Peer, channel: RTCDataChannel): void {
   else channel.onopen = opened;
 }
 
-async function answer(conn: string, offer: string, ice: (string | RtcIceServer)[]): Promise<void> {
+async function negotiate(conn: string, offer: string | undefined, ice: (string | RtcIceServer)[]): Promise<void> {
   if (peers.has(conn) || peers.size >= MAX_RTC_PEERS) {
     post({ t: 'error', conn, message: 'no room for another peer connection' });
     return;
@@ -199,8 +199,13 @@ async function answer(conn: string, offer: string, ice: (string | RtcIceServer)[
     else if (pc.connectionState === 'closed') lost(peer, 'closed');
   };
   try {
-    await pc.setRemoteDescription({ type: 'offer', sdp: offer });
-    await pc.setLocalDescription(await pc.createAnswer());
+    if (offer === undefined) {
+      adopt(peer, pc.createDataChannel(DATA_CHANNEL_LABEL, { ordered:true }));
+      await pc.setLocalDescription(await pc.createOffer());
+    } else {
+      await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+      await pc.setLocalDescription(await pc.createAnswer());
+    }
     await gathered(pc);
     if (peers.get(conn) !== peer) return;
     const sdp = pc.localDescription?.sdp;
@@ -233,8 +238,18 @@ function receive(value: unknown): void {
   if (message === undefined) return;
   switch (message.t) {
     case 'answer':
-      void answer(message.conn, message.sdp, message.ice);
+      void negotiate(message.conn, message.sdp, message.ice);
       return;
+    case 'offer':
+      void negotiate(message.conn, undefined, message.ice);
+      return;
+    case 'accept': {
+      const peer = peers.get(message.conn);
+      if (peer && peer.pc.signalingState === 'have-local-offer') {
+        void peer.pc.setRemoteDescription({type:'answer',sdp:message.sdp}).catch(()=>failPeer(peer,'answer rejected'));
+      }
+      return;
+    }
     case 'send':
       send(message.conn, message.data, message.lane);
       return;

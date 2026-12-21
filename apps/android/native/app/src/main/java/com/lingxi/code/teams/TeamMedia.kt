@@ -131,7 +131,7 @@ internal fun TeamVoiceMessageButton(
                 ensureActive()
                 if (pcm.size() > 0) receive(TeamChosenFile(
                     "${context.getString(R.string.teams_media_voice)} ${UUID.randomUUID().toString().take(8)}.wav",
-                    "audio/wav", pcm16ToWav(pcm.toByteArray(), VoiceRate)))
+                    "audio/wav", pcm16ToWav(pcm.toByteArray(), VoiceRate), voiceMessage = true))
                 else problem = R.string.teams_media_record_failed
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { problem = R.string.teams_media_record_failed }
@@ -339,7 +339,7 @@ internal fun TeamDraftVoicePlayback(bytes: ByteArray) {
 }
 
 @Composable
-internal fun TeamMediaPlayback(file: File, video: Boolean) {
+internal fun TeamMediaPlayback(file: File, video: Boolean, authorizeReplay: (suspend () -> Boolean)? = null) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val player = remember(file) {
@@ -350,6 +350,9 @@ internal fun TeamMediaPlayback(file: File, video: Boolean) {
     var playing by remember(player) { mutableStateOf(false) }
     var elapsed by remember(player) { mutableLongStateOf(0L) }
     var length by remember(player) { mutableLongStateOf(0L) }
+    var checking by remember(player) { mutableStateOf(false) }
+    val replayScope = rememberCoroutineScope()
+    var firstPlay by remember(file) { mutableStateOf(authorizeReplay != null) }
     DisposableEffect(player, owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) player.pause() }
         owner.lifecycle.addObserver(observer)
@@ -365,6 +368,11 @@ internal fun TeamMediaPlayback(file: File, video: Boolean) {
         }
         player.addListener(listener)
         player.prepare()
+        // The first tap has just fetched and verified the complete file. Never autoplay a cached remount.
+        if (firstPlay) {
+            firstPlay = false
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) player.play()
+        }
         onDispose {
             owner.lifecycle.removeObserver(observer)
             player.removeListener(listener)
@@ -394,9 +402,19 @@ internal fun TeamMediaPlayback(file: File, video: Boolean) {
         }
         Row(Modifier.widthIn(max = 240.dp).fillMaxWidth().clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceVariant), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = {
-                if (playing) player.pause()
-                else { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }
+            IconButton(enabled = !checking, onClick = {
+                if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) player.pause()
+                else if (!checking) {
+                    checking = true
+                    replayScope.launch {
+                        try {
+                            if (authorizeReplay != null && !authorizeReplay()) return@launch
+                            if (!isActive || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                            player.play()
+                        } finally { checking = false }
+                    }
+                }
             }) { LXIcon(if (playing) LXIconName.Pause else LXIconName.Play,
                 contentDescription = stringResource(if (playing) R.string.teams_media_pause else R.string.teams_media_play)) }
             Slider(value = elapsed.coerceIn(0L, length).toFloat(), onValueChange = { player.seekTo(it.toLong()); elapsed = it.toLong() },

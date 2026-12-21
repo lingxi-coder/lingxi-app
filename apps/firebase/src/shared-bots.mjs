@@ -18,6 +18,8 @@ import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadParts,
 import { approvalMs, approvalOutcome, approveReply, endSuperseded, listHeldReplies, rejectReply, supersedable } from './held-replies.mjs';
 import { bidReply, openRound, openRounds, roundState, voidRounds } from './reply-rounds.mjs';
 import { addressedBots } from './bot-address.mjs';
+import { enqueueVoice, processVoice, retryVoice, voiceJobs } from './bot-voice-replies.mjs';
+import { optionalReplyTargets } from './bot-reply-policy.mjs';
 import { apply as applyCancel, canCancel, delegate, delegationOffers, detach, handBack, handBackOf, plan as planCancel, waitOutcome } from './delegations.mjs';
 
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === 'object'
@@ -46,13 +48,13 @@ function sessionNumber(session) {
 }
 
 // A binding may still have local health after its machine has changed sessions.
-function currentHost(d, lease, now) {
+export function currentHost(d, lease, now) {
   if (lease?.phase && d?.order?.phase !== lease.phase) return false;
   if (!d?.hostSession) return !lease?.session || !sessionNumber(lease.session);
   return lease?.session === d.hostSession && lease.generation === d.hostGeneration && lease.until > now;
 }
 
-async function hostGates(tx, db, deployments, now) {
+export async function hostGates(tx, db, deployments, now) {
   const keys = deployments.map(d => d?.hostId && d.owner?.uid ? hostKey(d.owner.uid, d.hostId) : undefined);
   const refs = [...new Set(keys.filter(Boolean))].map(key => db.doc('botHostPresence/' + key));
   const leases = new Map((refs.length ? await tx.getAll(...refs) : []).map(doc => [doc.id, doc.data()]));
@@ -613,7 +615,7 @@ export class SharedBotsStore {
     if (visualizationOutput && (service || action !== 'completeTask')) deny(400, 'INVALID_INPUT');
     // A heartbeat renews the same deployment lease. A separate, permanent
     // operation receipt would grow while the host is idle.
-    const useReceipt = !directRead && action !== 'heartbeatDeployment';
+    const useReceipt = !directRead && action !== 'heartbeatDeployment' && action !== 'claimReplyVoice';
     const requestDigest = !useReceipt ? undefined : hash(datasetShare ? { command, datasetShare }
       : visualizationOutput ? { command, artifactIntent: visualizationOutput.intent } : command);
     return this.db.runTransaction(async tx => {
@@ -704,6 +706,8 @@ export class SharedBotsStore {
       else if (action === 'writeList') response = await this.writeList(context);
       else if (action === 'listHistory') response = await this.listHistory(context);
       else if (['prepareTask', 'validateTask', 'checkTask'].includes(action)) response = await this.taskContext(context);
+      else if (action === 'retryReplyVoice') response = await retryVoice(this, context);
+      else if (action === 'claimReplyVoice' || action === 'finishReplyVoice') response = await processVoice(this, context);
       else if (action === 'completeTask') response = await this.complete(context);
       else if (action === 'holdReply') response = await this.complete(context, true);
       else if (action === 'listHeldReplies') response = await listHeldReplies(this, context);
@@ -1356,6 +1360,9 @@ export class SharedBotsStore {
   }
   async submit({ tx, team, identity, self, command: { payload: p }, now, service, delegation, datasetShare, fromPage }) {
     const { ref, value: c } = await this.conversation(tx, team, p.conversationId, identity, true);
+    // A user-confirmed call task is an ordinary Bot DM request. The flag
+    // selects a reply format only. Never grant extra authority or attachments.
+    if (p.voiceTurn && (team.parent.id !== 'teams' || c.kind !== 'bot_dm' || service || delegation || datasetShare || fromPage)) deny(400, 'INVALID_INPUT');
     if (!delegation && (p.messageId.startsWith('bot_') || p.changeId.startsWith('bot_'))) deny(400, 'INVALID_INPUT');
     if (p.targets.some(id => !c.participants.includes(`shared_bot:${id}`))) deny(403, 'BOT_PARTICIPANT_REQUIRED');
     if (c.kind === 'bot_dm' && (p.targets.length !== 1 || p.targets[0] !== c.sharedBotId)) deny(400, 'INVALID_BOT_TARGET');
@@ -1452,6 +1459,7 @@ export class SharedBotsStore {
         addressed: dmOptional && addressedBots([{ sharedBotId: target.sharedBotId, name: bots[i].data().name }], { text: p.text, replied }).length > 0,
         offline: offlineHost[i], coMentioned: bots.filter((_, j) => j !== i).map(other => other.data().name) });
       tx.create(team.collection('tasks').doc(target.taskId), { ...task,
+        ...(files.voiceMessage || p.voiceTurn === true ? { voiceMessage: true } : {}),
         ...(scheduleRequested ? { scheduleManagement: p.timeZone ? { timeZone: p.timeZone } : {} } : {}),
         // Asked for by another Bot (B8): part of the same root task, and shown in the maintainer's log as addressed to it, which it was.
         ...(delegation ? { rootTaskId: delegation.task.rootTaskId, delegation: delegation.task, triage: { action: 'run', source: 'rule', reason: 'addressed', at: now } } : {}) });
@@ -1478,9 +1486,8 @@ export class SharedBotsStore {
   async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied, mediaOnly = false) {
     const [held, open] = await Promise.all([supersedable(tx, team, c, conversationId), openRounds(tx, team, c, conversationId)]);
     const end = () => { endSuperseded(tx, team, held, now); voidRounds(tx, team, open, now); };
-    const settings = c.autoReply, forPeople = !asked.length && mentionEntities?.length && (settings?.humanMentions ?? 'quiet') === 'quiet';
-    const ids = !mediaOnly && !asked.length && !forPeople && ['group', 'channel'].includes(c.kind) ? (settings?.targets ?? []).filter(id => c.participants.includes(`shared_bot:${id}`)
-      && (!c.executionPolicy || c.executionPolicy.targets.includes(id))) : [];
+    const settings = c.autoReply;
+    const ids = optionalReplyTargets(c, { asked: asked.length > 0, mentionsPeople: !!mentionEntities?.length, mediaOnly });
     if (!ids.length) return { write() { end(); } };
     const all = refs => tx.getAll(...refs);
     // Every Bot of the Chat is read: whom the message is spoken to does not depend on whether that Bot may answer unasked.
@@ -1562,9 +1569,9 @@ export class SharedBotsStore {
     if (p.siblings) {
       const queues = new Map(reports.map(item => [item.deploymentId, []]));
       for (const { deploymentId, ...task } of rows) queues.get(deploymentId).push(task);
-      return { queues: Object.fromEntries(queues), nextCursor };
+      return { queues: Object.fromEntries(queues), nextCursor, ...(!p.after && voiceJobs(byDeployment, now)) };
     }
-    return { tasks: rows, nextCursor };
+    return { tasks: rows, nextCursor, ...(!p.after && voiceJobs(byDeployment, now)) };
   }
   async hostTask({ tx, team, identity, command: { payload: p }, now }) {
     const { bot } = await this.checkHost(tx, team, identity, p);
@@ -1641,6 +1648,9 @@ export class SharedBotsStore {
       ...(protectedAnswer ? { protectedAnswer } : {}),
       ...(supportsVisualization(conversation.data().kind)
         && visualizationChannelEnabled(process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS, team.id, task.conversationId) ? { visualizations: true } : {}),
+      ...(action === 'prepareTask' && team.parent.id === 'teams' && !task.delegation && !task.scheduledOccurrence
+        && ['channel', 'bot_dm'].includes(conversation.data().kind)
+        ? { voiceInput: task.voiceMessage ? 'voice_message' : 'text' } : {}),
       inputs: bot.grants, deployment, sourceLastChangeSeq: conversation.data().lastChangeSeq, conversationKind: conversation.data().kind,
       physicalDispatchesSpent: task.physicalDispatchesSpent, ...this.listOffer(bot, deployment), ...(delegates.length ? { delegates } : {}),
       // The other Bots the same message asked, so that each can leave to the others what they answer better. Information only.
@@ -2066,6 +2076,7 @@ export class SharedBotsStore {
         conversationId: task.conversationId, messageId: task.messageId, requester: task.requester, maintainer: task.maintainer,
         unasked: unasked(task, gate.c), heldAt: now, expiresAt, unverifiedOperations: task.unverifiedOperations, visibility: task.visibility,
         result: { outcome: 'completed', text: p.text, finishedAt: p.finishedAt, inputGrantIds: p.inputGrantIds, outputAudience: p.outputAudience, usage: p.usage,
+          ...(p.voiceReply ? { voiceReply: p.voiceReply } : {}),
           ...(p.mediaUnsupported ? { mediaUnsupported: true } : {}),
           ...(p.fileInputLimited ? { fileInputLimited: true } : {}),
           ...(p.document ? { document: p.document } : {}), ...(p.readFiles ? { readFiles: p.readFiles } : {}), ...(p.revises ? { revises: p.revises } : {}) } });
@@ -2127,12 +2138,15 @@ export class SharedBotsStore {
     const document = p.document ?? (restricted ? { title: 'Bot reply', body: p.text } : undefined);
     const replyText = restricted && p.document && p.text !== p.document.body ? p.text : undefined;
     const artifactId = silent || !allowed || !document ? null : p.revises ? p.revises.artifactId : hash([p.taskId, 'document']);
+    const voiceReply = !silent && allowed && !restricted && !rich && !artifactId
+      ? await enqueueVoice(tx, team, task, gate, p, now, replyId, changeId) : undefined;
     // A still-live parent resumes without the late text. An expired parent had no waiter.
     if (handedBack) handBack(tx, team, handedBack, now, 'detached', '');
     if (!silent) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId,
       text: restricted ? 'This Bot reply is available to its original authorized readers.' :
         allowed ? p.text : stale ? '文档已被修改或不可用，本次修改未保存。请重新提问。' : gate.refusal,
       fields: { deliveryId: hash([task.taskId, 'delivery']), ...(artifactId ? { artifactId } : {}),
+        ...(voiceReply ? { voiceReply: voiceReply.status } : {}),
         ...(restricted ? { restrictedReply: true } : {}),
         ...(allowed && (task.managedScheduleId || task.scheduledOccurrence) ? { chatScheduleId: task.managedScheduleId ?? task.scheduledOccurrence.scheduleId } : {}),
         ...(rich ? { kind: 'visualization', visualization: restricted ? { ...rich, title: 'Scheduled report' } : rich } : {}),
@@ -2146,7 +2160,7 @@ export class SharedBotsStore {
     // A run that ends while an operation's outcome is unknown is not finished: a person has to check it first.
     const state = task.unverifiedOperations > 0 ? 'needs_reconciliation' : settled;
     // No restricted body, document or diagnostic trace is persisted in shared projections/receipts.
-    tx.update(ref, { state, resultDigest: more.resultDigest, replyId: silent ? null : replyId, artifactId, usage: p.usage, finishedAt: p.finishedAt, deliveredAt: now,
+    tx.update(ref, { state, ...(voiceReply ? { voiceRetry: voiceReply.retry } : {}), resultDigest: more.resultDigest, replyId: silent ? null : replyId, artifactId, usage: p.usage, finishedAt: p.finishedAt, deliveredAt: now,
       ...(allowed && p.mediaUnsupported ? { mediaUnsupported: true } : {}),
       ...(allowed && p.fileInputLimited ? { fileInputLimited: true } : {}),
       ...(read.length ? { readFiles: read.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })) } : {}),

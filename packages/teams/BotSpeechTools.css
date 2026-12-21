@@ -1,0 +1,78 @@
+.bot-speech-trigger {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  color: inherit;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.bot-speech-trigger:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.bot-speech-dialog {
+  width: min(430px, calc(100vw - 48px));
+  max-height: min(84vh, 760px);
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 18px;
+  box-shadow: 0 22px 75px #0003;
+  font: 14px/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.bot-speech-dialog::backdrop { background: rgb(10 18 30 / 34%); }
+.bot-speech-dialog header, .bot-speech-actions, .bot-speech-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bot-speech-dialog header { padding: 12px 16px 12px 20px; }
+.bot-speech-dialog header span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .7; }
+.bot-speech-dialog header button { font-size: 19px; padding: 2px 9px; }
+.bot-speech-dialog section {
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+  padding: 18px 20px;
+}
+.bot-speech-dialog :is(p,h3,ol) { margin: 0; }
+.bot-speech-dialog :is(p,small) { opacity: .78; }
+.bot-speech-dialog button, .bot-speech-dialog textarea {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding: 8px 12px;
+  border-radius: 10px;
+  font: inherit;
+}
+.bot-speech-dialog button { cursor: pointer; }
+.bot-speech-dialog button.primary { background: var(--bot-accent); color: white; }
+.bot-speech-dialog button:disabled { opacity: .55; cursor: default; }
+.bot-speech-dialog button:enabled:hover { filter: brightness(.94); }
+.bot-speech-dialog :is(audio,progress) { width: 100%; min-width: 0; accent-color: var(--bot-accent); }
+.bot-speech-progress { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bot-speech-dialog ol { padding: 0; max-height: 106px; overflow: auto; font-variant-numeric: tabular-nums; }
+.bot-speech-dialog li { display: flex; justify-content: space-between; padding: 2px 0; }
+.bot-speech-dialog li[data-state=failed], .bot-speech-dialog [role=alert] { color: #c84b37; }
+.bot-speech-dialog textarea { resize: vertical; min-height: 68px; }
+.bot-speech-actions { flex-wrap: wrap; }
+.bot-speech-actions button { flex: 1 1 auto; }
+.bot-call h3 { display: flex; align-items: center; gap: 9px; }
+.bot-call-indicator { width: 10px; height: 10px; border-radius: 50%; background: var(--bot-accent); }
+.bot-call:is([data-phase=ended],[data-phase=connecting]) .bot-call-indicator { background: currentColor; opacity: .4; }
+.bot-call[data-phase=capturing] .bot-call-indicator { background: #2a9970; box-shadow: 0 0 0 5px #2a997026; }
+.bot-call button.hangup { background: #b83b32; color: white; }
+.bot-call-reply { white-space: pre-wrap; max-height: 160px; overflow: auto; }
+.bot-call-compact {
+  position: fixed; inset: auto 24px 24px auto; z-index: 400;
+  display: flex; max-width: calc(100vw - 48px); padding: 6px; gap: 5px;
+  border-radius: 14px; border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  box-shadow: 0 6px 32px #0002;
+}
+.bot-call-compact button {
+  color: inherit; background: transparent; border: none; padding: 8px; font-size: 14px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.bot-call-compact button:last-child { color: #ba302a; flex: none; }

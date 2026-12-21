@@ -5,6 +5,7 @@ import type {InboxNoticeTarget} from '../inbox/contracts';
 import { NotificationsContext } from '../inbox/notification-context.js';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
 import { Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { TeamCallButton } from './TeamCallButton';
 import { canChannelSend } from './channel-settings';
 import { createPortal } from 'react-dom';
 import { BotChatInfo } from './BotChatInfo';
@@ -24,6 +25,7 @@ import { messageErrorText } from './errors.js';
 import { ApprovalCard } from './ApprovalCard';
 import { DatasetConversationPicker, SharedDatasetCard } from './DatasetConversation.js';
 import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
+import { BotVoiceNotice } from './BotVoiceNotice';
 import { MessageFiles } from './MessageFiles';
 import { PostActions } from './PostActions';
 import { retainPostPages, updatePost, type CachedPostPage, type PostPage } from './post-history.js';
@@ -909,7 +911,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
         <button type="button" className="tw-link" aria-haspopup="dialog" onClick={onAddVisualization}>{t('teams_visualization_add')}</button>
       </div> : null;
     }
-    return <Composer key={answerDraft ? 'answer:' + answerDraft.waitId : 'ordinary'} workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
+    return <Composer callTasks={runs.tasks} key={answerDraft ? 'answer:' + answerDraft.waitId : 'ordinary'} workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
       onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined} onAddVisualization={onAddVisualization} onOpenActions={checkVisualization}
       editing={editing} reply={reply ? { message: reply, author: authorOf(reply).name } : undefined} focusToken={focusToken}
       answering={answerDraft ? { ...answerDraft, author: botIdentity(answerDraft.botId).name, question: byId.get(answerDraft.messageId),
@@ -951,6 +953,12 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
           onClick={event => openIdentity(event.currentTarget)} /> : null}
       </div>
       <div className="tw-head-actions">
+        {workspace.api.teamVoice && (channel || conversation.kind==='group') && participant &&
+          !friend && !sharedPostId && !lock && canChannelSend(conversation,uid) &&
+          (!channel || !!conversation.channelMemberGenerations?.['user:'+uid]) &&
+          <TeamCallButton key={JSON.stringify([uid,team.id,team.generation,conversation.id,conversation.channelMemberGenerations?.['user:'+uid]])}
+            api={workspace.api} locale={locale} title={label} scope={{teamId:team.id,generation:team.generation,
+              conversationId:conversation.id,...channelWriteScope(conversation,uid)}}/>}
         {hasTopbar && friend ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend /> : null}
         {botChat ? markRead : tools}
         {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn"
@@ -1015,6 +1023,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
               actions: !pending.intent.attempted || pending.intent.error ? pendingActions(pending.intent) : undefined,
             } : undefined;
             const tasks = tasksByReply.get(message.id);
+            const voiceBot = message.voiceReply && message.author.kind === 'shared_bot' ? message.author.sharedBotId : undefined;
+            const managesVoice = !!voiceBot && snapshot.bots.some(bot => bot.sharedBotId === voiceBot
+              && bot.maintainer.uid === uid && bot.maintainer.generation === team.generation);
+            const retriesVoice = managesVoice || tasks?.some(task => task.taskId === message.taskId
+              && task.requester.uid === uid && task.requester.generation === team.generation);
             const replyText = message.author.kind === 'shared_bot' && !message.recalled && message.text ? message.text : undefined;
             // A Bot's question; while its task still waits for this viewer, Reply on it answers instead of quoting.
             const question = message.author.kind === 'shared_bot' && message.waitId !== undefined;
@@ -1066,8 +1079,12 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
                 message.resourceGrant && !message.recalled &&
                 <DatasetPagePublisher api={workspace.api} destination={{ team: team.id, conversation: conversation.id }}
                   generation={team.generation} dataset={message.resourceRef.dataset} via={message.resourceGrant} locale={locale} />}
-              {message.attachments?.length && !message.recalled ? <MessageFiles api={workspace.api} scope={scope} files={message.attachments}
-                locale={locale} layout={message.channelPost ? 'gallery' : undefined} onRevoke={mine && participant ? file => setTakeBack({
+              {message.voiceReply && message.taskId && !message.recalled && <BotVoiceNotice
+                key={message.changeId} voice={message.voiceReply} locale={locale}
+                retry={retriesVoice && !snapshot.offline ? () => workspace.run(() => workspace.api.messages(executionCommand(scope,
+                  'retryReplyVoice', { taskId: message.taskId!, changeId: message.changeId }))) : undefined} />}
+              {message.attachments?.length && !message.recalled ? <MessageFiles voiceReply={message.voiceReply?.state === 'ready'} api={workspace.api} scope={scope} files={message.attachments}
+                locale={locale} layout={message.channelPost ? 'gallery' : undefined} onRevoke={(mine && participant || managesVoice && message.voiceReply?.state === 'ready') ? file => setTakeBack({
                   file, conversation, changeId: crypto.randomUUID(), commandId: crypto.randomUUID(),
                 }) : undefined} /> : null}
               {approval ? <div className="tw-embed"><ApprovalCard api={workspace.api} scope={scope} conversationId={conversation.id} message={message} approval={approval} locale={locale} onChanged={runs.refresh}

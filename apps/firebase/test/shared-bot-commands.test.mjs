@@ -6,6 +6,16 @@ import { explicitScheduleRequest } from '../src/shared-bots.mjs';
 const command = (action, payload) => ({ schemaVersion: 1, commandId: 'command_0001', teamId: 'team_0001', generation: 1, action, payload });
 const host = { deploymentId: 'deployment_01', hostId: 'host_0001', accountEpoch: 1 };
 
+test('a confirmed voice turn has one Bot, plain text and no extra payload', () => {
+  const body = { conversationId: 'conver_0001', messageId: 'message_0001', changeId: 'message_0001',
+    text: 'edited text', targets: ['bot_0001'], voiceTurn: true };
+  assert.ok(sharedBotCommand.safeParse(command('submit', body)).success);
+  for (const extra of [{ text: ' /clear' }, { text: '  ' }, { transcript: 'unreviewed' }, { voiceTurn: false },
+    { attachments: ['attachment_001'] }, { targets: ['bot_0001','bot_0002'] }]) {
+    assert.equal(sharedBotCommand.safeParse(command('submit', { ...body, ...extra })).success, false);
+  }
+});
+
 test('the schedule hint recognizes supported phrasing for optional DM triage', () => {
   for (const request of ['每个工作日早上 9 点汇总待办', 'Every Friday at 9 send a report', 'Please remind me daily at 9',
     '毎日 9 時に送って', '매일 오전 9시에 보내주세요', '列出定时任务']) assert.equal(explicitScheduleRequest(request), true, request);

@@ -1647,6 +1647,91 @@ async fn losing_an_answer_race_is_quiet() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn voice_push_is_scoped_to_one_foreground_session_and_wakes_on_loss() {
+    let io = FakeIo::new(|method, _| match method {
+        "session.attach" => Ok(json!({ "mode": "snapshot", "epoch": "e1" })),
+        "bot.voice" => Ok(json!({ "accepted": true })),
+        _ => Ok(json!({})),
+    });
+    let controller = SessionController::new("s1", io.clone());
+    let cmd = |action: &str| json!({"action":action,"ticket":"test-ticket-voice1"}).to_string();
+    assert!(controller.bot_voice(&cmd("start")).await.is_err());
+    controller.activate();
+    settle().await;
+    feed(&controller, full_snapshot("e1", 0, 2));
+    controller.bot_voice(&cmd("start")).await.unwrap();
+    assert!(controller.bot_voice(&cmd("start")).await.is_err());
+    assert!(controller.bot_voice(&cmd("prompt.send")).await.is_err());
+    let wait = || {
+        let copy = controller.clone();
+        let next = cmd("next");
+        tokio::spawn(async move { copy.bot_voice(&next).await })
+    };
+    let first = wait();
+    settle().await;
+    assert!(!first.is_finished());
+    assert!(controller.bot_voice(&cmd("next")).await.is_err());
+    assert_eq!(io.calls("bot.voice").len(), 1);
+    controller.set_foreground(false);
+    assert!(first.await.unwrap().is_err());
+    assert!(controller.bot_voice(&cmd("start")).await.is_err());
+    controller.set_foreground(true);
+    assert!(controller.bot_voice(&cmd("next")).await.is_err());
+    controller.bot_voice(&cmd("take")).await.unwrap();
+    let second = wait();
+    settle().await;
+    controller.handle_closed();
+    assert!(second.await.unwrap().is_err());
+    assert_eq!(io.calls("bot.voice").len(), 2);
+    assert!(io.calls("prompt.send").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_uses_the_confirmed_receipt_and_never_cancels_the_replacement_turn() {
+    let io = FakeIo::new(|method, _| match method {
+        "prompt.send" => Ok(json!({"turn_id": 9})),
+        _ => Ok(json!({})),
+    });
+    let controller = SessionController::new("s1", io.clone());
+    assert!(controller.submit_voice("not attached").await.is_err());
+    feed(&controller, full_snapshot("e1", 0, 2));
+    assert!(controller.submit_voice("busy").await.is_err());
+    let end = |seq| {
+        event(
+            seq,
+            json!({ "type": "turn_ended", "outcome": { "type": "end_turn" }, "cost": {
+        "total_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "api_calls": 0, "session_duration_secs": 0, "formatted": "$0", "by_account": [] } }),
+        )
+    };
+    controller.handle_event(end(3));
+    assert!(controller.submit_voice("   /clear").await.is_err());
+    assert!(controller.submit_voice(&"音".repeat(2731)).await.is_err());
+    let turn = controller.submit_voice(" edited ").await.unwrap();
+    assert_eq!(turn, 9);
+    let sent = io.calls("prompt.send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["text"], "edited");
+    assert_eq!(sent[0].as_object().unwrap().len(), 3);
+    controller.handle_event(event(4, json!({"type":"turn_started","turn_id":9})));
+    controller.handle_event(prompt(5, 9));
+    controller.handle_event(event(6, json!({"type":"message_complete","message":{"role":"assistant","blocks":[{"type":"text","text":"reviewed reply"}]}})));
+    assert_eq!(controller.voice_result(turn).unwrap(), None);
+    assert!(controller.cancel_voice(7).await.is_err());
+    controller.handle_event(end(7));
+    assert_eq!(
+        controller.voice_result(turn).unwrap().as_deref(),
+        Some("reviewed reply")
+    );
+    controller.handle_event(event(8, json!({"type":"turn_started","turn_id":10})));
+    assert!(controller.cancel_voice(turn).await.is_err());
+    controller.cancel_voice(10).await.unwrap();
+    assert_eq!(
+        io.calls("turn.cancel"),
+        vec![json!({"session_id":"s1","turn_id":10})]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn controls_and_commands() {
     let io = FakeIo::new(|_, _| Ok(json!({})));
     let controller = SessionController::new("s1", io.clone());

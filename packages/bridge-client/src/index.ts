@@ -3,6 +3,7 @@
  * {@link BridgeClient} for the LingXi bridge-server (M10 A1).
  */
 
+export {openTeamMedia} from './teamMedia.js';
 export * from './protocol.js';
 export * from './uiControlCommands.js';
 export * from './toolview.js';

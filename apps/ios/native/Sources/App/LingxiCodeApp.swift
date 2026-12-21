@@ -1,7 +1,9 @@
 import SwiftUI
 import GoogleSignIn
 
+#if !(LINGXI_ROOM_FIXTURE && DEBUG && targetEnvironment(simulator))
 @main
+#endif
 struct LingxiCodeApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @UIApplicationDelegateAdaptor(AppNotificationDelegate.self) private var appDelegate

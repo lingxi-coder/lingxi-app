@@ -8,6 +8,26 @@ export interface DictationProps {
   onBusy(busy: boolean): void;
   captureSelection(): (text: string) => void;
 }
+export interface ConversationCall {
+  workspace: import('./workspace.js').TeamsWorkspace;
+  conversationId: string;
+  botId: string;
+  generation: number;
+  teamId: string;
+  uid: string;
+  tasks: readonly import('./execution.js').TeamTaskView[];
+}
+
+export interface BotSpeechSlotProps {
+  locale?: string;
+  call?: ConversationCall;
+  disabled: boolean;
+  name: string;
+  room: number;
+  insert(text: string): void;
+}
+
+export const TeamBotSpeech = createContext<ComponentType<BotSpeechSlotProps> | null>(null);
 export const TeamDictation = createContext<ComponentType<DictationProps> | null>(null);
 
 export const TeamVoiceCapture = createContext<StartTeamVoice>(startBrowserTeamVoice);

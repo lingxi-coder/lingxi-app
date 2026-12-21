@@ -1,3 +1,5 @@
+import { TeamBotSpeech } from '../../../../packages/teams/VoiceComposer';
+import { WebSpeechTools } from './WebSpeechTools';
 import { noticeTargetFromSearch } from '../inbox/route';
 import { lazy, Suspense, useState } from 'react';
 import { Markdown } from '../remote/markdown';
@@ -109,12 +111,12 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
             panel.dismiss();
           }}>{t('tw_back_conversations')}</button></ChatTopbarControl> : null}
           {!panel.open ? status : null}
-          <TeamConversationView onOpenMember={addFriend} notificationTarget={notificationTarget} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
+          <TeamBotSpeech.Provider value={WebSpeechTools}><TeamConversationView onOpenMember={addFriend} notificationTarget={notificationTarget} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
             panelId={panel.id} covered={panel.covered || activePane === 'list' || !!addingCurrent || currentInvite || !!channelInvite}
             detailsOpen={panel.open}
             onToggleDetails={opener => {
               panel.toggle(snapshot.conversation ? { scope: 'conversation', teamId, conversationId: snapshot.conversation.id } : { scope: 'team', teamId }, opener);
-            }} />
+            }} /></TeamBotSpeech.Provider>
         </div>
       </TeamSettingsSurface>
       {channelInvite && dismissChannelInvite ? <Suspense fallback={<div className="tw-scope">

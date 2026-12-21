@@ -3735,6 +3735,33 @@ actor HelperStateStore {
         case "ack_close_receipt":
             guard acknowledgeVerifiedCancellation(input) else { throw HelperError.invalidRequest("unknown close receipt") }
             return HelperResponse(type: "close_ack", snapshot: await snapshot(message: nil), transcript: nil, recording: nil, models: nil, model: nil, error: nil)
+        case "bot_transcribe":
+            guard let encoded = input["pcm"] as? String, encoded.utf8.count <= 1_110_000,
+                  let data = Data(base64Encoded: encoded), (3200...832000).contains(data.count),
+                  data.count.isMultiple(of: 2), let language = input["language"] as? String else {
+                throw HelperError.invalidRequest("invalid speech segment")
+            }
+            try Task.checkCancellation()
+            let samples = data.withUnsafeBytes { buffer in
+                stride(from: 0, to: data.count, by: 2).map { offset in
+                    Float(Int16(littleEndian: buffer.loadUnaligned(fromByteOffset: offset, as: Int16.self))) / 32768
+                }
+            }
+            let text: String
+            if let modelID = input["modelId"] as? String {
+                guard !modelID.isEmpty else { throw HelperError.modelMissing("offline model required") }
+                let root = storageRoot
+                text = try await Task.detached(priority: .userInitiated) {
+                    try SherpaRuntime.transcribe(samples: samples, sampleRate: 16000, languageIdentifier: language,
+                                                 modelID: modelID, root: root).text
+                }.value
+            } else {
+                text = try await BotSegmentRecognizer().recognize(samples, language: language)
+            }
+            try Task.checkCancellation()
+            return HelperResponse(type: "listening_finished", snapshot: await snapshot(message: nil),
+                transcript: HelperTranscript(text: text, language: language, confidence: nil),
+                recording: nil, models: nil, model: nil, error: nil)
         case "finish_listening":
             guard let identity = parseHelperAudioIdentity(input["identity"] as? [String: Any] ?? [:]),
                   let owner = parseOwner(input["owner"]) else {

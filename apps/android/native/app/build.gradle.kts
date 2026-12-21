@@ -388,6 +388,7 @@ listOf("play", "direct").forEach { distribution ->
 dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.messaging)
     implementation(libs.firebase.installations)

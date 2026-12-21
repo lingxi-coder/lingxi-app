@@ -76,6 +76,7 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     (scope, conversationIds) => checked('/messages', { ...scope, action: 'readStates', conversationIds }));
   const api: TeamsApi & { close(): void } = {
     inviteProjectId: db.app?.options?.projectId,
+    teamVoice: request => checked('/voice',request),
     channelNotification: (scope, id, mode) => channelNotification(inboxRequest, scope, id, mode),
     async openBotMarket() {
       if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');

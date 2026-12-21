@@ -57,6 +57,8 @@ export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId:
   /** The names of the other Bots the message that asked this one asked too: given to the run as information, so that each Bot answers its own part. */ coMentioned?: string[];
   /** The Bot's maintainer reads its reply before it is posted. Decided once, when the task started, from the Bot's own setting: a later change of the setting does not reach a task that is running. */ hold?: true;
   /** The files of Chat messages in the batch: the model was given them, and a finished task says so. */ files?: { attachmentId: string; sha256: string }[];
+  /** Host-private output intent pinned at task admission. No provider credentials. */
+  voiceReply?: import('./replyVoice.js').VoiceRequest;
   mediaUnsupported?: true;
   fileInputLimited?: true;
   skipMediaOnly?: true;
@@ -460,10 +462,32 @@ export class TeamPrivateStore {
     if (digest(text) !== key) throw new Error('INVALID_TEAM_SNAPSHOT');
     const value = JSON.parse(text) as TeamPersonaSnapshot; this.validateSnapshot(value); return value;
   }
+  /** One bounded, tool-free voice turn. Never share a persistent Bot scope or
+   * retain the temporary input, output or host checkpoint after completion. */
+  async withRoomTurn<T>(
+    uid: string, principal: Parameters<TeamPrivateStore['privateDataTask']>[1], batch: unknown,
+    run: (root: string, ref: TeamDataRef) => Promise<T>,
+  ): Promise<T> {
+    const owner = await this.owner(uid);
+    const scratch = join(owner.tmp, 'voice-' + randomBytes(20).toString('hex'));
+    await mkdir(scratch, { mode: 0o700 });
+    try {
+      // The worker verifies the same principal, directory and message author
+      // as other private runs. Keep the whole task outside persistent history.
+      const root = await this.admitPrivateTask(scratch, uid, principal);
+      const ref = await this.writeDataRef(await directory(join(root, 'transport')), batch);
+      return await run(root, ref);
+    } finally { await rm(scratch, { recursive: true, force: true }); }
+  }
+
   async privateDataTask(uid: string, principal: { taskId: string; requesterUid: string; teamId: string; sharedBotId: string }): Promise<string> {
+    return this.admitPrivateTask((await this.owner(uid)).root, uid, principal);
+  }
+
+  private async admitPrivateTask(parent: string, uid: string, principal: Parameters<TeamPrivateStore['privateDataTask']>[1]): Promise<string> {
     if (![principal.taskId, principal.teamId, principal.sharedBotId].every(value => /^[A-Za-z0-9_-]{8,64}$/u.test(value))
       || !/^[A-Za-z0-9_-]{1,128}$/u.test(principal.requesterUid)) throw new Error('INVALID_PRIVATE_DATA_TASK');
-    const run = await directory(join(await directory(join((await this.owner(uid)).root, 'data-private')), principal.taskId));
+    const run = await directory(join(await directory(join(parent, 'data-private')), principal.taskId));
     const admission = join(run, 'admission.json');
     const identity = JSON.stringify([1, uid, principal.requesterUid, principal.teamId, principal.sharedBotId, principal.taskId]);
     try { await create(admission, identity); }

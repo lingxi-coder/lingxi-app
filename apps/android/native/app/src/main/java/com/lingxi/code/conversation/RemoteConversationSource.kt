@@ -81,6 +81,9 @@ data class RemoteSessionMeta(
     val controls: ConversationControlsDto? = null,
     val sessionMode: SessionMode? = null,
     val imageRevision: Long = 0,
+    val voiceRevision: Long = 0,
+    val voiceWaiting: Boolean = false,
+    val voiceRunning: Boolean = false,
     val preview: RemoteTranscriptPreview? = null,
 )
 
@@ -147,6 +150,11 @@ class RemoteConversationSource(
             val failure = mapper.failure
             synchronized(accountAdmissionLock) {
                 val previous = mutableMeta.value
+                // Only a terminal event, a new snapshot or a change in admission can affect a call.
+                // Text/tool deltas continue through the normal chat reducer.
+                val waiting = lastAccepted?.pending?.run { permissions.isNotEmpty() || questions.isNotEmpty() || computerAccess.isNotEmpty() } == true
+                val voiceChanged = previous.voiceWaiting != waiting || previous.voiceRunning != lastAccepted?.turn?.running ||
+                    accepted.any { update -> update.replace || update.records.any { (it.record as? RemoteRecordFfi.Event)?.event is ClientEvent.TurnEnded } }
                 val next = if (failure != null) {
                     previous.copy(
                         phase = RemoteSessionPhaseFfi.ERROR,
@@ -163,6 +171,9 @@ class RemoteConversationSource(
                         error = lastAccepted.error,
                         hasOlder = lastAccepted.hasOlder,
                         loadingOlder = lastAccepted.loadingOlder,
+                        voiceRevision = previous.voiceRevision + if (voiceChanged) 1 else 0,
+                        voiceRunning = lastAccepted.turn.running,
+                        voiceWaiting = waiting,
                         controls = lastAccepted.controls,
                         sessionMode = mapper.ownerMode,
                     )

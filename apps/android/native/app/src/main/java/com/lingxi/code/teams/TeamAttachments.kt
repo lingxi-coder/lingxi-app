@@ -48,12 +48,12 @@ internal data class TeamReadFile(val attachmentId: String, val name: String) {
 
 /** A file in an unsent message. [sent] is how many of its bytes the service has; [error] is the service's code, or a local one, when it failed. */
 internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null, val retryable: Boolean = false, val channelGeneration: Long? = null,
-    val source: TeamRetryFiles.Source? = null) {
+    val source: TeamRetryFiles.Source? = null, val voiceMessage: Boolean = false) {
     enum class State { Uploading, Ready, Failed }
 }
 
 /** A file the viewer chose, read into memory. [error]: it could not be read or made into a kind Teams takes. */
-internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null, val sourceSize: Long? = null)
+internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null, val sourceSize: Long? = null, val voiceMessage: Boolean = false)
 
 /** A chosen file that did not go into the message, and why. */
 internal data class TeamFileRefusal(val name: String, val code: String, val byteLength: Long? = null)

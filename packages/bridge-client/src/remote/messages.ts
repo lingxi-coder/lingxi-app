@@ -593,6 +593,7 @@ export interface ViewerRequests {
   'session.activity': { params: SessionActivityParams; result: SessionActivityResult };
   'session.activityPreview': { params: SessionActivityPreviewParams; result: SessionActivityPreviewResult };
   'image.get': { params: ImageGetParams; result: ImageGetResult };
+  'bot.voice': { params: { session_id: string; command: Record<string, unknown> }; result: Record<string, unknown> };
   'prompt.send': { params: PromptSendParams; result: PromptSendResult };
   'turn.cancel': { params: TurnCancelParams; result: EmptyResult };
   'permission.respond': { params: PermissionRespondParams; result: EmptyResult };
@@ -631,6 +632,7 @@ export interface HostNotifications {
   'bots.changed': BotsChangedParams;
   'session.snapshot': SessionSnapshotParams;
   'session.preview': SessionPreviewParams;
+  'bot.voice.event': { session_id: string; ticket: string; type: string };
   'session.event': SessionEventParams;
   'session.pending': SessionPendingParams;
   'session.reset': SessionResetParams;

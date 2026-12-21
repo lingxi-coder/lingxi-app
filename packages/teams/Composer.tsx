@@ -7,7 +7,7 @@ import { messageStyles, maxMessageFormats, type MessageFormat } from './message-
 import { editorRange, pasteMessageEditor, placeEditorCaret, readMessageEditor, replaceEditorFormats, restoreEditorRange, writeMessageEditor, type EditorDraft } from './message-editor.js';
 import { ChatTopbarTarget } from './ChatTopbar';
 import { ATTACHMENT_ACCEPT, ATTACHMENT_FILE_BYTES, ATTACHMENT_MESSAGE_BYTES, ATTACHMENT_MESSAGE_FILES, MEDIA_ATTACHMENT_ACCEPT, PHOTO_ATTACHMENT_ACCEPT, VIDEO_ATTACHMENT_ACCEPT, fileSize, supportsMediaAttachments, type FileRefusal } from './attachments.js';
-import { TeamDictation, VoiceComposer } from './VoiceComposer';
+import { TeamBotSpeech, TeamDictation, VoiceComposer } from './VoiceComposer';
 import { DraftFiles } from './MessageFiles';
 import { BotMemberDetails, botAvailabilityText } from './BotMemberDetails';
 import { messageErrorText } from './errors.js';
@@ -48,6 +48,7 @@ export function composerLock(input: { uid: string; conversation: Pick<TeamConver
 }
 
 export interface ComposerProps {
+  callTasks?: readonly import('./execution.js').TeamTaskView[];
   workspace: TeamsWorkspace;
   snapshot: TeamsSnapshot;
   conversation: TeamConversation;
@@ -87,7 +88,7 @@ export interface ComposerProps {
  * Files are added through the + menu, by pasting or by dropping them on the box. Each starts uploading at once for this
  * conversation and shows as a chip; the message can be sent once every file has arrived, and may be files alone.
  */
-export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData, onAddVisualization, onOpenActions }: ComposerProps): ReactElement {
+export function Composer({ workspace, callTasks, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData, onAddVisualization, onOpenActions }: ComposerProps): ReactElement {
   const t = useTeamsText(locale);
   const listId = useId();
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -108,6 +109,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const [caret, setCaret] = useState(0), [active, setActive] = useState(0), [dismissed, setDismissed] = useState(-1);
   const picker = useRef<HTMLInputElement>(null), photoPicker = useRef<HTMLInputElement>(null), videoPicker = useRef<HTMLInputElement>(null);
   const Dictation = useContext(TeamDictation);
+  const SpeechTools = useContext(TeamBotSpeech);
   const [dictating, setDictating] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const allowMedia = supportsMediaAttachments(conversation.kind);
@@ -529,13 +531,21 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
             onAddVisualization={onAddVisualization}
             onFormat={applyFormat} activeStyles={activeStyles} />
         </div>}
+        {allowMedia && SpeechTools && requestedBots.length === 1 && !editing && !answering &&
+          <SpeechTools locale={locale} key={JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation, conversation.id, requestedBots[0]])}
+            call={dmBot && callTasks && snapshot.team && snapshot.uid && sharedBotUsable(dmBot)
+              ? { workspace, conversationId: conversation.id, botId: dmBot.sharedBotId, generation: snapshot.team.generation,
+                teamId: snapshot.team.id, uid: snapshot.uid, tasks: callTasks } : undefined}
+            name={botName(requestedBots[0]!)} room={MESSAGE_BYTES - bytes - (text ? 1 : 0)}
+            disabled={snapshot.offline || unavailable || voiceBusy || dictating || snapshot.messageBusy}
+            insert={body => captureSelection()((text ? '\n' : '') + body)} />}
         {allowMedia && Dictation && <Dictation key={JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation, conversation.id, editing?.id, answering?.waitId])}
           captureSelection={captureSelection} onBusy={setDictating}
           disabled={voiceBusy || snapshot.messageBusy || unavailable || !!pendingAnswer} />}
         {!dictating && <>
           {allowMedia && !editing && !answering && <VoiceComposer key={conversation.id} locale={locale} onBusy={setVoiceBusy}
             disabled={snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
-            onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
+            onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true, 'voice_message'))} />}
           {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
           <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>
             {editing ? t('common_save') : newPost ? postLabel : <ComposerActionIcon action="send" />}

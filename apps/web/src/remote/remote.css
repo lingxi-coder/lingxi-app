@@ -1,4 +1,5 @@
 @import '../../../../packages/chat-ui/session-thumbnail.css';
+@import '../../../../packages/teams/BotSpeechTools.css';
 
 /* Remote Control. Class names start with rc-; colours come from the site's theme variables. */
 .rc-workspace { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; }

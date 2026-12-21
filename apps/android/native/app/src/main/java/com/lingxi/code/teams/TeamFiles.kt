@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -482,8 +483,9 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
                 return@forEach
             }
             if (file.isMedia) {
-                androidx.compose.runtime.key(file.attachmentId) {
-                    TeamReceivedMedia(file, model, failures[file.attachmentId], if (own) ({ takingBack = file }) else null)
+                androidx.compose.runtime.key(file.attachmentId, file.sha256) {
+                    val voiceId = message.id.takeIf { file.mime == "audio/wav" && message.voiceReply?.state == "ready" }
+                    TeamReceivedMedia(file, model, failures[file.attachmentId], if (own) ({ takingBack = file }) else null, voiceId)
                 }
                 return@forEach
             }
@@ -567,7 +569,7 @@ private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revokeError: String?, revoke: (() -> Unit)?) {
+private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revokeError: String?, revoke: (() -> Unit)?, voiceId: String?) {
     var request by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val context = LocalContext.current
     var loaded by remember { mutableStateOf<File?>(null) }
@@ -575,10 +577,31 @@ private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingM
     var failed by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     val video = file.mime == "video/mp4"
-    val label = stringResource(R.string.teams_file_open_fmt, file.name)
+    val title = if (voiceId != null) stringResource(R.string.teams_bot_voice_reply) else file.name
+    val label = stringResource(R.string.teams_file_open_fmt, title)
+    if (voiceId != null) {
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(lifecycle) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) { loaded = null; request = 0 }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val target = loaded
-        if (target != null) TeamMediaPlayback(target, video)
+        if (target != null) TeamMediaPlayback(target, video, if (voiceId == null) null else suspend {
+            try {
+                model.authorizeVoicePlayback(file, voiceId)
+                true
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                failed = (failure as? TeamMessageFailure)?.code ?: "ATTACHMENT_UNREADABLE"
+                loaded = null; request = 0
+                false
+            }
+        })
         else Row(
             Modifier.widthIn(max = 320.dp).then(if (video) Modifier.fillMaxWidth().aspectRatio(16f / 9f).heightIn(max = 180.dp) else Modifier.heightIn(min = 48.dp))
                 .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant)
@@ -589,7 +612,7 @@ private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingM
         ) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             else Icon(fileIcon(file.mime), null, Modifier.size(22.dp))
-            Text(file.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(TeamAttachments.size(file.byteLength), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

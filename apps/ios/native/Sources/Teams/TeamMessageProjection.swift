@@ -170,6 +170,17 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     var postId: String? = nil
     var postStats: TeamPostStats? = nil
     var chatScheduleId: String? = nil
+    struct VoiceReply: Decodable, Equatable, Sendable {
+        let state: String
+        let expiresAt: Int64?
+        let retryUntil: Int64?
+    }
+    var voiceReply: VoiceReply? = nil
+    var restrictedReply: Bool? = nil
+    var visibleVoice: VoiceReply? {
+        guard author.kind == "shared_bot", recalled != true, restrictedReply != true, taskId?.isEmpty == false else { return nil }
+        return voiceReply
+    }
     func newerVersion(_ candidate: TeamMessage) -> TeamMessage {
         if candidate.changeSeq != changeSeq { return candidate.changeSeq > changeSeq ? candidate : self }
         return (candidate.postStats?.revision ?? 0) >= (postStats?.revision ?? 0) ? candidate : self
@@ -182,7 +193,9 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
 
     var discussionRoot: String? { postId ?? (channelPost == true ? id : nil) }
     /// The files to show: none on a recalled message.
-    var files: [TeamMessageAttachment] { recalled == true ? [] : (attachments ?? []) }
+    var files: [TeamMessageAttachment] {
+        recalled == true || (author.kind == "shared_bot" && restrictedReply == true) ? [] : (attachments ?? [])
+    }
     func notificationObservationID(viewer: String) -> String? {
         guard recalled != true else { return nil }
         if author.kind == "user" {

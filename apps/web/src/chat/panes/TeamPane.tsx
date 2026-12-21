@@ -1,3 +1,5 @@
+import { TeamBotSpeech } from '../../../../../packages/teams/VoiceComposer';
+import { WebSpeechTools } from '../../teams/WebSpeechTools';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
 import type { TeamMember } from '../../../../../packages/teams';
@@ -108,13 +110,13 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
         renderAvatar={renderTeamAvatar} onClose={panel.close} onAddFriend={friends ? member => setAdding({ scope: memberScope, member }) : undefined} />
     </Suspense> : undefined}>
       <div className="chat-pane-conversation">
-        <TeamConversationView onOpenMember={friends ? member => setAdding({ scope: memberScope, member }) : undefined}
+        <TeamBotSpeech.Provider value={WebSpeechTools}><TeamConversationView onOpenMember={friends ? member => setAdding({ scope: memberScope, member }) : undefined}
           workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
           notificationTarget={selected === conversationId ? notificationTarget : undefined}
           sharedPostId={selected === conversationId ? postId : undefined} onExitPost={() => onFollow({ kind: 'team', teamId, conversationId })}
           panelId={panel.id} detailsOpen={panel.open} onToggleDetails={opener => panel.toggle(conversationId ? { scope: 'conversation', teamId, conversationId } : { scope: 'team', teamId }, opener)}
           covered={covered || panel.covered || !!addingCurrent}
-          />
+          /></TeamBotSpeech.Provider>
       </div>
     </TeamSettingsSurface>
     {addingCurrent && friends && snapshot.team ? <MemberFriend key={memberScope} friends={friends} teams={workspace.api} uid={snapshot.uid} teamId={snapshot.team.id}

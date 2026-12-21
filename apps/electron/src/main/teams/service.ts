@@ -348,6 +348,16 @@ export class TeamsService {
   }
   /** The gateway route of dataset commands: the URL the provider host and `live-query` call as the signed-in account. */
   get datasetsUrl(): string { return `${this.base}/v1/teams/datasets`; }
+  voiceSession(uid:string) {
+    this.syncAccount();
+    const epoch=this.epoch;
+    return ()=>this.uid===uid && this.epoch===epoch && this.account.snapshot().user?.uid===uid &&
+      this.authenticationEpoch===(this.account.sessionEpoch?.()??0);
+  }
+  async voiceSeat<T>(uid: string, command: Record<string, unknown>): Promise<T> {
+    return this.checked<T>(uid, '/voice', command);
+  }
+
   async datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, teamVisualizationPath(request.request), request.request, signal);
     if (request.action === 'page') return this.checked<T>(expectedUid, '/dataset-pages', request.request);
@@ -438,7 +448,7 @@ export class TeamsService {
     if (!command || !/^[A-Za-z0-9_-]{8,64}$/u.test(command.teamId) || !Number.isSafeInteger(command.generation) || command.generation < 1) throw new Error('INVALID_INPUT');
     if ('schemaVersion' in command) {
       if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listChatSchedules', 'changeChatSchedule', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
-        'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment'].includes(command.action)) throw new Error('INVALID_INPUT');
+        'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment', 'retryReplyVoice'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'history', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
@@ -615,7 +625,7 @@ export class TeamsService {
     if (command.schemaVersion !== 1 || ![
       'listSharedBots', 'publishSharedBot', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks', 'publishChannelMessage',
       'claimChatSchedule', 'failScheduledPreparation', 'prepareTask', 'validateTask', 'checkTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getHostTask',
-      'readTaskList', 'hostChatSchedule', 'recordOperation', 'writeTaskList', 'readAttachmentParts',
+      'readTaskList', 'hostChatSchedule', 'recordOperation', 'writeTaskList', 'readAttachmentParts', 'claimReplyVoice', 'finishReplyVoice',
       'putTransferPart', 'offerTransfer', 'acceptTransfer', 'readTransferPart', 'completeTransfer', 'declineTask', 'recordTriage', 'listTriage', 'bidReply', 'delegateTask', 'detachDelegation',
     ].includes(command.action as string)) throw new Error('INVALID_INPUT');
     const session = await this.connect(context.uid); this.assertHostContext(context);

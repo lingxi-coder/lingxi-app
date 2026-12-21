@@ -153,6 +153,8 @@ internal data class TeamListApproval(val title: String, val changes: List<TeamLi
         }
     }
 }
+internal data class TeamReplyVoice(val state: String, val expiresAt: Long, val retryUntil: Long)
+
 internal data class TeamMessage(val id: String, val seq: Long, val authorUid: String, val authorKind: String, val text: String,
     val changeSeq: Long, val changeId: String, val recalled: Boolean, val replyTo: String?, val editedAt: String?, val kind: String = "text",
     val sharedBotId: String? = null, val taskId: String? = null, val artifactId: String? = null, val targets: List<String> = emptyList(), val createdAt: String? = null, val taskIds: List<String> = emptyList(), val authorDisplayName: String? = null,
@@ -170,7 +172,8 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val mentionEntities: List<TeamMentionEntity> = emptyList(),
     val formats: List<TeamMessageFormat> = emptyList(),
     val visualization: TeamVisualizationReference? = null,
-    val channelPost: Boolean = false, val postId: String? = null, val postReplyCount: Int? = null, val chatScheduleId: String? = null) {
+    val channelPost: Boolean = false, val postId: String? = null, val postReplyCount: Int? = null, val chatScheduleId: String? = null,
+    val voiceReply: TeamReplyVoice? = null) {
     /** The files to show: none on a recalled message. */
     val files: List<TeamMessageAttachment> get() = if (recalled) emptyList() else attachments
     /** The request to show under this message, if it is one a Bot made. */
@@ -188,7 +191,7 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             v.stringOrNull("editedAt"), v.getString("kind"), if (authorKind == "shared_bot") author.getString("sharedBotId") else null,
             v.stringOrNull("taskId"), v.stringOrNull("artifactId"), v.optJSONArray("targets")?.strings() ?: emptyList(), v.stringOrNull("createdAt"), v.optJSONArray("taskIds")?.strings() ?: emptyList(), author.stringOrNull("displayName"), v.stringOrNull("waitId"),
             TeamListApproval.parse(v.opt("approval")), when (v.opt("decision")) { "approve" -> true; "deny" -> false; else -> null },
-            if (v.has("attachments") && !v.isNull("attachments"))
+            if (v.has("attachments") && !v.isNull("attachments") && !(authorKind == "shared_bot" && v.optBoolean("restrictedReply")))
                 TeamMessageAttachment.list(v.optJSONArray("attachments") ?: throw TeamMessageFailure("INVALID_DATA")) else emptyList(),
             TeamReadFile.list(v.optJSONArray("readFiles")),
             if (v.isNull("resourceRef")) null else DatasetResourceRef.parse(v.getJSONObject("resourceRef")) ?: throw TeamMessageFailure("INVALID_DATA"),
@@ -199,7 +202,10 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             v.optBoolean("channelPost"), v.stringOrNull("postId"),
             v.optJSONObject("postStats")?.optInt("replies"),
             (v.opt("chatScheduleId") as? String)?.takeIf { authorKind == "shared_bot" && !v.optBoolean("recalled") &&
-                Regex("^[A-Za-z0-9_-]{8,64}$").matches(it) })
+                Regex("^[A-Za-z0-9_-]{8,64}$").matches(it) },
+            v.optJSONObject("voiceReply")?.takeIf { authorKind == "shared_bot" && !v.optBoolean("recalled") &&
+                !v.optBoolean("restrictedReply") && !v.stringOrNull("taskId").isNullOrBlank() }
+                ?.let { TeamReplyVoice(it.optString("state"), it.optLong("expiresAt"), it.optLong("retryUntil")) })
     } }
 }
 internal fun mergeTeamHistory(first: List<TeamMessage>, second: List<TeamMessage>): List<TeamMessage> =

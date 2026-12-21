@@ -1,0 +1,21 @@
+// Explicit fixture builds in an isolated checkout only. No changes to release variants.
+if (gradle.startParameter.taskNames != [':app:assemblePlayDebug']) {
+    throw new GradleException("Voice fixture only supports :app:assemblePlayDebug")
+}
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.tasks.configureEach { task ->
+            if (task.name == 'processPlayDebugGoogleServices') task.enabled = false
+        }
+        project.plugins.withId('com.android.application') {
+            project.androidComponents.finalizeDsl { dsl ->
+                def debug = dsl.buildTypes.getByName("debug")
+                debug.applicationIdSuffix = ".audiosim"
+                debug.signingConfig = null
+                def fixture = dsl.sourceSets.getByName('debug')
+                fixture.manifest.srcFile('src/voiceFixture/AndroidManifest.xml')
+                fixture.java.srcDir('src/voiceFixture/java')
+            }
+        }
+    }
+}

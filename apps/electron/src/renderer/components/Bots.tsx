@@ -30,7 +30,7 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
   visible: boolean;
   bots: UseBots;
   api: BotsApi;
-  bridge: Pick<UseBridge, 'bootstrap' | 'desktop' | 'sessionLoading' | 'sessionRuntimeStatus' | 'openBotSession' | 'deleteBot' | 'pickBotFolder' | 'scheduledScopes' | 'manageScheduled' | 'setBotsKeepAwake'>;
+  bridge: Pick<UseBridge, 'bootstrap' | 'desktop' | 'sessionLoading' | 'sessionRuntimeStatus' | 'openBotSession' | 'deleteBot' | 'pickBotFolder' | 'scheduledScopes' | 'manageScheduled' | 'setBotsKeepAwake' | 'audioRequest' | 'audioSnapshot' | 'audioExecute' | 'audioCancel'>;
   /** Called once a chat of a Bot is on screen, to show the chat view. */
   onOpenChat(): void;
   /** Show the Scheduled page's editor for a new task in a Bot's scope. */

@@ -460,6 +460,18 @@ struct RemoteSessionView: View {
         .clipped()
         .navigationTitle(title)
         .toolbar {
+            if !source.isApprovalCapability, source.phase == .live, source.hasReadyConnection, source.previewMode == nil,
+               let bot = manager.botOfThread(source.sessionID), case let .bots(list) = manager.botDirectory.bots(host: source.hostID),
+               let card = list.first(where: { $0.botId == bot }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    BotSpeechButton(name: card.name, enabled: true, room: 8192 - draft.draft.text.utf8.count - 1,
+                        port: source.voicePort(bot: bot)) { body in
+                        guard source.voicePort(bot: bot).current() else { return }
+                        draft.draft.sourceCodeUnits = nil
+                        draft.draft.text += (draft.draft.text.isEmpty ? "" : "\n") + body
+                    }.id(source.voiceScope + ":" + bot)
+                }
+            }
             let retry = manager.needsSessionReconnect(hostID: source.hostID)
             if retry || (source.phase != .live && source.phase != .loading && source.phase != .closed) {
                 ToolbarItem(placement: .topBarTrailing) {

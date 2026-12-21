@@ -18,6 +18,7 @@ interface ComposerProps {
   onRemoveFile?(ref: string): void;
   fileActions?: ReactNode;
   controls?: ReactNode;
+  speech?(insert: (value: string) => void, room: number, audioBusy: boolean): ReactNode;
   onSend(text: string, images: ImageRefDto[]): boolean;
   onStop(): void;
 }
@@ -61,7 +62,7 @@ function ImageAttachment({ image, locale, onRemove }: { image: ImageRefDto; loca
   );
 }
 
-export function Composer({ locale, sessionId, running, disabled, files, onRemoveFile, fileActions, controls, onSend, onStop }: ComposerProps) {
+export function Composer({ locale, sessionId, running, disabled, files, onRemoveFile, fileActions, controls, speech, onSend, onStop }: ComposerProps) {
   const [text, setText] = useState('');
   // Remote sessions do not expose provider credentials or a browser audio binding.
   const voice = useWebAudio({ locale, scope: sessionId ?? 'remote', disabled,
@@ -196,7 +197,9 @@ export function Composer({ locale, sessionId, running, disabled, files, onRemove
             }} />
           </div>
           {controls}
-          {voice.controls}
+          {speech ? voice.dictation : voice.controls}
+          {speech?.(value => setText(prior => prior ? prior + '\n' + value : value),
+            8192 - new TextEncoder().encode(text).length - (text ? 1 : 0), voice.busy)}
           <div className="rc-composer-actions">
             {running && !canSend ? (
               <button type="button" className="rc-chat-action rc-composer-stop" aria-label={t(locale, 'stop')} title={t(locale, 'stop')} disabled={disabled} onClick={onStop}>

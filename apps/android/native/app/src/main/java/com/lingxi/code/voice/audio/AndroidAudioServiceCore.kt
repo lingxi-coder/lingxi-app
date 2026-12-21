@@ -476,6 +476,7 @@ internal class AndroidAudioServiceCore(
         capture: Boolean,
         playback: Boolean,
         sampleRateHz: Int = 24_000,
+        voiceCall: Boolean = false,
     ): AndroidMediaAudioPortSession {
         val callerContext = currentCoroutineContext()
         val parentJob = callerContext[Job]
@@ -490,7 +491,7 @@ internal class AndroidAudioServiceCore(
                     throw CancellationException("media audio owner is ending")
                 }
                 pendingMediaPortCleanups.retryPending()
-                openMediaAudioPortLocked(owner, capture, playback, sampleRateHz, openToken)
+                openMediaAudioPortLocked(owner, capture, playback, sampleRateHz, openToken, voiceCall)
             }
         }
         // Register the cancellable transaction job (not its caller) before waiting for the global
@@ -537,6 +538,7 @@ internal class AndroidAudioServiceCore(
         playback: Boolean,
         sampleRateHz: Int,
         openToken: AudioOwnerMediaOpenAdmission.OpenToken,
+        voiceCall: Boolean,
     ): AndroidMediaAudioPortSession {
         if (!capture && !playback) {
             throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "media audio port needs capture or playback")
@@ -544,7 +546,7 @@ internal class AndroidAudioServiceCore(
         if (invalidating || owner in endingOwners || !mediaOpenAdmission.isAdmitted(openToken)) {
             throw AudioOperationException(DeviceAudioErrorKind.Cancelled, "media audio owner is ending")
         }
-        val format = RealtimePcmFormat(sampleRateHz, 1, "pcm16")
+        val format = RealtimePcmFormat(sampleRateHz, 1, "pcm16", voiceCall)
         format.requireSupported()
         val leases = ArrayList<AudioLease>(2)
         val closeReceipts = ArrayList<AndroidMediaNativeCloseReceipt>(2)

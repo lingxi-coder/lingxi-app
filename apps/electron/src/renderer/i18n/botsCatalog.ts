@@ -4,6 +4,580 @@ import { botCreationCatalog } from './botCreationCatalog';
 export const botsCatalog: Record<string, Record<string, string>> = {
   ...botCreationCatalog,
   ...botMarketCatalog,
+  "bots_input_title": {
+    "zh-Hans": "Bot 语音",
+    "zh-Hant": "Bot 語音",
+    "en": "Bot audio",
+    "ja": "Bot 音声",
+    "ko": "Bot 음성"
+  },
+  "bots_input_local": {
+    "zh-Hans": "本机转写",
+    "zh-Hant": "本機轉寫",
+    "en": "On-device transcription",
+    "ja": "端末で文字起こし",
+    "ko": "기기 내 텍스트 변환"
+  },
+  "bots_input_hint": {
+    "zh-Hans": "只在这台 Mac 上识别语音。请检查文字后再发送。转写无法分析音色或环境声。",
+    "zh-Hant": "只在這台 Mac 上辨識語音。請確認文字後再傳送。轉寫無法分析音色或環境聲。",
+    "en": "Audio stays on this Mac. Review the text before sending. Transcripts omit voice qualities and background sounds.",
+    "ja": "この Mac で音声を認識します。送信前に文章を確認してください。声質や環境音は解析できません。",
+    "ko": "이 Mac에서만 음성을 인식합니다. 전송 전에 텍스트를 확인하세요. 음색이나 주변 소리는 분석하지 않습니다."
+  },
+  "bots_input_pick": {
+    "zh-Hans": "选择 WAV 文件",
+    "zh-Hant": "選擇 WAV 檔案",
+    "en": "Choose WAV file",
+    "ja": "WAV を選択",
+    "ko": "WAV 파일 선택"
+  },
+  "bots_input_limits": {
+    "zh-Hans": "PCM 16 位 · 8–48 kHz · 最长 30 分钟 · 最大 64 MiB",
+    "zh-Hant": "PCM 16 位元 · 8–48 kHz · 最長 30 分鐘 · 最大 64 MiB",
+    "en": "16-bit PCM · 8–48 kHz · Up to 30 min and 64 MiB",
+    "ja": "16 ビット PCM · 8–48 kHz · 最大 30 分・64 MiB",
+    "ko": "16비트 PCM · 8–48 kHz · 최대 30분 및 64 MiB"
+  },
+  "bots_input_start": {
+    "zh-Hans": "转写这段音频",
+    "zh-Hant": "轉寫這段音訊",
+    "en": "Transcribe audio",
+    "ja": "文字起こしを開始",
+    "ko": "변환 시작"
+  },
+  "bots_input_invalid": {
+    "zh-Hans": "无法读取这段音频，请检查格式、时长和大小。",
+    "zh-Hant": "無法讀取這段音訊，請檢查格式、長度和大小。",
+    "en": "Cannot read this audio. Check the format, duration and file size.",
+    "ja": "音声を読み取れません。形式、長さ、サイズを確認してください。",
+    "ko": "오디오 형식, 길이 및 크기를 확인하세요."
+  },
+  "bots_input_denied": {
+    "zh-Hans": "未获得本次转写授权，或授权已经失效。",
+    "zh-Hant": "未取得本次轉寫授權，或授權已失效。",
+    "en": "Permission was declined or expired.",
+    "ja": "許可が拒否されたか期限が切れました。",
+    "ko": "권한이 거절되었거나 만료되었습니다."
+  },
+  "bots_input_failed": {
+    "zh-Hans": "部分片段未完成。请检查本机语音识别权限、语言或离线模型。",
+    "zh-Hant": "部分片段未完成。請檢查本機語音辨識權限、語言或離線模型。",
+    "en": "Some segments failed. Check local speech permission, language or the offline model.",
+    "ja": "未完了の区間があります。音声認識の許可、言語、オフラインモデルを確認してください。",
+    "ko": "일부 구간을 처리하지 못했습니다. 음성 인식 권한, 언어 또는 오프라인 모델을 확인하세요."
+  },
+  "bots_input_retry": {
+    "zh-Hans": "只重试失败片段",
+    "zh-Hant": "只重試失敗片段",
+    "en": "Retry failed segments",
+    "ja": "未完了の区間を再試行",
+    "ko": "실패한 구간만 다시 시도"
+  },
+  "bots_input_draft": {
+    "zh-Hans": "填入草稿",
+    "zh-Hant": "填入草稿",
+    "en": "Insert into draft",
+    "ja": "下書きに挿入",
+    "ko": "초안에 넣기"
+  },
+  "bots_input_selection": {
+    "zh-Hans": "文字太长。请缩短内容或选择一段文字填入草稿。",
+    "zh-Hant": "文字太長。請縮短內容或選取一段文字填入草稿。",
+    "en": "Text too long. Shorten the transcript or select a passage to insert.",
+    "ja": "長すぎます。文章を短くするか挿入する範囲を選んでください。",
+    "ko": "내용을 줄이거나 삽입할 부분을 선택하세요."
+  },
+  "bots_input_waiting": {
+    "zh-Hans": "等待",
+    "zh-Hant": "等待",
+    "en": "Waiting",
+    "ja": "待機中",
+    "ko": "대기"
+  },
+  "bots_input_processing": {
+    "zh-Hans": "识别中",
+    "zh-Hant": "辨識中",
+    "en": "Transcribing",
+    "ja": "認識中",
+    "ko": "변환 중"
+  },
+  "bots_input_done": {
+    "zh-Hans": "已完成",
+    "zh-Hant": "已完成",
+    "en": "Complete",
+    "ja": "完了",
+    "ko": "완료"
+  },
+  "bots_input_missing": {
+    "zh-Hans": "未完成",
+    "zh-Hant": "未完成",
+    "en": "Incomplete",
+    "ja": "未完了",
+    "ko": "미완료"
+  },
+  "bots_input_clear": {
+    "zh-Hans": "重新选择",
+    "zh-Hant": "重新選擇",
+    "en": "Start over",
+    "ja": "選び直す",
+    "ko": "다시 선택"
+  },
+  "bots_input_review": {
+    "zh-Hans": "核对转写",
+    "zh-Hant": "核對轉寫",
+    "en": "Review transcript",
+    "ja": "文字起こしを確認",
+    "ko": "변환 결과 확인"
+  },
+  "bots_input_call": {
+    "zh-Hans": "一对一语音",
+    "zh-Hant": "一對一語音",
+    "en": "Voice call",
+    "ja": "音声通話",
+    "ko": "음성 통화"
+  },
+  "bots_input_call_hint": {
+    "zh-Hans": "本机转写每一句话，确认后以文字交给当前 Bot。原会话保留任务和回复。挂断后任务继续。",
+    "zh-Hant": "本機轉寫每一句話，確認後以文字交給目前 Bot。原對話保留任務及回覆。掛斷後任務繼續。",
+    "en": "Review each utterance before sending it to this Bot. Tasks and replies stay in the chat. Hanging up leaves tasks running.",
+    "ja": "端末で認識した発言を確認してから Bot に送信します。タスクと返信は元のチャットに残り、通話終了後も処理が続きます。",
+    "ko": "기기에서 인식한 말을 확인하고 이 Bot에 보냅니다. 작업과 답장은 대화에 남고 통화를 종료해도 작업이 계속됩니다."
+  },
+  "bots_input_connect": {
+    "zh-Hans": "开始通话",
+    "zh-Hant": "開始通話",
+    "en": "Start call",
+    "ja": "通話を開始",
+    "ko": "통화 시작"
+  },
+  "bots_input_connecting": {
+    "zh-Hans": "等待授权",
+    "zh-Hant": "等待授權",
+    "en": "Waiting for permission",
+    "ja": "許可を待っています",
+    "ko": "권한 대기 중"
+  },
+  "bots_input_listening": {
+    "zh-Hans": "正在听",
+    "zh-Hant": "正在聽",
+    "en": "Listening",
+    "ja": "聞いています",
+    "ko": "듣는 중"
+  },
+  "bots_input_capturing": {
+    "zh-Hans": "正在收音",
+    "zh-Hant": "正在收音",
+    "en": "Hearing you",
+    "ja": "音声入力中",
+    "ko": "입력 중"
+  },
+  "bots_input_recognizing": {
+    "zh-Hans": "正在本机识别",
+    "zh-Hant": "正在本機辨識",
+    "en": "Recognizing locally",
+    "ja": "端末で認識中",
+    "ko": "기기에서 인식 중"
+  },
+  "bots_input_speaking": {
+    "zh-Hans": "Bot 正在说话",
+    "zh-Hant": "Bot 正在說話",
+    "en": "Bot speaking",
+    "ja": "Bot が話しています",
+    "ko": "Bot이 말하는 중"
+  },
+  "bots_input_confirm": {
+    "zh-Hans": "确认并发送",
+    "zh-Hant": "確認並傳送",
+    "en": "Confirm and send",
+    "ja": "確認して送信",
+    "ko": "확인 후 전송"
+  },
+  "bots_input_discard": {
+    "zh-Hans": "重新说",
+    "zh-Hant": "重新說",
+    "en": "Speak again",
+    "ja": "話し直す",
+    "ko": "다시 말하기"
+  },
+  "bots_input_muted": {
+    "zh-Hans": "麦克风已静音",
+    "zh-Hant": "麥克風已靜音",
+    "en": "Microphone muted",
+    "ja": "マイクはミュート中",
+    "ko": "마이크 음소거됨"
+  },
+  "bots_input_mute": {
+    "zh-Hans": "静音",
+    "zh-Hant": "靜音",
+    "en": "Mute",
+    "ja": "ミュート",
+    "ko": "음소거"
+  },
+  "bots_input_unmute": {
+    "zh-Hans": "取消静音",
+    "zh-Hant": "取消靜音",
+    "en": "Unmute",
+    "ja": "ミュート解除",
+    "ko": "음소거 해제"
+  },
+  "bots_input_hangup": {
+    "zh-Hans": "挂断",
+    "zh-Hant": "掛斷",
+    "en": "Hang up",
+    "ja": "通話を終了",
+    "ko": "통화 종료"
+  },
+  "bots_input_interrupt": {
+    "zh-Hans": "打断播报",
+    "zh-Hant": "打斷播報",
+    "en": "Interrupt speech",
+    "ja": "読み上げを中断",
+    "ko": "읽기 중단"
+  },
+  "bots_input_stopTask": {
+    "zh-Hans": "停止任务",
+    "zh-Hant": "停止任務",
+    "en": "Stop task",
+    "ja": "タスクを停止",
+    "ko": "작업 중지"
+  },
+  "bots_input_stop": {
+    "zh-Hans": "停止尚未确认，请检查原会话。",
+    "zh-Hant": "停止尚未確認，請檢查原對話。",
+    "en": "Stop is unconfirmed. Check the original chat.",
+    "ja": "停止は未確認です。元のチャットを確認してください。",
+    "ko": "중지가 확인되지 않았습니다. 원래 대화를 확인하세요."
+  },
+  "bots_input_stopping": {
+    "zh-Hans": "正在停止",
+    "zh-Hant": "正在停止",
+    "en": "Stopping",
+    "ja": "停止中",
+    "ko": "중지 중"
+  },
+  "bots_input_unconfirmed": {
+    "zh-Hans": "尚未确认停止",
+    "zh-Hant": "尚未確認停止",
+    "en": "Stop unconfirmed",
+    "ja": "停止は未確認",
+    "ko": "중지 미확인"
+  },
+  "bots_input_ended": {
+    "zh-Hans": "通话已结束",
+    "zh-Hant": "通話已結束",
+    "en": "Call ended",
+    "ja": "通話が終了しました",
+    "ko": "통화 종료됨"
+  },
+  "bots_input_submitting": {
+    "zh-Hans": "正在提交",
+    "zh-Hant": "正在提交",
+    "en": "Sending",
+    "ja": "送信中",
+    "ko": "전송 중"
+  },
+  "bots_input_thinking": {
+    "zh-Hans": "Bot 正在处理",
+    "zh-Hant": "Bot 正在處理",
+    "en": "Bot working",
+    "ja": "Bot が処理中",
+    "ko": "Bot 처리 중"
+  },
+  "bots_input_approval": {
+    "zh-Hans": "等待确认，请回到原会话处理。",
+    "zh-Hant": "等待確認，請回到原對話處理。",
+    "en": "Waiting for approval or input in the chat.",
+    "ja": "元のチャットで承認や入力を行ってください。",
+    "ko": "원래 대화에서 승인 또는 입력을 기다리는 중입니다."
+  },
+  "bots_input_unknown": {
+    "zh-Hans": "请到原会话核对任务状态",
+    "zh-Hant": "請到原對話核對任務狀態",
+    "en": "Check task status in the chat",
+    "ja": "元のチャットでタスクを確認してください",
+    "ko": "대화에서 작업 상태 확인"
+  },
+  "bots_input_permission": {
+    "zh-Hans": "未获得授权或麦克风不可用。",
+    "zh-Hant": "未取得授權或麥克風無法使用。",
+    "en": "Permission denied or microphone unavailable.",
+    "ja": "許可がないか、マイクが使えません。",
+    "ko": "권한이 없거나 마이크를 사용할 수 없습니다."
+  },
+  "bots_input_disconnected": {
+    "zh-Hans": "连接、设备或授权发生变化，请重新接入。",
+    "zh-Hant": "連線、裝置或授權變更，請重新接入。",
+    "en": "Connection, device or access changed. Reconnect to continue.",
+    "ja": "接続、機器、権限が変更されました。再接続してください。",
+    "ko": "연결, 기기 또는 권한이 변경되었습니다. 다시 연결하세요."
+  },
+  "bots_input_recognition": {
+    "zh-Hans": "未能识别。请重说，或检查本机语音权限。",
+    "zh-Hant": "無法辨識。請再說一次或檢查本機語音權限。",
+    "en": "Could not transcribe. Try again or check local speech permissions.",
+    "ja": "認識できませんでした。話し直すか音声認識の許可を確認してください。",
+    "ko": "다시 말하거나 기기의 음성 인식 권한을 확인하세요."
+  },
+  "bots_input_playback": {
+    "zh-Hans": "语音暂不可用，可查看文字回复。",
+    "zh-Hant": "語音暫時無法使用，可查看文字回覆。",
+    "en": "Voice unavailable. Read the text reply.",
+    "ja": "音声を利用できません。文章で返信を確認してください。",
+    "ko": "음성을 사용할 수 없습니다. 텍스트 답장을 확인하세요."
+  },
+  "bots_input_task": {
+    "zh-Hans": "请到原会话查看处理结果。",
+    "zh-Hant": "請到原對話查看處理結果。",
+    "en": "Check the chat for the task result.",
+    "ja": "元のチャットで結果を確認してください。",
+    "ko": "원래 대화에서 결과를 확인하세요."
+  },
+  "bots_input_limit": {
+    "zh-Hans": "已达到单次 25 秒上限，请检查内容是否完整。",
+    "zh-Hant": "已達單次 25 秒上限，請檢查內容是否完整。",
+    "en": "25-second limit reached. Check for missing words.",
+    "ja": "25 秒の上限に達しました。内容を確認してください。",
+    "ko": "25초 제한에 도달했습니다. 내용을 확인하세요."
+  },
+  "bots_input_duplex": {
+    "zh-Hans": "说话或点击即可打断播报",
+    "zh-Hant": "說話或點按即可打斷播報",
+    "en": "Speak or tap to interrupt",
+    "ja": "話すかタップして中断",
+    "ko": "말하거나 탭하여 중단"
+  },
+  "bots_input_half": {
+    "zh-Hans": "设备未确认回声消除，请点击打断播报",
+    "zh-Hant": "裝置未確認回音消除，請點按打斷播報",
+    "en": "Echo cancellation unverified. Tap to interrupt.",
+    "ja": "エコー除去が未確認です。タップして中断してください。",
+    "ko": "에코 제거가 확인되지 않았습니다. 탭하여 중단하세요."
+  },
+  "bots_input_finish": {
+    "zh-Hans": "说完了",
+    "zh-Hant": "說完了",
+    "en": "Done speaking",
+    "ja": "発言終了",
+    "ko": "말하기 완료"
+  },
+  "bots_input_back": {
+    "zh-Hans": "回到会话",
+    "zh-Hant": "回到對話",
+    "en": "Back to chat",
+    "ja": "チャットに戻る",
+    "ko": "대화로 돌아가기"
+  },
+  "bots_input_confirmStop": {
+    "zh-Hans": "确认停止当前任务",
+    "zh-Hant": "確認停止目前任務",
+    "en": "Confirm stopping this task",
+    "ja": "このタスクの停止を確認",
+    "ko": "현재 작업 중지 확인"
+  },
+  "bots_input_raw": {
+    "zh-Hans": "模型实时对话",
+    "zh-Hant": "模型即時對話",
+    "en": "Live model conversation",
+    "ja": "モデルとのリアルタイム通話",
+    "ko": "모델 실시간 통화"
+  },
+  "bots_input_raw_hint": {
+    "zh-Hans": "麦克风原声和当前 Bot 会话上下文将直接发送给模型，无需逐句确认。工具操作仍按原会话审批。",
+    "zh-Hant": "麥克風原音及目前 Bot 對話內容會直接傳給模型，無需逐句確認。工具仍依原會話審批。",
+    "en": "Microphone audio and the Bot’s chat context go directly to the model. Existing approvals apply. There is no transcript review before sending.",
+    "ja": "音声と現在の会話を確認なしでモデルに送信します。ツールは元の承認設定に従います。",
+    "ko": "음성과 대화 내용을 문장별 확인 없이 모델로 보냅니다. 기존 도구 승인 규칙이 적용됩니다."
+  },
+  "bots_input_raw_go": {
+    "zh-Hans": "同意并接通",
+    "zh-Hant": "同意並接通",
+    "en": "Allow and connect",
+    "ja": "許可して接続",
+    "ko": "승인하고 연결"
+  },
+  "bots_input_take": {
+    "zh-Hans": "在此设备接听",
+    "zh-Hant": "在此裝置接聽",
+    "en": "Move call to this device",
+    "ja": "この端末で引き継ぐ",
+    "ko": "이 기기로 통화 전환"
+  },
+  "bots_input_move": {
+    "zh-Hans": "停止本机收播并转接",
+    "zh-Hant": "停止本機收播並轉接",
+    "en": "Release and transfer",
+    "ja": "録音と再生を停止して転送",
+    "ko": "녹음과 재생을 중지하고 전환"
+  },
+  "bots_input_move_hint": {
+    "zh-Hans": "以下设备请求接听本次通话",
+    "zh-Hant": "以下裝置請求接聽這次通話",
+    "en": "Another device wants this call",
+    "ja": "別の端末からの転送要求",
+    "ko": "다른 기기에서 전환 요청"
+  },
+  "bots_input_pending_move": {
+    "zh-Hans": "等待原设备确认停麦和停播",
+    "zh-Hant": "正在等待原裝置確認已停止收音和播放",
+    "en": "Waiting for the other device to release audio",
+    "ja": "相手の端末の停止を待っています",
+    "ko": "기존 기기 종료 확인 중"
+  },
+  "bots_input_raw_unavailable": {
+    "zh-Hans": "当前连接无法使用原声对话，可选择本机转写。",
+    "zh-Hant": "目前連線無法使用原音對話，可選擇本機轉寫。",
+    "en": "Live model unavailable on this connection. Use local transcription.",
+    "ja": "この接続ではリアルタイム通話は利用できません。端末の文字起こしをお使いください。",
+    "ko": "현재 연결에서는 실시간 대화를 사용할 수 없습니다. 기기 내 인식을 이용하세요."
+  },
+  "bots_input_rendering": {
+    "zh-Hans": "文字已发布，语音生成中",
+    "zh-Hant": "文字已發佈，語音產生中",
+    "en": "Text posted. Generating speech…",
+    "ja": "返信済み・音声を生成中",
+    "ko": "텍스트 게시됨 · 음성 생성 중"
+  },
+  "bots_input_approvalOpen": {
+    "zh-Hans": "静音并查看原会话",
+    "zh-Hant": "靜音並查看原對話",
+    "en": "Mute and view chat",
+    "ja": "ミュートしてチャットを開く",
+    "ko": "음소거하고 대화 보기"
+  },
+  "bots_audio_play": {
+    "zh-Hans": "播放语音回复",
+    "zh-Hant": "播放語音回覆",
+    "en": "Play voice reply",
+    "ja": "音声返信を再生",
+    "ko": "음성 답장 재생"
+  },
+  "bots_audio_stopping": {
+    "zh-Hans": "正在停止播放…",
+    "zh-Hant": "正在停止播放…",
+    "en": "Stopping playback…",
+    "ja": "再生を停止中…",
+    "ko": "재생 중지 중…"
+  },
+  "bots_voice_missing": {
+    "zh-Hans": "已选项目不可用",
+    "zh-Hant": "所選項目無法使用",
+    "en": "Selection unavailable",
+    "ja": "選択した項目は利用できません",
+    "ko": "선택 항목을 사용할 수 없음"
+  },
+  "bots_tab_voice": {
+    "zh-Hans": "语音",
+    "zh-Hant": "語音",
+    "en": "Voice",
+    "ja": "音声",
+    "ko": "음성"
+  },
+  "bots_voice_reply": {
+    "zh-Hans": "回复形式",
+    "zh-Hant": "回覆形式",
+    "en": "Reply format",
+    "ja": "返信形式",
+    "ko": "답장 형식"
+  },
+  "bots_voice_follow": {
+    "zh-Hans": "跟随输入",
+    "zh-Hant": "跟隨輸入",
+    "en": "Match input",
+    "ja": "入力に合わせる",
+    "ko": "입력에 맞춤"
+  },
+  "bots_voice_text": {
+    "zh-Hans": "始终回复文字",
+    "zh-Hant": "一律以文字回覆",
+    "en": "Always text",
+    "ja": "常にテキスト",
+    "ko": "항상 텍스트"
+  },
+  "bots_voice_audio": {
+    "zh-Hans": "始终回复语音",
+    "zh-Hant": "一律以語音回覆",
+    "en": "Always voice",
+    "ja": "常に音声",
+    "ko": "항상 음성"
+  },
+  "bots_voice_inherit": {
+    "zh-Hans": "继承全局",
+    "zh-Hant": "繼承全域",
+    "en": "Use global setting",
+    "ja": "全体設定を使用",
+    "ko": "전역 설정 사용"
+  },
+  "bots_voice_hint": {
+    "zh-Hans": "默认用语音回复语音消息。听写和文件按文字处理。是否主动发言沿用「自主回复」。",
+    "zh-Hant": "預設以語音回覆語音訊息。聽寫和檔案視為文字。是否主動發言沿用「自主回覆」。",
+    "en": "Voice messages get voice replies by default. Dictation and files count as text. Auto-reply still decides when the Bot speaks.",
+    "ja": "音声メッセージには既定で音声で返信します。音声入力とファイルはテキスト扱いです。発言の判断は自動返信の設定に従います。",
+    "ko": "기본적으로 음성 메시지에는 음성으로 답합니다. 받아쓰기와 파일은 텍스트로 처리되며 발언 여부는 자동 답장 설정을 따릅니다."
+  },
+  "bots_voice_team_local": {
+    "zh-Hans": "团队 Bot 可在 Mac 上合成最长 60 秒的语音，和文字一起显示在私聊或频道里。需要审核时，只朗读批准后的内容。",
+    "zh-Hant": "團隊 Bot 可在 Mac 上合成最長 60 秒的語音，與文字一起顯示在私聊或頻道。需要審核時，只朗讀核准後的內容。",
+    "en": "Team Bots hosted on a Mac can add up to 60 seconds of audio to a direct or channel reply. When review is required, only the approved text is spoken.",
+    "ja": "チーム Bot は Mac で最長 60 秒の音声を生成し、DM やチャンネルの返信に添付します。審査が必要な場合は承認後の文章だけを読み上げます。",
+    "ko": "팀 Bot은 Mac에서 최대 60초의 음성을 만들어 개인 메시지나 채널 답장에 첨부합니다. 검토가 필요하면 승인된 내용만 읽습니다."
+  },
+  "bots_voice_team_cloud": {
+    "zh-Hans": "个人 Bot 可以使用此云服务。团队 Bot 将保留文字回复。要为团队生成语音，请选择本机系统语音或离线模型。",
+    "zh-Hant": "個人 Bot 可以使用此雲端服務。團隊 Bot 將保留文字回覆。若要為團隊產生語音，請選擇本機系統語音或離線模型。",
+    "en": "Personal Bots can use this cloud service. Team Bots will reply in text. Choose a system voice or an offline model for Team voice replies.",
+    "ja": "このクラウドサービスは個人 Bot で利用できます。チーム Bot はテキストで返信します。音声で返信するにはシステム音声かオフラインモデルを選択してください。",
+    "ko": "이 클라우드 서비스는 개인 Bot에 사용할 수 있습니다. 팀 Bot은 텍스트로 답합니다. 팀 음성 답장을 사용하려면 시스템 음성이나 오프라인 모델을 선택하세요."
+  },
+  "bots_voice_reset": {
+    "zh-Hans": "恢复默认设置",
+    "zh-Hant": "恢復預設設定",
+    "en": "Restore defaults",
+    "ja": "既定に戻す",
+    "ko": "기본값 복원"
+  },
+  "bots_voice_model": {
+    "zh-Hans": "语音模型",
+    "zh-Hant": "語音模型",
+    "en": "Speech model",
+    "ja": "音声モデル",
+    "ko": "음성 모델"
+  },
+  "bots_voice_default": {
+    "zh-Hans": "使用服务默认值",
+    "zh-Hant": "使用服務預設值",
+    "en": "Service default",
+    "ja": "サービスの既定値",
+    "ko": "서비스 기본값"
+  },
+  "bots_voice_unavailable": {
+    "zh-Hans": "当前声音不可用，将保留文字回复。请检查服务、模型和音色。",
+    "zh-Hant": "目前語音無法使用，將保留文字回覆。請檢查服務、模型與音色。",
+    "en": "Voice unavailable. Text replies remain available. Check the service, model and voice.",
+    "ja": "音声を利用できません。テキストで返信します。サービス、モデル、声を確認してください。",
+    "ko": "음성을 사용할 수 없어 텍스트로 답합니다. 서비스, 모델 및 음성을 확인하세요."
+  },
+  "bots_voice_preview_failed": {
+    "zh-Hans": "试听失败，请检查语音设置。",
+    "zh-Hant": "試聽失敗，請檢查語音設定。",
+    "en": "Preview failed. Check voice settings.",
+    "ja": "試聴できません。音声設定を確認してください。",
+    "ko": "미리 듣기에 실패했습니다. 음성 설정을 확인하세요."
+  },
+  "bots_voice_stopping": {
+    "zh-Hans": "正在停止试听…",
+    "zh-Hant": "正在停止試聽…",
+    "en": "Stopping preview…",
+    "ja": "試聴を停止中…",
+    "ko": "미리 듣기 중지 중…"
+  },
+  "bots_voice_account": {
+    "zh-Hans": "当前账号无法使用此服务，请重新选择。",
+    "zh-Hant": "目前帳號無法使用此服務，請重新選擇。",
+    "en": "This service is unavailable for this account. Choose another service.",
+    "ja": "このアカウントで利用できるサービスを選んでください。",
+    "ko": "이 계정에서 사용 가능한 서비스를 선택하세요."
+  },
   "bots_title": {
     "zh-Hans": "Bot",
     "zh-Hant": "Bot",

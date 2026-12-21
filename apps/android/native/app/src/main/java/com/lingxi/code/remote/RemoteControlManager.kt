@@ -136,6 +136,10 @@ interface RemoteClientPort {
     suspend fun sendPrompt(sessionId: String, text: String, images: List<com.lingxi.code.bindings.android.RemotePromptImageFfi>)
     suspend fun retryPrompt(sessionId: String, promptId: String)
     suspend fun dismissPrompt(sessionId: String, promptId: String)
+    suspend fun botVoice(sessionId: String, commandJson: String): String
+    suspend fun submitVoice(sessionId: String, text: String): ULong
+    suspend fun voiceResult(sessionId: String, turnId: ULong): String?
+    suspend fun cancelVoice(sessionId: String, turnId: ULong): Unit
     suspend fun cancelTurn(sessionId: String)
     suspend fun respondPermission(sessionId: String, requestId: ULong, allow: Boolean)
     suspend fun answerQuestion(sessionId: String, requestId: ULong, answers: Map<String, String>)
@@ -1047,6 +1051,10 @@ internal class FfiRemoteClientPort(private val client: AndroidRemoteControlClien
     ) = client.sendPrompt(sessionId, text, images)
     override suspend fun retryPrompt(sessionId: String, promptId: String) = client.retryPrompt(sessionId, promptId)
     override suspend fun dismissPrompt(sessionId: String, promptId: String) = client.dismissPrompt(sessionId, promptId)
+    override suspend fun botVoice(sessionId: String, commandJson: String) = client.botVoice(sessionId, commandJson)
+    override suspend fun submitVoice(sessionId: String, text: String) = client.submitVoice(sessionId, text)
+    override suspend fun voiceResult(sessionId: String, turnId: ULong) = client.voiceResult(sessionId, turnId)
+    override suspend fun cancelVoice(sessionId: String, turnId: ULong) = client.cancelVoice(sessionId, turnId)
     override suspend fun cancelTurn(sessionId: String) = client.cancelTurn(sessionId)
     override suspend fun respondPermission(sessionId: String, requestId: ULong, allow: Boolean) =
         client.respondPermission(sessionId, requestId, allow)

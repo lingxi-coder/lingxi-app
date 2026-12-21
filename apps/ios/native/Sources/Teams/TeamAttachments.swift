@@ -27,6 +27,7 @@ struct TeamRecoveryFile: Codable, Equatable, Sendable {
     let uploadId: String
     let name: String
     let mime: String
+    var voiceMessage: Bool? = nil
 }
 
 struct TeamDraftFile: Equatable, Sendable, Identifiable {
@@ -41,6 +42,7 @@ struct TeamDraftFile: Equatable, Sendable, Identifiable {
     var error: String?
     var retryable = false
     var voicePreview: Data? = nil
+    var voiceMessage = false
     var channelGeneration: Int? = nil
     var id: String { uploadId }
 }
@@ -52,6 +54,7 @@ struct TeamChosenFile: Sendable {
     let data: Data
     var error: String? = nil
     var sourceSize: Int? = nil
+    var voiceMessage = false
 }
 
 /// A chosen file that did not go into the message, and why.

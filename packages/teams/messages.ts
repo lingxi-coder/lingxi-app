@@ -76,6 +76,7 @@ export interface TeamMessage {
   formats?: MessageFormat[];
   /** Files the message carries, in the order they were added. */
   attachments?: MessageAttachment[];
+  voiceReply?: { state: 'pending' | 'failed' | 'ready' | 'revoked'; expiresAt?: number; retryUntil?: number };
   resourceRef?: ResourceRef;
   resourceGrant?: string;
   visualization?: TeamVisualization;

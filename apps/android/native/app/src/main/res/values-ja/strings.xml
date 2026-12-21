@@ -1455,7 +1455,7 @@
     <string name="settings_voice_listen_footer">チャットのマイクと Computer Use の listen アクションはこの設定を共有します。マイクの権限はユーザーがフォアグラウンドで許可した場合のみ付与されます。</string>
     <string name="settings_voice_listen_section">聞く · 音声認識</string>
     <string name="settings_voice_mode_automatic">自動</string>
-    <string name="settings_voice_mode_automatic_sub">システム認識を優先します。音声がネットワークサービスで処理される場合があります。システム認識が利用できない場合のみ、検証済み Sherpa モデルへ切り替えます。</string>
+    <string name="settings_voice_mode_automatic_sub">現在のセッションのプロバイダーを優先します。録音やテキストが送信され、料金が発生する場合があります。利用できない場合はシステム、インストール済みのオフラインモデルの順に試します。</string>
     <string name="settings_voice_mode_local_only">ローカルのみ</string>
     <string name="settings_voice_mode_local_only_sub">この端末の検証済み Sherpa モデルを常に使用します。モデルがない場合は録音を開始せず、システムへフォールバックしません。</string>
     <string name="settings_voice_model_footer">ダウンロードは SHA-256 で検証され、この端末にのみ保存されます。</string>
@@ -1641,7 +1641,7 @@
     <string name="voice_mic_permission_required">マイクの権限が必要です</string>
     <string name="voice_mic_permission_unknown_detail">システムからマイクの権限状態が明確に返されていません</string>
     <string name="voice_microphone">マイク</string>
-    <string name="voice_mode_automatic_detail">デバイス、言語、ネットワークの状況に応じて、システムが認識方式を自動的に選択します。</string>
+    <string name="voice_mode_automatic_detail">現在のセッションのプロバイダーを優先します。録音やテキストが送信され、料金が発生する場合があります。利用できない場合はシステム、インストール済みのオフラインモデルの順に試します。</string>
     <string name="voice_mode_automatic_title">システム自動</string>
     <string name="voice_mode_on_device_detail">検証済みの Sherpa モデルを常に端末上で使用します。モデルがない場合は録音を開始せず、システムへフォールバックしません。</string>
     <string name="voice_mode_on_device_title">ローカルのみ</string>
@@ -1768,7 +1768,7 @@
     <string name="audio_guide_quota_title">クラウド音声の利用枠が不足しています</string>
     <string name="audio_guide_quota_detail">音声アカウントの利用枠を確認するか、音声設定でシステム音声または利用可能なアカウントを選択してください。</string>
     <string name="audio_guide_configuration_title">音声の設定が必要です</string>
-    <string name="audio_guide_configuration_detail">認識言語と音声ソースを確認してください。中国語には中国語を選択し、未対応の場合は対応するモデルをインストールするか、利用可能なソースを選択してください。</string>
+    <string name="audio_guide_configuration_detail">利用可能な音声サービスがありません。音声設定を開いて設定を再読み込みするか、別の音声ソースを選択してください。</string>
     <string name="audio_guide_retry_title">音声を一時的に利用できません</string>
     <string name="audio_guide_retry_detail">アプリを前面に表示して再試行してください。失敗が続く場合は、音声設定の言語、ソース、アクセス許可を確認してください。</string>
     <string name="audio_guide_settings">音声設定</string>
@@ -1837,7 +1837,7 @@
     <string name="audio_agent_conversation">現在の Agent 会話</string>
     <string name="audio_agent_conversation_detail">音声の入力と応答は現在のセッション、ツール、権限を共有します。</string>
     <string name="audio_realtime_conversation">ネイティブリアルタイム会話</string>
-    <string name="audio_realtime_unavailable">このセッションではリアルタイム音声を利用できません。別のプロファイルか Agent 会話を選択してください。</string>
+    <string name="audio_realtime_unavailable">このセッションではリアルタイム音声を利用できません。音声設定を開いて設定を再読み込みするか、通常の会話に切り替えてください。</string>
     <string name="audio_provider_binding">クラウドルート</string>
     <string name="audio_follow_session">現在のセッションに従う</string>
     <string name="audio_explicit_profile">別のプロファイルを選択</string>
@@ -1855,6 +1855,8 @@
     <string name="audio_realtime_interaction">会話方式</string>
     <string name="audio_realtime_turn_based">交互に会話</string>
     <string name="audio_qwen_workspace">Qwen ワークスペース ID</string>
+    <string name="desktop_audio_duration">音声入力の制限時間</string>
+    <string name="desktop_audio_duration_hint">次の録音から適用されます。システム認識とオフライン認識では、無音が続くと早く終了する場合があります。</string>
     <string name="audio_duplex_hint">独立した会話です。エコーを防ぐためイヤホンを使用してください。</string>
     <string name="audio_realtime_interruptible">割り込み可能</string>
     <string name="audio_realtime_turn_based_detail">交互の会話では再生中に入力を停止します。割り込みには音声履歴の切り詰めが必要です。</string>

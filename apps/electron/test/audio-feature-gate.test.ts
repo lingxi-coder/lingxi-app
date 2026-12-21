@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance } from '../src/renderer/audio/audioFeatureGate';
+import { blockedAudioGuidance, audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance } from '../src/renderer/audio/audioFeatureGate';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot } from '../src/shared/nativeAudio';
 import { tr } from '../src/renderer/i18n/locale';
 
-test('unsupported device operations hide usage entries while configuration remains data', () => {
+test('unsupported device operations keep the setup action reachable', () => {
   const configuration = audioConfigurationDefaults();
-  assert.deepEqual(audioFeatureGate(configuration, defaultNativeAudioSnapshot(), 'listen'), { visible: false, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' });
+  assert.deepEqual(audioFeatureGate(configuration, defaultNativeAudioSnapshot(), 'listen'), { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' });
   assert.equal(configuration.recognition.source, 'automatic');
 });
 
@@ -62,13 +62,18 @@ test('denied permissions keep the settings action and never start a second promp
   }
 });
 
-test('provider unsupported hides input even when native recognition is ready', () => {
+test('unavailable explicit provider stays clickable without starting native recognition', () => {
   const config = audioConfigurationDefaults();
   config.recognition.source = 'provider';
   const snapshot = defaultNativeAudioSnapshot();
   snapshot.sessionContext = { sessionId: 's', profileId: 'custom-openai' };
   snapshot.providerCapabilities = [{ profileId: 'custom-openai', providerId: 'openai', kind: 'recognition', supported: false, readiness: 'unsupported', defaultModelId: null, modelIds: [] }];
-  assert.equal(audioFeatureGate(config, snapshot, 'listen').visible, false);
+  const gate = audioFeatureGate(config, snapshot, 'listen');
+  assert.equal(gate.visible, true);
+  assert.equal(canStartAudio(gate), false);
+  let refresh = 0;
+  assert.equal(blockedAudioGuidance(gate, async () => ++refresh)?.descriptionKey, 'audio_guide_configuration_detail');
+  assert.equal(refresh, 1);
 });
 
 test('unreachable provider remains visible with configuration feedback and realtime never infers readiness', () => {
@@ -81,7 +86,10 @@ test('unreachable provider remains visible with configuration feedback and realt
   assert.equal(audioFeatureGate(config, snapshot, 'speak').reason, tr('desktop_audio_gate_unavailable'));
   assert.equal(audioFeatureGate(config, snapshot, 'speak').reasonCode, 'providerUnreachable');
   config.conversation.mode = 'realtime';
-  assert.deepEqual(audioConversationGate(config, snapshot), { visible: false, ready: false, reason: undefined, reasonCode: undefined });
+  const gate = audioConversationGate(config, snapshot);
+  assert.equal(gate.visible, true);
+  assert.equal(gate.ready, false);
+  assert.equal(blockedAudioGuidance(gate, async () => undefined)?.descriptionKey, 'audio_realtime_unavailable');
 });
 
 test('temporary foreground and service failures allow a later normal retry', () => {
@@ -130,4 +138,19 @@ test('a supported provider recognizer uses native capture readiness independentl
   snapshot.permissions = { microphone: 'prompt', speech: 'denied' };
   snapshot.capabilities!.readiness = [{ operation: 'record', state: 'needs_permission' }];
   assert.equal(canStartAudio(audioFeatureGate(config, snapshot, 'listen')), true);
+});
+
+test('automatic provider audio requires recording permission but bypasses system STT and TTS readiness', () => {
+  const config = audioConfigurationDefaults();
+  const snapshot = defaultNativeAudioSnapshot();
+  snapshot.sessionContext = { sessionId: 's', profileId: 'chosen' };
+  snapshot.capabilities!.supported_operations = ['record'];
+  snapshot.capabilities!.readiness = [{ operation: 'record', state: 'ready' }];
+  snapshot.permissions = { microphone: 'granted', speech: 'denied' };
+  snapshot.providerCapabilities = (['recognition', 'speech'] as const).map(kind => ({
+    profileId: 'chosen', providerId: 'sample', kind, supported: true, readiness: 'ready', defaultModelId: kind, modelIds: [kind],
+  }));
+  assert.equal(audioConversationGate(config, snapshot).ready, true);
+  snapshot.permissions.microphone = 'denied';
+  assert.equal(canStartAudio(audioConversationGate(config, snapshot)), false);
 });

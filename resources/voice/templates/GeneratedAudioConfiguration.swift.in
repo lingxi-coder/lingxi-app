@@ -367,21 +367,22 @@ private func audioOfflineRoute(_ request: AudioRouteRequest, modelId: String?, v
     return audioRouteResult(request, .init(source: .offline, modelId: selected.id, voiceId: voice?.source == .offline ? voice?.id : nil), .ready, "ready")
 }
 
+private func audioProviderRoute(_ request: AudioRouteRequest, cloud: AudioCloudBinding, voice: AudioVoiceSelection?) -> AudioRouteResolution {
+    guard cloud.binding == "follow_session" || cloud.binding == "explicit_profile" else { return audioUnavailable(request, "providerBindingInvalid", .invalidRequest) }
+    guard let profileId = cloud.binding == "follow_session" ? request.sessionContext?.profileId : cloud.profileId, !profileId.isEmpty else { return audioUnavailable(request, cloud.binding == "follow_session" ? "sessionProfileRequired" : "providerProfileRequired") }
+    guard let capability = request.providerCapabilities.first(where: { $0.profileId == profileId && $0.kind == request.kind }), capability.supported else { return audioUnavailable(request, "providerOperationUnsupported") }
+    guard capability.readiness == "ready" else { return audioUnavailable(request, capability.readiness == "unreachable" ? "providerUnreachable" : "providerConfigurationRequired") }
+    let modelId = cloud.modelId ?? capability.defaultModelId
+    guard capability.modelIds.contains(modelId) else { return audioUnavailable(request, "providerModelUnsupported") }
+    if let voice, voice.source != .provider || voice.profileId != profileId || voice.modelId != modelId { return audioUnavailable(request, "providerVoiceScopeMismatch", .invalidRequest) }
+    return AudioRouteResolution(requested: .init(source: request.source, offlineModelId: request.offlineModelId, voice: request.voice), effective: .init(source: .provider, modelId: modelId, voiceId: voice?.id, profileId: profileId, providerId: capability.providerId), status: .ready, reason: "ready", fallbackReason: nil)
+}
+
 public func resolveAudioRoute(_ request: AudioRouteRequest) -> AudioRouteResolution {
     if request.language.isEmpty || request.language.lowercased() == audioLanguageAuto { return audioUnavailable(request, "languageUnresolved", .invalidRequest) }
     let source = request.source
     let voice = request.kind == .speech ? request.voice : nil
-    if source == .provider {
-        let cloud = request.cloud
-        guard cloud.binding == "follow_session" || cloud.binding == "explicit_profile" else { return audioUnavailable(request, "providerBindingInvalid", .invalidRequest) }
-        guard let profileId = cloud.binding == "follow_session" ? request.sessionContext?.profileId : cloud.profileId else { return audioUnavailable(request, cloud.binding == "follow_session" ? "sessionProfileRequired" : "providerProfileRequired") }
-        guard let capability = request.providerCapabilities.first(where: { $0.profileId == profileId && $0.kind == request.kind }), capability.supported else { return audioUnavailable(request, "providerOperationUnsupported") }
-        guard capability.readiness == "ready" else { return audioUnavailable(request, capability.readiness == "unreachable" ? "providerUnreachable" : "providerConfigurationRequired") }
-        let modelId = cloud.modelId ?? capability.defaultModelId
-        guard capability.modelIds.contains(modelId) else { return audioUnavailable(request, "providerModelUnsupported") }
-        if let voice, voice.source != .provider || voice.profileId != profileId || voice.modelId != modelId { return audioUnavailable(request, "providerVoiceScopeMismatch", .invalidRequest) }
-        return AudioRouteResolution(requested: .init(source: request.source, offlineModelId: request.offlineModelId, voice: request.voice), effective: .init(source: .provider, modelId: modelId, voiceId: voice?.id, profileId: profileId, providerId: capability.providerId), status: .ready, reason: "ready", fallbackReason: nil)
-    }
+    if source == .provider { return audioProviderRoute(request, cloud: request.cloud, voice: voice) }
     guard source == .automatic || source == .system || source == .offline else { return audioUnavailable(request, "unsupportedSource") }
     if let voice, voice.source != .system && voice.source != .offline { return audioUnavailable(request, "unsupportedVoiceSource", .invalidRequest) }
     if let voice, source != .automatic && voice.source != source { return audioUnavailable(request, "voiceSourceMismatch", .invalidRequest) }
@@ -394,6 +395,8 @@ public func resolveAudioRoute(_ request: AudioRouteRequest) -> AudioRouteResolut
     if source == .offline || (source == .automatic && voice?.source == .offline) {
         return audioOfflineRoute(request, modelId: voice?.source == .offline ? voice?.modelId : request.offlineModelId, voice: voice)
     }
+    let provider = audioProviderRoute(request, cloud: AudioCloudBinding(), voice: nil)
+    if provider.status == .ready { return provider }
     let system = audioSystemRoute(request, voice: nil)
     if system.status == .ready || system.status == .permissionRequired { return system }
     let offline = audioOfflineRoute(request, modelId: request.offlineModelId, voice: nil)

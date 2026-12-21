@@ -3643,6 +3643,12 @@ pub(crate) async fn run_ratatui_with_initial_state(
     let dispatch_turn_gate = teammate_turn_gate.clone();
     let dispatch_cancel_reason = queue_cancel_reason.clone();
     let dispatch_source_batch_runner = source_batch_runner.clone();
+    let (audio_services, audio_credentials, _) = tui_build.runtime.audio_provider_services();
+    let audio_host = Arc::new(audio_provider::AudioProviderHost::from_provider_services(
+        audio_services,
+        audio_credentials,
+    ));
+    let audio_cwd = tui_build.runtime.session_cwd.clone();
     let dispatch_concrete_orchestrator = concrete_orchestrator.clone();
     let on_dispatch_slash =
         move |input: lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -3655,6 +3661,8 @@ pub(crate) async fn run_ratatui_with_initial_state(
             let dispatcher = dispatch_dispatcher.clone();
             let orch = dispatch_orch.clone();
             let concrete_orch = dispatch_concrete_orchestrator.clone();
+            let audio_host = audio_host.clone();
+            let audio_cwd = audio_cwd.clone();
             let tx = dispatch_turn_tx.clone();
             let source_batch_runner = dispatch_source_batch_runner.clone();
             let queue = dispatch_queue.clone();
@@ -3674,13 +3682,22 @@ pub(crate) async fn run_ratatui_with_initial_state(
                     columns,
                 };
                 let fallback_input = input.clone();
-                let Some(result) = unless_cancelled(
-                    &token,
+                let Some(result) = unless_cancelled(&token, async {
+                    if let Some(args) = input.string_at("").and_then(|s| s.strip_prefix("/audio "))
+                    {
+                        let session = concrete_orch.current_audio_binding().await.ok();
+                        let display =
+                            crate::audio::run(args, &audio_host, session, &audio_cwd.cwd()).await;
+                        return lingxi_core::host::SlashDispatchResult::Handled {
+                            display: display.into(),
+                        };
+                    }
                     command_api::with_mod_command_context(
                         context,
                         dispatcher.dispatch(input, token.clone()),
-                    ),
-                )
+                    )
+                    .await
+                })
                 .await
                 else {
                     resolve_slash_images(&tx, image_restore_id, Some(images));

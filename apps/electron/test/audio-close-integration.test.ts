@@ -1029,3 +1029,78 @@ test('hosted capture owner teardown does not report proof for a mismatched nativ
     assert.equal(closeProofs, 0); assert.ok((f.manager as any).uncertainAudioRequests.size > 0);
   } finally { await f.close(); }
 });
+
+test('automatic dictation pins session audio before capture and uploads only to the original profile', async () => {
+  let session = { sessionId: 's', profileId: 'a', accountScope: 'user' };
+  const configuration = audioConfigurationDefaults();
+  configuration.recognition.cloud = { binding: 'explicit_profile', profileId: 'disabled', modelId: 'old' };
+  const f = await fixture({ getAudioConfiguration: () => configuration, getAudioSessionContext: () => session,
+    providerAudio: {
+      probeOperation: async () => ({ capability: { kind: 'recognition', profileId: 'a', providerId: 'speech', supported: true, readiness: 'ready', defaultModelId: 'asr', modelIds: ['asr'] } }),
+      execute: async (kind: string, frozen: typeof configuration, media: any, captured: typeof session) => {
+        assert.equal(kind, 'recognition');
+        assert.equal(captured.profileId, 'a');
+        assert.equal(media.audioBase64, 'AQI=');
+        assert.deepEqual(frozen.recognition.cloud, { binding: 'follow_session', profileId: null, modelId: 'asr' });
+        return { type: 'transcript', text: 'heard' };
+      },
+    } });
+  try {
+    const work = f.manager.executeUiAudioOperation({ type: 'listen' }, 'auto');
+    const start = await envelope(f.helper, 1);
+    assert.equal(start.request.operation.type, 'start_recording');
+    session = { ...session, profileId: 'b' };
+    f.helper.respond(start, started('auto-child')); await tick();
+    await f.manager.finishUiAudioListen('auto');
+    const stop = await envelope(f.helper, 2);
+    f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('auto-child'), handle: 'auto-child' } });
+    assert.deepEqual((await work).result, { type: 'transcript', text: 'heard' });
+    assert.equal(configuration.recognition.cloud.profileId, 'disabled');
+  } finally { await f.close(); }
+});
+
+test('automatic speech uses system only on preflight unavailability, with no retry after dispatch', async () => {
+  let ready = false, probes = 0, sent = 0;
+  const f = await fixture({ getAudioSessionContext: () => ({ sessionId: 's', profileId: 'a', accountScope: 'user' }),
+    providerAudio: {
+      probeOperation: async () => { probes++; return { capability: { kind: 'speech', profileId: 'a', providerId: 'audio', supported: true, readiness: ready ? 'ready' : 'unreachable', defaultModelId: null, modelIds: [null] } }; },
+      execute: async () => { sent++; return { type: 'failed', error: { kind: 'unavailable', message: 'failed after admission' } }; },
+    } });
+  try {
+    const speak = (voice?: string) => f.manager.executeUiAudioOperation({ type: 'synthesize', text: 'hello', ...(voice ? { voice } : {}) }, 'auto');
+    for (const [index, voice] of [undefined, 'system:local'].entries()) {
+      const work = speak(voice);
+      const command = await envelope(f.helper, index + 1);
+      assert.equal(command.request.operation.type, 'synthesize');
+      f.helper.respond(command, { type: 'synthesized', pcm_base64: 'AQI=', sample_rate_hz: 16_000 });
+      assert.equal((await work).result.type, 'synthesized');
+      ready = true;
+    }
+    assert.equal((await speak()).result.type, 'failed');
+    assert.equal(probes, 2);
+    assert.equal(sent, 1);
+    assert.equal(f.helper.writes.length, 3);
+  } finally { await f.close(); }
+});
+
+test('cancelling an automatic provider check does not start a local capture', async () => {
+  let probed = false;
+  const f = await fixture({ getAudioSessionContext: () => ({ sessionId: 's', profileId: 'a', accountScope: 'user' }),
+    providerAudio: {
+      probeOperation: (_kind: string, _config: unknown, _session: unknown, signal: AbortSignal) => {
+        probed = true;
+        return new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+      },
+    } });
+  try {
+    const identity = { id: '00000000-0000-4000-8000-000000000197', generation: 1, service_epoch: 9 };
+    const work = f.manager.executeAudioRequest({ identity, owner, max_payload_bytes: 1024, operation: { type: 'listen' } });
+    assert.ok(probed);
+    assert.equal(await f.manager.cancelAudioRequest(identity), 'verified');
+    const result = await work;
+    assert.equal(result.type, 'failed_without_resource');
+    if (result.type === 'failed_without_resource') assert.equal(result.error.kind, 'cancelled');
+    assert.equal(f.helper.writes.length, 1);
+  } finally { await f.close(); }
+});

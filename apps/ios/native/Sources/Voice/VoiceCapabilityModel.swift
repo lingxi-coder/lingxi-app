@@ -628,7 +628,10 @@ final class VoiceCapabilityModel {
     }
 
     var effectiveVoiceLabel: String {
-        selectedVoice.map(Self.voiceLabel(for:))
+        if let effective = speechRoutePreview.effective, effective.source == .provider {
+            return [effective.profileId, effective.modelId].compactMap { $0 }.joined(separator: " · ")
+        }
+        return selectedVoice.map(Self.voiceLabel(for:))
             ?? String(localized: "settings_voice_default_ios")
     }
 
@@ -833,7 +836,7 @@ final class VoiceCapabilityModel {
     }
 
     func requestPermissions() async {
-        if mode == .automatic || mode == .system {
+        if recognitionRoutePreview.effective?.source == .system {
             speechAuthorization = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
@@ -850,12 +853,13 @@ final class VoiceCapabilityModel {
         errorMessage = nil
         defer { isPreviewing = false }
         do {
-            if speechMode == .cloud {
+            if speechMode == .cloud || speechRoutePreview.effective?.source == .provider {
                 let request = VoiceSpeechRequest(
                     text: text, voiceIdentifier: configurationStore.configuration.speech.voice?.id ?? "auto",
                     languageIdentifier: effectiveLanguageIdentifier, speed: speed,
                     route: speechRoutePreview, maxPayloadBytes: IOSAudioService.shared.maximumPayloadBytes,
-                    configurationRevision: configurationStore.revision
+                    configurationRevision: configurationStore.revision,
+                    configurationSnapshot: configurationStore.snapshot, audioOwner: cloudService.selectedFollowSessionOwner()
                 )
                 _ = try await previewPlayback.play(request)
                 return

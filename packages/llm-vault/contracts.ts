@@ -31,6 +31,8 @@ export interface VaultProvider {
   generationId?: string | null;
   /** Whether the Web proxy can call it; Desktop-only kinds (Azure, Bedrock, Vertex, Foundry) are stored but not proxied. */
   webUsable: boolean;
+  /** Operation-specific audio defaults advertised by this Web host, independent of the selected chat model. */
+  audio?: { recognition?: string; speech?: string };
   createdAt: number | null;
   updatedAt: number | null;
 }

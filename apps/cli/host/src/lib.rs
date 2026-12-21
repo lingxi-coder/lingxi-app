@@ -75,6 +75,7 @@
 pub mod agents_notify;
 pub mod agents_registry;
 pub mod argv;
+mod audio;
 pub mod ax_screen_reader;
 pub mod background_dispatch;
 pub mod background_launch;

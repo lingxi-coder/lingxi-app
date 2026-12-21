@@ -15,7 +15,7 @@ current session profile and account scope. `explicit_profile` uses the selected
 profile. Null cloud model IDs use that operation's audio catalog default,
 independently of the chat model. A ready SDK descriptor with a null model ID
 represents a native endpoint with no model selector; its model scope remains null
-and usage without a reported model stays unknown. Unsupported or unavailable provider routes fail
+and usage without a reported model stays unknown. Unsupported or unavailable explicit provider routes fail
 without switching to local audio. The provider host owns credentials, catalog
 validation, transport, normalized media, and usage. Renderers receive no secrets.
 
@@ -34,13 +34,41 @@ leaves the saved configuration unchanged. Each operation uses one immutable conf
 For a single speech call, `default` or `auto` as the voice clears the saved
 fixed voice for that call while retaining its selected source and model.
 
-Automatic routing tries system, then installed offline models in shared catalog
-order. Only pre-start permission denial or unavailability can fall back. Busy,
+Automatic routing first checks the current session profile and account for the
+requested operation. A ready transcription service can coexist with system
+speech, or the reverse. A previous manual profile, model or workspace remains
+saved but inactive in automatic mode. When the session has no ready service,
+try the system and then installed compatible offline models in catalog order.
+A fixed voice wins over automatic selection. Host-local requests exclude
+provider audio. Only pre-start permission denial or unavailability can fall back. Busy,
 cancelled, timeout, invalid request, and failures after capture or output starts
 are terminal. Explicit source, model, or voice choices stay explicit when
 missing or incompatible.
 
-Generate the bounded TS, Swift, and Kotlin leaf files with:
+Provider recognition sends a recording and provider speech sends text. Both
+may incur charges. Native realtime conversation keeps its own binding and
+readiness check. If an operation is unavailable, the control still opens
+configuration guidance and refreshes availability. A refresh never queues
+a microphone start.
+
+### Web and terminal
+
+Web Agent Chat uses the signed-in provider vault and a per-account browser
+preference for each operation. The waveform control opens voice settings.
+The Web proxy advertises only supported audio operations and rejects a changed
+record revision or generation before dispatch. The remote Web composer has
+no delegated provider binding and uses browser dictation. Web and terminal
+clients currently have no native realtime microphone transport.
+
+In the interactive CLI, `/audio` (alias `/voice`) refreshes capabilities.
+`/audio transcribe meeting.wav` sends a recording to the current provider.
+`/audio speak Hello` uses provider audio with a local player or falls back to
+system speech when available. Use `/audio --system speak Hello` to force the
+system or `/audio --profile NAME --model ID speak Hello` to pin a provider and
+model for one command. `/connect` and `/model` change the available accounts
+and active model. The terminal does not expose a microphone to Agent tools.
+
+Generate the bounded TS, Swift, and Kotlin leaf files with
 
 ```sh
 node resources/voice/scripts/generate-audio-config.mjs

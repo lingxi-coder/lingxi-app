@@ -1,6 +1,7 @@
 package com.lingxi.code.voice.audio
 
 import com.lingxi.code.voice.AndroidVoiceRuntime
+import com.lingxi.code.voice.resolveSpeechVoiceOverride
 import com.lingxi.code.settings.VersionedAudioConfiguration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -854,9 +855,8 @@ internal class AndroidAudioServiceCore(
                 val snapshot = operation.configuration ?: currentSnapshot.configuration
                 requireHostConfiguredLocalOnly(state, snapshot.recognition.source)
                 requireMicrophonePermission()
-                val route = if (snapshot.recognition.source == AudioSource.PROVIDER) {
-                    providerRoute(state, snapshot, "recognition")
-                } else runtime.resolveRecognition(snapshot, operation.language)
+                val route = providerRoute(state, snapshot, "recognition")
+                    ?: runtime.resolveRecognition(snapshot, operation.language)
                 requireHostConfiguredLocalResolution(state, route)
                 state.configurationRevision = operation.configurationRevision ?: currentSnapshot.revision
                 state.requestedSource = route.requested.source.value
@@ -901,7 +901,7 @@ internal class AndroidAudioServiceCore(
                     }
                 }
                 val nativeSession = try {
-                    if (snapshot.recognition.source == AudioSource.PROVIDER) {
+                    if (route.effective?.source == AudioSource.PROVIDER) {
                         openProviderCapture(state, lease, snapshot, guardedCallbacks)
                     } else runtime.openRealtimeSession(operation.language, snapshot, guardedCallbacks)
                 } catch (unavailable: AudioOperationException) {
@@ -1017,6 +1017,8 @@ internal class AndroidAudioServiceCore(
         val speech = runtime.resolveSpeech(config)
         val cloudRecognition = providerCapabilities["recognition"]?.takeIf { it.first == config }?.second
         val cloudSpeech = providerCapabilities["speech"]?.takeIf { it.first == config }?.second
+        val autoRecognition = config.recognition.source == AudioSource.AUTOMATIC && cloudRecognition?.readyForAutomatic == true
+        val autoSpeech = config.speech.source == AudioSource.AUTOMATIC && config.speech.voice == null && cloudSpeech?.readyForAutomatic == true
         val micGranted = runtime.microphonePermissionGranted()
         val activeLeases = coordinator.allLeases()
         val readiness = buildMap {
@@ -1027,6 +1029,7 @@ internal class AndroidAudioServiceCore(
             })
             put(DeviceAudioOperationKind.PLAY, if (activeLeases.any { it.resource in setOf(AudioResource.Capture, AudioResource.Playback, AudioResource.SystemRender) }) DeviceAudioReadiness.BUSY else DeviceAudioReadiness.READY)
             put(DeviceAudioOperationKind.TRANSCRIBE, when {
+                autoRecognition -> DeviceAudioReadiness.READY
                 config.recognition.source == AudioSource.PROVIDER -> if (cloudRecognition?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 config.recognition.source == AudioSource.SYSTEM -> DeviceAudioReadiness.UNAVAILABLE
                 runtime.resolveRecognition(config, systemStatusOverride = AudioReadiness.UNAVAILABLE).status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
@@ -1040,6 +1043,7 @@ internal class AndroidAudioServiceCore(
             put(DeviceAudioOperationKind.LISTEN, when {
                 !micGranted -> DeviceAudioReadiness.NEEDS_PERMISSION
                 activeLeases.any { it.resource in setOf(AudioResource.Capture, AudioResource.Playback, AudioResource.SystemRender) } -> DeviceAudioReadiness.BUSY
+                autoRecognition -> DeviceAudioReadiness.READY
                 config.recognition.source == AudioSource.PROVIDER -> if (cloudRecognition?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 recognition.status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 recognition.reason.startsWith("offlineModel") -> DeviceAudioReadiness.MISSING_MODEL
@@ -1047,6 +1051,7 @@ internal class AndroidAudioServiceCore(
             })
             put(DeviceAudioOperationKind.SYNTHESIZE, when {
                 activeLeases.any { it.resource == AudioResource.SystemRender } -> DeviceAudioReadiness.BUSY
+                autoSpeech -> DeviceAudioReadiness.READY
                 config.speech.source == AudioSource.PROVIDER -> if (cloudSpeech?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 speech.status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 speech.reason.startsWith("offlineModel") -> DeviceAudioReadiness.MISSING_MODEL
@@ -1054,6 +1059,7 @@ internal class AndroidAudioServiceCore(
             })
             put(DeviceAudioOperationKind.SPEAK, when {
                 activeLeases.any { it.resource in setOf(AudioResource.Capture, AudioResource.Playback, AudioResource.SystemRender) } -> DeviceAudioReadiness.BUSY
+                autoSpeech -> DeviceAudioReadiness.READY
                 config.speech.source == AudioSource.PROVIDER -> if (cloudSpeech?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 speech.status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 speech.reason.startsWith("offlineModel") -> DeviceAudioReadiness.MISSING_MODEL
@@ -1301,8 +1307,7 @@ internal class AndroidAudioServiceCore(
         state.configurationRevision = snapshot.revision
         val configuration = snapshot.configuration
         requireHostConfiguredLocalOnly(state, configuration.recognition.source)
-        val result = if (configuration.recognition.source == AudioSource.PROVIDER) {
-            providerRoute(state, configuration, "recognition")
+        val result = if (providerRoute(state, configuration, "recognition") != null) {
             checkNotNull(provider).transcribe(state.request, configuration, operation.capture)
         } else {
             if (configuration.recognition.source == AudioSource.SYSTEM) throw AudioOperationException(DeviceAudioErrorKind.Unsupported,
@@ -1429,9 +1434,8 @@ internal class AndroidAudioServiceCore(
         requireHostConfiguredLocalOnly(state, snapshot.recognition.source)
         requireMicrophonePermission()
         state.configurationRevision = operation.configurationRevision ?: currentSnapshot.revision
-        val resolution = if (snapshot.recognition.source == AudioSource.PROVIDER) {
-            providerRoute(state, snapshot, "recognition")
-        } else runtime.resolveRecognition(snapshot, operation.language)
+        val resolution = providerRoute(state, snapshot, "recognition")
+            ?: runtime.resolveRecognition(snapshot, operation.language)
         requireHostConfiguredLocalResolution(state, resolution)
         state.requestedSource = resolution.requested.source.value
         state.effectiveSource = resolution.effective?.source?.value
@@ -1444,7 +1448,7 @@ internal class AndroidAudioServiceCore(
         var lease = acquire(state, AudioResource.Capture, modelId = modelId)
         state.lease = lease
         return try {
-            var result = if (snapshot.recognition.source == AudioSource.PROVIDER) {
+            var result = if (resolution.effective?.source == AudioSource.PROVIDER) {
                 val capture = driver.captureWav(lease, payloadLimitInt(state.request.maxPayloadBytes), untilSilence = true) {}
                 requireLive(state)
                 checkNotNull(provider).transcribe(state.request, snapshot, capture)
@@ -1502,9 +1506,8 @@ internal class AndroidAudioServiceCore(
         val snapshot = operation.configuration ?: currentSnapshot.configuration
         requireHostConfiguredLocalOnly(state, snapshot.speech.source, snapshot.speech.voice?.source)
         state.configurationRevision = operation.configurationRevision ?: currentSnapshot.revision
-        val resolution = if (snapshot.speech.source == AudioSource.PROVIDER) {
-            providerRoute(state, snapshot, "speech")
-        } else runtime.resolveSpeech(snapshot, operation.language, operation.voice, operation.rate)
+        val resolution = providerRoute(state, snapshot, "speech", operation.voice)
+            ?: runtime.resolveSpeech(snapshot, operation.language, operation.voice, operation.rate)
         requireHostConfiguredLocalResolution(state, resolution)
         state.requestedSource = resolution.requested.source.value
         state.effectiveSource = resolution.effective?.source?.value
@@ -1515,7 +1518,7 @@ internal class AndroidAudioServiceCore(
         val lease = acquire(state, resource, modelId = resolution.effective?.modelId)
         state.lease = lease
         try {
-            if (snapshot.speech.source == AudioSource.PROVIDER) {
+            if (resolution.effective?.source == AudioSource.PROVIDER) {
                 val rendered = checkNotNull(provider).synthesize(state.request, snapshot, operation.text)
                 requireLive(state)
                 validatePcm(rendered.first, rendered.second, payloadLimitInt(state.request.maxPayloadBytes))
@@ -1551,9 +1554,8 @@ internal class AndroidAudioServiceCore(
         val snapshot = operation.configuration ?: currentSnapshot.configuration
         requireHostConfiguredLocalOnly(state, snapshot.speech.source, snapshot.speech.voice?.source)
         state.configurationRevision = operation.configurationRevision ?: currentSnapshot.revision
-        val resolution = if (snapshot.speech.source == AudioSource.PROVIDER) {
-            providerRoute(state, snapshot, "speech")
-        } else runtime.resolveSpeech(snapshot, operation.language, operation.voice, operation.rate)
+        val resolution = providerRoute(state, snapshot, "speech", operation.voice)
+            ?: runtime.resolveSpeech(snapshot, operation.language, operation.voice, operation.rate)
         requireHostConfiguredLocalResolution(state, resolution)
         state.requestedSource = resolution.requested.source.value
         state.effectiveSource = resolution.effective?.source?.value
@@ -1570,7 +1572,7 @@ internal class AndroidAudioServiceCore(
         state.lease = lease
         playbackByOwner[state.request.owner] = lease
         try {
-            if (snapshot.speech.source == AudioSource.PROVIDER) {
+            if (resolution.effective?.source == AudioSource.PROVIDER) {
                 val rendered = checkNotNull(provider).synthesize(state.request, snapshot, operation.text)
                 requireLive(state)
                 validatePcm(rendered.first, rendered.second, payloadLimitInt(state.request.maxPayloadBytes))
@@ -2023,19 +2025,40 @@ internal class AndroidAudioServiceCore(
         else -> throw routeFailure(route)
     }
 
-    private suspend fun providerRoute(state: OperationState, configuration: AudioConfigurationV4, kind: String): AudioRouteResolution {
+    /** A null result leaves local system/offline resolution to the native runtime. */
+    private suspend fun providerRoute(
+        state: OperationState, configuration: AudioConfigurationV4, kind: String, voice: String? = null,
+    ): AudioRouteResolution? {
+        val source = if (kind == "recognition") configuration.recognition.source else configuration.speech.source
+        val automatic = source == AudioSource.AUTOMATIC
+        if (!automatic && source != AudioSource.PROVIDER) return null
+        if (automatic) {
+            if (state.request.routePolicy == DeviceAudioRoutePolicy.HOST_CONFIGURED_LOCAL_ONLY || provider == null) return null
+            if (kind == "speech") {
+                val call = resolveSpeechVoiceOverride(voice, configuration)
+                if (call.voiceOverride != null || call.preference.voice != null) return null
+            }
+        }
         val bridge = provider ?: throw AudioOperationException(DeviceAudioErrorKind.Unavailable,
             "Provider audio is unavailable. Open provider settings to configure an audio-capable profile.")
-        val capability = bridge.capabilities(state.request, configuration, kind)
+        val probe = configuration.forProviderProbe(kind)
+        val capability = try {
+            bridge.capabilities(state.request, probe, kind)
+        } catch (error: AudioOperationException) {
+            if (!automatic || error.kind !in listOf(DeviceAudioErrorKind.Unsupported, DeviceAudioErrorKind.Unavailable)) throw error
+            requireLive(state)
+            return null
+        }
         rememberProviderCapability(configuration, kind, capability)
         requireLive(state)
+        if (automatic && !capability.readyForAutomatic) return null
         if (!capability.supported) throw AudioOperationException(DeviceAudioErrorKind.Unsupported,
             capability.reason ?: "The selected session provider does not support $kind audio. Choose an explicit audio provider in settings.")
         if (capability.readiness != "ready") throw AudioOperationException(DeviceAudioErrorKind.Unavailable,
             capability.reason ?: "Provider audio needs configuration. Open provider settings and check the selected profile and credential.")
-        val source = if (kind == "recognition") configuration.recognition.source else configuration.speech.source
-        return AudioRouteResolution(RequestedAudioRoute(source, null, configuration.speech.voice.takeIf { kind == "speech" }),
-            EffectiveAudioRoute(AudioSource.PROVIDER, capability.modelId, configuration.speech.voice?.id.takeIf { kind == "speech" },
+        val selected = probe.speech.voice.takeIf { kind == "speech" }
+        return AudioRouteResolution(RequestedAudioRoute(source, null, selected),
+            EffectiveAudioRoute(AudioSource.PROVIDER, capability.modelId, selected?.id,
                 capability.profileId, capability.providerId), AudioRouteStatus.READY, "ready")
     }
 

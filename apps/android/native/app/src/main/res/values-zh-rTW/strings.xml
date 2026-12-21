@@ -1455,7 +1455,7 @@
     <string name="settings_voice_listen_footer">聊天麥克風和 Computer Use 的 listen 動作共用此設定。麥克風權限只可由使用者在前景授予。</string>
     <string name="settings_voice_listen_section">聽 · 語音識別</string>
     <string name="settings_voice_mode_automatic">自動</string>
-    <string name="settings_voice_mode_automatic_sub">優先使用系統辨識；音訊可能由網路服務處理。僅在系統辨識不可用時回退到已驗證的 Sherpa 模型。</string>
+    <string name="settings_voice_mode_automatic_sub">優先使用目前對話服務商的語音功能，可能傳送錄音或文字並產生費用。無法使用時依序嘗試系統和已安裝的離線模型。</string>
     <string name="settings_voice_mode_local_only">僅限本機</string>
     <string name="settings_voice_mode_local_only_sub">一律使用本機已驗證的 Sherpa 模型。缺少模型時會阻止錄音，不會回退到系統服務。</string>
     <string name="settings_voice_model_footer">下載內容會驗證 SHA-256，並且只保存在本機。</string>
@@ -1641,7 +1641,7 @@
     <string name="voice_mic_permission_required">需要麥克風權限</string>
     <string name="voice_mic_permission_unknown_detail">系統未返回明確的麥克風權限狀態</string>
     <string name="voice_microphone">麥克風</string>
-    <string name="voice_mode_automatic_detail">允許系統根據裝置、語言和網路選擇識別方式。</string>
+    <string name="voice_mode_automatic_detail">優先使用目前對話服務商的語音功能，可能傳送錄音或文字並產生費用。無法使用時依序嘗試系統和已安裝的離線模型。</string>
     <string name="voice_mode_automatic_title">系統自動</string>
     <string name="voice_mode_on_device_detail">一律使用已驗證的 Sherpa 模型在本機辨識；缺少模型時會阻止錄音，不會回退到系統服務。</string>
     <string name="voice_mode_on_device_title">僅限本機</string>
@@ -1768,7 +1768,7 @@
     <string name="audio_guide_quota_title">雲端語音額度不足</string>
     <string name="audio_guide_quota_detail">檢查語音帳號額度，或在語音設定中選擇系統語音或可用的帳號。</string>
     <string name="audio_guide_configuration_title">需要設定語音</string>
-    <string name="audio_guide_configuration_detail">檢查識別語言和語音來源。中文請選擇中文；目前來源不支援時，安裝對應模型或選擇可用的來源。</string>
+    <string name="audio_guide_configuration_detail">目前沒有可用的語音服務。開啟語音設定，重新載入設定或選擇其他語音來源。</string>
     <string name="audio_guide_retry_title">語音暫時無法使用</string>
     <string name="audio_guide_retry_detail">保持 app 在前景後重試。若持續失敗，請檢查語音設定中的語言、來源和權限。</string>
     <string name="audio_guide_settings">語音設定</string>
@@ -1837,7 +1837,7 @@
     <string name="audio_agent_conversation">目前 Agent 對話</string>
     <string name="audio_agent_conversation_detail">語音輸入與回覆共用目前工作階段、工具和權限。</string>
     <string name="audio_realtime_conversation">原生即時對話</string>
-    <string name="audio_realtime_unavailable">目前工作階段暫不支援即時語音，可選擇另一個提供商設定或一般 Agent 對話。</string>
+    <string name="audio_realtime_unavailable">目前對話沒有可用的即時語音服務。開啟語音設定，重新載入設定或切換至一般對話。</string>
     <string name="audio_provider_binding">雲端路由</string>
     <string name="audio_follow_session">跟隨目前工作階段</string>
     <string name="audio_explicit_profile">獨立提供商設定</string>
@@ -1855,6 +1855,8 @@
     <string name="audio_realtime_interaction">對話方式</string>
     <string name="audio_realtime_turn_based">輪流對話</string>
     <string name="audio_qwen_workspace">Qwen 業務空間 ID</string>
+    <string name="desktop_audio_duration">單次語音輸入上限</string>
+    <string name="desktop_audio_duration_hint">下次錄音生效。系統和離線辨識偵測到停頓時可能提前結束。</string>
     <string name="audio_duplex_hint">獨立對話。請佩戴耳機以避免回聲誤觸發。</string>
     <string name="audio_realtime_interruptible">隨時打斷</string>
     <string name="audio_realtime_turn_based_detail">輪流對話會在回覆播放期間暫停輸入；隨時打斷要求提供商支援音訊歷史截斷。</string>

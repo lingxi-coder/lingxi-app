@@ -4,6 +4,22 @@ import XCTest
 
 @MainActor
 final class IOSAudioServiceTests: XCTestCase {
+    func testAutomaticAudioIgnoresInactiveCustomProfileAndDoesNotBorrowAnUnrelatedSession() async throws {
+        let custom = AudioCloudBinding(binding: "explicit_profile", profileId: "other", modelId: "tts")
+        let configuration = AudioConfigurationV4(
+            recognition: AudioRecognitionPreference(source: .automatic, cloud: custom),
+            speech: AudioSpeechPreference(source: .provider, cloud: custom)
+        )
+        XCTAssertEqual(IOSAudioProviderService.binding(for: .recognition, configuration: configuration), AudioCloudBinding())
+        XCTAssertEqual(IOSAudioProviderService.binding(for: .speech, configuration: configuration), custom)
+        let service = IOSAudioProviderService()
+        let operation = try await service.pinIfSelected(
+            kind: .recognition, snapshot: AudioConfigurationSnapshot(configuration: configuration, revision: 1),
+            owner: .ui(instanceID: "unbound")
+        )
+        XCTAssertNil(operation)
+    }
+
     func testSpeechInventoryRequiresDiscoveryAndScopesTheDefaultToItsLanguage() {
         XCTAssertEqual(SystemSpeechInventory.pending.readiness(for: "en-US"), .unavailable)
         let onlyDefault = SystemSpeechInventory(identifiers: [], defaultLanguage: "en-US")

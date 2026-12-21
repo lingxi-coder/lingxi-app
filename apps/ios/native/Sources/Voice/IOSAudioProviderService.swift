@@ -385,8 +385,19 @@ final class IOSAudioProviderService {
         return sessionRoutes.context(for: owner)?.profileId
     }
 
+    // Automatic never reuses a profile or model left over from a previous manual selection.
+    static func binding(for kind: AudioProviderKind, configuration: AudioConfigurationV4) -> AudioCloudBinding {
+        switch kind {
+        case .recognition:
+            configuration.recognition.source == .automatic ? AudioCloudBinding() : configuration.recognition.cloud
+        case .speech:
+            configuration.speech.source == .automatic ? AudioCloudBinding() : configuration.speech.cloud
+        }
+    }
+
     func refresh(snapshot: AudioConfigurationSnapshot) async {
-        let bindings = [snapshot.configuration.recognition.cloud, snapshot.configuration.speech.cloud, snapshot.configuration.conversation.cloud]
+        let bindings = [Self.binding(for: .recognition, configuration: snapshot.configuration),
+                        Self.binding(for: .speech, configuration: snapshot.configuration), snapshot.configuration.conversation.cloud]
         if bindings.contains(where: { $0.binding == "explicit_profile" }) {
             // Refresh repository identity before allocating this request epoch.
             // A broken explicit preview must not block the engine-bound route.
@@ -402,7 +413,7 @@ final class IOSAudioProviderService {
         let epoch = refreshEpoch
         let version = generation
         for kind in [AudioProviderKind.recognition, .speech] {
-            let binding = kind == .recognition ? snapshot.configuration.recognition.cloud : snapshot.configuration.speech.cloud
+            let binding = Self.binding(for: kind, configuration: snapshot.configuration)
             let profileID = profileID(for: binding)
             do {
                 let request = try requestJSON(binding: binding, kind: kind.rawValue, operationID: UUID().uuidString.lowercased(), snapshot: snapshot)
@@ -468,8 +479,37 @@ final class IOSAudioProviderService {
         return IOSRealtimeCapability(supportsTruncation: (object["capabilities"] as? [String: Any])?["audioTruncation"] as? Bool ?? false, supported: object["supported"] as? Bool ?? false, readiness: object["readiness"] as? String ?? "unavailable", reason: object["reason"] as? String, modelID: modelID, models: values.map { $0["id"] as? String }, voices: voices)
     }
 
+    /// Only a preflight can choose local fallback. A pinned operation is never replayed.
+    func pinIfSelected(
+        kind: AudioProviderKind, snapshot: AudioConfigurationSnapshot,
+        voice: String? = nil, owner: IOSAudioOwner?, request: IOSAudioOperationRequest? = nil
+    ) async throws -> PinnedOperation? {
+        let source = kind == .recognition ? snapshot.configuration.recognition.source : snapshot.configuration.speech.source
+        guard request?.routePolicy != .hostConfiguredLocalOnly else { return nil }
+        guard source == .provider || source == .automatic else { return nil }
+        if source == .automatic {
+            guard sessionRoutes.context(for: owner) != nil else { return nil }
+            if kind == .speech && (voice != nil || snapshot.configuration.speech.voice != nil) { return nil }
+        }
+        do {
+            let operation = try await pin(
+                kind: kind, snapshot: snapshot, voice: voice, owner: owner,
+                operationID: request?.identity.id, maximumBytes: request?.maxPayloadBytes,
+                timeoutBudgetMs: request?.timeoutBudgetMs
+            )
+            try Task.checkCancellation()
+            return operation
+        } catch let failure as AudioServiceFailure where source == .automatic {
+            try Task.checkCancellation()
+            switch failure {
+            case .unsupported, .unavailable, .nativeFailure, .modelMissing: return nil
+            default: throw failure
+            }
+        }
+    }
+
     func pin(kind: AudioProviderKind, snapshot: AudioConfigurationSnapshot, voice: String? = nil, owner: IOSAudioOwner? = nil, operationID: String? = nil, maximumBytes: UInt64? = nil, timeoutBudgetMs: UInt64? = nil) async throws -> PinnedOperation {
-        let binding = kind == .recognition ? snapshot.configuration.recognition.cloud : snapshot.configuration.speech.cloud
+        let binding = Self.binding(for: kind, configuration: snapshot.configuration)
         try validateOwner(owner, binding: binding)
         let host = try obtainHost(binding: binding, owner: owner)
         guard let profile = profileID(for: binding, owner: owner), !profile.isEmpty else {
@@ -482,7 +522,7 @@ final class IOSAudioProviderService {
             sessionContext: sessionRoutes.context(for: owner)
         )
         let capability = try Self.parseCapability(try await host.capabilities(requestJson: request), kind: kind, profileID: profile)
-        guard capability.route.supported else { throw AudioServiceFailure.unsupported }
+        guard capability.route.supported, capability.route.profileId == profile else { throw AudioServiceFailure.unsupported }
         guard capability.route.readiness == "ready" else {
             throw AudioServiceFailure.nativeFailure(capability.reason ?? "The selected audio profile is unavailable. Check its credentials and connection.")
         }
@@ -719,7 +759,7 @@ final class IOSAudioProviderService {
         realtimeCapability = nil
     }
 
-    private func selectedFollowSessionOwner() -> IOSAudioOwner? {
+    func selectedFollowSessionOwner() -> IOSAudioOwner? {
         guard let selectedSessionAttachmentIdentity,
               let context = sessionRoutes.context(for: selectedSessionAttachmentIdentity) else { return nil }
         return .attached(
@@ -770,7 +810,14 @@ final class IOSAudioProviderService {
         }
         if let error = object["error"] as? String { throw AudioServiceFailure.nativeFailure(error) }
         if let error = object["error"] as? [String: Any] {
-            if error["kind"] as? String == "unsupported" { throw AudioServiceFailure.unsupported }
+            switch error["kind"] as? String {
+            case "unsupported": throw AudioServiceFailure.unsupported
+            case "cancelled": throw AudioServiceFailure.cancelled
+            case "timeout": throw AudioServiceFailure.timeout
+            case "busy": throw AudioServiceFailure.busy
+            case "invalid_request": throw AudioServiceFailure.invalidRequest
+            default: break
+            }
             throw AudioServiceFailure.nativeFailure(error["message"] as? String ?? "The audio provider failed.")
         }
         return object

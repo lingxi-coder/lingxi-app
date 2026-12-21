@@ -33,6 +33,20 @@ class VoiceSettingsContractTest {
     }
 
     @Test
+    fun automaticPreviewUsesEachSessionCapabilityIndependently() {
+        val provider = com.lingxi.code.voice.audio.ProviderAudioCapability(
+            true, "ready", null, "profile", "example", "asr", listOf("asr"),
+        )
+        val capability = VoiceSettingsCapabilityResolver.resolve(
+            AudioConfigurationV4(), platformSnapshot(recognizerAvailable = false),
+            input = provider, output = provider.copy(readiness = "needs_configuration"),
+        )
+        assertEquals(AudioSource.PROVIDER, capability.recognitionRoute?.effective?.source)
+        assertEquals(AudioSource.SYSTEM, capability.speechRoute?.effective?.source)
+        assertTrue(capability.blockingIssues.isEmpty())
+    }
+
+    @Test
     fun explicitOfflineRecognitionRequiresItsInstalledCompatibleModel() {
         val capability = VoiceSettingsCapabilityResolver.resolve(
             preferences = AudioConfigurationV4(

@@ -21,12 +21,13 @@ export function canStartAudio(gate: AudioFeatureGate): boolean {
 export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: NativeAudioSnapshot, operation: AudioOperationKindDto): AudioFeatureGate {
   const kind = operation === 'listen' ? 'recognition' : 'speech';
   const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
-  if (preference.source !== 'provider' && !snapshot.capabilities?.supported_operations.includes(operation)) return { visible: false, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' };
   const route = resolveNativeAudioRoute(configuration, snapshot, kind);
-  if (route.reason === 'providerOperationUnsupported') return { visible: false, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: route.reason };
+  const provider = preference.source === 'provider' || route.effective?.source === 'provider';
+  if (!provider && !snapshot.capabilities?.supported_operations.includes(operation)) return { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' };
+  if (route.reason === 'providerOperationUnsupported') return { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: route.reason };
   // Provider transcription uses native capture; provider speech uses native playback.
   // Their model readiness comes from the hosted route, not the helper's recognizer.
-  const operationReadiness = preference.source === 'provider'
+  const operationReadiness = provider
     ? operation === 'listen'
       ? snapshot.capabilities?.readiness.find((entry) => entry.operation === 'record')?.state
       : snapshot.activeRecordingCount > 0 || snapshot.activePlaybackCount > 0 ? 'busy' : 'ready'
@@ -60,7 +61,11 @@ export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: 
 }
 
 export function audioConversationGate(configuration: AudioConfigurationV4, snapshot: NativeAudioSnapshot): AudioFeatureGate {
-  if (configuration.conversation.mode === 'realtime') return { visible: snapshot.realtimeReadiness?.supported === true, ready: snapshot.realtimeReadiness?.ready === true, reason: snapshot.realtimeReadiness?.reason, reasonCode: snapshot.realtimeReadiness?.reason };
+  if (configuration.conversation.mode === 'realtime') {
+    const live = snapshot.realtimeReadiness;
+    const ready = live?.supported === true && live.ready;
+    return { visible: true, ready, ...(!ready ? { reason: tr('audio_realtime_unavailable'), reasonCode: 'realtimeUnavailable' } : {}) };
+  }
   const input = audioFeatureGate(configuration, snapshot, 'listen');
   const output = audioFeatureGate(configuration, snapshot, 'speak');
   const gate = canStartAudio(input) && !output.ready ? output : input;
@@ -78,6 +83,14 @@ export interface AudioSetupGuidance { title: string; description: string; titleK
 
 function guidance(titleKey: string, descriptionKey: string): AudioSetupGuidance {
   return { title: tr(titleKey), description: tr(descriptionKey), titleKey, descriptionKey };
+}
+
+/** A blocked tap can refresh configuration, but must never queue a delayed microphone start. */
+export function blockedAudioGuidance(gate: AudioFeatureGate, refresh: () => Promise<unknown>): AudioSetupGuidance | null {
+  if (canStartAudio(gate)) return null;
+  if (gate.reasonCode === 'busy' || gate.reasonCode === 'permission_denied') return audioSetupGuidance('unavailable', gate.reasonCode);
+  void refresh().catch(() => undefined);
+  return guidance('audio_guide_configuration_title', gate.reasonCode === 'realtimeUnavailable' ? 'audio_realtime_unavailable' : 'audio_guide_configuration_detail');
 }
 
 /** Offer an actionable setting, without exposing transport or route internals. */

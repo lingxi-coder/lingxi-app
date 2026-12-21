@@ -277,7 +277,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             snapshot: configurationStore.snapshot,
             speechInventory: speechInventory
         )
-        if configurationStore.configuration.recognition.source == .provider,
+        if recognitionRoute.effective?.source == .provider || configurationStore.configuration.recognition.source == .provider,
            providerService.capabilities[.recognition]?.route.supported == true { all.insert(.transcribe) }
         let recognitionReadiness = Self.readiness(for: recognitionRoute)
         let speechReadiness = Self.readiness(for: speechRoute)
@@ -973,8 +973,9 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         configurationSnapshot: AudioConfigurationSnapshot,
         audioOwner: IOSAudioOwner?
     ) async throws -> String {
-        if configurationSnapshot.configuration.recognition.source == .provider {
-            let cloud = try await providerService.pin(kind: .recognition, snapshot: configurationSnapshot, owner: audioOwner)
+        if let cloud = try await providerService.pinIfSelected(
+            kind: .recognition, snapshot: configurationSnapshot, owner: audioOwner
+        ) {
             let owner = IOSAudioOwner.ui(instanceID: "voice-capture")
             guard activeListenIdentity == nil else { throw AudioServiceFailure.busy }
             let identity = Self.newIdentity(epoch: serviceEpoch, generation: 1)
@@ -1077,15 +1078,11 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
 
     func speak(_ request: VoiceSpeechRequest) async throws -> VoiceSpeechPlaybackOutcome {
         let snapshot = request.configurationSnapshot ?? configurationStore.snapshot
-        if snapshot.configuration.speech.source == .provider || request.route?.effective?.source == .provider {
-            return try await speakCloud(request, snapshot: Self.cloudSnapshot(snapshot, route: request.route, language: request.languageIdentifier, rate: request.speed))
+        if let cloud = try await pinSpeech(snapshot, route: request.route, language: request.languageIdentifier,
+                                            rate: request.speed, voice: request.voiceIdentifier, owner: request.audioOwner) {
+            return try await speakCloud(request, cloud: cloud)
         }
-        let route = request.route ?? AudioConfigurationRuntime.route(
-            kind: .speech,
-            snapshot: snapshot,
-            languageOverride: request.languageIdentifier,
-            voiceOverride: request.voiceIdentifier
-        )
+        let route = localSpeechRoute(snapshot, route: request.route, language: request.languageIdentifier, voice: request.voiceIdentifier)
         try Task.checkCancellation()
         guard route.status == .ready, route.effective != nil else { throw AudioServiceFailure.unavailable }
         let identity = Self.newIdentity(epoch: serviceEpoch, generation: 1)
@@ -1166,11 +1163,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         managesAudioSession: Bool
     ) async throws -> any VoiceSpeechStreamingSession {
         let capturedSnapshot = configuration.configurationSnapshot ?? configurationStore.snapshot
-        if configuration.route?.effective?.source == .provider || capturedSnapshot.configuration.speech.source == .provider {
-            let snapshot = Self.cloudSnapshot(capturedSnapshot, route: configuration.route, language: configuration.languageIdentifier, rate: configuration.speed)
-            let cloud = try await providerService.pin(kind: .speech, snapshot: snapshot,
-                                                      voice: snapshot.configuration.speech.voice?.id,
-                                                      owner: configuration.audioOwner)
+        if let cloud = try await pinSpeech(capturedSnapshot, route: configuration.route, language: configuration.languageIdentifier,
+                                            rate: configuration.speed, voice: configuration.voiceIdentifier, owner: configuration.audioOwner) {
             let identity = Self.newIdentity(epoch: serviceEpoch, generation: 1)
             let owner = IOSAudioOwner.ui(instanceID: "flow-speech")
             guard activePlaybackOwner == nil, !speechImplementation.hasActivePlayback else { throw AudioServiceFailure.busy }
@@ -1187,12 +1181,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 self?.publishCapabilitySnapshot()
             }
         }
-        let route = configuration.route ?? AudioConfigurationRuntime.route(
-            kind: .speech,
-            snapshot: configurationStore.snapshot,
-            languageOverride: configuration.languageIdentifier,
-            voiceOverride: configuration.voiceIdentifier
-        )
+        let route = localSpeechRoute(capturedSnapshot, route: configuration.route,
+                                     language: configuration.languageIdentifier, voice: configuration.voiceIdentifier)
         try Task.checkCancellation()
         guard route.status == .ready, route.effective != nil else { throw AudioServiceFailure.unavailable }
         guard activePlaybackOwner == nil, !speechImplementation.hasActivePlayback else {
@@ -1230,30 +1220,45 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         }
     }
 
-    private static func cloudSnapshot(_ snapshot: AudioConfigurationSnapshot, route: AudioRouteResolution?, language: String?, rate: Double) -> AudioConfigurationSnapshot {
-        var configuration = snapshot.configuration
-        if configuration.speech.cloud.binding != "follow_session",
-           let effective = route?.effective, effective.source == .provider, let profileID = effective.profileId {
-            configuration.speech.source = .provider
-            configuration.speech.cloud = AudioCloudBinding(binding: "explicit_profile", profileId: profileID, modelId: effective.modelId)
-            configuration.speech.voice = nil
-            if let voice = effective.voiceId {
-                configuration.speech.voice = AudioVoiceSelection(source: .provider, id: voice, modelId: effective.modelId, profileId: profileID)
-            }
-        }
-        if let language { configuration.language = language }
-        configuration.rate = rate
-        return AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
+    private func localSpeechRoute(
+        _ snapshot: AudioConfigurationSnapshot, route: AudioRouteResolution?, language: String, voice: String
+    ) -> AudioRouteResolution {
+        if let route, route.effective?.source != .provider { return route }
+        return AudioConfigurationRuntime.route(
+            kind: .speech, snapshot: snapshot, languageOverride: language,
+            voiceOverride: route == nil ? voice : nil, includeProvider: false
+        )
     }
 
-    private func speakCloud(_ request: VoiceSpeechRequest, snapshot: AudioConfigurationSnapshot) async throws -> VoiceSpeechPlaybackOutcome {
+    private func pinSpeech(
+        _ snapshot: AudioConfigurationSnapshot, route: AudioRouteResolution?, language: String,
+        rate: Double, voice: String, owner: IOSAudioOwner?
+    ) async throws -> IOSAudioProviderService.PinnedOperation? {
+        var configuration = snapshot.configuration
+        if configuration.speech.source == .automatic {
+            // The preview may predate session hydration. Recheck the actual owner's
+            // provider unless this call pins a specific source or voice.
+            if let route, route.requested.source != .automatic || route.requested.voice != nil { return nil }
+            if route == nil && !["", "auto", "default"].contains(voice) { return nil }
+        } else if configuration.speech.cloud.binding != "follow_session",
+                  let effective = route?.effective, effective.source == .provider, let profileID = effective.profileId {
+            configuration.speech.source = .provider
+            configuration.speech.cloud = AudioCloudBinding(binding: "explicit_profile", profileId: profileID, modelId: effective.modelId)
+            configuration.speech.voice = effective.voiceId.map {
+                AudioVoiceSelection(source: .provider, id: $0, modelId: effective.modelId, profileId: profileID)
+            }
+        }
+        configuration.language = language
+        configuration.rate = rate
+        return try await providerService.pinIfSelected(
+            kind: .speech, snapshot: AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision),
+            voice: configuration.speech.voice?.id, owner: owner
+        )
+    }
+
+    private func speakCloud(_ request: VoiceSpeechRequest, cloud: IOSAudioProviderService.PinnedOperation) async throws -> VoiceSpeechPlaybackOutcome {
         let owner = IOSAudioOwner.ui(instanceID: "voice-speech")
         guard activePlaybackOwner == nil, !speechImplementation.hasActivePlayback else { throw AudioServiceFailure.busy }
-        let cloud = try await providerService.pin(
-            kind: .speech, snapshot: snapshot,
-            voice: snapshot.configuration.speech.voice?.source == .provider ? snapshot.configuration.speech.voice?.id : nil,
-            owner: request.audioOwner
-        )
         let identity = Self.newIdentity(epoch: serviceEpoch, generation: 1)
         activePlaybackIdentity = identity
         activePlaybackOwner = owner
@@ -1385,9 +1390,10 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             case let .transcribe(audio, mimeType, language):
                 guard !audio.isEmpty, UInt64(audio.count) <= request.maxPayloadBytes else { throw AudioServiceFailure.invalidRequest }
                 var snapshot = pinnedSnapshot ?? configurationStore.snapshot
-                guard snapshot.configuration.recognition.source == .provider else { throw AudioServiceFailure.unsupported }
                 if let language { var configuration = snapshot.configuration; configuration.language = language; snapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision) }
-                let cloud = try await providerService.pin(kind: .recognition, snapshot: snapshot, owner: request.owner, operationID: request.identity.id, maximumBytes: request.maxPayloadBytes, timeoutBudgetMs: request.timeoutBudgetMs)
+                guard let cloud = try await providerService.pinIfSelected(
+                    kind: .recognition, snapshot: snapshot, owner: request.owner, request: request
+                ) else { throw AudioServiceFailure.unsupported }
                 try Task.checkCancellation()
                 cloudCallbacks[request.identity] = cloud
                 recordCloudRoute(cloud, snapshot: snapshot, kind: .recognition, identity: request.identity)
@@ -1402,17 +1408,20 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             case let .listen(language):
                 guard activeListenIdentity == nil else { throw AudioServiceFailure.busy }
                 let snapshot = pinnedSnapshot ?? configurationStore.snapshot
-                if snapshot.configuration.recognition.source == .provider {
+                var configuration = snapshot.configuration
+                if let language { configuration.language = language }
+                let cloudSnapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
+                let admission = try await providerService.pinIfSelected(
+                    kind: .recognition, snapshot: cloudSnapshot, owner: request.owner, request: request
+                )
+                guard activeListenIdentity == nil else { throw AudioServiceFailure.busy }
+                if let cloud = admission {
                     activeListenIdentity = request.identity
                     activeListenOwner = request.owner
                     defer {
                         cloudCallbacks.removeValue(forKey: request.identity)
                         if activeListenIdentity == request.identity { activeListenIdentity = nil; activeListenOwner = nil }
                     }
-                    var configuration = snapshot.configuration
-                    if let language { configuration.language = language }
-                    let cloudSnapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
-                    let cloud = try await providerService.pin(kind: .recognition, snapshot: cloudSnapshot, owner: request.owner, operationID: request.identity.id, maximumBytes: request.maxPayloadBytes, timeoutBudgetMs: request.timeoutBudgetMs)
                     try Task.checkCancellation()
                     cloudCallbacks[request.identity] = cloud
                     recordCloudRoute(cloud, snapshot: cloudSnapshot, kind: .recognition, identity: request.identity)
@@ -1434,7 +1443,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     AudioConfigurationRuntime.route(
                         kind: .recognition,
                         snapshot: snapshot,
-                        languageOverride: language
+                        languageOverride: language, includeProvider: false
                     )
                 }
                 }
@@ -1474,10 +1483,12 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     configuration.rate = Double(rate)
                 }
                 if voice == "default" || voice == "auto" { configuration.speech.voice = nil }
-                if configuration.speech.source == .provider {
-                    let cloudSnapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
-                    let selectedVoice = voice.flatMap { $0 == "auto" || $0 == "default" ? nil : $0 } ?? configuration.speech.voice?.id
-                    let cloud = try await providerService.pin(kind: .speech, snapshot: cloudSnapshot, voice: selectedVoice, owner: request.owner, operationID: request.identity.id, maximumBytes: request.maxPayloadBytes, timeoutBudgetMs: request.timeoutBudgetMs)
+                let cloudSnapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
+                let selectedVoice = voice.flatMap { $0 == "auto" || $0 == "default" ? nil : $0 } ?? configuration.speech.voice?.id
+                let admission = try await providerService.pinIfSelected(
+                    kind: .speech, snapshot: cloudSnapshot, voice: selectedVoice, owner: request.owner, request: request
+                )
+                if let cloud = admission {
                     try Task.checkCancellation()
                     cloudCallbacks[request.identity] = cloud
                     recordCloudRoute(cloud, snapshot: cloudSnapshot, kind: .speech, identity: request.identity)
@@ -1495,7 +1506,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                         kind: .speech,
                         snapshot: snapshot,
                         languageOverride: language,
-                        voiceOverride: voice
+                        voiceOverride: voice, includeProvider: false
                     )
                 }
                 recordRouteResolution(route, for: request.identity, phase: "running")
@@ -1553,13 +1564,16 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     configuration.rate = Double(rate)
                 }
                 if voice == "default" || voice == "auto" { configuration.speech.voice = nil }
-                if configuration.speech.source == .provider {
+                let cloudSnapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
+                let selectedVoice = voice.flatMap { $0 == "auto" || $0 == "default" ? nil : $0 } ?? configuration.speech.voice?.id
+                let admission = try await providerService.pinIfSelected(
+                    kind: .speech, snapshot: cloudSnapshot, voice: selectedVoice, owner: request.owner, request: request
+                )
+                guard activePlaybackOwner == nil, !speechImplementation.hasActivePlayback else { throw AudioServiceFailure.busy }
+                if let cloud = admission {
                     activePlaybackIdentity = request.identity
                     activePlaybackOwner = request.owner
                     defer { cloudCallbacks.removeValue(forKey: request.identity); clearPlaybackIfCurrent(request.identity) }
-                    let cloudSnapshot = AudioConfigurationSnapshot(configuration: configuration, revision: snapshot.revision)
-                    let selectedVoice = voice.flatMap { $0 == "auto" || $0 == "default" ? nil : $0 } ?? configuration.speech.voice?.id
-                    let cloud = try await providerService.pin(kind: .speech, snapshot: cloudSnapshot, voice: selectedVoice, owner: request.owner, operationID: request.identity.id, maximumBytes: request.maxPayloadBytes, timeoutBudgetMs: request.timeoutBudgetMs)
                     try Task.checkCancellation()
                     cloudCallbacks[request.identity] = cloud
                     recordCloudRoute(cloud, snapshot: cloudSnapshot, kind: .speech, identity: request.identity)
@@ -1578,7 +1592,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                         kind: .speech,
                         snapshot: snapshot,
                         languageOverride: language,
-                        voiceOverride: voice
+                        voiceOverride: voice, includeProvider: false
                     )
                 }
                 recordRouteResolution(route, for: request.identity, phase: "running")
@@ -1798,7 +1812,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
     private func recordCloudRoute(_ cloud: IOSAudioProviderService.PinnedOperation, snapshot: AudioConfigurationSnapshot, kind: AudioProviderKind, identity: IOSAudioOperationIdentity) {
         let voice = kind == .speech ? snapshot.configuration.speech.voice : nil
         recordRouteResolution(AudioRouteResolution(
-            requested: .init(source: .provider, offlineModelId: nil, voice: voice),
+            requested: .init(source: kind == .recognition ? snapshot.configuration.recognition.source : snapshot.configuration.speech.source, offlineModelId: nil, voice: voice),
             effective: .init(source: .provider, modelId: cloud.modelID, voiceId: voice?.id, profileId: cloud.profileID),
             status: .ready, reason: "ready", fallbackReason: nil
         ), for: identity, phase: "running")
@@ -2002,20 +2016,20 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             route = AudioConfigurationRuntime.route(
                 kind: .recognition,
                 snapshot: snapshot,
-                languageOverride: language
+                languageOverride: language, includeProvider: false
             )
         case let .transcribe(_, _, language):
             route = AudioConfigurationRuntime.route(
                 kind: .recognition,
                 snapshot: snapshot,
-                languageOverride: language
+                languageOverride: language, includeProvider: false
             )
         case let .synthesize(_, language, _, voice), let .speak(_, language, _, voice):
             route = AudioConfigurationRuntime.route(
                 kind: .speech,
                 snapshot: snapshot,
                 languageOverride: language,
-                voiceOverride: voice
+                voiceOverride: voice, includeProvider: false
             )
         case .startRecording, .stopRecording, .capture, .play, .status, .endOwner:
             return false

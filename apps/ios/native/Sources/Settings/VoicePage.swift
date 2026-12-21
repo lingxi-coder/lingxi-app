@@ -86,7 +86,7 @@ struct VoicePage: View {
     }
 
     @ViewBuilder private var inputTrial: some View {
-        let cloud = capability.mode == .cloud
+        let cloud = capability.mode == .cloud || capability.recognitionRoutePreview.effective?.source == .provider
         let testing = trial?.mode == .dictation && trial?.phase != .failed && trial?.phase != .configurationRequired
         Text(cloud ? String(localized: "audio_cloud_input_notice")
             : capability.mode == .onDevice ? String(localized: "audio_test_local") : String(localized: "audio_system_notice"))
@@ -99,7 +99,7 @@ struct VoicePage: View {
                 speechPlayer: IOSAudioService.shared.speechPlayer, controlsRealtimeSession: false
             )
             trial = controller
-            controller.startDictation { [weak controller] text in
+            controller.startDictation(audioOwner: capability.cloudService.selectedFollowSessionOwner()) { [weak controller] text in
                 guard let controller, trial === controller else { return }
                 transcript = text
                 trial = nil
@@ -182,7 +182,8 @@ struct VoicePage: View {
             VoiceCloudRows(capability: capability, kind: .speech)
             voiceRow
             if capability.speechMode != .cloud || capability.cloudPreviewSupported {
-                if capability.speechMode == .cloud {
+                let cloud = capability.speechMode == .cloud || capability.speechRoutePreview.effective?.source == .provider
+                if cloud {
                     Text(String(localized: "audio_cloud_output_notice")).font(.footnote).foregroundStyle(t.text3)
                 }
                 Button {
@@ -196,7 +197,7 @@ struct VoicePage: View {
                     }
                 } label: {
                     Text(capability.isPreviewing ? String(localized: "composer_stop")
-                         : capability.speechMode == .cloud ? String(localized: "audio_preview_cloud")
+                         : cloud ? String(localized: "audio_preview_cloud")
                          : String(localized: "voice_play_sample"))
                         .foregroundStyle(t.accent)
                 }
@@ -502,7 +503,7 @@ struct VoicePage: View {
 
     @ViewBuilder private var permissionRows: some View {
         let issues = capability.configurationReadiness.issues
-        if capability.mode == .system || capability.mode == .automatic {
+        if capability.mode == .system || (capability.mode == .automatic && capability.recognitionRoutePreview.effective?.source != .provider) {
             LabeledContent {
                 Text(speechPermissionLabel).foregroundStyle(speechPermissionReady ? t.ok : t.text3)
             } label: {
@@ -547,7 +548,7 @@ struct VoicePage: View {
     }
 
     private var permissionDenied: Bool {
-        let speechDenied = (capability.mode == .automatic || capability.mode == .system)
+        let speechDenied = (capability.mode == .system || (capability.mode == .automatic && capability.recognitionRoutePreview.effective?.source != .provider))
             && (capability.speechAuthorization == .denied || capability.speechAuthorization == .restricted)
         return speechDenied || capability.microphonePermissionStatus == .denied
     }

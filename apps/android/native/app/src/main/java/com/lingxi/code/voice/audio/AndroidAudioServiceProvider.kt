@@ -38,8 +38,11 @@ internal object AndroidAudioServiceProvider {
         cloudBridge ?: RustProviderAudioBridge(context.applicationContext).also { cloudBridge = it }
     }
 
-    suspend fun probeProvider(context: Context, configuration: AudioConfigurationV4, kind: String): ProviderAudioCapability {
-        val request = DeviceAudioRequest(newIdentity(get(context).capabilities().serviceEpoch), AudioOwnerKey.ui("audio-settings"),
+    suspend fun probeProvider(
+        context: Context, configuration: AudioConfigurationV4, kind: String,
+        owner: AudioOwnerKey = AudioOwnerKey.ui("audio-settings"),
+    ): ProviderAudioCapability {
+        val request = DeviceAudioRequest(newIdentity(get(context).capabilities().serviceEpoch), owner,
             5_000, maxAudioPayloadBytes().toLong(), DeviceAudioOperation.Status(null))
         val bridge = providerBridge(context)
         return try {

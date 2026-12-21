@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { TeamDictation, type DictationProps } from '../../../../../packages/teams/VoiceComposer';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../../shared/generatedAudioConfiguration';
 import type { NativeAudioFlowLease } from '../../shared/nativeAudio';
-import { audioFeatureGate, audioSetupGuidance, canStartAudio, type AudioFeatureGate, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { blockedAudioGuidance, audioFeatureGate, audioSetupGuidance, canStartAudio, type AudioFeatureGate, type AudioSetupGuidance } from '../audio/audioFeatureGate';
 import type { UseBridge } from '../bridge/bridgeTypes';
 import { tr } from '../i18n/locale';
 import { AudioSetupGuide } from './AudioSetupGuide';
@@ -18,8 +18,7 @@ export function DesktopDictationProvider({ children, ...host }: Host & { childre
   const { audioSnapshot, bootstrap } = host.bridge;
   const prefs = bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const gate = audioFeatureGate(prefs, audioSnapshot, 'listen');
-  const visible = gate.visible ||
-    (prefs.recognition.source === 'provider' && audioSnapshot.capabilities?.supported_operations.includes('record'));
+  const visible = gate.visible;
   return <DictationHost.Provider value={{ ...host, gate }}>
     <TeamDictation.Provider value={visible ? DesktopDictation : null}>{children}</TeamDictation.Provider>
   </DictationHost.Provider>;
@@ -57,7 +56,7 @@ function DesktopDictation({ disabled, captureSelection, onBusy }: DictationProps
   async function start() {
     if (active.current || disabled) return;
     if (!canDictate) {
-      setGuide(audioSetupGuidance('unavailable', gate.reasonCode ?? gate.reason));
+      setGuide(blockedAudioGuidance(gate, () => bridge.audioRequest({ type: 'get_snapshot' })));
       return;
     }
     const insert = captureSelection();

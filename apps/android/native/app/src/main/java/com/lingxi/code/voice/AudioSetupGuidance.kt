@@ -8,6 +8,7 @@ enum class AudioSetupGuidance(val titleRes: Int, val detailRes: Int) {
     Permission(R.string.audio_guide_permission_title, R.string.audio_guide_permission_detail),
     Quota(R.string.audio_guide_quota_title, R.string.audio_guide_quota_detail),
     Configuration(R.string.audio_guide_configuration_title, R.string.audio_guide_configuration_detail),
+    Realtime(R.string.audio_guide_configuration_title, R.string.audio_realtime_unavailable),
     Retry(R.string.audio_guide_retry_title, R.string.audio_guide_retry_detail);
 
     companion object {

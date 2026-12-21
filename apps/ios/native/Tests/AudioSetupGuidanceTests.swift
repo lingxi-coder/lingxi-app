@@ -32,6 +32,7 @@ final class AudioSetupGuidanceTests: XCTestCase {
 
     func testGuidanceOnlyReplacesThePanelAtTerminalRecoveryStates() {
         XCTAssertEqual(AudioSetupGuidance.forPhase(.configurationRequired, message: ""), .configuration)
+        XCTAssertEqual(AudioSetupGuidance.forPhase(.configurationRequired, message: "", realtime: true), .realtime)
         XCTAssertEqual(AudioSetupGuidance.forPhase(.failed, message: "429"), .quota)
         let phases: [VoiceInteractionPhase] = [.paused, .requestingPermission, .listening, .recognizing, .thinking, .speaking, .interrupting]
         for phase in phases {

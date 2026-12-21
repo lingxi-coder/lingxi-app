@@ -513,6 +513,45 @@ class AndroidAudioServiceCoreTest {
         assertEquals(0, driver.wavCaptures)
     }
 
+    @Test
+    fun automaticUsesTheSessionForRecognitionAndSpeechWithoutReusingAnInactiveBinding() = runTest {
+        val provider = FakeProvider()
+        val inactive = AudioCloudBinding("explicit_profile", "old-profile", "old-model", "old-workspace")
+        val configuration = AudioConfigurationV4(
+            recognition = AudioRecognitionPreference(cloud = inactive),
+            speech = AudioSpeechPreference(cloud = inactive),
+        )
+        val service = AndroidAudioServiceCore(FakeRuntime(savedConfiguration = configuration), FakeDriver().apply { completePlayback = true }, 64, epoch, provider)
+        val result = service.execute(request("auto-listen", DeviceAudioOperation.Listen(null))) as DeviceAudioResult.Transcript
+        assertEquals("cloud transcript", result.text)
+        val recording = DeviceAudioCapture(byteArrayOf(1, 2), "audio/wav")
+        assertTrue(service.execute(request("auto-file", DeviceAudioOperation.Transcribe(recording, null))) is DeviceAudioResult.Transcript)
+        assertTrue(service.execute(request("auto-tts", DeviceAudioOperation.Synthesize("hello", null, null, null))) is DeviceAudioResult.Synthesized)
+        assertTrue(service.execute(request("auto-play", DeviceAudioOperation.Speak("hello", null, null, null))) is DeviceAudioResult.PlaybackCompleted)
+        assertEquals(2, provider.transcriptions)
+        assertEquals(2, provider.syntheses)
+        assertEquals(List(4) { AudioCloudBinding() }, provider.probes)
+        assertEquals(inactive, configuration.speech.cloud)
+    }
+
+    @Test
+    fun automaticFallsBackBeforeCaptureButHonorsLocalPinsAndHostPolicy() = runTest {
+        val provider = FakeProvider(supported = false)
+        val service = AndroidAudioServiceCore(FakeRuntime(), FakeDriver(), 64, epoch, provider)
+        val local = service.execute(request("auto-no-asr", DeviceAudioOperation.Listen(null))) as DeviceAudioResult.Transcript
+        assertEquals("offline transcript", local.text)
+        assertTrue(service.execute(request("auto-no-tts", DeviceAudioOperation.Synthesize("hi", null, null, null))) is DeviceAudioResult.Synthesized)
+        assertEquals(2, provider.probes.size)
+        val explicit = AudioConfigurationV4(recognition = AudioRecognitionPreference(AudioSource.SYSTEM))
+        assertTrue(service.execute(request("system-only", DeviceAudioOperation.Listen(null, explicit))) is DeviceAudioResult.Transcript)
+        assertTrue(service.execute(request("pinned-voice", DeviceAudioOperation.Synthesize("hi", null, null, "system:local"))) is DeviceAudioResult.Synthesized)
+        assertTrue(service.execute(request("local-only", DeviceAudioOperation.Listen(null)).copy(
+            routePolicy = DeviceAudioRoutePolicy.HOST_CONFIGURED_LOCAL_ONLY,
+        )) is DeviceAudioResult.Transcript)
+        assertEquals(2, provider.probes.size)
+        assertEquals(0, provider.transcriptions + provider.syntheses)
+    }
+
     private class FakeProvider(private val supported: Boolean = true) : ProviderAudioBridge {
         var transcriptions = 0
         var syntheses = 0
@@ -521,8 +560,12 @@ class AndroidAudioServiceCoreTest {
         var blockTranscription = false
         val transcriptionStarted = CompletableDeferred<Unit>()
         val cancelled = mutableListOf<String>()
-        override suspend fun capabilities(request: DeviceAudioRequest, configuration: AudioConfigurationV4, kind: String) =
-            ProviderAudioCapability(supported, if (supported) "ready" else "unsupported", "test capability", "audio-profile", "openai", "audio-model")
+        val probes = mutableListOf<AudioCloudBinding>()
+        override suspend fun capabilities(request: DeviceAudioRequest, configuration: AudioConfigurationV4, kind: String): ProviderAudioCapability {
+            probes += if (kind == "recognition") configuration.recognition.cloud else configuration.speech.cloud
+            return ProviderAudioCapability(supported, if (supported) "ready" else "unsupported", "test capability",
+                "audio-profile", "openai", "audio-model", listOf("audio-model"))
+        }
         override suspend fun transcribe(request: DeviceAudioRequest, configuration: AudioConfigurationV4, capture: DeviceAudioCapture): SttResult {
             transcriptions++; this.capture = capture; this.configuration = configuration
             transcriptionStarted.complete(Unit)

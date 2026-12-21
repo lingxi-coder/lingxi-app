@@ -1,0 +1,13 @@
+.web-voice-action, .web-voice-panel button, .web-voice-panel select {
+  border: 0; border-radius: 8px; color: inherit; background: transparent; font: inherit; cursor: pointer;
+}
+.web-voice-action { display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; padding: 0; }
+.web-voice-action:hover, .web-voice-action:focus-visible, .web-voice-panel :is(button, select):focus-visible {
+  background: color-mix(in srgb, currentColor 9%, transparent); outline: none;
+}
+.web-voice-action[aria-pressed=true] { color: var(--accent, #3e76ca); }
+.web-voice-action:disabled { opacity: .42; cursor: default; }
+.web-voice-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; padding: 10px 12px; }
+.web-voice-panel > span, .web-voice-panel small { flex: 1 1 100%; }
+.web-voice-panel button, .web-voice-panel select { background: color-mix(in srgb, currentColor 6%, transparent); padding: 5px 8px; }
+.web-voice-panel select { max-width: 200px; }

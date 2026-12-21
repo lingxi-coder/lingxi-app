@@ -58,7 +58,7 @@ export function limitTeamVoiceWav(wav: Uint8Array<ArrayBuffer>): Blob {
   return new Blob([trimmed], { type: 'audio/wav' });
 }
 
-export const startBrowserTeamVoice: StartTeamVoice = async signal => {
+export const startBrowserTeamVoice = async (signal: AbortSignal, maxSeconds = VOICE_SECONDS): Promise<TeamVoiceSession> => {
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') throw new Error('unsupported');
   const context = new AudioContext({ sampleRate: WAV_RATE });
   let stream: MediaStream | undefined;
@@ -95,7 +95,7 @@ export const startBrowserTeamVoice: StartTeamVoice = async signal => {
     signal.throwIfAborted();
     source = context.createMediaStreamSource(stream);
     processor = new AudioWorkletNode(context, 'lingxi-team-voice', {
-      outputChannelCount: [1], processorOptions: { maxFrames: Math.floor(VOICE_SECONDS * context.sampleRate) },
+      outputChannelCount: [1], processorOptions: { maxFrames: Math.floor(Math.min(VOICE_SECONDS, maxSeconds) * context.sampleRate) },
     });
     processor.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
       if (detached) return;

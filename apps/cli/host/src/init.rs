@@ -1283,9 +1283,8 @@ pub(crate) fn resolve_desktop_config_at(
         __desktop_config.computer_access_tx = None;
         __desktop_config.verified_computer_profiles = Vec::new();
         __desktop_config.session_agent_observer = None;
-        // No device audio on the CLI/TUI path: audio is proxied to a connected
-        // client, and this host has none. The `voice`/`speech` tools are
-        // therefore not registered here at all.
+        // No device audio is exposed to Agent tools in a terminal. Interactive
+        // /audio uses the current SDK services only on a direct user command.
         __desktop_config.audio = None;
         if !__desktop_config.customization_gates.bare {
             __desktop_config.startup_catalog = Some(harness_runtime::StartupCatalog::new(

@@ -1455,7 +1455,7 @@
     <string name="settings_voice_listen_footer">This setting is shared by the chat microphone and Computer Use\'s listen action. Microphone permission can only be granted by the user in the foreground.</string>
     <string name="settings_voice_listen_section">Listen · Speech Recognition</string>
     <string name="settings_voice_mode_automatic">Automatic</string>
-    <string name="settings_voice_mode_automatic_sub">Uses the system recognizer first; audio may be processed by a network service. Falls back to a verified Sherpa model only when the system recognizer is unavailable.</string>
+    <string name="settings_voice_mode_automatic_sub">Try the current session’s provider first. Recordings or text may be sent and charges may apply. Then try system audio and installed offline models.</string>
     <string name="settings_voice_mode_local_only">Local Only</string>
     <string name="settings_voice_mode_local_only_sub">Always uses a verified Sherpa model on this device. Missing models block recording; there is no system fallback.</string>
     <string name="settings_voice_model_footer">Downloads are SHA-256 verified and stored only on this device.</string>
@@ -1641,7 +1641,7 @@
     <string name="voice_mic_permission_required">Microphone permission required</string>
     <string name="voice_mic_permission_unknown_detail">The system did not return a clear microphone permission status</string>
     <string name="voice_microphone">Microphone</string>
-    <string name="voice_mode_automatic_detail">Lets the system choose the recognition method based on device, language, and network.</string>
+    <string name="voice_mode_automatic_detail">Try the current session’s provider first. Recordings or text may be sent and charges may apply. Then try system audio and installed offline models.</string>
     <string name="voice_mode_automatic_title">System Automatic</string>
     <string name="voice_mode_on_device_detail">Always recognizes on-device with a verified Sherpa model. Recording is blocked when the model is missing; there is no system fallback.</string>
     <string name="voice_mode_on_device_title">Local Only</string>
@@ -1768,7 +1768,7 @@
     <string name="audio_guide_quota_title">Cloud audio quota unavailable</string>
     <string name="audio_guide_quota_detail">Check the audio account quota, or choose system audio or an available account in audio settings.</string>
     <string name="audio_guide_configuration_title">Audio setup needed</string>
-    <string name="audio_guide_configuration_detail">Check the recognition language and audio source. Select Chinese for Chinese speech; install a matching model or choose an available source when unsupported.</string>
+    <string name="audio_guide_configuration_detail">No voice service is available. Open voice settings to refresh the configuration or choose another source.</string>
     <string name="audio_guide_retry_title">Audio temporarily unavailable</string>
     <string name="audio_guide_retry_detail">Keep the app in the foreground and retry. If it keeps failing, check the language, source and permissions in audio settings.</string>
     <string name="audio_guide_settings">Audio settings</string>
@@ -1837,7 +1837,7 @@
     <string name="audio_agent_conversation">Current Agent conversation</string>
     <string name="audio_agent_conversation_detail">Voice input and replies use the current session, tools, and permissions.</string>
     <string name="audio_realtime_conversation">Native realtime conversation</string>
-    <string name="audio_realtime_unavailable">Realtime audio is unavailable in this session. Choose another provider profile or use Agent conversation.</string>
+    <string name="audio_realtime_unavailable">Realtime voice is unavailable for this session. Open voice settings to refresh the configuration or switch to regular conversation.</string>
     <string name="audio_provider_binding">Cloud route</string>
     <string name="audio_follow_session">Follow current session</string>
     <string name="audio_explicit_profile">Choose a separate profile</string>
@@ -1855,6 +1855,8 @@
     <string name="audio_realtime_interaction">Conversation interaction</string>
     <string name="audio_realtime_turn_based">Turn-based</string>
     <string name="audio_qwen_workspace">Qwen Workspace ID</string>
+    <string name="desktop_audio_duration">Voice input limit</string>
+    <string name="desktop_audio_duration_hint">Applies to the next recording. System and offline recognition may stop earlier after a pause.</string>
     <string name="audio_duplex_hint">Independent conversation. Use headphones to prevent echo.</string>
     <string name="audio_realtime_interruptible">Interruptible</string>
     <string name="audio_realtime_turn_based_detail">Turn-based conversation pauses input during playback. Interruptible conversation requires provider audio history truncation.</string>

@@ -186,7 +186,7 @@ fn validate_voice_scope(
                 }),
             )
         }
-        (AudioRouteMode::HostConfigured, "system" | "offline") => {
+        (AudioRouteMode::HostConfigured | AudioRouteMode::Automatic, "system" | "offline") => {
             let source_matches = saved_source == "automatic" || saved_source == voice.source;
             let offline_model_matches = voice.source != "offline"
                 || voice
@@ -194,7 +194,7 @@ fn validate_voice_scope(
                     .as_deref()
                     .is_some_and(|model| offline_model_id.is_none_or(|selected| selected == model));
             if source_matches && offline_model_matches {
-                (route, None)
+                (AudioRouteMode::HostConfigured, None)
             } else {
                 (
                     invalid_route(
@@ -215,10 +215,10 @@ fn validate_voice_scope(
 
 fn route_mode(source: &str, cloud: CloudV4) -> AudioRouteMode {
     match source {
-        // The app's native AudioService owns system/offline resolution and
-        // installed-model discovery. Keeping these choices as one constrained
-        // host route avoids a second backend registry or a cloud fallback.
-        "automatic" | "system" | "offline" => AudioRouteMode::HostConfigured,
+        // The app-scoped service has the live session binding and the native model inventory.
+        // Only Automatic permits its ordinary dispatch. Explicit local pins stay constrained.
+        "automatic" => AudioRouteMode::Automatic,
+        "system" | "offline" => AudioRouteMode::HostConfigured,
         "provider" => {
             let binding = match cloud.binding.as_str() {
                 "explicit_profile" => match cloud
@@ -300,6 +300,18 @@ mod tests {
                 model_id: Some("model-a".into()),
             })
         );
+    }
+
+    #[test]
+    fn automatic_delegates_to_the_session_aware_host_without_resurrecting_manual_bindings() {
+        let settings = audio_routing_settings_from_v4_json_checked(
+            r#"{"schemaVersion":4,"recognition":{"source":"automatic","cloud":{"binding":"explicit_profile","profileId":"old"}},"speech":{"source":"automatic","cloud":{"binding":"follow_session"}},"language":"auto","rate":1.0}"#,
+        ).unwrap();
+        assert_eq!(settings.operations.len(), 4);
+        assert!(settings
+            .operations
+            .values()
+            .all(|mode| *mode == AudioRouteMode::Automatic));
     }
 
     #[test]

@@ -737,6 +737,10 @@ final class VoiceInteractionController {
         }
     }
 
+    var usesRealtimeConversation: Bool {
+        mode == .flow && activeAudioConfigurationSnapshot?.configuration.conversation.mode == "realtime"
+    }
+
     var statusDetail: String {
         if let detailOverride, !detailOverride.isEmpty { return detailOverride }
         switch phase {
@@ -1291,9 +1295,11 @@ final class VoiceInteractionController {
             fail(String(localized: "voice_session_busy_retry"))
             return
         }
-        let supported = realtimeReadinessOverride?() ?? (capability.cloudService.realtimeCapability?.supported == true)
-        guard realtime.isAttached, supported else {
-            detailOverride = capability.cloudService.realtimeCapability?.reason ?? String(localized: "audio_realtime_unavailable")
+        let live = capability.cloudService.realtimeCapability
+        let ready = realtimeReadinessOverride?() ?? (live?.supported == true && live?.readiness == "ready")
+        guard realtime.isAttached, ready else {
+            detailOverride = String(localized: "audio_realtime_unavailable")
+            Task { await capability.refreshCloudCapabilities() }
             transition(to: .configurationRequired)
             resumeAfterConfiguration = true
             return
@@ -1406,6 +1412,7 @@ final class VoiceInteractionController {
         }
         resumeAfterConfiguration = true
         detailOverride = configurationMessage(for: mode)
+        Task { await capability.refreshCloudCapabilities() }
         transition(to: .configurationRequired)
     }
 
@@ -1450,6 +1457,9 @@ final class VoiceInteractionController {
         let readiness = currentReadiness
         let relevantIssues = readiness.issues.filter { issue in
             mode == .flow || issue.component != .tts
+        }
+        if relevantIssues.contains(where: { $0.kind == .unavailable }) {
+            return String(localized: "audio_guide_configuration_detail")
         }
         let messages = relevantIssues
             .sorted { lhs, rhs in
@@ -1656,8 +1666,8 @@ final class VoiceInteractionController {
         resumeSpeechOnSuccess: Bool = false
     ) {
         guard let bargeInRecognizer,
-              context.audioConfigurationSnapshot.configuration.recognition.source != .provider,
-              context.audioConfigurationSnapshot.configuration.speech.source != .provider else {
+              activeRecognitionRoute?.effective?.source != .provider,
+              activeSpeechRoute?.effective?.source != .provider else {
             context.bargeInUnavailable = true
             detailOverride = String(localized: "voice_bargein_unavailable_tap_orb")
             context.speechSession?.resume()

@@ -22,6 +22,18 @@ data class ProviderAudioCapability(
     val voices: List<ProviderAudioVoice> = emptyList(),
 )
 
+internal val ProviderAudioCapability.readyForAutomatic: Boolean
+    get() = supported && readiness == "ready" && !profileId.isNullOrBlank() && modelId in modelIds
+
+// Manual cloud fields are retained in settings when the user switches back to Automatic.
+internal fun AudioConfigurationV4.forProviderProbe(kind: String): AudioConfigurationV4 = when {
+    kind == "recognition" && recognition.source == AudioSource.AUTOMATIC ->
+        copy(recognition = recognition.copy(cloud = AudioCloudBinding()))
+    kind == "speech" && speech.source == AudioSource.AUTOMATIC ->
+        copy(speech = speech.copy(cloud = AudioCloudBinding(), voice = null))
+    else -> this
+}
+
 data class ProviderAudioVoice(val selection: AudioVoiceSelection, val label: String)
 
 data class ProviderAudioProfileOption(val profileId: String, val label: String, val capability: ProviderAudioCapability)
@@ -100,8 +112,8 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
             "speech" -> configuration.speech.cloud
             else -> configuration.conversation.cloud
         }
-        if (AndroidAudioSessionContext.isReserved(request.owner) && session == null &&
-            (kind == "realtime" || cloud.binding == "follow_session")) {
+        if (session == null && (cloud.binding == "follow_session" ||
+                (kind == "realtime" && AndroidAudioSessionContext.isReserved(request.owner)))) {
             throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "The conversation audio owner is not ready.")
         }
         val selectedHost = if (session != null && engine != null && (cloud.binding == "follow_session" || kind == "realtime")) {
@@ -121,9 +133,17 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val scopedVoice = if (rawVoice != null) com.lingxi.code.voice.parseExplicitVoiceSelection(rawVoice)
             else if (kind == "realtime") configuration.conversation.voice else if (kind == "speech" && configuration.speech.source == AudioSource.PROVIDER) configuration.speech.voice else null
         val capability = parseProviderAudioCapability(response)
+        if (cloud.binding == "follow_session" && capability.profileId != session?.optString("profileId")) {
+            throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "The current session audio profile is unavailable.")
+        }
         if (scopedVoice != null && scopedVoice.modelId != capability.modelId) {
             return capability.copy(readiness = "needs_configuration",
                 reason = "The selected voice belongs to another audio model. Select the current model's voice in audio settings.")
+        }
+        if (kind != "realtime" && capability.readyForAutomatic && cloud.modelId == null && capability.modelId != null) {
+            val pinned = JSONObject(operation.json)
+            pinned.getJSONObject("cloud").put("modelId", capability.modelId)
+            operations.replace(request.identity.id, operation, operation.copy(json = pinned.toString()))
         }
         return capability
     }

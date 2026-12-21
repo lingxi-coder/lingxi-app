@@ -14,6 +14,9 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+audio-provider = { path = "../../audio-provider" }
+base64 = "0.22"
+tempfile = "3"
 lingxi-deep-links = { path = "../../../packages/deep-links-rs" }
 host-identity = { path = "../../../packages/host-identity" }
 lingxi-llm-client.workspace = true
@@ -132,7 +135,6 @@ orchestrator = { workspace = true, features = ["test-support"] }
 # 2.2.0+ requires edition2024 (Rust 1.85+).
 assert_cmd = "=2.0.16"
 predicates = { version = "3", default-features = false, features = ["regex"] }
-tempfile = "3"
 # Deterministic mtime staggering for the resume-loader fixture test.
 filetime = "0.2"
 

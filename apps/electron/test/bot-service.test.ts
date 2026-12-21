@@ -34,7 +34,7 @@ function chatOf(s: { store: BotStore }, botId: string, uuid: string, folder = s.
   return row(uuid, { path: join(s.store.transcriptsDirOf(botId, folder), `${uuid}.jsonl`), workspace_path: folder, ...extra });
 }
 
-function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptions, 'openProject' | 'changed' | 'teamRevoking' | 'retryMs' | 'deleted' | 'localApps'> = {}) {
+function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptions, 'openProject' | 'changed' | 'teamRevoking' | 'retryMs' | 'skillsChanged' | 'deleted' | 'localApps'> = {}) {
   const f = botFixture(t);
   const calls: unknown[][] = [];
   const warnings: string[] = [];
@@ -74,6 +74,7 @@ function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptio
       const state = { configHome, sessions: [] as ProjectSessionCatalogRow[], environment: { FROM_SETTINGS: 'yes' } as Record<string, string> };
       catalogs.set(configHome, state);
       return {
+        botSkillCatalog: async () => JSON.stringify({ botSkills: [] }),
         list: async (projectPath, scope, include) => { calls.push(['list', configHome, projectPath, scope]); return { sessions: state.sessions.filter((session) => include?.(session) ?? true) }; },
         find: async (projectPath, sessionId) => { calls.push(['find', configHome, projectPath, sessionId]); return state.sessions.find((session) => session.uuid === sessionId.toLowerCase()); },
         select: async (projectPath, sessionId, selection) => { calls.push(['select', configHome, projectPath, sessionId, selection]); return state.sessions.find((session) => session.uuid === sessionId.toLowerCase() && session.path === selection.transcriptPath); },
@@ -972,15 +973,29 @@ test('skill changes restart only the owning Bot and preserve the transcript mode
   assert.deepEqual((await s.service.launchSettings(own, SESSION)).botSkillProfile, profile);
   assert.deepEqual((await s.service.launchSettings(another, OTHER_SESSION)).botSkillProfile, { mode: 'code' });
   s.liveRuntimes.get(SESSION).botSkillCatalog = async () => JSON.stringify({ botSkills: [
-    { name: 'simplify', chat: false, code: true, source: 'bundled', loaded: true },
+    { id: 'bundled/simplify', name: 'simplify', chat: true, code: true, source: 'bundled', loaded: true },
   ] });
   const catalog = await s.service.skillCatalog(bot.bot_id);
   assert.equal(catalog.sessions, 1);
   assert.equal(catalog.entries[0]?.loaded, 1);
 });
 
+test('a missing bound folder or reconnecting chat marks the skills preview incomplete', async t => {
+  const s = setup(t);
+  const { bot, runtime, repo } = await launchedChat(s);
+  runtime.botSkillCatalog = async () => JSON.stringify({ botSkills: [] });
+  const incomplete = async () => (await s.service.skillCatalog(bot.bot_id)).incomplete;
+  assert.equal(await incomplete(), false);
+  runtime.connectionState = { status: 'restarting' };
+  assert.equal(await incomplete(), true);
+  runtime.connectionState = { status: 'connected' };
+  rmSync(repo, { recursive: true, force: true });
+  assert.equal(await incomplete(), true);
+});
+
 test('a busy Bot stays on its running profile until idle, then takes the latest selection', async t => {
-  const s = setup(t, { retryMs: 5 });
+  const updates: string[] = [];
+  const s = setup(t, { retryMs: 5, skillsChanged: id => updates.push(id) });
   const { bot, own, runtime } = await launchedChat(s);
   runtime.hasActiveWork = true;
   const changed = await s.service.update(bot.bot_id, bot.revision, { skillProfile: { mode: 'chat' } });
@@ -988,8 +1003,13 @@ test('a busy Bot stays on its running profile until idle, then takes the latest 
   await s.service.update(bot.bot_id, changed.revision, { skillProfile: custom });
   await s.service.settled();
   assert.deepEqual(s.asked('restart'), []);
+  assert.equal((await s.service.skillCatalog(bot.bot_id)).pending, 'waiting');
+  updates.length = 0;
   runtime.hasActiveWork = false;
   await until(() => s.asked('restart').length === 1);
+  await s.service.settled();
+  assert.deepEqual(updates, [bot.bot_id]);
+  assert.equal((await s.service.skillCatalog(bot.bot_id)).pending, undefined);
   assert.deepEqual((await s.service.launchSettings(own, SESSION)).botSkillProfile, custom);
 });
 

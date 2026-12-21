@@ -1388,6 +1388,11 @@ export class SessionRuntime {
   /** A connected transport alone does not prove that owned history restored. */
   get needsSessionResume(): boolean { return this.ownedSessionResumeRequired; }
 
+  /** Restarting a chat with history requires its verified transcript path. */
+  get needsTranscriptSelection(): boolean {
+    return (this.sessionHasHistory || this.ownedSessionResumeRequired) && !this.ownedTranscriptPath;
+  }
+
   get remoteActionReady(): boolean {
     return this.state.status === 'connected' && !this.isStarting && !this.resumeOperationInProgress
       && !this.ownedSessionResumeRequired && !this.draftModeRestorationRequired && !this.changingWorkspace
@@ -2251,7 +2256,7 @@ export class SessionRuntime {
         await this.restoreDraftSessionModeIfNeeded();
         return;
       }
-      if ((this.sessionHasHistory || this.ownedSessionResumeRequired) && !this.ownedTranscriptPath) {
+      if (this.needsTranscriptSelection) {
         throw new Error('Choose the exact transcript source before recovering this chat.');
       }
       this.setState({ status: 'restarting' });

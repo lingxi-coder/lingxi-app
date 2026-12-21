@@ -65,6 +65,8 @@ export const CH_BOTS_MEMORY_DELETE = 'lingxi:bots:memory:delete';
 export const CH_BOTS_SKILLS_LIST = 'lingxi:bots:skills:list';
 /** Invoke(botId) → BotSkillCatalog. Includes runtime prompts and live admission, never skill bodies. */
 export const CH_BOTS_SKILLS_CATALOG = 'lingxi:bots:skills:catalog';
+/** Push the owning Bot id when a live skills update advances. */
+export const CH_BOTS_SKILLS_CHANGED = 'lingxi:bots:skills:changed';
 /** Invoke(`botId: string, name: string`) → `void`. */
 export const CH_BOTS_SKILL_DELETE = 'lingxi:bots:skills:delete';
 /** Invoke(`botId: string, name: string`) → `BotSkillUi`. Copies `~/.lingxi/skills/<name>` into the Bot once; the copy is not kept in step. */
@@ -344,6 +346,9 @@ export interface BotSkillUi {
 export type BotSkillProfile = { mode: 'chat' | 'code' } | { mode: 'custom'; enabled: string[] };
 
 export interface BotSkillEntry extends BotSkillUi {
+  /** Opaque, stable source identity supplied by the bridge. */
+  id: string;
+  workspace?: string;
   source: string;
   chat: boolean;
   code: boolean;
@@ -354,6 +359,7 @@ export interface BotSkillEntry extends BotSkillUi {
 export interface BotSkillCatalog {
   entries: BotSkillEntry[];
   sessions: number;
+  pending?: 'applying' | 'waiting';
   /** A live registry or the detached catalog could not be read. */
   incomplete: boolean;
 }
@@ -443,6 +449,7 @@ export interface BotsApi {
   skills: {
     list(botId: string): Promise<BotSkillUi[]>;
     catalog(botId: string): Promise<BotSkillCatalog>;
+    onChanged?(callback: (botId: string) => void): () => void;
     delete(botId: string, name: string): Promise<void>;
     importFromUser(botId: string, name: string): Promise<BotSkillUi>;
     /** What `importFromUser` can copy: the skills of the owner's configuration, whatever the Bot has. */

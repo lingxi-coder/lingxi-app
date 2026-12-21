@@ -463,10 +463,25 @@ test('deleting a memory asks in the app first and says that chats already had ke
 
 // ---- Skills ----
 
+test('partial or restarting catalogs cannot overwrite a template with an incomplete snapshot', () => {
+  for (const status of [{ incomplete: true }, { incomplete: false, pending: 'applying' as const }]) {
+    const html = render(React.createElement(BotSkillSelection, {
+      catalog: { ...status, sessions: 0, entries: [
+        { id: 'project/a/notes', name: 'notes', workspace: 'Alpha', source: 'project', chat: true, code: true, loaded: 0 },
+      ] },
+      profile: { mode: 'code' }, disabled: false, onChange: noop, refresh: noop, importButton: null,
+    }));
+    assert.match(html, /<button[^>]+disabled=""[^>]*>Custom<\/button>/);
+    assert.match(html, /<button[^>]+disabled=""[^>]*aria-label="notes · Alpha"/);
+    assert.match(html, /<button[^>]+disabled=""[^>]*>Turn all off<\/button>/);
+    assert.doesNotMatch(html, /No running sessions/);
+  }
+});
+
 test('a saved custom selection can be removed while unavailable, and offline rows do not claim to be loaded', () => {
   const html = render(React.createElement(BotSkillSelection, {
     catalog: { sessions: 0, incomplete: false, entries: [
-      { name: 'simplify', source: 'bundled', chat: false, code: true, loaded: 0 },
+      { id: 'bundled/simplify', name: 'simplify', source: 'bundled', chat: true, code: true, loaded: 0 },
     ] },
     profile: { mode: 'custom', enabled: ['plugin:absent'] },
     disabled: false, onChange: noop, refresh: noop, importButton: null,

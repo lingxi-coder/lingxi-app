@@ -409,6 +409,8 @@
   "bots_skills_loaded": "Loaded",
   "bots_skills_not_loaded": "Not loaded",
   "bots_skills_partial": "Loaded in %1$d of %2$d",
+  "bots_skills_applying": "Reloading skills in open sessions…",
+  "bots_skills_waiting": "Saved. Some sessions are waiting to update. The list will refresh automatically.",
   "bots_skills_incomplete": "Some skills or sessions could not be read. Refresh to retry.",
   "bots_skills_missing": "Unavailable",
   "bots_skills_no_results": "No matching skills.",

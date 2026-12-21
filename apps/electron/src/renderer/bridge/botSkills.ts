@@ -33,6 +33,10 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     super({ skills: undefined, loading: false, error: undefined, importing: undefined, deleting: undefined });
   }
 
+  watch(): (() => void) | undefined {
+    return this.api.onChanged?.(id => { if (id === this.botId) void this.load(); });
+  }
+
   async load(): Promise<void> {
     const request = ++this.request;
     this.update({ loading: true });
@@ -99,7 +103,18 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
 
 /** A custom profile is a snapshot, including selections missing from the current workspace. */
 export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[]): Set<string> {
-  return new Set(profile.mode === 'custom' ? profile.enabled : entries.filter(entry => entry[profile.mode]).map(entry => entry.name));
+  if (profile.mode !== 'custom') return new Set(entries.filter(entry => entry[profile.mode]).map(entry => entry.id));
+  // Upgrade a legacy exact-name selection to the matching source identities
+  // when editing. Keep missing selections so an offline session loses nothing.
+  const selected = new Set(profile.enabled);
+  const legacy = new Set(profile.enabled.filter(name => !name.includes('/')));
+  for (const entry of entries) {
+    if (legacy.has(entry.name)) {
+      selected.delete(entry.name);
+      selected.add(entry.id);
+    }
+  }
+  return selected;
 }
 
 export function customSkills(selected: Set<string>, name?: string): BotSkillProfile {

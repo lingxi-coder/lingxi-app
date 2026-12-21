@@ -409,6 +409,8 @@
   "bots_skills_loaded": "已加载",
   "bots_skills_not_loaded": "未加载",
   "bots_skills_partial": "已加载 %1$d / %2$d",
+  "bots_skills_applying": "正在为会话重新加载技能…",
+  "bots_skills_waiting": "已保存，部分会话仍在等待更新。更新完成后将自动刷新。",
   "bots_skills_incomplete": "部分技能或会话暂时无法读取，请刷新重试。",
   "bots_skills_missing": "当前不可用",
   "bots_skills_no_results": "没有匹配的技能。",

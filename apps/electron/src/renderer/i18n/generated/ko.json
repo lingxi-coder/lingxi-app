@@ -375,6 +375,8 @@
   "bots_skills_loaded": "로드됨",
   "bots_skills_not_loaded": "로드 안 됨",
   "bots_skills_partial": "%2$d개 중 %1$d개에서 로드됨",
+  "bots_skills_applying": "세션의 스킬을 다시 로드하는 중…",
+  "bots_skills_waiting": "저장했습니다. 일부 세션의 업데이트가 끝나면 목록이 자동으로 새로 고쳐집니다.",
   "bots_skills_incomplete": "일부 스킬 또는 세션을 읽지 못했습니다. 새로 고침으로 다시 시도하세요.",
   "bots_skills_missing": "현재 사용할 수 없음",
   "bots_skills_no_results": "일치하는 스킬이 없습니다.",

@@ -437,16 +437,16 @@ test('only the skills a Bot does not have yet are offered for import', () => {
 
 test('switching one skill snapshots the entire template and retains unavailable custom selections', () => {
   const rows = [
-    { name: 'simplify', source: 'bundled', chat: false, code: true, loaded: 1 },
-    { name: 'brief', source: 'user', chat: true, code: false, loaded: 0 },
+    { id: 'bundled/local-app', name: 'local-app', source: 'bundled', chat: false, code: true, loaded: 1 },
+    { id: 'user/brief', name: 'brief', source: 'user', chat: true, code: true, loaded: 0 },
   ];
   const chat = selectedSkills({ mode: 'chat' }, rows);
-  assert.deepEqual([...chat], ['brief']);
-  assert.deepEqual([...selectedSkills({ mode: 'code' }, rows)], ['simplify']);
-  assert.deepEqual(customSkills(chat, 'simplify'), { mode: 'custom', enabled: ['brief', 'simplify'] });
-  assert.deepEqual(customSkills(chat, 'brief'), { mode: 'custom', enabled: [] });
+  assert.deepEqual([...chat], ['user/brief']);
+  assert.deepEqual([...selectedSkills({ mode: 'code' }, rows)], ['bundled/local-app', 'user/brief']);
+  assert.deepEqual(customSkills(chat, 'bundled/local-app'), { mode: 'custom', enabled: ['bundled/local-app', 'user/brief'] });
+  assert.deepEqual(customSkills(chat, 'user/brief'), { mode: 'custom', enabled: [] });
   const saved = selectedSkills({ mode: 'custom', enabled: ['brief', 'pending'] }, rows);
-  assert.deepEqual(customSkills(saved, 'brief'), { mode: 'custom', enabled: ['pending'] });
+  assert.deepEqual(customSkills(saved, 'user/brief'), { mode: 'custom', enabled: ['pending'] });
 });
 
 test('importing lists the owner\'s skills the Bot lacks, copies the chosen one once, and shows it among the Bot\'s own', async () => {

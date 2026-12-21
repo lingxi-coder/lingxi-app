@@ -178,7 +178,12 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => { if (devices) setTab('devices'); }, [devices]);
   useEffect(() => { if (sandboxRequest !== undefined) setTab('sandbox'); }, [sandboxRequest]);
   useEffect(() => { if (tab === 'memory') void memory.load(); }, [tab, memory]);
-  useEffect(() => { if (tab === 'skills' && state.bot) void skills.load(); }, [tab, skills, state.bot]);
+  useEffect(() => {
+    if (tab !== 'skills' || !state.bot) return undefined;
+    const unsubscribe = skills.watch();
+    void skills.load();
+    return unsubscribe;
+  }, [tab, skills, state.bot]);
   // The tasks are read when their tab is shown, or the question whether to delete the Bot is asked, and then follow the host's word that they changed.
   const watchingTasks = tab === 'tasks' || deleting !== undefined;
   useEffect(() => {

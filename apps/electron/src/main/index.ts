@@ -52,7 +52,7 @@ import { seedDefaultPluginMarketplaces } from './defaultPluginMarketplaces.js';
 import { ipcMain } from 'electron';
 import { IM_COMMAND, type ImCommand } from '../shared/imChannels.js';
 import { ImChannels } from './imChannels.js';
-import { CH_BOTS_PROMPT_SENT, CH_BOTS_TASKS_CHANGED, CH_BOTS_WORKSPACE_REQUESTS_CHANGED, type BotPromptSentUi, type BotTasksChangedUi, type BotWorkspaceRequestsChangedUi } from '../shared/bots.js';
+import { CH_BOTS_PROMPT_SENT, CH_BOTS_SKILLS_CHANGED, CH_BOTS_TASKS_CHANGED, CH_BOTS_WORKSPACE_REQUESTS_CHANGED, type BotPromptSentUi, type BotTasksChangedUi, type BotWorkspaceRequestsChangedUi } from '../shared/bots.js';
 import { join } from 'node:path';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1311,6 +1311,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         // Remote devices reach a Bot's chats by session id, and its switch decides whether they may.
         openProject: (sessionId) => manager.get(sessionId)?.projectPath,
         changed: () => remotePolicy?.notifySessionsChanged(),
+        skillsChanged: botId => host?.sendToWindows(CH_BOTS_SKILLS_CHANGED, botId),
         deleted: (botId) => { desktop.removeBot(botId); workspaceRequests.dropBot(botId); },
         teamRevoking: (botId) => teamConnector?.botChanged(botId),
         catalogFor: (configHome) => new ProjectSessionCatalog({ ...catalogOptions, configHome }),

@@ -2570,11 +2570,10 @@ pub async fn assemble_with_account_credentials(
         result
     };
     let runtime = assembly.await?;
-    let bot_skill_masks = if let Some(profile) = bot_skill_profile {
-        Some(profile.apply(&mut *runtime.shared_command_registry.write().await))
-    } else {
-        None
-    };
+    let is_bot = bot_skill_profile.is_some();
+    if let Some(profile) = bot_skill_profile {
+        profile.apply(&mut *runtime.shared_command_registry.write().await);
+    }
     if cold_resume.is_some() {
         tracing::info!(
             duration_ms = assembly_started_at.elapsed().as_millis(),
@@ -2849,7 +2848,7 @@ pub async fn assemble_with_account_credentials(
         Some(runtime.shared_command_registry.clone()),
     )
     .with_workspace_commands(workspace_commands)
-    .with_bot_skill_masks(bot_skill_masks)
+    .with_bot_skill_catalog(is_bot)
     .with_side_chat_runtime(
         runtime.orchestrator.clone(),
         runtime.side_chat_factory.clone(),

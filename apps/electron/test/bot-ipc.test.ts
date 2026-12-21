@@ -63,7 +63,7 @@ function setup(t: { after(fn: () => void): void }, tasks: BotsUiTasks = noTasks,
       botSkillCatalog: async (cwd, folders) => {
         calls.push(['skillCatalog', configHome, cwd, folders]);
         return JSON.stringify({ botSkills: [
-          { name: 'simplify', description: 'Check work', chat: false, code: true, source: 'bundled', loaded: null, directory: '/private' },
+          { id: 'bundled/simplify', name: 'simplify', description: 'Check work', chat: true, code: true, source: 'bundled', loaded: null, directory: '/private' },
         ] });
       },
       list: async () => ({ sessions: [] }),
@@ -353,7 +353,7 @@ test('Bot skill settings use the isolated catalog, persist independently and nev
   const one = await s.call(CH_BOTS_CREATE, { name: 'One' });
   const two = await s.call(CH_BOTS_CREATE, { name: 'Two' });
   assert.deepEqual(await s.call(CH_BOTS_SKILLS_CATALOG, one.botId), {
-    sessions: 0, incomplete: false, entries: [{ name: 'simplify', source: 'bundled', description: 'Check work', chat: false, code: true, loaded: 0 }],
+    sessions: 0, incomplete: false, entries: [{ id: 'bundled/simplify', name: 'simplify', source: 'bundled', description: 'Check work', chat: true, code: true, loaded: 0 }],
   });
   assert.deepEqual(s.calls.find(row => row[0] === 'skillCatalog'), ['skillCatalog', s.store.homeDir(one.botId),
     s.store.workspaceDir(one.botId), []]);

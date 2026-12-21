@@ -375,6 +375,8 @@
   "bots_skills_loaded": "読み込み済み",
   "bots_skills_not_loaded": "未読み込み",
   "bots_skills_partial": "%2$d 件中 %1$d 件で読み込み済み",
+  "bots_skills_applying": "セッションのスキルを再読み込みしています…",
+  "bots_skills_waiting": "保存しました。一部のセッションは更新待ちです。反映後に一覧が自動で更新されます。",
   "bots_skills_incomplete": "一部のスキルまたはセッションを読み取れません。更新して再試行してください。",
   "bots_skills_missing": "現在利用不可",
   "bots_skills_no_results": "一致するスキルがありません。",

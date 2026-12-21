@@ -323,8 +323,17 @@ export class BotsUi {
       [CH_BOTS_MEMORY_DELETE]: async (id, name): Promise<void> => { await content.deleteMemory(botId(id), memoryName(name)); },
       [CH_BOTS_SKILLS_LIST]: (id) => content.listSkills(botId(id)),
       [CH_BOTS_SKILLS_CATALOG]: (id) => service.skillCatalog(botId(id)),
-      [CH_BOTS_SKILL_DELETE]: async (id, name): Promise<void> => { await content.deleteSkill(botId(id), skillName(name)); },
-      [CH_BOTS_SKILL_IMPORT]: (id, name) => content.importUserSkill(botId(id), skillName(name)),
+      [CH_BOTS_SKILL_DELETE]: async (id, name): Promise<void> => {
+        const owner = botId(id);
+        await content.deleteSkill(owner, skillName(name));
+        service.skillFilesChanged(owner);
+      },
+      [CH_BOTS_SKILL_IMPORT]: async (id, name) => {
+        const owner = botId(id);
+        const imported = await content.importUserSkill(owner, skillName(name));
+        service.skillFilesChanged(owner);
+        return imported;
+      },
       [CH_BOTS_SKILLS_IMPORTABLE]: () => content.listImportableSkills(),
       [CH_BOTS_TASKS_LIST]: (id): BotTasksUi => tasks.forOwner(botId(id)),
       [CH_BOTS_TASK_CANCEL]: (id, task): void => { tasks.cancelForOwner(botId(id), taskId(task)); },

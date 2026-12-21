@@ -2,13 +2,44 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { collectBotSkills } from '../src/main/bots/skillCatalog.js';
-import { BotSkillsController } from '../src/renderer/bridge/botSkills';
+import { BotSkillsController, customSkills, selectedSkills } from '../src/renderer/bridge/botSkills';
 import type { BotSkillCatalog } from '../src/shared/bots.js';
 
 const entry = (name: string, loaded: boolean | null) => ({
-  name, loaded, description: name, source: 'bundled', chat: false, code: true,
+  id: `bundled/${name}`, name, loaded, description: name, source: 'bundled', chat: false, code: true,
 });
 const read = (...rows: unknown[]) => async () => JSON.stringify({ botSkills: rows });
+
+test('colliding workspace skills retain stable individual switches in either session order', async () => {
+  const first = { ...entry('notes', true), source: 'project', id: 'project/first/notes', workspace: 'A', description: 'First' };
+  const second = { ...first, id: 'project/second/notes', workspace: 'B', description: 'Second', loaded: false };
+  const collect = (reverse: boolean) => collectBotSkills(read(first, second), reverse
+    ? [read(second), read(first)] : [read(first), read(second)]);
+  const { entries } = await collect(false);
+  assert.deepEqual(entries, (await collect(true)).entries);
+  assert.deepEqual(entries.map(row => [row.workspace, row.description, row.loaded]), [['A', 'First', 1], ['B', 'Second', 0]]);
+  const base = selectedSkills({ mode: 'code' }, entries);
+  assert.deepEqual(customSkills(base, first.id), { mode: 'custom', enabled: [second.id] });
+  assert.deepEqual(selectedSkills({ mode: 'custom', enabled: ['notes'] }, entries), base);
+});
+
+test('settings observe completion from their Bot only and unsubscribe when closed', async () => {
+  let publish: ((id: string) => void) | undefined;
+  let reads = 0;
+  const controller = new BotSkillsController({
+    list: async () => [], listImportable: async () => [], delete: async () => {}, importFromUser: async (_, name) => ({ name }),
+    catalog: async () => ({ sessions: ++reads, entries: [], incomplete: false }),
+    onChanged: next => { publish = next; return () => { publish = undefined; }; },
+  }, 'one');
+  const unsubscribe = controller.watch();
+  publish!('two');
+  assert.equal(reads, 0);
+  publish!('one');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(controller.getSnapshot().catalog?.sessions, 1);
+  unsubscribe!();
+  assert.equal(publish, undefined);
+});
 
 test('live skill status counts each responding session once, including runtime-only and disabled entries', async () => {
   const catalog = await collectBotSkills(

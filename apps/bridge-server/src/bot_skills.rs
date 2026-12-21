@@ -1,8 +1,11 @@
 //! Bot skill templates and the model-facing state of a running Bot.
 //! A template selects skills only. It never changes the transcript's conversation mode.
 use command_api::{builtins, CommandRegistry, CommandSource, SlashCommand, SlashCommandKind};
+use harness_runtime::desktop::mode_allows_skill;
+use lingxi_core::host::session_context::ConversationMode;
 use serde::Deserialize;
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
@@ -10,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub enum Profile {
     Chat,
     Code,
-    Custom { enabled: Vec<String> },
+    Custom { enabled: HashSet<String> },
 }
 
 fn eligible(command: &SlashCommand) -> bool {
@@ -27,78 +30,77 @@ fn eligible(command: &SlashCommand) -> bool {
         )
 }
 
-// Respect the session-modes declaration, including the default for legacy
-// skills. Desktop only registers local-app in Code even if its file names both.
-fn in_template(command: &SlashCommand, mode: &str) -> bool {
-    if mode == "chat"
-        && command.loaded_from.as_deref() == Some(harness_runtime::local_apps::SKILL_LOADED_FROM)
-    {
-        return false;
-    }
-    let modes = match &command.kind {
-        SlashCommandKind::Markdown { frontmatter, .. }
-        | SlashCommandKind::Plugin { frontmatter, .. }
-        | SlashCommandKind::Bundled { frontmatter, .. } => frontmatter.session_modes.as_ref(),
+fn in_template(command: &SlashCommand, mode: ConversationMode) -> bool {
+    mode_allows_skill(mode, command.loaded_from.as_deref())
+}
+
+// Use the resolved disk source, not the order of open chats. No absolute
+// paths leave the bridge or need to be stored in bot.json.
+fn project_file(command: &SlashCommand) -> Option<&Path> {
+    match &command.kind {
+        SlashCommandKind::Markdown { file_path, .. }
+            if matches!(
+                crate::router::command_source_string(command.source),
+                "project" | "local"
+            ) =>
+        {
+            Some(file_path)
+        }
         _ => None,
-    };
-    modes.map_or(mode == "code", |modes| modes.iter().any(|m| m == mode))
+    }
+}
+
+fn skill_id(command: &SlashCommand, name: &str) -> String {
+    let source = crate::router::command_source_string(command.source);
+    if let Some(file) = project_file(command) {
+        let digest = format!("{:x}", Sha256::digest(file.as_os_str().as_encoded_bytes()));
+        format!("{source}/{digest:.24}/{name}")
+    } else {
+        format!("{source}/{name}")
+    }
 }
 
 impl Profile {
-    /// Both the Skill tool and the prompt listing read this same registry.
-    pub(crate) fn apply(self, registry: &mut CommandRegistry) -> HashSet<String> {
-        let names = match self {
-            Self::Custom { enabled } => enabled,
-            Self::Chat | Self::Code => {
-                let mode = if matches!(self, Self::Chat) {
-                    "chat"
-                } else {
-                    "code"
-                };
-                registry
-                    .list_all()
-                    .into_iter()
-                    .filter(|c| eligible(c) && in_template(c, mode))
-                    .filter_map(|c| c.name.string_at("").map(str::to_owned))
-                    .collect()
-            }
-        };
-        let selected = names.iter().cloned().collect::<HashSet<_>>();
-        registry.set_session_skill_allowlist(Some(names));
-        // The general session allowlist also grants "vendor:notes" for "notes".
-        // The picker has independent switches. Keep an unselected qualified
-        // command manually invocable but out of the model's loader and listing.
-        let collisions: Vec<_> = registry
-            .list_all()
-            .into_iter()
-            .filter(|command| {
-                eligible(command)
-                    && command
-                        .name
-                        .string_at("")
-                        .is_some_and(|name| name.contains(':') && !selected.contains(name))
-                    && registry.session_skill_allowed(command)
-            })
-            .cloned()
-            .collect();
-        let mut masked = HashSet::new();
-        for mut command in collisions {
-            masked.insert(command.name.string_at("").unwrap().to_owned());
-            command.disable_model_invocation = true;
-            registry.register_command(command);
+    fn allows(&self, command: &SlashCommand) -> bool {
+        if !eligible(command) {
+            return false;
         }
-        masked
+        match self {
+            Self::Chat => in_template(command, ConversationMode::Chat),
+            Self::Code => in_template(command, ConversationMode::Code),
+            Self::Custom { enabled } => command.name.string_at("").is_some_and(|name| {
+                // Older Bot records used exact command names. New selections
+                // always carry the source and, for project skills, file identity.
+                enabled.contains(&skill_id(command, name))
+                    || (!name.contains('/') && enabled.contains(name))
+            }),
+        }
+    }
+
+    pub(crate) fn apply(self, registry: &mut CommandRegistry) {
+        registry.set_session_skill_filter(move |command| self.allows(command));
+        // Replace the temporary deny-all used during Bot assembly. The
+        // native allowlist's alias/suffix expansion is not a Bot selection.
+        registry.set_session_skill_allowlist(None);
     }
 }
 
-/// The detached settings reader has no model, session, credentials, plugin
-/// lifecycle or connected servers. Reuse the command producers and markdown
-/// parser, then let live sessions supply their additional commands and gates.
+/// Resolve each workspace as its own session would. Passing every folder as
+/// an extra root of a single registry would shadow same-named project skills.
 pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> String {
-    catalog(&preview_registry(home, cwd, folders).await, None)
+    let mut skills = BTreeMap::new();
+    for root in std::iter::once(cwd).chain(folders.iter().map(PathBuf::as_path)) {
+        let registry = preview_registry(home, root).await;
+        for row in rows(&registry, false) {
+            skills
+                .entry(row["id"].as_str().unwrap().to_owned())
+                .or_insert(row);
+        }
+    }
+    serde_json::json!({"botSkills": skills.into_values().collect::<Vec<_>>()}).to_string()
 }
 
-async fn preview_registry(home: &Path, cwd: &Path, folders: &[PathBuf]) -> CommandRegistry {
+async fn preview_registry(home: &Path, cwd: &Path) -> CommandRegistry {
     let mut reg = CommandRegistry::new();
     builtins::register_all_builtin_commands(&mut reg);
     let cron = std::env::var("CLAUDE_CODE_DISABLE_CRON")
@@ -112,37 +114,20 @@ async fn preview_registry(home: &Path, cwd: &Path, folders: &[PathBuf]) -> Comma
         media_root,
         CommandSource::Bundled,
     );
-    let mut media_command = command_api::build_skill_command(&media, CommandSource::Bundled);
-    if let SlashCommandKind::Markdown { frontmatter, .. } = &mut media_command.kind {
-        frontmatter.session_modes = Some(vec!["chat".into(), "code".into()]);
-    }
-    reg.register_command(media_command);
+    reg.register_command(command_api::build_skill_command(
+        &media,
+        CommandSource::Bundled,
+    ));
     let managed = lingxi_core::host::live_sessions::managed_settings_dir();
     let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
-    // Include all bound folders in the picker. A project skill can be available
-    // in its own workspace without being loaded in the Bot's other chats.
-    let roots = |tier: &str| {
-        folders
-            .iter()
-            .map(|dir| dir.join(branding::DOT_DIR).join(tier))
-            .collect::<Vec<_>>()
-    };
-    builtins::load_and_register_custom_commands_with_roots(
-        &mut reg,
-        cwd,
-        home,
-        &managed,
-        &user,
-        &roots("commands"),
-    )
-    .await;
+    builtins::load_and_register_custom_commands(&mut reg, cwd, home, &managed, &user).await;
     builtins::load_and_register_skill_commands_with_roots(
         &mut reg,
         cwd,
         home,
         Some(&managed),
         &user,
-        &roots("skills"),
+        &[],
     )
     .await;
     harness_runtime::inline_visualization::register_skill(
@@ -159,68 +144,66 @@ async fn preview_registry(home: &Path, cwd: &Path, folders: &[PathBuf]) -> Comma
     reg
 }
 
-/// Only names and descriptions leave the registry. A detached preview never
-/// asserts that a skill is loaded. Live means the model can resolve it through Skill.
-pub(crate) fn catalog(registry: &CommandRegistry, live: Option<&HashSet<String>>) -> String {
-    let skills: Vec<_> = registry
+fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
+    registry
         .list_all()
         .into_iter()
+        .filter(|c| eligible(c))
         .filter_map(|command| {
             let name = command.name.string_at("")?;
-            if !eligible(command) && !live.is_some_and(|masked| masked.contains(name)) {
-                return None;
-            }
+            let project = project_file(command)
+                .and_then(|file| {
+                    file.ancestors()
+                        .find(|p| p.file_name().is_some_and(|s| s == branding::DOT_DIR))
+                })
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str());
             Some(serde_json::json!({
+                "id": skill_id(command, name),
                 "name": name,
+                "workspace": project,
                 "description": command.description.string_at("").unwrap_or_default(),
                 "source": crate::router::command_source_string(command.source),
-                "chat": in_template(command, "chat"),
-                "code": in_template(command, "code"),
-                "loaded": live.map(|_| eligible(command) && registry.session_skill_allowed(command)),
+                "chat": in_template(command, ConversationMode::Chat),
+                "code": in_template(command, ConversationMode::Code),
+                "loaded": live.then(|| registry.session_skill_allowed(command)),
             }))
         })
-        .collect();
-    serde_json::json!({"botSkills": skills}).to_string()
+        .collect()
+}
+
+pub(crate) fn catalog(registry: &CommandRegistry) -> String {
+    serde_json::json!({"botSkills": rows(registry, true)}).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
-        let catalog_json = catalog(registry, live.then_some(&HashSet::new()));
-        serde_json::from_str::<serde_json::Value>(&catalog_json).unwrap()["botSkills"]
-            .as_array()
-            .unwrap()
-            .clone()
-    }
-
     #[test]
-    fn bot_skills_grants_do_not_enable_unselected_namespaced_skills() {
+    fn bot_skills_policy_tracks_reregistration_and_late_commands() {
         let mut registry = CommandRegistry::new();
         builtins::register_bundled_skills(&mut registry, true);
         let mut scoped = registry.resolve(&"simplify".into()).unwrap().clone();
         scoped.name = "project:simplify".into();
-        registry.register_command(scoped);
-        let masked = Profile::Custom {
-            enabled: vec!["simplify".into()],
+        registry.register_command(scoped.clone());
+        Profile::Custom {
+            enabled: HashSet::from(["bundled/simplify".into()]),
         }
         .apply(&mut registry);
-        assert!(
-            registry
-                .resolve(&"project:simplify".into())
-                .unwrap()
-                .disable_model_invocation
-        );
-        let result: serde_json::Value =
-            serde_json::from_str(&catalog(&registry, Some(&masked))).unwrap();
-        let entries = result["botSkills"].as_array().unwrap();
-        assert!(entries
-            .iter()
-            .any(|e| e["name"] == "simplify" && e["loaded"] == true));
-        assert!(entries
-            .iter()
-            .any(|e| e["name"] == "project:simplify" && e["loaded"] == false));
+        for name in ["project:simplify", "new:simplify"] {
+            scoped.name = name.into();
+            registry.register_command(scoped.clone());
+            let command = registry.resolve(&name.into()).unwrap();
+            assert!(registry.execution_allowed(command));
+            assert!(!registry.session_skill_allowed(command));
+        }
+        assert!(registry.session_skill_allowed(registry.resolve(&"simplify".into()).unwrap()));
+        Profile::Code.apply(&mut registry);
+        scoped.name = "late".into();
+        registry.register_command(scoped);
+        assert!(registry.session_skill_allowed(registry.resolve(&"late".into()).unwrap()));
     }
 
     #[tokio::test]
@@ -241,7 +224,7 @@ mod tests {
             );
             std::fs::write(path.join("SKILL.md"), markdown).unwrap();
         }
-        let mut registry = preview_registry(&home, &cwd, &[]).await;
+        let mut registry = preview_registry(&home, &cwd).await;
         let offline = rows(&registry, false);
         assert!(offline.iter().all(|row| row["loaded"].is_null()
             && row["name"] != "manual"
@@ -259,22 +242,26 @@ mod tests {
         Profile::Chat.apply(&mut registry);
         assert!(loaded(&registry, "bot-brief"));
         assert!(loaded(&registry, "document-authoring"));
-        assert!(!loaded(&registry, "simplify"));
+        assert!(loaded(&registry, "simplify"));
         assert!(!loaded(&registry, "local-app"));
-        assert!(!loaded(&registry, "legacy"));
+        assert!(loaded(&registry, "legacy"));
         Profile::Code.apply(&mut registry);
         assert!(loaded(&registry, "local-app"));
         assert!(loaded(&registry, "simplify"));
         assert!(loaded(&registry, "legacy"));
-        assert!(!loaded(&registry, "bot-brief"));
+        assert!(loaded(&registry, "bot-brief"));
         Profile::Custom {
-            enabled: vec!["bot-brief".into(), "simplify".into(), "decision".into()],
+            enabled: HashSet::from([
+                "user/bot-brief".into(),
+                "bundled/simplify".into(),
+                "bundled/decision".into(),
+            ]),
         }
         .apply(&mut registry);
         assert!(loaded(&registry, "bot-brief") && loaded(&registry, "simplify"));
         assert!(!loaded(&registry, "legacy") && !loaded(&registry, "decision"));
         Profile::Custom {
-            enabled: Vec::new(),
+            enabled: HashSet::new(),
         }
         .apply(&mut registry);
         assert!(rows(&registry, true)

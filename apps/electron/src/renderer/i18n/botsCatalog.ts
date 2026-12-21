@@ -984,6 +984,20 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "%2$d 件中 %1$d 件で読み込み済み",
     "ko": "%2$d개 중 %1$d개에서 로드됨"
   },
+  "bots_skills_applying": {
+    "zh-Hans": "正在为会话重新加载技能…",
+    "zh-Hant": "正在為對話重新載入技能…",
+    "en": "Reloading skills in open sessions…",
+    "ja": "セッションのスキルを再読み込みしています…",
+    "ko": "세션의 스킬을 다시 로드하는 중…"
+  },
+  "bots_skills_waiting": {
+    "zh-Hans": "已保存，部分会话仍在等待更新。更新完成后将自动刷新。",
+    "zh-Hant": "已儲存，部分對話仍在等候更新。更新完成後將自動重新整理。",
+    "en": "Saved. Some sessions are waiting to update. The list will refresh automatically.",
+    "ja": "保存しました。一部のセッションは更新待ちです。反映後に一覧が自動で更新されます。",
+    "ko": "저장했습니다. 일부 세션의 업데이트가 끝나면 목록이 자동으로 새로 고쳐집니다."
+  },
   "bots_skills_incomplete": {
     "zh-Hans": "部分技能或会话暂时无法读取，请刷新重试。",
     "zh-Hant": "部分技能或對話暫時無法讀取，請重新整理再試。",

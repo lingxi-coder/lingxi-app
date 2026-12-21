@@ -777,8 +777,8 @@ pub struct EngineCommandRouter {
     /// present it lets the router emit `SlashCommandCatalog` pulls and
     /// `CommandsChanged` pushes from the same live registry snapshot.
     slash_registry: Option<Arc<RwLock<CommandRegistry>>>,
-    /// Names masked separately from the registry's suffix-matching grants.
-    bot_skill_masks: Option<std::collections::HashSet<String>>,
+    /// Only isolated Bot sessions answer the Bot settings query.
+    bot_skill_catalog: bool,
     /// Ready parent and isolated recipe for RAM-only child conversations.
     side_chat_runtime: Option<(
         Arc<orchestrator::ConversationOrchestrator>,
@@ -1562,7 +1562,7 @@ impl EngineCommandRouter {
             tasks,
             dispatcher,
             slash_registry,
-            bot_skill_masks: None,
+            bot_skill_catalog: false,
             side_chat_runtime: None,
             side_chat_manager: tokio::sync::Mutex::new(None),
             session_store: None,
@@ -1604,11 +1604,8 @@ impl EngineCommandRouter {
         self
     }
 
-    pub(crate) fn with_bot_skill_masks(
-        mut self,
-        masks: Option<std::collections::HashSet<String>>,
-    ) -> Self {
-        self.bot_skill_masks = masks;
+    pub(crate) fn with_bot_skill_catalog(mut self, enabled: bool) -> Self {
+        self.bot_skill_catalog = enabled;
         self
     }
 

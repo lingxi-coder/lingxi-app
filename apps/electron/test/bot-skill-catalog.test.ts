@@ -124,3 +124,29 @@ test('same workspace basenames use short disambiguating suffixes until labeled',
   assert.deepEqual(result.entries.map(row => row.workspace), ['one/repo', 'two/repo']);
   assert.ok(!JSON.stringify(result).includes('/tmp/test'));
 });
+
+test('opening settings waits for a superseding session refresh and shares plugin discovery', async () => {
+  const next = Promise.withResolvers<BotSkillCatalog>();
+  let publish: ((id: string) => void) | undefined;
+  let reads = 0;
+  let discoveries = 0;
+  const panel = new BotSkillsController({
+    create: async (_, { name }) => ({ name }), delete: async () => {}, list: async () => [],
+    listImportable: async () => { discoveries++; return [{ name: 'daily' }]; },
+    importFromUser: async (_, name) => ({ name }),
+    catalog: async () => ++reads === 1 ? { sessions: 0, incomplete: false, entries: [] } : next.promise,
+    onChanged: callback => { publish = callback; return () => { publish = undefined; }; },
+  }, 'owner');
+  const stop = panel.watch();
+  let completed = false;
+  const first = panel.load().then(() => { completed = true; });
+  publish!('owner');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(completed, false);
+  next.resolve({ sessions: 1, incomplete: false, entries: [] });
+  await first;
+  assert.equal(panel.getSnapshot().catalog?.sessions, 1);
+  assert.deepEqual(panel.getSnapshot().available, [{ name: 'daily' }]);
+  assert.equal(discoveries, 1);
+  stop?.();
+});

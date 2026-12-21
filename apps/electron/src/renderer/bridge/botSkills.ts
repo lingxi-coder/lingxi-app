@@ -35,6 +35,7 @@ export interface BotSkillsState {
 
 export class BotSkillsController extends ObservableState<BotSkillsState> {
   private request = 0;
+  private latestRead?: Promise<void>;
   private inventory?: Promise<BotSkillInventory>;
 
   constructor(private readonly api: BotsApi['skills'], private readonly botId: string) {
@@ -45,8 +46,14 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     return this.api.onChanged?.(id => { if (id === null || id === this.botId) void this.load(id === this.botId); });
   }
 
-  async load(runtimeChange = false): Promise<void> {
+  load(runtimeChange = false): Promise<void> {
     const request = ++this.request;
+    const read = this.readCatalog(request, runtimeChange);
+    if (request === this.request) this.latestRead = read;
+    return read;
+  }
+
+  private async readCatalog(request: number, runtimeChange: boolean): Promise<void> {
     this.update({ loading: true });
     // A session changing does not change the owner's Desktop plugin archives.
     // Reuse the inventory, but always recheck names against the live catalog.
@@ -57,7 +64,9 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     const [files, catalog, imports] = await Promise.allSettled([
       this.api.list(this.botId), this.api.catalog(this.botId), this.inventory,
     ]);
-    if (request !== this.request) return;
+    // A connection notification can supersede the initial load. Its caller
+    // must see the replacement snapshot before opening the import dialog.
+    if (request !== this.request) return this.latestRead;
     if (imports.status === 'rejected') this.inventory = undefined;
     const reserved = imports.status === 'fulfilled' ? imports.value.reserved ?? [] : [];
     const names = catalog.status === 'fulfilled' ? workspaceSkillNames(catalog.value.entries) : [];

@@ -243,7 +243,7 @@ test('Desktop choices are private until added and account selection is scoped an
 const model = 'custom/model-a';
 const name = 'notes-for-check';
 
-async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false, target = name) {
+async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false, target = name, discovery = false) {
   let sentToolCall = false;
   const requests: string[] = [];
   const firstRequest = Promise.withResolvers<void>();
@@ -256,7 +256,7 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
     const completion = { id: 'chatcmpl-local', created: Math.floor(Date.now() / 1000), model: 'model-a' };
     if (!request.stream) {
       // The permission classifier is a separate, non-streaming model call.
-      const content = body.includes(target) ? '<block>no</block>' : '<block>yes</block>';
+      const content = body.includes(target) || (discovery && body.includes('pwd')) ? '<block>no</block>' : '<block>yes</block>';
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ...completion, object: 'chat.completion',
         choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
@@ -269,7 +269,14 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
       ...completion, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }],
     }) + '\n\n');
     send({ role: 'assistant' });
-    if (tool && !sentToolCall) {
+    if (discovery && requests.length === 1) {
+      // Existing Runtime discovery runs after the first shell/edit tool.
+      // A read-only pwd advances the turn without changing any workspace.
+      send({ tool_calls: [{ index: 0, id: 'call_directory', type: 'function', function: {
+        name: 'Bash', arguments: JSON.stringify({ command: 'pwd', description: 'Show the test directory' }),
+      } }] });
+      send({}, 'tool_calls');
+    } else if (tool && !sentToolCall) {
       sentToolCall = true;
       firstRequest.resolve();
       if (changeWhileBusy) await reply.promise;
@@ -844,4 +851,63 @@ test('batch export preserves nested assets and original names without deriving a
     assert.ok(state.skills!.some(item => item.originalName === originalName));
   }
   t.diagnostic('16 ZIP prompts and 2 personal skills imported with a single discovery. Names and nested files survived reopening.');
+});
+
+function searchResults(request: string): string[] {
+  const header = 'Skills relevant to your task:\n\n';
+  const names: string[] = [];
+  JSON.parse(request, (_key, value) => {
+    if (typeof value === 'string' && value.includes(header)) {
+      for (const line of value.split(header)[1]!.split('\n\n')[0]!.split('\n')) {
+        if (line.startsWith('- ')) names.push(line.slice(2).split(': ')[0]!);
+      }
+    }
+    return value;
+  });
+  return names.sort();
+}
+
+test('Skill Search uses the active Bot before truncation and excludes disabled prompts before the call', { timeout: 210_000 }, async t => {
+  const f = isolatedBots(t);
+  const target = 'zzzz-layout-notes';
+  const description = 'OUTSIDE-THE-DISPLAY-BUDGET ' + 'Layout notes for a document. '.repeat(18);
+  const query = 'Show the directory and create a document for the weekly layout check with project-recap and manual-recap.';
+  const folder = f.folder('search-workspace');
+  writeSkill(join(folder, '.lingxi'), 'project-recap', 'Project recap');
+  const results: string[][] = [];
+  for (const selected of [true, false]) {
+    const bot = f.service.create({ name: selected ? 'Enabled' : 'Disabled', model, sandbox, workspaces: [{ path: folder, mode: 'read' }] });
+    const id = bot.bot_id;
+    const home = f.store.homeDir(id);
+    fixtureFile(join(home, 'skills/manual-recap/SKILL.md'), '---\ndescription: Manual\ndisable-model-invocation: true\n---\nManual.');
+    // This source is present even when only its name fits in the initial reminder.
+    for (let i = 0; i < 220; i++) writeSkill(home, 'layout-test-' + i, 'Page templates for printed reports. '.repeat(14));
+    const { requests } = await localModel(t, f, home, 'Skill', false, target, true);
+    const ref = await f.service.openSession(id, undefined, undefined, true, bot.workspaces[0]!.id);
+    const runtime = f.manager.get(ref.sessionId)!;
+    fixtureFile(join(home, 'skills', target, 'SKILL.md'), '---\ndescription: ' + description + '\nwhen_to_use: weekly layout check\n---\nPRIVATE-NOTES-MARKER\n');
+    await runtime.dispatchCommand({ type: 'run_slash_command', raw: '/reload-skills', images: [] });
+    await until(async () => JSON.parse(await runtime.botSkillCatalog()).botSkills.some((row: { name: string }) =>
+      row.name === target && !runtime.hasActiveWork), 'Late skill did not reload');
+    if (!selected) {
+      const catalog = await f.service.skillCatalog(id);
+      const keep = catalog.entries.filter(row => row.name.startsWith('layout-test-')).map(row => row.id);
+      await f.save(id, { mode: 'custom', enabled: keep });
+      await f.service.settled();
+    }
+    const turn = await runtime.runHostTurn(query, { signal: AbortSignal.timeout(65_000) });
+    assert.equal(turn.status, 'completed', turn.error);
+    assert.equal(modelSkills(requests[0]!).includes(target), selected);
+    assert.ok(!requests[0]!.includes('OUTSIDE-THE-DISPLAY-BUDGET'));
+    // Inspect the search recommendation *before* the deterministic endpoint
+    // requests the same skill in both sessions, including the denied case.
+    const found = searchResults(requests[1]!);
+    results.push(found);
+    t.diagnostic(JSON.stringify({ selected, found, description: requests[1]!.includes('OUTSIDE-THE-DISPLAY-BUDGET'),
+      body: requests.some(request => request.includes('PRIVATE-NOTES-MARKER')) }));
+    assert.equal(requests[1]!.includes('OUTSIDE-THE-DISPLAY-BUDGET'), selected);
+    assert.equal(requests.some(body => body.includes('PRIVATE-NOTES-MARKER')), selected);
+    if (!selected) assert.match(requests[2]!, /Unknown skill/);
+  }
+  assert.deepEqual(results, [['document-authoring', 'project-recap', target], []]);
 });

@@ -2197,6 +2197,7 @@ pub async fn assemble_with_account_credentials(
     if bot_skill_profile.is_some() {
         // Resolve templates against registered commands before serving requests.
         cfg.session_skill_allowlist = Some(Vec::new());
+        cfg.session_skill_search = true;
     }
     let cold_start =
         !cfg.restore_draft && !cfg.defer_session_start && cfg.session_transcript_path.is_some();

@@ -351,6 +351,15 @@ export class BotContent {
           if (occupied.has(key(name))) throw new Error('This name is already used by a command or skill.');
           occupied.add(key(name));
         }
+        // An unavailable selection still belongs to its original file. Do not
+        // allocate that identity to a different source when a draft is rebased.
+        const saved = this.store.get(botId).skillProfile;
+        if (saved?.mode === 'custom') {
+          const drafted = new Set(imports.map(item => 'user/' + item.name));
+          for (const id of saved.enabled) {
+            if (id.startsWith('user/') && !drafted.has(id)) occupied.add(key(id.slice(5)));
+          }
+        }
         inventory.choices = assignSkillNames(inventory.choices, occupied, catalog.caseInsensitive);
         for (const name of names) inventory.reserved.add(name);
       }

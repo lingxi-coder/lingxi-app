@@ -342,7 +342,7 @@ function folderInput(folder: BotWorkspaceInputUi): BotWorkspaceInputUi {
   return { path: folder.path, mode: folder.mode, ...(label ? { label } : {}) };
 }
 
-function sameFolders(left: readonly BotWorkspaceInputUi[], right: readonly BotWorkspaceInputUi[]): boolean {
+export function sameFolders(left: readonly BotWorkspaceInputUi[], right: readonly BotWorkspaceInputUi[]): boolean {
   return left.length === right.length && left.every((folder, index) => {
     const other = right[index]!;
     return folder.path === other.path && folder.mode === other.mode && (folder.label?.trim() || undefined) === (other.label?.trim() || undefined);

@@ -21,6 +21,9 @@ export function compatibleSideContext(raw: string): string {
   return raw;
 }
 
+/** A single invalid child must not abort a healthy transport. */
+class ChildRestoreError extends Error {}
+
 interface PendingRestore {
   resolve(): void;
   reject(error: Error): void;
@@ -141,7 +144,7 @@ export class SideChatRecovery {
     }
     if (event.type === 'side_chat_error' && event.side_id) {
       if (!event.request_id) this.cancelEnd(event.side_id);
-      this.pending.get(event.side_id)?.reject(new Error(event.message));
+      this.pending.get(event.side_id)?.reject(new ChildRestoreError(event.message));
     }
     if (event.type === 'side_chat_ended') {
       this.dirty.delete(event.side_id);
@@ -171,19 +174,29 @@ export class SideChatRecovery {
 
   /** Reconcile a live transport without replaying turns or replacing
    * children that the same engine retained. */
-  async restoreMissing(live: ReadonlySet<string>, send: (command: ClientCommand) => void): Promise<void> {
+  get ids(): string[] { return [...this.checkpoints.keys()]; }
+
+  async restoreMissing(live: ReadonlySet<string>, send: (command: ClientCommand) => void,
+    failed?: (id: string, error: Error) => void): Promise<void> {
     const generation = this.generation;
     for (const [id, checkpoint] of [...this.checkpoints]) {
       if (generation !== this.generation) return;
       if (live.has(id) || this.ending.has(id) || this.pending.has(id) || !this.checkpoints.has(id)) continue;
-      await this.restore(send, [[id, checkpoint]]);
+      try {
+        await this.restore(send, [[id, checkpoint]]);
+      } catch (error) {
+        if (generation !== this.generation) return;
+        if (!(error instanceof ChildRestoreError)) throw error;
+        // Preserve the checkpoint for a later retry with a compatible engine.
+        failed?.(id, error);
+      }
     }
   }
 
   async restore(send: (command: ClientCommand) => void, entries = [...this.checkpoints]): Promise<void> {
     for (const [id, checkpoint] of entries) {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error('Side Chat recovery timed out.')), 15_000);
+        const timer = setTimeout(() => finish(new ChildRestoreError('Side Chat recovery timed out.')), 15_000);
         timer.unref();
         const finish = (error?: Error): void => {
           clearTimeout(timer);

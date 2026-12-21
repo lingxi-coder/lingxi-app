@@ -251,7 +251,7 @@ test('Desktop choices are private until added and account selection is scoped an
 const model = 'custom/model-a';
 const name = 'notes-for-check';
 
-async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false, target = name, discovery = false) {
+async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false, target = name, discovery: boolean | 'after-skill' = false) {
   let sentToolCall = false;
   let summarizing = false;
   const requests: string[] = [];
@@ -278,7 +278,7 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
       ...completion, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }],
     }) + '\n\n');
     send({ role: 'assistant' });
-    if (discovery && requests.length === 1) {
+    if (discovery && requests.length === (discovery === 'after-skill' ? 2 : 1)) {
       // Existing Runtime discovery runs after the first shell/edit tool.
       // A read-only pwd advances the turn without changing any workspace.
       send({ tool_calls: [{ index: 0, id: 'call_directory', type: 'function', function: {
@@ -972,6 +972,26 @@ test('Skill Search uses the active Bot before truncation and excludes disabled p
   assert.deepEqual(results, [['document-authoring', 'project-recap', target], []]);
 });
 
+test('Skill Search uses the actual user request after an intervening Skill expansion', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Search context', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  fixtureFile(join(home, 'skills/greeting/SKILL.md'),
+    '---\ndescription: Greeting\n---\nExample only: wildfloweralmanac-56');
+  for (const topic of ['orchardforecast', 'wildfloweralmanac']) {
+    for (let i = 1; i <= 90; i++) writeSkill(home, topic + '-' + i, 'Quarterly reporting presentation template. '.repeat(11));
+  }
+  const { requests } = await localModel(t, f, home, 'Skill', false, 'greeting', 'after-skill');
+  const ref = await f.service.openSession(id);
+  const turn = await f.manager.get(ref.sessionId)!.runHostTurn('Show the directory, then prepare orchardforecast-78',
+    { signal: AbortSignal.timeout(45_000) });
+  assert.equal(turn.status, 'completed', turn.error);
+  assert.ok(requests[1]!.includes('Example only: wildfloweralmanac-56'));
+  const found = searchResults(requests[2]!);
+  assert.ok(found.includes('orchardforecast-78'));
+  assert.ok(!found.some(name => name.startsWith('wildfloweralmanac')));
+});
+
 test('Side Chat finds an enabled account short name using the full pre-budget catalog', { timeout: 100_000 }, async t => {
   const f = isolatedBots(t);
   const id = f.service.create({ name: 'Child discovery', model, sandbox }).bot_id;
@@ -1337,6 +1357,16 @@ test('Bot reloading unchanged commands preserves directory skill precedence over
   await until(async () => (await f.service.skillCatalog(id)).entries.some(row => row.name === 'probe' && row.loaded > 0),
     'Reload did not publish new entries');
   assert.equal((await selected())?.description, 'Directory version');
+  await f.save(id, { mode: 'custom', enabled: ['user/weekly'] });
+  await f.service.settled();
+  const panel = f.panel(id);
+  await panel.load();
+  panel.askDelete('weekly');
+  await panel.confirmDelete();
+  await f.service.settled();
+  const workflow = (await f.service.skillCatalog(id)).entries.find(row => row.name === 'weekly');
+  assert.equal(workflow?.id, 'user-workflow/weekly');
+  assert.equal(workflow?.loaded, 0);
 });
 
 test('removing the last workspace in an import draft releases its names', { timeout: 60_000 }, async t => {

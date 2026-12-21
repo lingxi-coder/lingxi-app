@@ -12,7 +12,7 @@ import { ObservableState } from './observableState';
 export function importCandidates(importable: readonly BotSkillUi[], present: readonly BotSkillUi[]): BotSkillUi[] {
   const names = new Set(present.map((skill) => skill.name));
   const copied = new Set(present.flatMap(skill => skill.importKey ? [skill.importKey] : []));
-  return importable.filter(skill => !names.has(skill.name) && !copied.has(skill.importKey ?? skill.name));
+  return importable.filter(skill => skill.importKey ? !copied.has(skill.importKey) : !names.has(skill.name) && !copied.has(skill.name));
 }
 
 export interface BotSkillsState {
@@ -182,7 +182,8 @@ export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSk
       selected.delete(entry.previousId);
       selected.add(entry.id);
     }
-    if (!entry.name.includes('/') && original.has(entry.name) && entry.source !== 'account') {
+    if (!entry.name.includes('/') && original.has(entry.name) && entry.source !== 'account'
+        && !entry.id.startsWith('user-workflow/') && !entry.id.startsWith('user-command/')) {
       selected.delete(entry.name);
       selected.add(entry.id);
     }

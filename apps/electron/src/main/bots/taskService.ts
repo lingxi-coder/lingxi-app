@@ -319,7 +319,7 @@ export class BotTasks implements DelegationBackend {
       if (parent.deadline_at - this.now() < this.minuteMs) throw new DelegationError('deadline', 'The task you are doing has less than a minute left.');
       deadlineAt = Math.min(deadlineAt, parent.deadline_at);
     }
-    // turns remains zero until the first withSession actually admits work.
+    // Opening a session is not a sent prompt. Rebuild the full task on a pre-send failure.
     const fresh = task.turns === 0;
     const next: TaskRecord = {
       ...task, messages: [...task.messages, { at: this.now(), text }],
@@ -609,17 +609,19 @@ export class BotTasks implements DelegationBackend {
           if (observation.type === 'pending' && !controller.signal.aborted) this.interaction(task, runtime);
         });
         try {
-          if (fresh && task.turns === 0) {
-            task.state = 'working';
-            task.turns += 1;
-            this.touch(task);
-          }
           return await runtime.runHostTurn(prompt, {
             signal: controller.signal,
             authorize,
             // The prompt shows as the sending Bot's, not as a scheduled run's.
             source: { origin: 'bot', fromBotName: this.nameOf(task.sender.bot_id) },
-            onSent: () => this.options.promptSent?.(task.receiver.session_id, prompt),
+            onSent: () => {
+              if (fresh && task.turns === 0) {
+                if (task.state === 'submitted') task.state = 'working';
+                task.turns = 1;
+                this.touch(task);
+              }
+              this.options.promptSent?.(task.receiver.session_id, prompt);
+            },
           });
         } finally {
           watch();

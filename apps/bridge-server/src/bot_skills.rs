@@ -73,6 +73,16 @@ fn path_key(path: &Path) -> String {
 
 fn skill_id(command: &SlashCommand, name: &str) -> String {
     let source = source(command);
+    // A user workflow or a legacy command may be shadowed by a Bot copy.
+    // Never let the copy's enabled key silently select a different producer.
+    if source == "user" {
+        if command.native_slash_kind == Some(command_api::NativeSlashKind::Workflow) {
+            return format!("user-workflow/{name}");
+        }
+        if command.loaded_from.as_deref() == Some("commands_DEPRECATED") {
+            return format!("user-command/{name}");
+        }
+    }
     if let Some(file) = project_file(command) {
         // Qualification changes as directories are discovered. A disk
         // command's identity is its own file and original command name.
@@ -119,7 +129,10 @@ impl Profile {
                 // always carry the source and, for project skills, file identity.
                 enabled.contains(&skill_id(command, name))
                     || previous_id(command, name).is_some_and(|id| enabled.contains(&id))
-                    || (!name.contains('/') && enabled.contains(name))
+                    || (!name.contains('/')
+                        && enabled.contains(name)
+                        && (source(command) != "user"
+                            || skill_id(command, name).starts_with("user/")))
             }),
         }
     }
@@ -146,7 +159,10 @@ pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Re
         incomplete |= sources.incomplete;
         incomplete |= !imports::preview_plugins(&mut sources, &mut plugins).await;
         for cmd in sources.registry.list_all() {
-            if source(cmd) == "user" {
+            if source(cmd) == "user"
+                || (source(cmd) == "bundled"
+                    && cmd.native_slash_kind == Some(command_api::NativeSlashKind::Workflow))
+            {
                 reserved.extend(
                     std::iter::once(&cmd.name)
                         .chain(&cmd.aliases)
@@ -162,6 +178,9 @@ pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Re
                 .entry(row["id"].as_str().unwrap().to_owned())
                 .or_insert(row);
             if current["source"] == "user"
+                && current["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("user/"))
                 && current["name"]
                     .as_str()
                     .is_some_and(|name| project_names.contains(name))
@@ -178,6 +197,14 @@ pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Re
 }
 
 fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
+    workspace_rows(registry, live, None)
+}
+
+fn workspace_rows(
+    registry: &CommandRegistry,
+    live: bool,
+    bound: Option<&Path>,
+) -> Vec<serde_json::Value> {
     registry
         .list_all()
         .into_iter()
@@ -196,6 +223,8 @@ fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
                 "name": name,
                 "workspace": project.and_then(Path::file_name).and_then(|name| name.to_str()),
                 "workspaceKey": project.map(path_key),
+                "workspaceRootKey": bound.filter(|base| project.is_some_and(|p| p.starts_with(base))).map(path_key),
+                "workspaceRelative": bound.and_then(|base| project?.strip_prefix(base).ok()?.to_str()),
                 "description": description(command),
                 "commandOnly": !skill_tool_supports(command),
                 "conditional": command.paths.is_some(),
@@ -213,8 +242,9 @@ pub(crate) fn catalog(
     registry: &CommandRegistry,
     listing: Option<&orchestrator::prompt::skill_listing::SkillListingSnapshot>,
     request_id: Option<&str>,
+    bound: Option<&Path>,
 ) -> String {
-    let mut entries = rows(registry, true);
+    let mut entries = workspace_rows(registry, true, bound);
     let names = listing
         .into_iter()
         .flat_map(|snapshot| &snapshot.entries)
@@ -279,7 +309,7 @@ mod tests {
         let mut registry = CommandRegistry::new();
         builtins::register_bundled_skills(&mut registry, true);
         let value: serde_json::Value =
-            serde_json::from_str(&catalog(&registry, None, None)).unwrap();
+            serde_json::from_str(&catalog(&registry, None, None, None)).unwrap();
         assert_eq!(value["incomplete"], true);
         let row = value["botSkills"]
             .as_array()

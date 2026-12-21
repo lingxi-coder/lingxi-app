@@ -2195,13 +2195,46 @@ export class SessionRuntime {
 
   private recoveringSideList?: () => void;
 
-  private async recoverSideChats(client: BridgeClient, generation: number): Promise<void> {
+  private readonly releasedSideIds = new Set<string>();
+
+  private releasePreviousSideOwner(client: BridgeClient): boolean {
+    if (this.savedSidesOwner === undefined || this.opts.sideChatStorage?.account() === this.savedSidesOwner) return false;
+    const ids = new Set([...this.liveSideChats, ...this.sideChatRecovery.ids]);
+    // Flush to the original store before closing any engine-side children.
+    this.clearSavedSides();
+    this.liveSideChats.clear();
+    this.pendingSideCreates.clear();
+    for (const id of ids) {
+      this.clearSideWork(id);
+      this.sideCommands.delete(id);
+      this.releasedSideIds.add(id);
+      this.broadcastClientEvent({ type: 'side_chat_ended', side_id: id });
+      client.sendCommand({ type: 'side_chat_end', side_id: id });
+    }
+    this.notifyActivityChanged();
+    return true;
+  }
+
+  private async recoverSideChats(client: BridgeClient, generation: number, fresh = false): Promise<void> {
     if (!this.sideChatRecovery.size) return;
+    await this.opts.sideChatStorage?.ready?.();
+    if (generation !== this.generation || this.client !== client || this.disposing || this.disposed) return;
+    if (this.releasePreviousSideOwner(client)) return;
     const send = (command: ClientCommand) => {
       if (this.disposed || this.disposing || generation !== this.generation || this.client !== client)
         throw new Error('Side Chat connection superseded');
-      client.sendCommand(command);
+      if (!this.releasePreviousSideOwner(client)) client.sendCommand(command);
     };
+    const failed = (side_id: string, error: Error) => {
+      this.clearSideWork(side_id);
+      this.diagnostics.add('warn', 'host', 'One side chat could not be restored.');
+      if (error.message === 'Side Chat recovery timed out.')
+        this.broadcastClientEvent({ type: 'side_chat_error', side_id, message: error.message });
+    };
+    if (fresh) {
+      await this.sideChatRecovery.restoreMissing(new Set(), send, failed);
+      return;
+    }
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.recoveringSideList === complete) this.recoveringSideList = undefined;
@@ -2217,7 +2250,8 @@ export class SessionRuntime {
       try { send({ type: 'side_chat_list' }); }
       catch (error) { clearTimeout(timer); this.recoveringSideList = undefined; reject(error); }
     });
-    await this.sideChatRecovery.restoreMissing(this.liveSideChats, send);
+    if (this.releasePreviousSideOwner(client)) return;
+    await this.sideChatRecovery.restoreMissing(this.liveSideChats, send, failed);
     send({ type: 'side_chat_list' });
   }
 
@@ -2420,7 +2454,7 @@ export class SessionRuntime {
       await this.startInternal(false);
       if (this.disposed || !this.desiredRunning || epoch !== this.recoveryEpoch) return;
       await this.restoreOwnedSessionIfNeeded();
-      await this.sideChatRecovery.restore((command) => this.requireClient().sendCommand(command));
+      if (this.sideChatRecovery.size) await this.recoverSideChats(this.requireClient(), this.generation, true);
       if (this.disposed || !this.desiredRunning || epoch !== this.recoveryEpoch) return;
       await this.restoreDraftSessionModeIfNeeded();
       if (this.disposed || !this.desiredRunning || epoch !== this.recoveryEpoch) return;
@@ -2477,12 +2511,7 @@ export class SessionRuntime {
     const account = storage.account();
     if (this.savedSidesOwner === account && this.savedSidesLoading) return this.savedSidesLoading;
     if (this.savedSidesOwner === account && !this.savedSidesFailed) return;
-    if (this.savedSidesOwner !== undefined && this.savedSidesOwner !== account) {
-      if (this.liveSideChats.size || this.pendingSideCreates.size || this.sideChatRecovery.size) {
-        throw new Error('Reopen the conversation after switching Side Chat accounts.');
-      }
-      this.clearSavedSides();
-    }
+    this.releasePreviousSideOwner(client);
     this.savedSidesOwner = account;
     if (this.savedSidesFailed) this.broadcastClientEvent({ type: 'side_chat_error', message: 'side_chat_local_recovery_retrying' });
     this.savedSidesFailed = false;
@@ -3296,6 +3325,18 @@ export class SessionRuntime {
         if (this.pendingBotSkills?.generation === generation) void this.readBotSkills();
         this.opts.onSkillCatalogChanged?.();
         this.refreshSideChatCommands();
+      }
+      // A checkpoint or snapshot can arrive after account change but before
+      // the engine acknowledges closing the previous owner's children.
+      if (event.type.startsWith('side_chat_')) {
+        this.releasePreviousSideOwner(client);
+        if ('side_id' in event && event.side_id && this.releasedSideIds.has(event.side_id)) {
+          if (event.type === 'side_chat_ended' || event.type === 'side_chat_error') this.releasedSideIds.delete(event.side_id);
+          return;
+        }
+        if (event.type === 'side_chat_list' && this.releasedSideIds.size) {
+          event = { ...event, side_ids: event.side_ids.filter(id => !this.releasedSideIds.has(id)) };
+        }
       }
       if (this.sideChatRecovery.observe(event)) return;
       this.telemetry?.onEvent(event);
@@ -5155,6 +5196,7 @@ export class SessionRuntime {
 
   refreshAccountSkills(): void {
     if (this.state.status !== 'connected' || !this.client) return;
+    this.releasePreviousSideOwner(this.client);
     const payload = this.opts.accountSkills?.(this.projectPath, this.sessionId);
     if (payload === undefined) return;
     this.client.sendCommand({ type: 'skill_admin', command: { action: 'replace_account_skills', payload_json: payload } });
@@ -5288,6 +5330,7 @@ export class SessionRuntime {
       this.savedSidesFailed = true;
     }
     this.sideChatRecovery.interrupt();
+    this.releasedSideIds.clear();
     this.liveSideChats.clear();
     this.pendingSideWork.clear();
     this.runningSides.clear();

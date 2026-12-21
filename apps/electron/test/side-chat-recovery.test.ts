@@ -158,3 +158,47 @@ test('transport recovery only restores absent children and never replays a turn'
   });
   assert.deepEqual(restored, ['lost']);
 });
+
+test('an invalid child neither interrupts its siblings nor erases retry data', async () => {
+  const recovery = new SideChatRecovery();
+  for (const id of ['invalid', 'healthy']) recovery.observe(checkpoint(id));
+  const attempts: string[] = [];
+  const failures: string[] = [];
+  await recovery.restoreMissing(new Set(), command => {
+    assert.equal(command.type, 'side_chat_restore');
+    if (command.type !== 'side_chat_restore') return;
+    const side_id = command.side_id;
+    attempts.push(side_id);
+    if (side_id === 'invalid') recovery.observe({ type: 'side_chat_error', side_id, message: 'Unknown version' });
+    else recovery.observe({ type: 'side_chat_snapshot', side_id, events_json: [] });
+  }, id => failures.push(id));
+  assert.deepEqual(attempts, ['invalid', 'healthy']);
+  assert.deepEqual(failures, ['invalid']);
+  assert.equal(recovery.size, 2);
+  await assert.rejects(recovery.restoreMissing(new Set(), () => { throw new Error('connection lost'); }), /connection lost/);
+});
+
+test('a change of side chat owner discards late responses before reattachment', async () => {
+  const runtime = new SessionRuntime({
+    sessionId: '11111111-2222-4333-8444-555555555555', projectPath: '/workspace',
+    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
+  });
+  const internal = runtime as any;
+  const sent: ClientCommand[] = [];
+  const events: ClientEvent[] = [];
+  const client = Object.assign(new EventEmitter(), { sendCommand(command: ClientCommand) { sent.push(command); } });
+  internal.broadcastClientEvent = (event: ClientEvent) => events.push(event);
+  internal.wireClient(client, internal.generation);
+  internal.savedSidesOwner = 'prior';
+  internal.opts.sideChatStorage = { account: () => 'current' };
+  internal.sideChatRecovery.observe(checkpoint());
+  internal.liveSideChats.add('side-1');
+  client.emit('event', { type: 'side_chat_snapshot', side_id: 'side-1', events_json: ['old'] });
+  client.emit('event', checkpoint());
+  client.emit('event', { type: 'side_chat_error', side_id: 'side-1', message: 'unavailable' });
+  assert.deepEqual(sent, [{ type: 'side_chat_end', side_id: 'side-1' }]);
+  assert.deepEqual(events, [{ type: 'side_chat_ended', side_id: 'side-1' }]);
+  assert.equal(internal.sideChatRecovery.size, 0);
+  assert.equal(internal.liveSideChats.size, 0);
+  await runtime.dispose();
+});

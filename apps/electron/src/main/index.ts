@@ -710,7 +710,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     },
     accountSkills: (projectPath, sessionId) => {
       const botId = bots?.botIdForSession({ projectPath, sessionId });
-      return botId ? bots!.accountSkillPayload(botId) : accountSkills?.runtimePayload();
+      return botId ? bots!.accountSkillPayload(botId, sessionId) : accountSkills?.runtimePayload();
     },
     getTelemetryConfig: () => settings.getTelemetryConfig(),
     telemetryUploads,

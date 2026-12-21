@@ -42,6 +42,9 @@ function entries(json: string, live: boolean, labels: Map<string, string>) {
     if (!row || typeof row.id !== 'string' || !row.id.trim() || typeof row.name !== 'string' || !row.name.trim() || typeof row.source !== 'string'
       || typeof row.chat !== 'boolean' || typeof row.code !== 'boolean'
       || (live && typeof row.loaded !== 'boolean')) throw new Error('Invalid Bot skill');
+    const root = labels.get(row.workspaceRootKey);
+    const relative = typeof row.workspaceRelative === 'string' ? row.workspaceRelative : '';
+    const workspace = labels.get(row.workspaceKey) ?? (root && relative ? root + ' · ' + relative : row.workspace);
     unique.set(row.id, {
       id: row.id, name: row.name, source: row.source, chat: row.chat, code: row.code,
       ...(row.shadowsProject ? { shadowsProject: true } : {}),
@@ -49,7 +52,7 @@ function entries(json: string, live: boolean, labels: Map<string, string>) {
       ...(typeof row.previousId === 'string' ? { previousId: row.previousId } : {}),
       ...(row.commandOnly === true ? { commandOnly: true } : {}),
       ...(row.manualOnly === true ? { manualOnly: true } : {}),
-      ...(typeof row.workspace === 'string' && row.workspace ? { workspace: labels.get(row.workspaceKey) ?? row.workspace } : {}),
+      ...(typeof workspace === 'string' && workspace ? { workspace } : {}),
       ...(typeof row.description === 'string' && row.description ? { description: row.description } : {}),
       ...(live && (row.listingUnknown === true || (incomplete && row.loaded && row.listed === false)) ? { listingUnknown: true } : {}),
       ...(live && typeof row.listed === 'boolean' && !row.listingUnknown && !(incomplete && row.loaded && !row.listed) ? { listed: Number(row.listed), nameOnly: Number(!!row.nameOnly) } : {}),

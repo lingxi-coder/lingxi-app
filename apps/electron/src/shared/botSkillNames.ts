@@ -1,7 +1,7 @@
 import type { BotSkillEntry, BotSkillUi } from './bots.js';
 
 export function workspaceSkillNames(entries: readonly BotSkillEntry[]): string[] {
-  return entries.filter(row => row.source === 'project' || row.source === 'local' || row.source === 'managed' || row.source === 'user').map(row => row.name);
+  return entries.filter(row => row.source === 'project' || row.source === 'local' || row.source === 'managed' || row.source === 'user' || row.source === 'bundled').map(row => row.name);
 }
 
 export function skillNameKey(name: string, insensitive = false): string {

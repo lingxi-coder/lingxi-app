@@ -38,6 +38,7 @@ pub(super) struct Plan {
     entry: PathBuf,
     markdown: String,
     files: BTreeMap<PathBuf, PathBuf>,
+    rewritten: BTreeMap<PathBuf, String>,
     bytes: u64,
     pending: VecDeque<(PathBuf, bool)>,
 }
@@ -99,15 +100,20 @@ impl Plan {
     pub(super) fn write(self, directory: &Path) -> Result<()> {
         let mut total = self.markdown.len() as u64;
         for (relative, source) in self.files {
-            let target = directory.join(relative);
+            let target = directory.join(&relative);
             fs::create_dir_all(target.parent().unwrap())?;
             let metadata = source.symlink_metadata()?;
-            total += metadata.len();
+            let rewritten = self.rewritten.get(&relative);
+            total += rewritten.map_or(metadata.len(), |body| body.len() as u64);
             ensure!(
                 metadata.is_file() && total <= MAX_BYTES,
                 "Skill resource changed"
             );
             let mut file = private_file(&target, Some(&metadata))?;
+            if let Some(body) = rewritten {
+                file.write_all(body.as_bytes())?;
+                continue;
+            }
             let mut reader = fs::File::open(source)?.take(metadata.len() + 1);
             ensure!(
                 std::io::copy(&mut reader, &mut file)? == metadata.len(),
@@ -166,32 +172,26 @@ fn resources_in(
     plugin_root: bool,
     text: &str,
 ) -> Result<()> {
-    // Local Markdown links are declared dependencies. Bare tokens may be
-    // examples or instructions referring to a future project, so only copy
-    // an actual adjacent file. Do not infer a dependency from a prefix.
-    // Reference links and images declare their local destination on the
-    // definition line. Route them through the same bounds checks as inline links.
-    let definitions = text.lines().filter_map(|line| {
-        let line = line.trim_start();
-        let (label, destination) = line.strip_prefix('[')?.split_once("]:")?;
-        (!label.is_empty() && !label.starts_with('^') && !label.contains(']'))
-            .then_some(destination)
-    });
-    for tail in text.split("](").skip(1).chain(definitions) {
-        let tail = tail.trim_start();
-        let link = if let Some(quoted) = tail.strip_prefix('<') {
-            let (destination, _) = quoted
-                .split_once('>')
-                .context("Unclosed Markdown link destination")?;
-            destination.split(['?', '#']).next().unwrap_or_default()
-        } else {
-            file_token(tail)
+    // Let the Markdown parser resolve inline links, definitions and images.
+    // Fenced examples and literal inline code have no link events.
+    use pulldown_cmark::{Event, Parser, Tag};
+    for event in Parser::new(text) {
+        let (Event::Start(Tag::Link { dest_url, .. }) | Event::Start(Tag::Image { dest_url, .. })) =
+            event
+        else {
+            continue;
         };
+        let link = dest_url.split(['?', '#']).next().unwrap_or_default();
         if !link.is_empty() && !link.contains(':') && !link.starts_with(['/', '$']) {
             let relative = local_path(directory, link)?;
-            plan.add(base, relative.to_str().unwrap(), plugin_root)?;
+            plan.add(
+                base,
+                relative.to_str().context("Invalid resource name")?,
+                plugin_root,
+            )?;
         }
     }
+    // A bare path can also be a real file named in the instructions.
     for token in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '`')) {
         let name = file_token(token);
         if name.is_empty()
@@ -221,61 +221,91 @@ pub(super) fn plan<'a>(
     let parent = entry
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Invalid plugin prompt path"))?;
-    let normalized = raw
-        .replace("${CLAUDE_PLUGIN_ROOT}", ROOT)
-        .replace("${CLAUDE_SKILL_DIR}", SKILL);
-    for context in [
-        "${CLAUDE_PLUGIN_DATA}",
-        "${LINGXI_PLUGIN_DATA}",
-        "${user_config.",
-        "${userConfig.",
-        "${CLAUDE_PROJECT_DIR}",
-        "${LINGXI_PROJECT_DIR}",
-    ] {
-        ensure!(!normalized.contains(context), "Plugin context required");
-    }
     let siblings: std::collections::HashSet<_> = siblings.collect();
-    for token in normalized.split('$').skip(1) {
-        let name = token
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-            .next()
-            .unwrap_or_default();
-        ensure!(
-            !siblings.contains(name) && !token.starts_with(&format!("{plugin}:")),
-            "Another plugin skill is required"
-        );
-    }
-    let markdown = normalized.replace(ROOT, &format!("{SKILL}/plugin-assets"));
     let mut plan = Plan {
         entry: entry.to_owned(),
-        bytes: markdown.len() as u64,
-        markdown,
+        bytes: raw.len() as u64,
+        markdown: String::new(),
         files: BTreeMap::new(),
+        rewritten: BTreeMap::new(),
         pending: VecDeque::new(),
     };
-    ensure!(plan.bytes <= MAX_BYTES, "Skill is too large");
-    for (token, base) in [(ROOT, root), (SKILL, parent)] {
-        for tail in normalized.split(token).skip(1) {
-            let Some(path) = tail.strip_prefix('/') else {
-                ensure!(token == SKILL, "Dynamic plugin resource");
-                continue;
-            };
-            plan.add(base, file_token(path), token == ROOT)?;
+    // Use the same validation and dependency rules at every level. Plain
+    // documents under references/ are read as-is, so write actual relative
+    // links there instead of leaving an entry-only substitution token.
+    let document = |plan: &mut Plan, raw: &str, nested: Option<(&Path, bool)>| -> Result<String> {
+        ensure!(raw.len() as u64 <= MAX_BYTES, "Skill is too large");
+        let normalized = raw
+            .replace("${CLAUDE_PLUGIN_ROOT}", ROOT)
+            .replace("${CLAUDE_SKILL_DIR}", SKILL);
+        for context in [
+            "${CLAUDE_PLUGIN_DATA}",
+            "${LINGXI_PLUGIN_DATA}",
+            "${user_config.",
+            "${userConfig.",
+            "${CLAUDE_PROJECT_DIR}",
+            "${LINGXI_PROJECT_DIR}",
+        ] {
+            ensure!(!normalized.contains(context), "Plugin context required");
         }
-    }
-    resources_in(&mut plan, parent, Path::new(""), false, &normalized)?;
-    // The files map deduplicates before queuing. Cyclic links cannot grow the
-    // queue and every nested reference counts against the original limits.
+        for token in normalized.split('$').skip(1) {
+            let name = token
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .next()
+                .unwrap_or_default();
+            ensure!(
+                !siblings.contains(name) && !token.starts_with(&format!("{plugin}:")),
+                "Another plugin skill is required"
+            );
+        }
+        for (token, base) in [(ROOT, root), (SKILL, parent)] {
+            for tail in normalized.split(token).skip(1) {
+                let Some(path) = tail.strip_prefix('/') else {
+                    ensure!(token == SKILL, "Dynamic plugin resource");
+                    continue;
+                };
+                plan.add(base, file_token(path), token == ROOT)?;
+            }
+        }
+        let (dir, plugin_root) = nested.unwrap_or((Path::new(""), false));
+        resources_in(
+            plan,
+            if plugin_root { root } else { parent },
+            dir,
+            plugin_root,
+            &normalized,
+        )?;
+        if nested.is_none() {
+            return Ok(normalized.replace(ROOT, &format!("{SKILL}/plugin-assets")));
+        }
+        let prefix = "../".repeat(dir.components().count() + usize::from(plugin_root));
+        Ok(normalized
+            .replace(ROOT, &format!("{prefix}plugin-assets"))
+            .replace(SKILL, prefix.strip_suffix('/').unwrap_or(".")))
+    };
+    plan.markdown = document(&mut plan, raw, None)?;
+    plan.bytes = plan.bytes - raw.len() as u64 + plan.markdown.len() as u64;
+    ensure!(plan.bytes <= MAX_BYTES, "Skill is too large");
     while let Some((path, plugin_root)) = plan.pending.pop_front() {
         let base = if plugin_root { root } else { parent };
         let content = fs::read_to_string(base.join(&path))?;
-        resources_in(
+        let target = if plugin_root {
+            Path::new("plugin-assets").join(&path)
+        } else {
+            path.clone()
+        };
+        let body = document(
             &mut plan,
-            base,
-            path.parent().unwrap(),
-            plugin_root,
             &content,
+            Some((path.parent().unwrap(), plugin_root)),
         )?;
+        plan.bytes = plan
+            .bytes
+            .checked_sub(content.len() as u64)
+            .context("Resource changed")?
+            + body.len() as u64;
+        ensure!(plan.bytes <= MAX_BYTES, "Skill is too large");
+        plan.rewritten.insert(target, body);
     }
     Ok(plan)
 }
@@ -283,6 +313,41 @@ pub(super) fn plan<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_nested_links_and_fenced_examples() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("skills/kit/references")).unwrap();
+        fs::create_dir(root.join("templates")).unwrap();
+        fs::write(root.join("templates/sample.md"), "Template").unwrap();
+        let guide = Path::new("references/guide.md");
+        fs::write(
+            root.join("skills/kit").join(guide),
+            "[sample](${LINGXI_PLUGIN_ROOT}/templates/sample.md)",
+        )
+        .unwrap();
+        let raw = "[guide](references/guide.md)\n~~~md\n[example](fake.md)\n~~~\n`[no](fake.md)`";
+        plan(
+            root,
+            &root.join("skills/kit/SKILL.md"),
+            raw,
+            "kit",
+            [].into_iter(),
+        )
+        .unwrap()
+        .write(out.path())
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(out.path().join(guide)).unwrap(),
+            "[sample](../plugin-assets/templates/sample.md)"
+        );
+        assert!(out
+            .path()
+            .join("plugin-assets/templates/sample.md")
+            .is_file());
+    }
 
     #[test]
     fn self_reference_does_not_require_a_plugin() {

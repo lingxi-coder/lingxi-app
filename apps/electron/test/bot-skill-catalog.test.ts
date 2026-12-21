@@ -13,6 +13,17 @@ const entry = (name: string, loaded: boolean | null) => ({
 });
 const read = (...rows: unknown[]) => async () => JSON.stringify({ botSkills: rows });
 
+test('nested rows with matching package paths retain their distinct bound workspace labels', async () => {
+  const folders = ['Alpha', 'Beta'].map(label => ({ path: '/repo/' + label, label }));
+  const rows = folders.map(({ path }, i) => read({
+    ...entry('daily', true), id: 'project/' + i + '/daily', source: 'project', workspace: 'web',
+    workspaceRootKey: createHash('sha256').update(path).digest('hex').slice(0, 24),
+    workspaceRelative: 'packages/web',
+  }));
+  const result = await collectBotSkills(read(), rows, folders);
+  assert.deepEqual(result.entries.map(s => s.workspace).sort(), ['Alpha · packages/web', 'Beta · packages/web']);
+});
+
 test('same-name workspace switches survive session reordering, offline edits and legacy migration', async () => {
   const first = { ...entry('notes', true), source: 'project', id: 'project/first/notes', previousId: 'project/notes', workspace: 'A', description: 'First' };
   const second = { ...first, id: 'project/second/notes', workspace: 'B', description: 'Second', loaded: false };

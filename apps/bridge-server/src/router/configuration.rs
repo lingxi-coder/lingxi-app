@@ -1197,6 +1197,9 @@ impl EngineCommandRouter {
                         &*registry.read().await,
                         snapshot.as_ref(),
                         request_id.as_deref(),
+                        self.session_store
+                            .as_ref()
+                            .map(|store| std::path::Path::new(&store.session_cwd)),
                     );
                     sink.emit(ClientEvent::SkillCatalog { catalog_json }).await;
                 }

@@ -4,7 +4,7 @@ import { Dialog } from '../../../../../packages/teams/ui';
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import type { BotUi, BotsApi } from '../../shared/bots';
 import { tr } from '../i18n/locale';
-import { botDraftProblems, botPeers, hasBotDraftProblems } from '../bridge/botForm';
+import { botDraftProblems, botPeers, hasBotDraftProblems, sameFolders } from '../bridge/botForm';
 import { BotEditorController, botEditorDirty, type BotEditorState } from '../bridge/botEditor';
 import type { BotLeaveGuard } from '../bridge/botLeaveGuard';
 import { BotMemoryController } from '../bridge/botMemory';
@@ -181,7 +181,8 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => {
     if (tab !== 'skills' || !state.bot) return undefined;
     // The empty set is a real draft when removing the last folder.
-    skills.setDraftFolders(state.draft.workspaces.map(({ path, mode, label }) => ({ path, mode, label })));
+    skills.setDraftFolders(sameFolders(state.draft.workspaces, state.bot.workspaces)
+      ? undefined : state.draft.workspaces.map(({ path, mode, label }) => ({ path, mode, label })));
     const unsubscribe = skills.watch();
     void skills.load();
     return unsubscribe;

@@ -443,7 +443,9 @@ test('automatic recovery publishes connected only after Side Chat restoration se
   const f = fixture();
   let finish!: () => void;
   const gate = new Promise<void>(resolve => { finish = resolve; });
-  f.internal.sideChatRecovery.restore = async (): Promise<void> => { f.calls.push('sides'); await gate; };
+  f.internal.sideChatRecovery.checkpoints.set('restoring', { context: '{}', events: [] });
+  f.internal.requireClient = () => f.internal.client;
+  f.internal.sideChatRecovery.restoreMissing = async (): Promise<void> => { f.calls.push('sides'); await gate; };
   f.internal.managedChildExited(f.child, 1, null, true);
   t.mock.timers.tick(250);
   for (let i = 0; i < 15; i++) await Promise.resolve();

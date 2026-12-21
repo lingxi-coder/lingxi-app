@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { skillNameKey } from '../../shared/botSkillNames';
+import { assignSkillNames, skillNameKey, workspaceSkillNames } from '../../shared/botSkillNames';
 import type { BotSkillCreate, BotSkillProfile, BotSkillUi, BotUi } from '../../shared/bots';
 import { importCandidates } from '../bridge/botSkills';
 import { BotSkillSelection } from './BotSkillSelection';
@@ -143,8 +143,12 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
   const [creating, setCreating] = useState<BotSkillCreate | true>();
   const edit = (name: string) => setCreating(drafts.find(item => item.name === name));
   const busy = disabled || state.loading || !!state.adding;
-  const available = importCandidates(state.available ?? [], pending);
-  const candidates = importing?.candidates && importCandidates(importing.candidates, pending);
+  const choices = (items: readonly BotSkillUi[]) => assignSkillNames(importCandidates(items, pending),
+    [...state.reserved ?? [], ...workspaceSkillNames(state.catalog?.entries ?? []),
+      ...state.skills?.map(item => item.name) ?? [], ...pending.map(item => item.name)],
+    state.catalog?.caseInsensitive);
+  const available = choices(state.available ?? []);
+  const candidates = importing?.candidates && choices(importing.candidates);
   const importButton = <>
     <button type="button" disabled={busy || state.catalog?.managedOnly} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>
     <button type="button" disabled={busy || state.catalog?.managedOnly} onClick={() => setCreating(true)}>{tr('bots_skills_create')}</button>

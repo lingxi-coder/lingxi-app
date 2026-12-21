@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { DelegationError, type DelegationErrorCode } from '../src/main/bots/routerTools.js';
 import { MAX_RESULT_CHARS, TaskStore, type TaskRecord } from '../src/main/bots/tasks.js';
-import { delegation, eventually, setupTasks } from './bot-tasks-helpers.js';
+import { delegation, eventually, FakeSession, setupTasks } from './bot-tasks-helpers.js';
 
 const nobody = () => new AbortController().signal;
 const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -559,13 +559,16 @@ test('a file cannot be handed back to a Bot that is being deleted, or one whose 
   await refused(s.tasks.attachArtifact(s.doing(s.task.task_id), s.task.task_id, 'ok.txt'), 'unavailable', /workspace is no longer there/);
 });
 
-test('a first session failure preserves the initial mode, goal and follow-up on retry', async t => {
+for (const point of ['opening', 'preparing'] as const) test(`a failure while ${point} the first prompt preserves mode, goal and follow-up on retry`, async t => {
   const s = setupTasks(t, ['Alice', 'Bob']);
   const sender = s.bots['Alice']!;
   const target = s.bots['Bob']!;
   s.allow(target, sender);
   const caller = s.chat(sender);
-  s.runtimes.failWith = new Error('The worker is starting');
+  if (point === 'opening') s.runtimes.failWith = new Error('The worker is starting');
+  else t.mock.method(FakeSession.prototype, 'runHostTurn', async () => {
+    throw new Error('Prompt preparation failed');
+  }, { times: 1 });
   const task = await s.tasks.delegate(caller, delegation(target, 'Summarise the report.'));
   await eventually(() => s.record(task.task_id).state === 'failed', 'first launch to fail');
   assert.equal(s.record(task.task_id).turns, 0);

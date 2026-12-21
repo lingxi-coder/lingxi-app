@@ -345,9 +345,19 @@ export class BotsUi {
           const profile = changes.skillProfile ?? structuredClone(service.get(owner).skillProfile);
           if (profile?.mode === 'custom') {
             changes.skillProfile = profile;
-            const manual = new Set(batch.skills.filter(s => s.manualOnly).map(s => 'user/' + s.name));
-            const names = new Map(batch.skills.map((item, i) => ['user/' + skillAdditions[i]!.name, 'user/' + item.name]));
-            profile.enabled = [...new Set(profile.enabled.map(id => names.get(id) ?? id).filter(id => !manual.has(id)))];
+            // Compute every toggle before moving any name. A stale missing ID
+            // must never turn an explicitly disabled addition back on.
+            const enabled = new Set(profile.enabled);
+            const additions = batch.skills.map((item, i) => {
+              const draft = 'user/' + skillAdditions[i]!.name;
+              return { draft, final: 'user/' + item.name, on: !item.manualOnly && enabled.has(draft) };
+            });
+            for (const item of additions) {
+              enabled.delete(item.draft);
+              enabled.delete(item.final);
+            }
+            for (const item of additions) if (item.on) enabled.add(item.final);
+            profile.enabled = [...enabled];
           }
           return present(await service.update(owner, expected, changes, batch.publish));
         } finally { await batch.dispose(); }

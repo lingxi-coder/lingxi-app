@@ -29,6 +29,7 @@ name = "bridge_server"
 path = "src/lib.rs"
 
 [dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
 provider-usage = { path = "../../packages/provider-usage", features = ["native-accounts"] }
 decision-api.workspace = true
 decision-runtime.workspace = true

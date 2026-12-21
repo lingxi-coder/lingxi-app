@@ -240,6 +240,8 @@ export class BotService {
   private lastSkillPreview?: { key: string; value: Promise<string> };
   private readonly catalogTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly recheckAfterSync = new Set<string>();
+  private readonly accountRetryTargets = new Map<string, Set<string>>();
   private readonly accountRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly syncing = new Map<string, Promise<void>>();
 
@@ -251,7 +253,10 @@ export class BotService {
       const live = options.runtimes.get?.(sessionId);
       // On adoption the process may predate both the saved profile and this
       // host's pending-restart queue. Reconcile even with no settings UI.
-      if (live?.needsBotReconciliation && !this.syncing.has(owner) && !this.retries.has(owner)) this.syncSoon(owner);
+      if (live?.needsBotReconciliation && !this.retries.has(owner)) {
+        if (this.syncing.has(owner)) this.recheckAfterSync.add(owner);
+        else this.syncSoon(owner);
+      }
       if (!options.skillsChanged || this.catalogTimers.has(owner)) return;
       const timer = setTimeout(() => {
         this.catalogTimers.delete(owner);
@@ -328,7 +333,7 @@ export class BotService {
 
   /** Never send a Bot the owner's entire account library. An empty list also
    * revokes previously synced instructions on sign-out or account change. */
-  accountSkillPayload(botId: string): string {
+  accountSkillPayload(botId: string, sessionId?: string): string {
     const library = this.options.accountLibrary?.();
     if (!library) return '[]';
     let profile: BotRecord['skillProfile'];
@@ -337,7 +342,7 @@ export class BotService {
     } catch {
       // Revoke immediately on an unreadable selection. Retry from the current
       // library and record, never from an earlier account's payload.
-      this.retryAccountSkills(botId);
+      this.retryAccountSkills(botId, sessionId);
       return '[]';
     }
     if (profile?.mode !== 'custom') return '[]';
@@ -347,22 +352,31 @@ export class BotService {
       .map(({ name, description, body }) => ({ name, description, body })));
   }
 
-  private retryAccountSkills(botId: string): void {
+  private retryAccountSkills(botId: string, sessionId?: string): void {
+    const targets = this.accountRetryTargets.get(botId) ?? new Set<string>();
+    if (sessionId) targets.add(sessionId.toLowerCase());
+    else for (const [id, owner] of this.claims) if (owner === botId) targets.add(id);
+    if (!targets.size) return;
+    this.accountRetryTargets.set(botId, targets);
     if (this.accountRetries.has(botId)) return;
     const timer = setTimeout(() => {
       this.accountRetries.delete(botId);
-      for (const [id, owner] of this.claims) {
-        if (owner !== botId) continue;
+      this.accountRetryTargets.delete(botId);
+      for (const id of targets) {
+        if (this.claims.get(id) !== botId) continue;
+        const runtime = this.options.runtimes.get?.(id);
+        // The bridge always sends the latest account snapshot on connect.
+        if (!runtime || runtime.connectionState.status !== 'connected') continue;
+        const current = () => this.claims.get(id) === botId && this.options.runtimes.get?.(id) === runtime;
+        const retry = () => {
+          if (current() && runtime.connectionState.status === 'connected') this.retryAccountSkills(botId, id);
+        };
         try {
-          const runtime = this.options.runtimes.get?.(id);
-          if (!runtime) continue;
           runtime.refreshAccountSkills();
-          // Read after the replacement to fence the Bridge acknowledgement.
           void runtime.botSkillCatalog().then(() => {
-            if (this.claims.get(id) === botId && this.options.runtimes.get?.(id) === runtime) this.options.skillsChanged?.(botId);
-          }, () => { if (this.claims.get(id) === botId) this.retryAccountSkills(botId); });
-        }
-        catch { this.retryAccountSkills(botId); }
+            if (current()) this.options.skillsChanged?.(botId);
+          }, retry);
+        } catch { retry(); }
       }
     }, this.options.retryMs ?? DEFAULT_RETRY_MS);
     timer.unref?.();
@@ -659,6 +673,8 @@ export class BotService {
 
   /** Nothing is remembered of the Bot's sessions. */
   private forget(botId: string): void {
+    this.recheckAfterSync.delete(botId);
+    this.accountRetryTargets.delete(botId);
     clearTimeout(this.accountRetries.get(botId));
     this.accountRetries.delete(botId);
     clearTimeout(this.catalogTimers.get(botId));
@@ -722,11 +738,17 @@ export class BotService {
     // latest record and cannot announce completion of the first one early.
     const previous = this.syncing.get(botId) ?? Promise.resolve();
     const run = previous.then(() => this.syncChats(botId)).catch((error: unknown) => {
+      if (!(error instanceof BotNotFoundError) && this.syncing.get(botId) === run) this.retryLater(botId, true);
       this.warn(`Bot ${botId}: could not update its chats: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }).then(restarted => {
       if (this.syncing.get(botId) !== run) return;
       this.syncing.delete(botId);
+      if (this.recheckAfterSync.delete(botId) && !this.retries.has(botId)
+          && this.openChatsOf(botId).some(chat => this.options.runtimes.get?.(chat.sessionId)?.needsBotReconciliation)) {
+        this.syncSoon(botId);
+        return;
+      }
       if (retry && !restarted && this.retries.has(botId)) return;
       try { this.options.skillsChanged?.(botId); }
       catch (error) { this.warn(`Bot ${botId}: could not refresh skills: ${String(error)}`); }
@@ -804,7 +826,12 @@ export class BotService {
   private retryLater(botId: string, failed: boolean): void {
     // A long-running turn may outlive any fixed retry count.
     const delay = this.options.retryMs ?? (failed ? 30_000 : DEFAULT_RETRY_MS);
-    const timer = setTimeout(() => this.syncSoon(botId, true), delay);
+    clearTimeout(this.retries.get(botId));
+    const timer = setTimeout(() => {
+      if (this.retries.get(botId) !== timer) return;
+      this.retries.delete(botId);
+      this.syncSoon(botId, true);
+    }, delay);
     timer.unref?.();
     this.retries.set(botId, timer);
   }

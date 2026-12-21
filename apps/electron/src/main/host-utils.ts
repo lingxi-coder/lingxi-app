@@ -1,5 +1,6 @@
 import { isAudioDuration } from '../shared/audioDuration.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
+import type { BotSkillProfile } from '../shared/bots.js';
 import type { RuntimeProviderAccountCredential } from './provider-accounts.js';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
@@ -856,6 +857,7 @@ export function buildBridgeArguments(config: {
  * an Electron/JavaScript object passed over IPC.
  */
 export function buildCredentialEnvelope(config: {
+  botSkillProfile?: BotSkillProfile;
   providerAccountHome?: string;
   providerAccountBackend?: 'desktop-broker:development' | 'desktop-broker:production';
   providerAccounts?: ProviderAccountSnapshot;
@@ -867,6 +869,7 @@ export function buildCredentialEnvelope(config: {
     ...(config.providerAccountBackend ? { provider_account_backend: config.providerAccountBackend } : {}),
     ...(config.providerAccounts ? { provider_accounts: config.providerAccounts, provider_account_credentials: config.providerAccountCredentials ?? {} } : {}),
     plugin_secrets: config.pluginSecrets ?? {},
+    ...(config.botSkillProfile ? { bot_skill_profile: config.botSkillProfile } : {}),
   })}\n`;
 }
 

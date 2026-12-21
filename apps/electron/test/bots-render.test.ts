@@ -8,6 +8,7 @@ import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 import type { BotMemoryEntryUi, BotSkillUi, BotUi, BotWorkspaceRequestUi, BotsApi, BotsAvailability } from '../src/shared/bots';
 import { BotMemoryController } from '../src/renderer/bridge/botMemory';
 import { BotSkillsController } from '../src/renderer/bridge/botSkills';
+import { BotSkillSelection } from '../src/renderer/components/BotSkillSelection';
 import { BotWorkspaceRequestsController } from '../src/renderer/bridge/botWorkspaceRequests';
 import { BotLeaveGuard } from '../src/renderer/bridge/botLeaveGuard';
 import { BotsController, type BotsState } from '../src/renderer/bridge/botsStore';
@@ -462,10 +463,41 @@ test('deleting a memory asks in the app first and says that chats already had ke
 
 // ---- Skills ----
 
+test('partial or restarting catalogs cannot overwrite a template with an incomplete snapshot', () => {
+  for (const status of [{ incomplete: true }, { incomplete: false, pending: 'applying' as const }]) {
+    const html = render(React.createElement(BotSkillSelection, {
+      catalog: { ...status, sessions: 0, entries: [
+        { id: 'project/a/notes', name: 'notes', workspace: 'Alpha', source: 'project', chat: true, code: true, loaded: 0 },
+      ] },
+      profile: { mode: 'code' }, disabled: false, onChange: noop, refresh: noop, importButton: null,
+    }));
+    assert.match(html, /<button[^>]+disabled=""[^>]*>Custom<\/button>/);
+    assert.match(html, /<button[^>]+disabled=""[^>]*aria-label="notes · Alpha"/);
+    assert.match(html, /<button[^>]+disabled=""[^>]*>Turn all off<\/button>/);
+    assert.doesNotMatch(html, /No running sessions/);
+  }
+});
+
+test('a saved custom selection can be removed while unavailable, and offline rows do not claim to be loaded', () => {
+  const html = render(React.createElement(BotSkillSelection, {
+    catalog: { sessions: 0, incomplete: false, entries: [
+      { id: 'bundled/simplify', name: 'simplify', source: 'bundled', chat: true, code: true, loaded: 0 },
+    ] },
+    profile: { mode: 'custom', enabled: ['plugin:absent'] },
+    disabled: false, onChange: noop, refresh: noop, importButton: null,
+  }));
+  assert.match(html, /No running sessions/);
+  assert.doesNotMatch(html, /bots-skill-state/);
+  assert.match(html, /Unavailable/);
+  assert.match(html, /aria-checked="true" aria-label="plugin:absent"/);
+  assert.match(html, /aria-checked="false" aria-label="simplify"/);
+});
+
 const OWNER_SKILLS: BotSkillUi[] = [{ name: 'commit', description: 'Write a commit message' }, { name: 'review' }, { name: 'translate' }];
 
 function skillsController(present: BotSkillUi[], importable: BotSkillUi[]) {
   const api: BotsApi['skills'] = {
+    async catalog() { return { entries: [], sessions: 0, incomplete: false }; },
     async list() { return present; },
     async listImportable() { return importable; },
     async importFromUser(_botId, name) { return { name }; },
@@ -477,13 +509,13 @@ function skillsController(present: BotSkillUi[], importable: BotSkillUi[]) {
 test('a Bot\'s skills are listed, and the owner\'s own are offered for import except the ones it already has', async () => {
   const controller = skillsController([{ name: 'review', description: 'Review a diff' }], OWNER_SKILLS);
   await controller.load();
-  const list = render(React.createElement(BotSkillsPanel, { controller }));
+  const list = render(React.createElement(BotSkillsPanel, { controller, onChange: noop }));
   assert.match(list, /Review a diff/);
   assert.match(list, />Import from my skills…</);
   assert.ok(!list.includes('bots-prompt'));
 
   await controller.openImport();
-  const importing = render(React.createElement(BotSkillsPanel, { controller }));
+  const importing = render(React.createElement(BotSkillsPanel, { controller, onChange: noop }));
   assert.match(importing, /class="tw-dialog bots-prompt"[\s\S]*?>Import a skill<\/h1>/);
   assert.match(importing, /Copies one of your skills into this Bot\./);
   assert.match(importing, /Write a commit message/);
@@ -495,16 +527,16 @@ test('a Bot\'s skills are listed, and the owner\'s own are offered for import ex
 test('with nothing left to import, the import says so; and a Bot without skills says so too', async () => {
   const controller = skillsController([], []);
   await controller.load();
-  assert.match(render(React.createElement(BotSkillsPanel, { controller })), /No skills yet\./);
+  assert.match(render(React.createElement(BotSkillsPanel, { controller, onChange: noop })), /No skills yet\./);
   await controller.openImport();
-  assert.match(render(React.createElement(BotSkillsPanel, { controller })), /None of your skills are left to import\./);
+  assert.match(render(React.createElement(BotSkillsPanel, { controller, onChange: noop })), /None of your skills are left to import\./);
 });
 
 test('deleting a skill asks first and says the owner\'s own skills are not affected', async () => {
   const controller = skillsController([{ name: 'review' }], []);
   await controller.load();
   controller.askDelete('review');
-  const html = render(React.createElement(BotSkillsPanel, { controller }));
+  const html = render(React.createElement(BotSkillsPanel, { controller, onChange: noop }));
   assert.match(html, /class="tw-dialog bots-prompt bots-prompt--danger"[\s\S]*?>Delete this skill\?<\/h1>/);
   assert.match(html, /Your own skills are not affected\./);
   assert.match(html, />Delete skill</);

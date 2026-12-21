@@ -1,10 +1,9 @@
 /**
- * A Bot's skills, and the owner's own that can be copied in. A Bot has only the
- * skills it was given; "import" copies one once, and nothing follows the
- * original afterwards.
+ * Runtime skill selection and the Bot's separately managed files. Import
+ * copies an owner's skill once, without sharing the rest of their catalog.
  */
 
-import type { BotSkillUi, BotsApi } from '../../shared/bots';
+import type { BotSkillCatalog, BotSkillEntry, BotSkillProfile, BotSkillUi, BotsApi } from '../../shared/bots';
 import { ipcErrorMessage } from './botForm';
 import { ObservableState } from './observableState';
 
@@ -15,6 +14,8 @@ export function importCandidates(importable: readonly BotSkillUi[], present: rea
 }
 
 export interface BotSkillsState {
+  catalog?: BotSkillCatalog;
+  catalogError?: string;
   /** Unknown until the first read. */
   skills: readonly BotSkillUi[] | undefined;
   loading: boolean;
@@ -32,15 +33,21 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     super({ skills: undefined, loading: false, error: undefined, importing: undefined, deleting: undefined });
   }
 
+  watch(): (() => void) | undefined {
+    return this.api.onChanged?.(id => { if (id === this.botId) void this.load(); });
+  }
+
   async load(): Promise<void> {
     const request = ++this.request;
     this.update({ loading: true });
-    try {
-      const skills = await this.api.list(this.botId);
-      if (request === this.request) this.update({ skills, error: undefined, loading: false });
-    } catch (error) {
-      if (request === this.request) this.update({ error: ipcErrorMessage(error), loading: false });
-    }
+    const [files, catalog] = await Promise.allSettled([this.api.list(this.botId), this.api.catalog(this.botId)]);
+    if (request !== this.request) return;
+    this.update({
+      loading: false,
+      ...(files.status === 'fulfilled' ? { skills: files.value, error: undefined } : { error: ipcErrorMessage(files.reason) }),
+      ...(catalog.status === 'fulfilled' ? { catalog: catalog.value, catalogError: undefined }
+        : { catalog: undefined, catalogError: ipcErrorMessage(catalog.reason) }),
+    });
   }
 
   async openImport(): Promise<void> {
@@ -92,4 +99,29 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     this.update({ deleting: undefined });
     await this.load();
   }
+}
+
+/** A custom profile is a snapshot, including selections missing from the current workspace. */
+export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[]): Set<string> {
+  if (profile.mode !== 'custom') return new Set(entries.filter(entry => entry[profile.mode]).map(entry => entry.id));
+  // Upgrade a legacy exact-name selection to the matching source identities
+  // when editing. Keep missing selections so an offline session loses nothing.
+  const selected = new Set(profile.enabled);
+  const legacy = new Set(profile.enabled.filter(name => !name.includes('/')));
+  for (const entry of entries) {
+    if (legacy.has(entry.name)) {
+      selected.delete(entry.name);
+      selected.add(entry.id);
+    }
+  }
+  return selected;
+}
+
+export function customSkills(selected: Set<string>, name?: string): BotSkillProfile {
+  const names = new Set(selected);
+  if (name !== undefined) {
+    if (names.has(name)) names.delete(name);
+    else names.add(name);
+  }
+  return { mode: 'custom', enabled: [...names].sort() };
 }

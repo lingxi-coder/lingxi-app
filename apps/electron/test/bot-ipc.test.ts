@@ -18,7 +18,7 @@ import {
   BOT_CONFLICT_MESSAGE, BOT_SANDBOX_UNAVAILABLE_MESSAGE, CH_BOTS_AVAILABILITY, CH_BOTS_CREATE, CH_BOTS_DELETE, CH_BOTS_GET, CH_BOTS_LIST, CH_BOTS_LOGIN_ITEM_GET, CH_BOTS_LOGIN_ITEM_SET,
   CH_BOTS_LOGIN_ITEMS_OPEN, CH_BOTS_MEMORY_DELETE, CH_BOTS_MEMORY_LIST, CH_BOTS_MEMORY_READ,
   CH_BOTS_MEMORY_WRITE, CH_BOTS_PERSONA_GET, CH_BOTS_PERSONA_SET, CH_BOTS_REACH_DATASET, CH_BOTS_REACH_LOCAL_APP, CH_BOTS_SESSION_OPEN, CH_BOTS_SESSIONS_LIST, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT,
-  CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_SKILLS_LIST, CH_BOTS_TASK_CANCEL, CH_BOTS_TASKS_LIST, CH_BOTS_UPDATE,
+  CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_SKILLS_LIST, CH_BOTS_SKILLS_CATALOG, CH_BOTS_TASK_CANCEL, CH_BOTS_TASKS_LIST, CH_BOTS_UPDATE,
   CH_BOTS_WORKSPACE_REQUEST_DECIDE, CH_BOTS_WORKSPACE_REQUESTS_LIST,
   type BotUi,
 } from '../src/shared/bots.js';
@@ -28,7 +28,7 @@ const ALL_CHANNELS = [
   CH_BOTS_MARKET,
   CH_BOTS_AVAILABILITY, CH_BOTS_LIST, CH_BOTS_GET, CH_BOTS_CREATE, CH_BOTS_UPDATE, CH_BOTS_DELETE, CH_BOTS_SESSION_OPEN, CH_BOTS_SESSIONS_LIST,
   CH_BOTS_PERSONA_GET, CH_BOTS_PERSONA_SET, CH_BOTS_MEMORY_LIST, CH_BOTS_MEMORY_READ, CH_BOTS_MEMORY_WRITE, CH_BOTS_MEMORY_DELETE,
-  CH_BOTS_SKILLS_LIST, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT, CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_TASKS_LIST, CH_BOTS_TASK_CANCEL,
+  CH_BOTS_SKILLS_LIST, CH_BOTS_SKILLS_CATALOG, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT, CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_TASKS_LIST, CH_BOTS_TASK_CANCEL,
   CH_BOTS_LOGIN_ITEM_GET, CH_BOTS_LOGIN_ITEM_SET, CH_BOTS_LOGIN_ITEMS_OPEN,
   CH_BOTS_WORKSPACE_REQUESTS_LIST, CH_BOTS_WORKSPACE_REQUEST_DECIDE,
   CH_BOTS_REACH_LOCAL_APP, CH_BOTS_REACH_DATASET,
@@ -59,7 +59,13 @@ function setup(t: { after(fn: () => void): void }, tasks: BotsUiTasks = noTasks,
     store: f.store,
     sandbox: () => ({ available: true }),
     runtimes: fakeRuntimes(calls),
-    catalogFor: () => ({
+    catalogFor: configHome => ({
+      botSkillCatalog: async (cwd, folders) => {
+        calls.push(['skillCatalog', configHome, cwd, folders]);
+        return JSON.stringify({ botSkills: [
+          { id: 'bundled/simplify', name: 'simplify', description: 'Check work', chat: true, code: true, source: 'bundled', loaded: null, directory: '/private' },
+        ] });
+      },
       list: async () => ({ sessions: [] }),
       find: async () => undefined,
       select: async () => undefined,
@@ -341,6 +347,29 @@ test('a Bot cannot be made with its sandbox on where the computer has none, and 
 });
 
 // The mode, the activity and the skills to import
+
+test('Bot skill settings use the isolated catalog, persist independently and never turn catalog entries into files', async t => {
+  const s = setup(t);
+  const one = await s.call(CH_BOTS_CREATE, { name: 'One' });
+  const two = await s.call(CH_BOTS_CREATE, { name: 'Two' });
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_CATALOG, one.botId), {
+    sessions: 0, incomplete: false, entries: [{ id: 'bundled/simplify', name: 'simplify', source: 'bundled', description: 'Check work', chat: true, code: true, loaded: 0 }],
+  });
+  assert.deepEqual(s.calls.find(row => row[0] === 'skillCatalog'), ['skillCatalog', s.store.homeDir(one.botId),
+    s.store.workspaceDir(one.botId), []]);
+  await assert.rejects(s.call(CH_BOTS_SKILLS_CATALOG, '../no'), /invalid Bot id/);
+  const profile = { mode: 'custom', enabled: ['simplify'] };
+  await s.call(CH_BOTS_UPDATE, one.botId, 1, { skillProfile: profile });
+  assert.deepEqual((await s.call(CH_BOTS_GET, one.botId)).skillProfile, profile);
+  assert.equal((await s.call(CH_BOTS_GET, two.botId)).skillProfile, undefined);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, one.botId), []);
+  for (const skillProfile of [{}, { mode: 'invalid' }, { mode: 'chat', enabled: [] }, { mode: 'custom' },
+    { mode: 'custom', enabled: ['duplicate', 'duplicate'] }, { mode: 'custom', enabled: ['\0'] }]) {
+    await assert.rejects(s.call(CH_BOTS_UPDATE, one.botId, 2, { skillProfile }), /skill profile/);
+  }
+  const off = await s.call(CH_BOTS_UPDATE, one.botId, 2, { skillProfile: { mode: 'custom', enabled: [] } });
+  assert.deepEqual(off.skillProfile, { mode: 'custom', enabled: [] });
+});
 
 test('a Bot has a permission mode of its own, checked on the way in', async (t) => {
   const s = setup(t);

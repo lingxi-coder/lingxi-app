@@ -563,6 +563,9 @@ pub fn usage() -> String {
 #[serde(deny_unknown_fields)]
 /// One bounded credential payload accepted from the Electron parent.
 pub struct CredentialEnvelope {
+    /// Optional skill selection sent privately by the owner of a Bot session.
+    #[serde(default)]
+    pub bot_skill_profile: Option<crate::bot_skills::Profile>,
     /// Secret-free Host account directory for this credential domain.
     #[serde(default)]
     pub provider_accounts: Option<lingxi_core::host::provider_accounts::AccountSnapshot>,
@@ -987,8 +990,7 @@ pub fn resolve_desktop_config(args: &BridgeArgs) -> Result<DesktopConfig, String
         __desktop_config.parent_session_id = None;
         // The Electron bridge has no --disable-slash-commands flag.
         __desktop_config.disable_slash_commands = false;
-        // There is no per-session skill allowlist input on the bridge. `None`
-        // keeps all otherwise eligible registered skills model-invocable.
+        // Only the Desktop parent supplies a Bot profile, during assembly.
         __desktop_config.session_skill_allowlist = None;
         // The Electron bridge has no --add-dir flag.
         __desktop_config.add_dir = args.add_dir.clone();
@@ -2138,6 +2140,7 @@ pub async fn assemble(cfg: DesktopConfig) -> Result<BoundServer, String> {
         BTreeMap::new(),
         None,
         None,
+        None,
     ))
     .await
 }
@@ -2189,7 +2192,12 @@ pub async fn assemble_with_account_credentials(
     mut provider_account_credentials: BTreeMap<String, secret::AccountCredential>,
     provider_account_home: Option<PathBuf>,
     provider_account_backend: Option<String>,
+    bot_skill_profile: Option<crate::bot_skills::Profile>,
 ) -> Result<BoundServer, String> {
+    if bot_skill_profile.is_some() {
+        // Resolve templates against registered commands before serving requests.
+        cfg.session_skill_allowlist = Some(Vec::new());
+    }
     let cold_start =
         !cfg.restore_draft && !cfg.defer_session_start && cfg.session_transcript_path.is_some();
     let before_prepare = cold_start.then(Instant::now);
@@ -2562,6 +2570,10 @@ pub async fn assemble_with_account_credentials(
         result
     };
     let runtime = assembly.await?;
+    let is_bot = bot_skill_profile.is_some();
+    if let Some(profile) = bot_skill_profile {
+        profile.apply(&mut *runtime.shared_command_registry.write().await);
+    }
     if cold_resume.is_some() {
         tracing::info!(
             duration_ms = assembly_started_at.elapsed().as_millis(),
@@ -2836,6 +2848,7 @@ pub async fn assemble_with_account_credentials(
         Some(runtime.shared_command_registry.clone()),
     )
     .with_workspace_commands(workspace_commands)
+    .with_bot_skill_catalog(is_bot)
     .with_side_chat_runtime(
         runtime.orchestrator.clone(),
         runtime.side_chat_factory.clone(),

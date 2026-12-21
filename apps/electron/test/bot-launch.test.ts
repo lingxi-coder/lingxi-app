@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { BotService } from '../src/main/bots/service.js';
 import type { BridgeLaunchConfig } from '../src/main/bridgeTypes.js';
-import { buildBridgeArguments } from '../src/main/host-utils.js';
+import { buildBridgeArguments, buildCredentialEnvelope } from '../src/main/host-utils.js';
 import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { botFixture, SESSION } from './bot-helpers.js';
 
@@ -65,6 +65,8 @@ test('the engine of a Bot is started in the Bot workspace with the Bot home, its
   assert.deepEqual(launch.additionalDirectories, [repo, docs]);
   // The folder's own project/local settings never apply to a Bot session.
   assert.equal(launch.userSettingsOnly, true);
+  assert.deepEqual(JSON.parse(buildCredentialEnvelope(launch)).bot_skill_profile, { mode: 'code' });
+  assert.equal(JSON.parse(buildCredentialEnvelope({})).bot_skill_profile, undefined);
   assert.deepEqual(launch.settingsEnvironment, { FROM_SETTINGS: 'x', LINGXI_CONFIG_DIR: home });
   assert.deepEqual(buildBridgeArguments({
     workspace: launch.workspace, bridgeDir: '/bridge', sessionId: SESSION, configHome: launch.configHome, globalConfigPath: launch.globalConfigPath,

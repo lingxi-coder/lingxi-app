@@ -1147,6 +1147,8 @@ export class SessionRuntimeManager {
         if (owner) this.sessionConfigOwners.set(ref.sessionId, owner);
         if (environment) this.sessionSettingsEnvironment.set(ref.sessionId, { ...environment });
         return { ...config, ...owner, settingsEnvironment: environment, initialProjectRoot,
+          // The config owner is fixed for the transcript, but the owner's skill choices may change.
+          botSkillProfile: settings?.botSkillProfile,
           additionalDirectories: this.sessionDirectoryGrants.get(ref.sessionId) ?? settings?.additionalDirectories,
           promptDirectories: this.sessionPromptDirectories.get(ref.sessionId) };
       };

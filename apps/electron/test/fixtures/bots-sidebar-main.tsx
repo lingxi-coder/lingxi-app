@@ -110,8 +110,17 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
     },
     onSessionShown: () => () => {}, onPromptSent: () => () => {},
     persona: { get: async () => '', set: async () => {} },
+    desktop: async () => ({ targets: [], remote: 'off', revision: 1 }),
     memory: { list: async () => [{ name: 'notes.md', description: 'Keep the weekly outline concise', modifiedAt: now - 10 * MINUTE }], read: async () => 'Keep the weekly outline concise.', write: async () => {}, delete: async () => {} },
-    skills: { list: async () => [{ name: 'weekly-notes' }, { name: 'meeting-summary' }, { name: 'project-handbook' }], delete: async () => {}, importFromUser: async () => ({ name: '', active: { received: 0, sent: 0 } }), listImportable: async () => [] },
+    skills: {
+      catalog: async () => ({ sessions: 2, incomplete: false, entries: [
+        { id: 'bundled/document-authoring', name: 'document-authoring', description: 'Create and edit documents in the workspace.', source: 'bundled', chat: true, code: true, loaded: 2 },
+        { id: 'bundled/local-app', name: 'local-app', description: 'Build and launch local apps.', source: 'bundled', chat: false, code: true, loaded: 1 },
+        { id: 'user/weekly-notes', name: 'weekly-notes', description: 'Write a summary of this week.', source: 'user', chat: true, code: true, loaded: 0 },
+      ] }),
+      list: async () => [{ name: 'weekly-notes' }, { name: 'meeting-summary' }, { name: 'project-handbook' }],
+      delete: async () => {}, importFromUser: async () => ({ name: '' }), listImportable: async () => [],
+    },
     market: async (request: BotMarketRequest) => {
       calls.push(['market', request]);
       if (request.action === 'prepare') return {

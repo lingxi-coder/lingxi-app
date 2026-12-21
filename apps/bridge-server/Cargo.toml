@@ -40,6 +40,7 @@ remote-control-client = { path = "../../packages/remote-control-client", feature
 tool-api = { workspace = true }
 tool-ui = { workspace = true }
 tool-data = { workspace = true }
+tool-media = { workspace = true }
 # Namespace/branding literals (config-dir name, env var names) route through this
 # crate so the Claude namespace lives in one place.
 branding.workspace = true

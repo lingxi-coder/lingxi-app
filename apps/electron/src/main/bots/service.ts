@@ -28,7 +28,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 
 import type { SessionRowDto } from '@lingxi/bridge-client';
-import type { BotReachUi, BotSandboxAvailability, BotsAvailability } from '../../shared/bots.js';
+import type { BotReachUi, BotSandboxAvailability, BotSkillCatalog, BotsAvailability } from '../../shared/bots.js';
 import type { BotMarketOrigin } from '../../shared/botMarket.js';
 import type { SessionRef, WorkspaceLaunchSettings } from '../bridgeTypes.js';
 import type { LocalAppBotAudience } from '../local-apps/mcpGateway.js';
@@ -36,6 +36,7 @@ import type { SessionRuntime } from '../bridge.js';
 import type { RemoteBot, RemoteBotLookup, BotChat } from '../remoteControl/remoteBots.js';
 import type { RoutineBot, RoutineCatalog, RoutineFolder } from '../scheduled.js';
 import type { ProjectSessionCatalogRow } from '../session-catalog.js';
+import { collectBotSkills } from './skillCatalog.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { ENGINE_SANDBOX_REFUSAL } from '../host-utils.js';
 import { writeAllBotSettings, writeBotSettings } from './botSettings.js';
@@ -88,6 +89,7 @@ export interface BotCatalog {
   find(projectPath: string, sessionId: string): Promise<ProjectSessionCatalogRow | undefined>;
   select(projectPath: string, sessionId: string, selection: { scope: 'current'; transcriptPath: string }): Promise<ProjectSessionCatalogRow | undefined>;
   workspaceSettings(projectPath: string): Promise<WorkspaceLaunchSettings>;
+  botSkillCatalog?(projectPath: string, folders: string[]): Promise<string>;
   /** Forget what was listed, so that the next listing reads the home again. */
   invalidate(): void;
 }
@@ -147,6 +149,8 @@ export interface BotServiceOptions {
   openProject?: (sessionId: string) => string | undefined;
   /** A Bot was made, changed or deleted, which Remote Control must hear of: its switch, name and chats are what viewers see. */
   changed?: () => void;
+  /** Invalidate only the settings panel of the Bot whose sessions are changing. */
+  skillsChanged?: (botId: string) => void;
   /** A Bot was deleted: whatever is kept of it elsewhere (what it asked for, say) goes too. */
   deleted?: (botId: string) => void;
   /** Revoke private Team runs before a local policy change or deletion awaits, and again once a deleted Bot is trashed (a run may start while the deletion waits). */
@@ -163,8 +167,6 @@ export interface BotServiceOptions {
 
 const MAX_ACTIVITY_FILES = 500;
 const DEFAULT_RETRY_MS = 3000;
-/** About half an hour at the default delay. */
-const MAX_RETRIES = 600;
 const MAX_REMEMBERED_MISSES = 2000;
 
 export interface BotSessionRef {
@@ -190,7 +192,8 @@ export type BotSessionRow = SessionRowDto & {
  * they are is no part of it: a session that has the way in is told when they change.
  */
 function launchKeyOf(record: BotRecord): string {
-  return JSON.stringify([record.workspaces.map((workspace) => [workspace.path, workspace.mode]), record.sandbox, record.scope.localApps.length > 0]);
+  return JSON.stringify([record.workspaces.map((workspace) => [workspace.path, workspace.mode]), record.sandbox,
+    record.scope.localApps.length > 0, record.skillProfile ?? { mode: 'code' }]);
 }
 
 /** Whether two lists name the same applications, whatever the order. */
@@ -211,10 +214,10 @@ export class BotService {
   private readonly claims = new Map<string, string>();
   /** Session and working directory pairs looked for in the Bots' records and not found. */
   private readonly misses = new Set<string>();
-  /** Session id → what its engine was launched with: {@link launchKeyOf}. */
-  private readonly launched = new Map<string, string>();
-  private readonly retries = new Map<string, { timer: ReturnType<typeof setTimeout>; attempts: number }>();
-  private readonly syncing = new Set<Promise<void>>();
+  /** Session id → launch key. Null means files changed since launch. */
+  private readonly launched = new Map<string, string | null>();
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly syncing = new Map<string, Promise<void>>();
 
   constructor(private readonly options: BotServiceOptions) {
     this.store = options.store;
@@ -277,6 +280,44 @@ export class BotService {
   get(botId: string): BotRecord {
     this.assertAvailable();
     return this.store.get(botId);
+  }
+
+  async skillCatalog(botId: string): Promise<BotSkillCatalog> {
+    const record = this.get(botId);
+    const pending = this.retries.has(botId) ? 'waiting' : this.syncing.has(botId) ? 'applying' : undefined;
+    const catalog = this.catalog(botId);
+    const folders = record.workspaces.filter(folder => stillBound(this.store, folder)).map(folder => folder.path);
+    let missingSource = folders.length !== record.workspaces.length;
+    const preview = async () => {
+      if (!catalog.botSkillCatalog) throw new Error('Bot skill catalog unavailable');
+      return catalog.botSkillCatalog(this.store.workspaceDir(botId), folders);
+    };
+    const live = this.openChatsOf(botId).flatMap(chat => {
+      const runtime = this.options.runtimes.get?.(chat.sessionId);
+      if (runtime?.connectionState.status !== 'connected') {
+        if (runtime && runtime.connectionState.status !== 'idle') missingSource = true;
+        return [];
+      }
+      return [async () => {
+        const result = await runtime.botSkillCatalog();
+        if (this.options.runtimes.get?.(chat.sessionId) !== runtime || this.botIdForSession(chat) !== botId) {
+          throw new Error('Bot session changed');
+        }
+        return result;
+      }];
+    });
+    const result = await collectBotSkills(preview, live);
+    result.incomplete ||= missingSource;
+    return pending ? { ...result, pending } : result;
+  }
+
+  /** Import and deletion update disk independently of the Bot record revision. */
+  skillFilesChanged(botId: string): void {
+    for (const { sessionId } of this.openChatsOf(botId)) {
+      const id = sessionId.toLowerCase();
+      if (this.launched.has(id)) this.launched.set(id, null);
+    }
+    this.syncSoon(botId);
   }
 
   create(input: BotCreateInput): BotRecord {
@@ -485,7 +526,7 @@ export class BotService {
   private forget(botId: string): void {
     for (const [sessionId, owner] of this.claims) if (owner === botId) this.forgetSession(sessionId);
     const retry = this.retries.get(botId);
-    if (retry !== undefined) { clearTimeout(retry.timer); this.retries.delete(botId); }
+    if (retry !== undefined) { clearTimeout(retry); this.retries.delete(botId); }
   }
 
   /** The sessions of a Bot that are open, whichever folder they work in. The hidden one that watches the clock is no chat. */
@@ -531,29 +572,37 @@ export class BotService {
 
   // Keeping the engines of open chats in step with the Bot's folders
 
-  /**
-   * The Bot's open chats must be started again to be given what the Bot's folders are now: the engine
-   * reads the permission rules of its settings once, when it starts. A chat that is working is left
-   * alone, and looked at again in a while.
-   */
-  private syncSoon(botId: string): void {
-    const run = this.syncChats(botId).catch((error: unknown) => {
-      this.warn(`Bot ${botId}: its chats could not be given its folders: ${error instanceof Error ? error.message : String(error)}`);
-    }).finally(() => { this.syncing.delete(run); });
-    this.syncing.add(run);
+  /** Apply launch settings and skill file changes as each open chat becomes idle. */
+  private syncSoon(botId: string, retry = false): void {
+    // Serialize changes per Bot. A second save during restart must apply the
+    // latest record and cannot announce completion of the first one early.
+    const previous = this.syncing.get(botId) ?? Promise.resolve();
+    const run = previous.then(() => this.syncChats(botId)).catch((error: unknown) => {
+      this.warn(`Bot ${botId}: could not update its chats: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }).then(restarted => {
+      if (this.syncing.get(botId) !== run) return;
+      this.syncing.delete(botId);
+      if (retry && !restarted && this.retries.has(botId)) return;
+      try { this.options.skillsChanged?.(botId); }
+      catch (error) { this.warn(`Bot ${botId}: could not refresh skills: ${String(error)}`); }
+    });
+    this.syncing.set(botId, run);
   }
 
   /** Resolves when every change to a Bot's folders has been passed on to the chats that could take it. */
   async settled(): Promise<void> {
-    while (this.syncing.size > 0) await Promise.all([...this.syncing]);
+    while (this.syncing.size > 0) await Promise.all(this.syncing.values());
   }
 
-  private async syncChats(botId: string): Promise<void> {
+  private async syncChats(botId: string): Promise<boolean> {
     const record = this.store.get(botId);
     const current = launchKeyOf(record);
     const earlier = this.retries.get(botId);
-    if (earlier !== undefined) { clearTimeout(earlier.timer); this.retries.delete(botId); }
+    if (earlier !== undefined) { clearTimeout(earlier); this.retries.delete(botId); }
     let behind = false;
+    let failed = false;
+    let restarted = false;
     for (const chat of this.openChatsOf(botId)) {
       const launched = this.launched.get(chat.sessionId.toLowerCase());
       if (launched === current) continue;
@@ -567,26 +616,28 @@ export class BotService {
       if (launched === undefined) continue;
       if (runtime.hasActiveWork) { behind = true; continue; }
       try {
+        // A first turn can finish before asynchronous transcript capture does.
+        // Verify its source while the original engine is still connected.
+        if (runtime.needsTranscriptSelection) await this.captureSessionSource(chat, runtime);
         await this.options.runtimes.restart({ projectPath: chat.projectPath, sessionId: chat.sessionId, ...(runtime.sessionMode !== undefined ? { mode: runtime.sessionMode } : {}) });
+        restarted = true;
       } catch (error) {
-        behind = true;
-        this.warn(`Bot ${botId}: a chat could not be started again with its folders yet: ${error instanceof Error ? error.message : String(error)}`);
+        // launchSettings may have already recorded the new key before a failed start.
+        this.launched.set(chat.sessionId.toLowerCase(), launched);
+        failed = true;
+        this.warn(`Bot ${botId}: a chat could not be restarted yet: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    if (behind) this.retryLater(botId, (earlier?.attempts ?? 0) + 1);
+    if (behind || failed) this.retryLater(botId, failed);
+    return restarted;
   }
 
-  private retryLater(botId: string, attempts: number): void {
-    if (attempts > MAX_RETRIES) {
-      this.warn(`Bot ${botId}: some chats were not given its folders: they kept working`);
-      return;
-    }
-    const timer = setTimeout(() => {
-      this.retries.set(botId, { timer, attempts });
-      this.syncSoon(botId);
-    }, this.options.retryMs ?? DEFAULT_RETRY_MS);
+  private retryLater(botId: string, failed: boolean): void {
+    // A long-running turn may outlive any fixed retry count.
+    const delay = this.options.retryMs ?? (failed ? 30_000 : DEFAULT_RETRY_MS);
+    const timer = setTimeout(() => this.syncSoon(botId, true), delay);
     timer.unref?.();
-    this.retries.set(botId, { timer, attempts });
+    this.retries.set(botId, timer);
   }
 
   /** What an engine working in `cwd` is given besides it: the Bot's own folder, when it works elsewhere, and the owner's folders that are still what they were. */
@@ -1019,6 +1070,7 @@ export class BotService {
       // A bound folder is someone's project: its own settings, hooks and permission rules must not
       // loosen the Bot's sandbox or isolation, so only the Bot's settings apply.
       userSettingsOnly: true,
+      botSkillProfile: record.skillProfile ?? { mode: 'code' },
       additionalDirectories: grants,
     };
   }

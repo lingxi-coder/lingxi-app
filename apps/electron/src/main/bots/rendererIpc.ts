@@ -29,6 +29,7 @@ import {
   CH_BOTS_SESSIONS_LIST,
   CH_BOTS_SKILL_DELETE,
   CH_BOTS_SKILL_IMPORT,
+  CH_BOTS_SKILLS_CATALOG,
   CH_BOTS_SKILLS_IMPORTABLE,
   CH_BOTS_SKILLS_LIST,
   CH_BOTS_TASK_CANCEL,
@@ -51,7 +52,7 @@ import { isPermissionModeId } from '../host-utils.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { memoryName, skillName, type BotContent } from './content.js';
 import type { BotService } from './service.js';
-import { isBotId, type BotAutoReply, type BotRecord, type BotSandbox, type BotScope } from './store.js';
+import { isBotId, parseSkillProfile, type BotAutoReply, type BotRecord, type BotSandbox, type BotScope } from './store.js';
 import { isTaskId } from './tasks.js';
 import type { WorkspaceRequests } from './workspaceRequests.js';
 
@@ -170,7 +171,7 @@ function createRequest(value: unknown): BotCreateRequest {
 }
 
 function updateRequest(value: unknown): BotUpdateRequest {
-  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'autoReply']);
+  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile']);
   const name = optionalText(request['name'], 'name');
   const description = optionalText(request['description'], 'description');
   const model = request['model'] === null ? null : optionalText(request['model'], 'model');
@@ -188,6 +189,7 @@ function updateRequest(value: unknown): BotUpdateRequest {
     ...(mode !== undefined ? { permissionMode: mode } : {}),
     ...(accepted !== undefined ? { acceptFrom: accepted } : {}),
     ...(remote !== undefined ? { remote } : {}),
+    ...(request['skillProfile'] !== undefined ? { skillProfile: parseSkillProfile(request['skillProfile']) } : {}),
     ...(bound !== undefined ? { workspaces: bound } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(scope !== undefined ? { scope } : {}),
@@ -218,6 +220,7 @@ export function botUi(record: BotRecord, lastActivityAt?: number): BotUi {
     ...(record.permission_mode !== undefined ? { permissionMode: record.permission_mode } : {}),
     ...(record.accept_from !== undefined ? { acceptFrom: [...record.accept_from] } : {}),
     ...(record.remote === true ? { remote: true } : {}),
+    ...(record.skillProfile ? { skillProfile: structuredClone(record.skillProfile) } : {}),
     workspaces: record.workspaces.map((workspace) => ({
       id: workspace.id,
       path: workspace.path,
@@ -319,8 +322,18 @@ export class BotsUi {
       [CH_BOTS_MEMORY_WRITE]: async (id, name, body): Promise<void> => { await content.writeMemory(botId(id), memoryName(name), text(body, 'memory content')); },
       [CH_BOTS_MEMORY_DELETE]: async (id, name): Promise<void> => { await content.deleteMemory(botId(id), memoryName(name)); },
       [CH_BOTS_SKILLS_LIST]: (id) => content.listSkills(botId(id)),
-      [CH_BOTS_SKILL_DELETE]: async (id, name): Promise<void> => { await content.deleteSkill(botId(id), skillName(name)); },
-      [CH_BOTS_SKILL_IMPORT]: (id, name) => content.importUserSkill(botId(id), skillName(name)),
+      [CH_BOTS_SKILLS_CATALOG]: (id) => service.skillCatalog(botId(id)),
+      [CH_BOTS_SKILL_DELETE]: async (id, name): Promise<void> => {
+        const owner = botId(id);
+        await content.deleteSkill(owner, skillName(name));
+        service.skillFilesChanged(owner);
+      },
+      [CH_BOTS_SKILL_IMPORT]: async (id, name) => {
+        const owner = botId(id);
+        const imported = await content.importUserSkill(owner, skillName(name));
+        service.skillFilesChanged(owner);
+        return imported;
+      },
       [CH_BOTS_SKILLS_IMPORTABLE]: () => content.listImportableSkills(),
       [CH_BOTS_TASKS_LIST]: (id): BotTasksUi => tasks.forOwner(botId(id)),
       [CH_BOTS_TASK_CANCEL]: (id, task): void => { tasks.cancelForOwner(botId(id), taskId(task)); },

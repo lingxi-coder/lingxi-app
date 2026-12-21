@@ -161,6 +161,17 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         println!("{result}");
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("--bot-skills-json") {
+        let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("Bot home unavailable"))?;
+        let folders: Vec<_> = std::env::args_os()
+            .skip(2)
+            .map(std::path::PathBuf::from)
+            .collect();
+        let catalog =
+            bridge_server::bot_skills::preview(&home, &std::env::current_dir()?, &folders).await;
+        println!("{catalog}");
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--project-settings-command") {
         let home =
             boot::brand_home().ok_or_else(|| anyhow::anyhow!("settings home unavailable"))?;
@@ -353,6 +364,7 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
     let mut provider_account_home = None;
     let mut provider_account_backend = None;
     let mut provider_account_credentials = BTreeMap::new();
+    let mut bot_skill_profile = None;
     if args.credential_stdin {
         let envelope = boot::read_credential_envelope(&mut std::io::stdin().lock())
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -361,6 +373,12 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         provider_account_backend = envelope.provider_account_backend;
         provider_account_credentials = envelope.provider_account_credentials;
         cfg.injected_plugin_secrets = envelope.plugin_secrets;
+        if envelope.bot_skill_profile.is_some()
+            && !(args.session_user_settings_only && args.session_config_home.is_some())
+        {
+            anyhow::bail!("Bot skills require an isolated session configuration");
+        }
+        bot_skill_profile = envelope.bot_skill_profile;
     }
     let cold_resume = args.session_transcript_path.is_some();
     if cold_resume {
@@ -383,6 +401,7 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         provider_account_credentials,
         provider_account_home,
         provider_account_backend,
+        bot_skill_profile,
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed to assemble bridge runtime: {e}"))?;

@@ -78,7 +78,7 @@ function isolatedBots(t: TestContext) {
     skillsChanged: id => { for (const callback of changes) callback(id); },
   });
   const desktop = catalogFor(f.defaultConfigHome);
-  const content = new BotContent(f.store, request => desktop.botSkillImports(request));
+  const content = new BotContent(f.store, request => desktop.botSkillImports(request), (id, folders) => service.skillCatalog(id, folders));
   const handlers = new BotsUi({ service, content, tasks: noTasks, loginItem: noLoginItem }).handlers();
   const editor = (id: string) => new BotEditorController({
     get: owner => handlers[CH_BOTS_GET]!(owner) as Promise<BotUi>,
@@ -108,7 +108,7 @@ function isolatedBots(t: TestContext) {
     await Promise.all(catalogs.map(catalog => catalog.dispose()));
     for (const remove of cleanup) remove();
   });
-  return { ...f, manager, service, panel, editor, launch, catalogFor, save, desktopSessions, library };
+  return { ...f, manager, service, content, desktop, panel, editor, launch, catalogFor, save, desktopSessions, library };
 }
 
 test('real Bot settings follow the Desktop templates, live reloads and per-workspace selection', { timeout: 180_000 }, async t => {
@@ -243,7 +243,7 @@ test('Desktop choices are private until added and account selection is scoped an
 const model = 'custom/model-a';
 const name = 'notes-for-check';
 
-async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false) {
+async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false, target = name) {
   let sentToolCall = false;
   const requests: string[] = [];
   const firstRequest = Promise.withResolvers<void>();
@@ -256,7 +256,7 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
     const completion = { id: 'chatcmpl-local', created: Math.floor(Date.now() / 1000), model: 'model-a' };
     if (!request.stream) {
       // The permission classifier is a separate, non-streaming model call.
-      const content = body.includes(name) ? '<block>no</block>' : '<block>yes</block>';
+      const content = body.includes(target) ? '<block>no</block>' : '<block>yes</block>';
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ...completion, object: 'chat.completion',
         choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
@@ -273,7 +273,7 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
       sentToolCall = true;
       firstRequest.resolve();
       if (changeWhileBusy) await reply.promise;
-      const args = tool === 'Skill' ? { skill: name } : {
+      const args = tool === 'Skill' ? { skill: target } : {
         subagent_type: 'notes-helper', description: 'Test preloading', prompt: 'Summarize notes-for-check as a child',
         run_in_background: false,
       };
@@ -565,7 +565,7 @@ test('a root plugin exports only the chosen prompt and its referenced resource',
   assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
   assert.equal(f.service.get(id).revision, 2);
   assert.deepEqual(readdirSync(join(f.store.homeDir(id), 'skills/single-root'), { recursive: true }).sort(),
-    ['SKILL.md', 'templates', join('templates', 'outline.md')].sort());
+    ['.bot-skill-source.json', 'SKILL.md', 'templates', join('templates', 'outline.md')].sort());
   await f.service.openSession(id);
   assert.equal((await f.service.skillCatalog(id)).entries.find(row => row.name === 'single-root')?.loaded, 1);
 });
@@ -599,4 +599,249 @@ test('real Skill tool resolves a copied plugin template from the Bot after the s
   assert.ok(requests.some(body => body.includes(target)), 'No Bot-local template path in Skill tool result');
   assert.ok(requests.every(body => !body.includes('${LINGXI_PLUGIN_ROOT}')));
   t.diagnostic('The real Skill result points to the Bot-owned template after the archive session ended.');
+});
+
+for (const scenario of ['disabled', 'revoked', 'allowed'] as const) {
+  test('Side Chat inherits the live Bot selection: ' + scenario, { timeout: 90_000 }, async t => {
+    const f = isolatedBots(t);
+    const id = f.service.create({ name: 'Side selection', model, sandbox }).bot_id;
+    const home = f.store.homeDir(id);
+    const account = scenario === 'revoked';
+    const selected = account ? 'account/owner-one/lingxi-skills:brief' : 'user/' + name;
+    const target = account ? 'lingxi-skills:brief' : name;
+    if (account) f.library.skills = [{ name: 'brief', description: 'Brief', body: 'PRIVATE-NOTES-MARKER', enabled: true }];
+    else writeSkill(home, name, 'Fixture');
+    const { requests } = await localModel(t, f, home, 'Skill', false, target);
+    await f.save(id, { mode: 'custom', enabled: scenario === 'disabled' ? [] : [selected] });
+    const ref = await f.service.openSession(id);
+    const runtime = f.manager.get(ref.sessionId)!;
+    const active = async () => (await f.service.skillCatalog(id)).entries.filter(row => row.loaded).map(row => row.id);
+    await until(async () => (await active()).length === (scenario === 'disabled' ? 0 : 1), 'Unexpected parent selection');
+    let sideId: string | undefined;
+    const errors: string[] = [];
+    const stop = runtime.observeRemote(observation => {
+      if (observation.type !== 'event') return;
+      const event = observation.envelope.event;
+      if (event.type === 'side_chat_created') sideId = event.side_id;
+      if (event.type === 'side_chat_error') errors.push(JSON.stringify(event));
+    });
+    t.after(stop);
+    await runtime.dispatchCommand({ type: 'side_chat_create', request_id: 'probe-create' });
+    await until(() => !!sideId || !!errors.length, 'Missing side session');
+    assert.deepEqual(errors, []);
+    if (account) {
+      f.library.skills = [];
+      f.manager.refreshAccountSkills();
+      await until(async () => !JSON.parse(await runtime.botSkillCatalog()).botSkills.some((row: { name: string }) =>
+        row.name === target), 'Parent still has the revoked skill');
+    }
+    await runtime.dispatchCommand({ type: 'side_chat_submit', request_id: 'probe-turn', side_id: sideId!,
+      command_json: JSON.stringify({ type: 'send_prompt', text: 'Summarize these notes briefly.', images: [] }) });
+    await until(() => requests.length >= 2 || !!errors.length, 'No response after the real child Skill call');
+    assert.deepEqual(errors, []);
+    assert.equal(requests[0]!.includes(target), scenario === 'allowed', 'Child skill reminder');
+    assert.equal(requests.some(body => body.includes('PRIVATE-NOTES-MARKER')), scenario === 'allowed', 'Child tool body');
+    if (scenario !== 'allowed') assert.match(requests[1]!, /Unknown skill/);
+    t.diagnostic(scenario + ' child turn checked against both the reminder and the real Skill result.');
+  });
+}
+
+test('a save during first Bot startup applies before reporting the new selection', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Race', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  writeSkill(home, name, 'Initial Code skill');
+  const { requests } = await localModel(t, f, home);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = f.service.launchSettings.bind(f.service);
+  const launches: Array<BotSkillProfile | undefined> = [];
+  f.service.launchSettings = async (...args) => {
+    const settings = await read(...args);
+    launches.push(settings.botSkillProfile);
+    if (launches.length === 1) { started.resolve(); await release.promise; }
+    return settings;
+  };
+  const opening = f.service.openSession(id);
+  try {
+    await Promise.race([started.promise, opening.then(() => assert.fail('Startup did not pause'))]);
+    await f.save(id, { mode: 'custom', enabled: [] });
+  } finally { release.resolve(); }
+  const ref = await opening;
+  await f.service.settled();
+  await until(async () => {
+    const catalog = await f.service.skillCatalog(id);
+    if (catalog.pending || catalog.sessions !== 1) return false;
+    assert.equal(catalog.entries.filter(row => row.loaded).length, 0, 'Stale process reported as current');
+    return true;
+  }, 'Latest profile never applied');
+  assert.deepEqual(launches[0], { mode: 'code' });
+  assert.deepEqual(launches.at(-1), { mode: 'custom', enabled: [] });
+  const result = await f.manager.get(ref.sessionId)!.runHostTurn('Acknowledge briefly.', { signal: AbortSignal.timeout(25_000) });
+  assert.equal(result.status, 'completed', result.error);
+  assert.ok(requests.length && !requests[0]!.includes(name));
+  t.diagnostic('Process launches: ' + JSON.stringify(launches) + '. New turn had no stale skill.');
+});
+
+test('workflow preview, workspace labels, live startup, reload and close stay synchronized', { timeout: 120_000 }, async t => {
+  const f = isolatedBots(t);
+  const workspaces = ['alpha', 'beta'].map(label => ({ label, mode: 'read' as const, path: f.folder(label + '/repo') }));
+  for (const { path, label } of workspaces) {
+    writeSkill(join(path, '.lingxi'), 'notes', 'Notes for ' + label);
+    fixtureFile(join(path, '.lingxi/workflows/release-report.js'),
+      'export const meta = { name: "release-report", description: "' + label + '" };\nawait agent("report");\n');
+  }
+  const bot = f.service.create({ name: 'Workflows', sandbox, workspaces });
+  const id = bot.bot_id;
+  const panel = f.panel(id);
+  await panel.load();
+  const view = () => panel.getSnapshot().catalog!;
+  for (const command of ['notes', 'release-report']) {
+    const rows = view().entries.filter(row => row.name === command);
+    assert.deepEqual(rows.map(row => row.workspace), ['alpha', 'beta']);
+    assert.notEqual(rows[0]!.id, rows[1]!.id);
+  }
+  const workflows = view().entries.filter(row => row.name === 'release-report');
+  const first = workflows[0]!.id;
+  assert.equal(view().sessions, 0);
+  const legacy = { mode: 'custom' as const, enabled: ['project/release-report'] };
+  assert.deepEqual(selectedSkills(legacy, view().entries), new Set(workflows.map(row => row.id)));
+  await f.save(id, legacy);
+  const refs = [];
+  for (const folder of bot.workspaces) refs.push(await f.service.openSession(id, undefined, undefined, true, folder.id));
+  await until(() => view().sessions === 2 && view().entries.filter(row => row.name === 'release-report' && row.loaded).length === 2,
+    'Open sessions did not notify the panel');
+  await f.save(id, { mode: 'custom', enabled: [first] });
+  await f.service.settled();
+  const live = await f.service.skillCatalog(id);
+  const reports = live.entries.filter(row => row.name === 'release-report');
+  assert.deepEqual(reports.map(row => [row.workspace, row.loaded]), [['alpha', 1], ['beta', 0]]);
+  writeSkill(f.store.homeDir(id), 'reloaded-notes', 'Reloaded');
+  const ref = refs[0]!;
+  await f.manager.get(ref.sessionId)!.dispatchCommand({ type: 'run_slash_command', raw: '/reload-skills', images: [] });
+  await until(() => view().entries.some(row => row.name === 'reloaded-notes'), 'Reload did not notify the panel');
+  await f.manager.closeSession({ projectPath: ref.projectPath, sessionId: ref.sessionId, mode: 'code' });
+  await until(() => view().sessions === 1, 'Close did not notify the panel');
+  t.diagnostic('Independent workspace workflows, subscribed panel went from 0 to 2 to 1 session.');
+});
+
+
+test('a disabled personal import cannot shadow its selected project namesake', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const path = f.folder('project');
+  writeSkill(join(path, '.lingxi'), 'daily', 'Project daily');
+  writeSkill(f.defaultConfigHome, 'daily', 'Personal daily');
+  const draft = f.service.create({ name: 'Simultaneous workspace addition', sandbox });
+  await assert.rejects(f.content.prepareSkills(draft.bot_id, [{ name: 'daily', importKey: 'daily' }], [{ path, mode: 'read' }]),
+    /name changed/, 'A folder added in the same save must not be shadowed');
+  const bot = f.service.create({ name: 'Distinct names', model, sandbox, workspaces: [{ path, mode: 'read' }] });
+  const id = bot.bot_id;
+  const { requests } = await localModel(t, f, f.store.homeDir(id), 'Skill', false, 'daily');
+  const panel = f.panel(id);
+  await panel.load();
+  const project = panel.getSnapshot().catalog!.entries.find(entry => entry.name === 'daily')!;
+  const candidate = panel.getSnapshot().available!.find(entry => entry.originalName === 'daily')!;
+  assert.equal(candidate.name, 'my-daily');
+  assert.ok(panel.getSnapshot().reserved?.includes('release-notes'));
+  await assert.rejects(f.content.createSkill(id, { name: 'release-notes', description: 'Reserved', instructions: 'Test' }), /already used/);
+  await assert.rejects(f.content.prepareSkills(id, [{ name: 'daily', importKey: 'daily' }]), /name changed/);
+  const editor = f.editor(id);
+  await editor.load();
+  editor.addSkill(candidate);
+  editor.setDraft({ skillProfile: { mode: 'custom', enabled: [project.id] } });
+  await editor.save();
+  assert.equal(editor.getSnapshot().save.kind, 'saved');
+  const ref = await f.service.openSession(id, undefined, undefined, true, bot.workspaces[0]!.id);
+  const live = await f.service.skillCatalog(id);
+  assert.equal(live.entries.find(entry => entry.id === project.id)?.loaded, 1);
+  assert.equal(live.entries.find(entry => entry.id === 'user/my-daily')?.loaded, 0);
+  const result = await f.manager.get(ref.sessionId)!.runHostTurn('Summarize daily notes.', { signal: AbortSignal.timeout(25_000) });
+  assert.equal(result.status, 'completed', result.error);
+  assert.deepEqual(modelSkills(requests[0]!), ['daily']);
+  assert.ok(requests.some(body => body.includes('PRIVATE-NOTES-MARKER')),
+    JSON.stringify(requests.map(body => JSON.parse(body).messages.at(-1))).slice(-800));
+  t.diagnostic('The selected project daily remained callable with my-daily switched off.');
+});
+
+test('command-only entries match actual Skill rejection without changing the Desktop reminder', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Command only', model, sandbox }).bot_id;
+  const { requests } = await localModel(t, f, f.store.homeDir(id), 'Skill', false, 'init');
+  await f.save(id, { mode: 'custom', enabled: ['builtin/init'] });
+  const ref = await f.service.openSession(id);
+  const live = await f.service.skillCatalog(id);
+  assert.equal(live.entries.find(row => row.id === 'builtin/init')?.commandOnly, true);
+  assert.ok(!live.entries.find(row => row.id === 'bundled/simplify')?.commandOnly);
+  const outcome = await f.manager.get(ref.sessionId)!.runHostTurn('Check the command.', { signal: AbortSignal.timeout(25_000) });
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.deepEqual(modelSkills(requests[0]!), ['init']);
+  assert.match(requests[1]!, /built-in CLI command/);
+});
+
+test('large custom selections persist beyond both legacy limits and start the right process', { timeout: 150_000 }, async t => {
+  const f = isolatedBots(t);
+  const workspaces = Array.from({ length: 16 }, (_, i) => ({ path: f.folder('workspace-' + i), mode: 'read' as const }));
+  const idFor = (i: number) => 'a-long-personal-skill-for-testing-the-profile-' + i;
+  for (const { path } of workspaces) {
+    for (let i = 0; i < 65; i++) writeSkill(join(path, '.lingxi'), idFor(i), 'Preview ' + i);
+  }
+  const bot = f.service.create({ name: 'Large', sandbox, workspaces });
+  const id = bot.bot_id;
+  const preview = await f.service.skillCatalog(id);
+  const removed = preview.entries.find(item => item.name === idFor(0) && item.workspace === 'workspace-0')!;
+  const profile = customSkills(selectedSkills({ mode: 'code' }, preview.entries), removed.id);
+  assert.ok(profile.mode === 'custom' && profile.enabled.length > 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(profile)) > 64 * 1024);
+  await f.save(id, profile);
+  assert.deepEqual(f.store.get(id).skillProfile, profile);
+  const session = await f.service.openSession(id, undefined, undefined, true, bot.workspaces[0]!.id);
+  const actual = JSON.parse(await f.manager.get(session.sessionId)!.botSkillCatalog()).botSkills;
+  assert.equal(actual.find((item: { id: string }) => item.id === removed.id)?.loaded, false);
+  assert.equal(actual.filter((item: { source: string; loaded: boolean }) => item.source === 'project' && item.loaded).length, 64);
+  t.diagnostic(profile.enabled.length + ' selected IDs, ' + Buffer.byteLength(JSON.stringify(profile)) + ' bytes. Loaded 64 of 65 project items.');
+});
+
+test('batch export preserves nested assets and original names without deriving a description from the body', { timeout: 100_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Batch', sandbox }).bot_id;
+  const entry = 'PRIVATE-ONE-LINE-INSTRUCTION';
+  for (const item of ['周报', 'vendor:news']) fixtureFile(join(f.defaultConfigHome, 'skills', item, 'SKILL.md'), entry);
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 16; i++) files['skills/page-' + i + '/SKILL.md'] =
+    '---\nname: page-' + i + '\ndescription: Page\n---\nRead project docs/roadmap.md';
+  files['skills/page-0/SKILL.md'] += ' and references/guide.md. Include summary.txt.';
+  files['skills/page-0/references/guide.md'] = 'See [Outline](outline.md)';
+  files['skills/page-0/references/outline.md'] = 'Outline';
+  files['skills/page-0/summary.txt'] = 'Summary';
+  installPlugin(f.defaultConfigHome, 'bulk', files, true);
+  const panel = f.panel(id);
+  await panel.load();
+  const choices = panel.getSnapshot().available!;
+  assert.equal(choices.length, 18);
+  assert.ok(!JSON.stringify(choices).includes(entry) && choices.every(item => !item.requiresPlugin));
+  const editor = f.editor(id);
+  await editor.load();
+  const load = f.desktop.botSkillImports.bind(f.desktop);
+  let calls = 0;
+  f.desktop.botSkillImports = request => { calls++; return load(request); };
+  for (const item of choices) editor.addSkill(item);
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  assert.equal(calls, 1, 'Expected one shared plugin discovery and export');
+  const dir = join(f.store.homeDir(id), 'skills', 'bulk-page-0');
+  assert.equal(readFileSync(join(dir, 'references/outline.md'), 'utf8'), 'Outline');
+  assert.equal(readFileSync(join(dir, 'summary.txt'), 'utf8'), 'Summary');
+  await f.service.openSession(id);
+  const reopened = f.panel(id);
+  await reopened.load();
+  const state = reopened.getSnapshot();
+  assert.equal(state.available!.length, 0);
+  assert.ok(!JSON.stringify(state.catalog).includes(entry));
+  for (const originalName of ['周报', 'vendor:news', 'bulk:page-0']) {
+    const row = state.catalog!.entries.find(item => item.originalName === originalName);
+    assert.ok(row, 'Original name missing: ' + originalName);
+    assert.equal(row.loaded, 1);
+    assert.ok(state.skills!.some(item => item.originalName === originalName));
+  }
+  t.diagnostic('16 ZIP prompts and 2 personal skills imported with a single discovery. Names and nested files survived reopening.');
 });

@@ -1,7 +1,7 @@
 //! Bot skill templates and the model-facing state of a running Bot.
 //! A template selects skills only. It never changes the transcript's conversation mode.
-use command_api::{builtins, CommandRegistry, CommandSource, SlashCommand, SlashCommandKind};
-use harness_runtime::desktop::mode_allows_skill;
+use command_api::{CommandRegistry, SlashCommand, SlashCommandKind};
+use harness_runtime::desktop::{desktop_skill_preview, mode_allows_skill, skill_tool_supports};
 use lingxi_core::host::session_context::ConversationMode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -37,27 +37,53 @@ fn in_template(command: &SlashCommand, mode: ConversationMode) -> bool {
 // Use the resolved disk source, not the order of open chats. No absolute
 // paths leave the bridge or need to be stored in bot.json.
 fn project_file(command: &SlashCommand) -> Option<&Path> {
+    if !matches!(source(command), "project" | "local") {
+        return None;
+    }
     match &command.kind {
-        SlashCommandKind::Markdown { file_path, .. }
-            if matches!(
-                crate::router::command_source_string(command.source),
-                "project" | "local"
-            ) =>
-        {
-            Some(file_path)
-        }
+        SlashCommandKind::Markdown { file_path, .. } => Some(file_path),
+        SlashCommandKind::Bundled {
+            prompt_fn: Some(prompt),
+            ..
+        } => prompt.source_path(),
         _ => None,
     }
+}
+
+// Markdown's inferred description may contain the entire prompt. The Bot
+// settings API is metadata only, including for importable plugin commands.
+fn description(command: &SlashCommand) -> &str {
+    if !command.has_user_specified_description
+        && matches!(
+            command.kind,
+            SlashCommandKind::Markdown { .. } | SlashCommandKind::Plugin { .. }
+        )
+    {
+        return "";
+    }
+    command.description.string_at("").unwrap_or_default()
+}
+
+fn path_key(path: &Path) -> String {
+    let digest = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    digest[..24].to_owned()
 }
 
 fn skill_id(command: &SlashCommand, name: &str) -> String {
     let source = source(command);
     if let Some(file) = project_file(command) {
-        let digest = format!("{:x}", Sha256::digest(file.as_os_str().as_encoded_bytes()));
-        format!("{source}/{digest:.24}/{name}")
+        format!("{source}/{}/{name}", path_key(file))
     } else {
         format!("{source}/{name}")
     }
+}
+
+// Existing custom profiles used one key for every project workflow of a
+// given name. Keep their selection until the editor saves individual IDs.
+fn previous_workflow_id(command: &SlashCommand, name: &str) -> Option<String> {
+    (command.native_slash_kind == Some(command_api::NativeSlashKind::Workflow)
+        && project_file(command).is_some())
+    .then(|| format!("{}/{name}", source(command)))
 }
 
 impl Profile {
@@ -78,6 +104,7 @@ impl Profile {
                 // Older Bot records used exact command names. New selections
                 // always carry the source and, for project skills, file identity.
                 enabled.contains(&skill_id(command, name))
+                    || previous_workflow_id(command, name).is_some_and(|id| enabled.contains(&id))
                     || (!name.contains('/') && enabled.contains(name))
             }),
         }
@@ -93,70 +120,17 @@ impl Profile {
 
 /// Resolve each workspace as its own session would. Passing every folder as
 /// an extra root of a single registry would shadow same-named project skills.
-pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> String {
+pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Result<String> {
     let mut skills = BTreeMap::new();
     for root in std::iter::once(cwd).chain(folders.iter().map(PathBuf::as_path)) {
-        let registry = preview_registry(home, root).await;
+        let registry = desktop_skill_preview(home, root).await?;
         for row in rows(&registry, false) {
             skills
                 .entry(row["id"].as_str().unwrap().to_owned())
                 .or_insert(row);
         }
     }
-    serde_json::json!({"botSkills": skills.into_values().collect::<Vec<_>>()}).to_string()
-}
-
-fn builtin_registry() -> CommandRegistry {
-    let mut reg = CommandRegistry::new();
-    builtins::register_all_builtin_commands(&mut reg);
-    let cron = std::env::var("CLAUDE_CODE_DISABLE_CRON")
-        .ok()
-        .is_none_or(|s| s.is_empty());
-    builtins::register_bundled_skills(&mut reg, cron);
-    let media_root = Path::new("cross-platform-media-skill").join(tool_media::skill::NAME);
-    let media = command_api::parse_skill_command_markdown(
-        tool_media::skill::MARKDOWN,
-        media_root.join("SKILL.md"),
-        media_root,
-        CommandSource::Bundled,
-    );
-    reg.register_command(command_api::build_skill_command(
-        &media,
-        CommandSource::Bundled,
-    ));
-    reg
-}
-
-async fn preview_registry(home: &Path, cwd: &Path) -> CommandRegistry {
-    let mut reg = builtin_registry();
-    let managed = lingxi_core::host::live_sessions::managed_settings_dir();
-    let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
-    builtins::load_and_register_custom_commands(&mut reg, cwd, home, &managed, &user).await;
-    builtins::load_and_register_skill_commands_with_roots(
-        &mut reg,
-        cwd,
-        home,
-        Some(&managed),
-        &user,
-        &[],
-    )
-    .await;
-    register_host_skills(&mut reg);
-    reg
-}
-
-fn register_host_skills(reg: &mut CommandRegistry) {
-    harness_runtime::inline_visualization::register_skill(
-        reg,
-        &["Visualization".into(), "Bash".into()],
-        "Bash",
-    );
-    harness_runtime::local_apps::register_skill(
-        reg,
-        &[local_app::TOOL_NAME.into(), "Bash".into()],
-        Some("Bash"),
-    );
-    builtins::bundled::register_decision_skill(reg);
+    Ok(serde_json::json!({"botSkills": skills.into_values().collect::<Vec<_>>()}).to_string())
 }
 
 fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
@@ -171,14 +145,15 @@ fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
                     file.ancestors()
                         .find(|p| p.file_name().is_some_and(|s| s == branding::DOT_DIR))
                 })
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str());
+                .and_then(Path::parent);
             Some(serde_json::json!({
                 "id": skill_id(command, name),
+                "previousId": previous_workflow_id(command, name),
                 "name": name,
-                "workspace": project,
-                "description": command.description.string_at("").unwrap_or_default(),
+                "workspace": project.and_then(Path::file_name).and_then(|name| name.to_str()),
+                "workspaceKey": project.map(path_key),
+                "description": description(command),
+                "commandOnly": !skill_tool_supports(command),
                 "source": source(command),
                 "manualOnly": command.disable_model_invocation,
                 "chat": in_template(command, ConversationMode::Chat),
@@ -194,11 +169,12 @@ pub(crate) fn catalog(registry: &CommandRegistry) -> String {
 }
 
 mod imports;
-pub use imports::{desktop_imports, export_plugin};
+pub use imports::desktop_imports;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use command_api::builtins;
 
     #[test]
     fn synced_skills_require_an_explicit_bot_selection() {
@@ -273,7 +249,7 @@ mod tests {
             );
             std::fs::write(path.join("SKILL.md"), markdown).unwrap();
         }
-        let mut registry = preview_registry(&home, &cwd).await;
+        let mut registry = desktop_skill_preview(&home, &cwd).await.unwrap();
         let offline = rows(&registry, false);
         assert!(offline
             .iter()

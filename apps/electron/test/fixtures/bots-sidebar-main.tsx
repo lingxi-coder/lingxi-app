@@ -121,6 +121,7 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
       list: async () => [{ name: 'weekly-notes' }, { name: 'meeting-summary' }, { name: 'project-handbook' }],
       delete: async () => {}, importFromUser: async (_id: string, name: string) => ({ name }),
       create: async (_id: string, skill: { name: string; description: string }) => skill,
+      inventory: async () => ({ reserved: ['release-notes'], pluginsUnavailable: false, skills: [{ name: 'daily-agenda', description: 'Prepare an agenda for the day.' }] }),
       listImportable: async () => [{ name: 'daily-agenda', description: 'Prepare an agenda for the day.' }],
     },
     market: async (request: BotMarketRequest) => {

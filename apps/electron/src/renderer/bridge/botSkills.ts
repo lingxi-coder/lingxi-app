@@ -3,20 +3,23 @@
  * copies an owner's skill once, without sharing the rest of their catalog.
  */
 
-import type { BotSkillCatalog, BotSkillCreate, BotSkillEntry, BotSkillProfile, BotSkillUi, BotsApi } from '../../shared/bots';
+import { assignSkillNames, workspaceSkillNames } from '../../shared/botSkillNames';
+import type { BotSkillCatalog, BotSkillInventory, BotSkillCreate, BotSkillEntry, BotSkillProfile, BotSkillUi, BotsApi } from '../../shared/bots';
 import { ipcErrorMessage } from './botForm';
 import { ObservableState } from './observableState';
 
 /** What the owner could still copy in: their skills, less the names the Bot already has. */
 export function importCandidates(importable: readonly BotSkillUi[], present: readonly BotSkillUi[]): BotSkillUi[] {
   const names = new Set(present.map((skill) => skill.name));
-  return importable.filter((skill) => !names.has(skill.name));
+  const copied = new Set(present.flatMap(skill => skill.importKey ? [skill.importKey] : []));
+  return importable.filter(skill => !names.has(skill.name) && !copied.has(skill.importKey ?? skill.name));
 }
 
 export interface BotSkillsState {
   catalog?: BotSkillCatalog;
   catalogError?: string;
   available?: readonly BotSkillUi[];
+  reserved?: readonly string[];
   pluginsUnavailable?: boolean;
   adding?: string;
   addError?: string;
@@ -32,27 +35,39 @@ export interface BotSkillsState {
 
 export class BotSkillsController extends ObservableState<BotSkillsState> {
   private request = 0;
+  private inventory?: Promise<BotSkillInventory>;
 
   constructor(private readonly api: BotsApi['skills'], private readonly botId: string) {
     super({ skills: undefined, loading: false, error: undefined, importing: undefined, deleting: undefined });
   }
 
   watch(): (() => void) | undefined {
-    return this.api.onChanged?.(id => { if (id === null || id === this.botId) void this.load(); });
+    return this.api.onChanged?.(id => { if (id === null || id === this.botId) void this.load(id === this.botId); });
   }
 
-  async load(): Promise<void> {
+  async load(runtimeChange = false): Promise<void> {
     const request = ++this.request;
     this.update({ loading: true });
+    // A session changing does not change the owner's Desktop plugin archives.
+    // Reuse the inventory, but always recheck names against the live catalog.
+    if (!runtimeChange || !this.inventory) {
+      this.inventory = this.api.inventory?.()
+        ?? this.api.listImportable().then(skills => ({ skills, pluginsUnavailable: false }));
+    }
     const [files, catalog, imports] = await Promise.allSettled([
-      this.api.list(this.botId), this.api.catalog(this.botId), this.api.inventory?.()
-        ?? this.api.listImportable().then(skills => ({ skills, pluginsUnavailable: false })),
+      this.api.list(this.botId), this.api.catalog(this.botId), this.inventory,
     ]);
     if (request !== this.request) return;
+    if (imports.status === 'rejected') this.inventory = undefined;
+    const reserved = imports.status === 'fulfilled' ? imports.value.reserved ?? [] : [];
+    const names = catalog.status === 'fulfilled' ? workspaceSkillNames(catalog.value.entries) : [];
+    const choices = imports.status === 'fulfilled'
+      ? assignSkillNames(imports.value.skills, [...reserved, ...names]) : [];
     this.update({
+      reserved,
       loading: false,
       available: files.status === 'fulfilled' && imports.status === 'fulfilled'
-        ? importCandidates(imports.value.skills, files.value) : [],
+        ? importCandidates(choices, files.value) : [],
       pluginsUnavailable: imports.status === 'fulfilled' && imports.value.pluginsUnavailable,
       addError: imports.status === 'rejected' ? ipcErrorMessage(imports.reason) : undefined,
       ...(files.status === 'fulfilled' ? { skills: files.value, error: undefined } : { error: ipcErrorMessage(files.reason) }),
@@ -69,8 +84,9 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     }
     this.update({ importing: { candidates: undefined, busy: undefined, error: undefined } });
     try {
-      const [importable, present] = await Promise.all([this.api.listImportable(), this.api.list(this.botId)]);
-      if (this.getSnapshot().importing) this.update({ skills: present, importing: { candidates: importCandidates(importable, present), busy: undefined, error: undefined } });
+      await this.load();
+      const { importing, available, addError, error } = this.getSnapshot();
+      if (importing) this.update({ importing: { candidates: available ?? [], busy: undefined, error: addError ?? error } });
     } catch (error) {
       if (this.getSnapshot().importing) this.update({ importing: { candidates: [], busy: undefined, error: ipcErrorMessage(error) } });
     }
@@ -138,9 +154,13 @@ export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSk
   // Upgrade a legacy exact-name selection to the matching source identities
   // when editing. Keep missing selections so an offline session loses nothing.
   const selected = new Set(profile.enabled);
-  const legacy = new Set(profile.enabled.filter(name => !name.includes('/')));
+  const original = new Set(profile.enabled);
   for (const entry of entries) {
-    if (legacy.has(entry.name) && entry.source !== 'account') {
+    if (entry.previousId && original.has(entry.previousId)) {
+      selected.delete(entry.previousId);
+      selected.add(entry.id);
+    }
+    if (!entry.name.includes('/') && original.has(entry.name) && entry.source !== 'account') {
       selected.delete(entry.name);
       selected.add(entry.id);
     }

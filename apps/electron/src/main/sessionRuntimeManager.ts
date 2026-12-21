@@ -153,6 +153,8 @@ export class SessionRuntimeManager {
   private foregroundId: string | null = null;
   private foregroundChanged?: () => void;
   private foregroundActivity?: () => void;
+  private skillCatalogChanged?: (sessionId: string) => void;
+  onSkillCatalogChanged(callback: (sessionId: string) => void): void { this.skillCatalogChanged = callback; }
   onForegroundActivity(callback: () => void): void { this.foregroundActivity = callback; }
 
   onForegroundChanged(callback: () => void): void { this.foregroundChanged = callback; }
@@ -1149,6 +1151,7 @@ export class SessionRuntimeManager {
         return { ...config, ...owner, settingsEnvironment: environment, initialProjectRoot,
           // The config owner is fixed for the transcript, but the owner's skill choices may change.
           botSkillProfile: settings?.botSkillProfile,
+          botLaunchKey: settings?.botLaunchKey,
           additionalDirectories: this.sessionDirectoryGrants.get(ref.sessionId) ?? settings?.additionalDirectories,
           promptDirectories: this.sessionPromptDirectories.get(ref.sessionId) };
       };
@@ -1174,6 +1177,7 @@ export class SessionRuntimeManager {
         this.sessionModelHints.set(ref.sessionId, model);
         onModelChanged?.(ref, model);
       },
+      onSkillCatalogChanged: () => this.skillCatalogChanged?.(ref.sessionId),
       onActivityChanged: () => {
         if (this.activeSessionId === ref.sessionId) this.foregroundActivity?.();
         this.scheduleCacheTrim(ref.sessionId);

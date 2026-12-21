@@ -361,6 +361,7 @@ export interface BotSkillCreate {
 
 export type BotSkillAddition = BotSkillCreate | { name: string; importKey: string };
 export interface BotSkillInventory {
+  reserved?: string[];
   skills: BotSkillUi[];
   pluginsUnavailable: boolean;
 }
@@ -368,10 +369,20 @@ export interface BotSkillInventory {
 /** Chat and Code are skill templates only. The conversation keeps its own fixed mode. */
 export type BotSkillProfile = { mode: 'chat' | 'code' } | { mode: 'custom'; enabled: string[] };
 
+// Keep the profile below the 2 MiB launch-envelope budget and independent
+// of the ordinary 64 KiB Bot metadata limit. Measure the stored representation.
+export const BOT_SKILL_PROFILE_MAX_BYTES = 1024 * 1024;
+export function skillProfileTooLarge(profile: BotSkillProfile): boolean {
+  return profile.mode === 'custom'
+    && new TextEncoder().encode(JSON.stringify({ skillProfile: profile }, null, 2)).length > BOT_SKILL_PROFILE_MAX_BYTES;
+}
+
 export interface BotSkillEntry extends BotSkillUi {
   /** Opaque, stable source identity supplied by the bridge. */
   id: string;
   workspace?: string;
+  previousId?: string;
+  commandOnly?: boolean;
   source: string;
   chat: boolean;
   code: boolean;

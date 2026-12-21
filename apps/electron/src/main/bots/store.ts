@@ -17,7 +17,7 @@ import { windowsPrivateStorage } from './windowsIsolation.js';
 
 import { createHash, randomBytes } from 'node:crypto';
 import type { BotMarketOrigin } from '../../shared/botMarket.js';
-import type { BotSkillProfile } from '../../shared/bots.js';
+import { BOT_SKILL_PROFILE_MAX_BYTES, skillProfileTooLarge, type BotSkillProfile } from '../../shared/bots.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import type { PermissionModeId } from '@lingxi/bridge-client';
@@ -39,6 +39,7 @@ export const MAX_ACCEPT_FROM = 64;
 export const MAX_PERSONA_BYTES = 64 * 1024;
 export const MAX_SCOPE_ENTRIES = 64;
 const MAX_RECORD_BYTES = 64 * 1024;
+const MAX_BOT_BYTES = MAX_RECORD_BYTES + BOT_SKILL_PROFILE_MAX_BYTES;
 const MAX_NAME_CHARS = 80;
 const MAX_LABEL_CHARS = 80;
 const MAX_DESCRIPTION_CHARS = 500;
@@ -358,12 +359,14 @@ export function parseSkillProfile(value: unknown): BotSkillProfile {
   }
   exactKeys(input, ['mode', 'enabled'], [], 'skill profile');
   const names = input['enabled'];
-  if (mode !== 'custom' || !Array.isArray(names) || names.length > 1024
+  if (mode !== 'custom' || !Array.isArray(names)
     || !names.every(name => typeof name === 'string' && name.length > 0 && name.length <= 512
       && name === name.trim() && !CONTROL.test(name)) || new Set(names).size !== names.length) {
     throw new Error('invalid skill profile');
   }
-  return { mode, enabled: [...names].sort() };
+  const profile = { mode, enabled: [...names].sort() } as const;
+  if (skillProfileTooLarge(profile)) throw new Error('The selected skills exceed the 1 MiB profile limit.');
+  return profile;
 }
 
 export function parseSandbox(value: unknown): BotSandbox {
@@ -481,9 +484,18 @@ const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'm
 
 /** Read `bot.json` strictly: the one version, the exact fields, nothing else. */
 export function parseRecord(text: string, expectedId: string): BotRecord {
+  const bytes = Buffer.byteLength(text);
+  if (bytes > MAX_BOT_BYTES) throw new Error('bot.json is too large');
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { throw new Error('bot.json is not valid JSON'); }
+  try { parsed = JSON.parse(text); } catch {
+    if (bytes > MAX_RECORD_BYTES) throw new Error('bot.json is too large');
+    throw new Error('bot.json is not valid JSON');
+  }
   const input = plainObject(parsed, 'bot.json');
+  if (bytes > MAX_RECORD_BYTES && (input['skillProfile'] === undefined
+      || Buffer.byteLength(JSON.stringify({ ...input, skillProfile: undefined }, null, 2)) + 1 > MAX_RECORD_BYTES)) {
+    throw new Error('bot.json is too large');
+  }
   if (input['v'] !== BOT_RECORD_VERSION) throw new Error('bot.json has an unsupported version');
   exactKeys(input, [...COMMON_REQUIRED, 'sandbox', 'scope', 'autoReply'], COMMON_OPTIONAL, 'bot.json');
   const common = parseCommon(input, expectedId);
@@ -515,7 +527,8 @@ function parseMarketOrigin(value: unknown): BotMarketOrigin {
 
 function serialize(record: BotRecord): string {
   const text = `${JSON.stringify(record, null, 2)}\n`;
-  if (Buffer.byteLength(text) > MAX_RECORD_BYTES) throw new Error('bot.json is too large');
+  if (Buffer.byteLength(text) > MAX_BOT_BYTES
+      || Buffer.byteLength(JSON.stringify({ ...record, skillProfile: undefined }, null, 2)) + 1 > MAX_RECORD_BYTES) throw new Error('bot.json is too large');
   return text;
 }
 
@@ -760,7 +773,7 @@ export class BotStore {
       if (existsSync(join(this.botDir(botId), marketUpgradeJournal))) {
         botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'recover' });
       }
-      if (statSync(path).size > MAX_RECORD_BYTES) throw new Error('bot.json is too large');
+      if (statSync(path).size > MAX_BOT_BYTES) throw new Error('bot.json is too large');
       text = readFileSync(path, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new BotNotFoundError();

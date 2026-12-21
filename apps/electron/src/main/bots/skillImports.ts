@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
+import { assignSkillNames } from '../../shared/botSkillNames.js';
 import type { BotSkillUi } from '../../shared/bots.js';
 
 export const DESKTOP_KEY = /^desktop:[0-9a-f]{64}$/;
 export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export type DesktopImportReader = (request?: 'reserved' | 'personal' | { key: string; directory: string }) => Promise<string>;
+export type ImportRequest = 'reserved' | 'personal' | { keys: string[]; directory: string };
+export type DesktopImportReader = (request?: ImportRequest) => Promise<string>;
 type Source = { skill: BotSkillUi; path?: string };
 
 export interface ImportInventory {
@@ -15,30 +17,15 @@ export interface ImportInventory {
   pluginsUnavailable: boolean;
 }
 
-/** Keep the identity of the source separate from the portable name of its Bot copy. */
-function assignNames(sources: Map<string, Source>, reserved: Set<string>): BotSkillUi[] {
-  const used = new Set(reserved);
-  return [...sources.values()].map(({ skill }) => skill)
-    .sort((a, b) => Number(!!a.origin) - Number(!!b.origin) || a.importKey!.localeCompare(b.importKey!))
-    .map(item => {
-      let name = item.name;
-      if (used.has(name)) {
-        const prefix = ('my-' + name).slice(0, 55);
-        name = prefix;
-        for (let suffix = 2; used.has(name); suffix++) name = prefix + '-' + suffix;
-      }
-      used.add(name);
-      return item.name === name ? item : { ...item, name, originalName: item.originalName ?? item.name };
-    }).sort((a, b) => a.name.localeCompare(b.name));
-}
-
 /** Read only Runtime-selected sources. Absolute paths never enter the renderer. */
-export async function desktopInventory(home: string, read: DesktopImportReader, scope?: 'personal' | 'reserved'): Promise<ImportInventory> {
+export async function desktopInventory(home: string, read: DesktopImportReader, scope?: ImportRequest): Promise<ImportInventory> {
   const sources = new Map<string, Source>();
   let data;
   try { data = JSON.parse(await read(scope)); }
   catch (error) {
-    if (scope) throw error;
+    // An opaque desktop key may be a legacy command or a non-ASCII
+    // personal name. A fallback still has to resolve every requested key.
+    if (typeof scope === 'string') throw error;
     data = JSON.parse(await read('personal'));
     data.pluginsUnavailable = true;
   }
@@ -76,5 +63,5 @@ export async function desktopInventory(home: string, read: DesktopImportReader, 
       ...(typeof row.description === 'string' && row.description ? { description: row.description.slice(0, 300) } : {}),
       ...(row.requiresPlugin ? { requiresPlugin: true } : {}), ...(row.manualOnly ? { manualOnly: true } : {}) } });
   }
-  return { sources, choices: assignNames(sources, reserved), reserved, pluginsUnavailable: data.pluginsUnavailable === true };
+  return { sources, choices: assignSkillNames([...sources.values()].map(source => source.skill), reserved), reserved, pluginsUnavailable: data.pluginsUnavailable === true };
 }

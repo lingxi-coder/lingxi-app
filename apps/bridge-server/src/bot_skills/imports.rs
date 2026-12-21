@@ -1,12 +1,12 @@
 //! Enumerate importable prompts with the same command factories and plugin
 //! discovery as Desktop. No plugin is activated by opening the settings panel.
-use super::{builtin_registry, catalog_skill, in_template, register_host_skills, source};
-use anyhow::{bail, ensure, Context, Result};
+use super::{catalog_skill, description, in_template, source};
+use anyhow::{ensure, Context, Result};
 use command_api::{builtins, CommandRegistry, CommandSource, SlashCommand, SlashCommandKind};
 use lingxi_core::host::session_context::ConversationMode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod resources;
@@ -14,7 +14,7 @@ mod resources;
 fn metadata(command: &SlashCommand, origin: &str, name: &str) -> Value {
     json!({
         "source": origin, "name": name,
-        "description": command.description.string_at("").unwrap_or_default(),
+        "description": description(command),
         "manualOnly": command.disable_model_invocation,
         "chat": in_template(command, ConversationMode::Chat),
         "code": in_template(command, ConversationMode::Code),
@@ -58,9 +58,27 @@ async fn personal_imports(home: &Path, user: &Path) -> Vec<Value> {
     imports
 }
 
-pub async fn desktop_imports(home: &Path, scope: Option<&str>) -> Result<String> {
-    let mut builtins = builtin_registry();
-    register_host_skills(&mut builtins);
+/// A save gets its inventory and exports from one discovery session. Archive
+/// paths are valid only for the lifetime of that session.
+pub async fn desktop_imports(
+    home: &Path,
+    scope: Option<&str>,
+    batch: Option<(&[String], &Path)>,
+) -> Result<String> {
+    if let Some((keys, destination)) = batch {
+        ensure!(
+            !keys.is_empty()
+                && keys.iter().all(|key| key.len() == 72
+                    && key.starts_with("desktop:")
+                    && key[8..].bytes().all(|b| b.is_ascii_hexdigit())),
+            "Invalid import keys"
+        );
+        ensure!(
+            destination.read_dir()?.next().is_none(),
+            "Expected an empty staging directory"
+        );
+    }
+    let builtins = harness_runtime::desktop::desktop_reserved_commands();
     let reserved = builtins
         .list_all()
         .into_iter()
@@ -75,32 +93,19 @@ pub async fn desktop_imports(home: &Path, scope: Option<&str>) -> Result<String>
     };
     let mut plugins_unavailable = false;
     if scope.is_none() {
-        match plugin_prompts(home, None).await {
+        match plugin_prompts(home, batch).await {
             Ok(rows) => imports.extend(rows),
+            Err(error) if batch.is_some() => return Err(error),
             Err(_) => plugins_unavailable = true,
         }
     }
     Ok(json!({ "imports": imports, "reserved": reserved, "pluginsUnavailable": plugins_unavailable }).to_string())
 }
 
-/// Re-resolve a stable key with a fresh archive session on export. In particular,
-/// never retain a temp path after the ZIP discovery context has been dropped.
-pub async fn export_plugin(home: &Path, key: &str, destination: &Path) -> Result<()> {
-    ensure!(
-        key.len() == 72
-            && key.starts_with("desktop:")
-            && key[8..].bytes().all(|b| b.is_ascii_hexdigit()),
-        "Invalid import key"
-    );
-    ensure!(
-        destination.read_dir()?.next().is_none(),
-        "Expected an empty staging directory"
-    );
-    plugin_prompts(home, Some((key, destination))).await?;
-    Ok(())
-}
-
-async fn plugin_prompts(home: &Path, export: Option<(&str, &Path)>) -> Result<Vec<Value>> {
+async fn plugin_prompts(home: &Path, batch: Option<(&[String], &Path)>) -> Result<Vec<Value>> {
+    let mut wanted = batch
+        .map(|(keys, _)| keys.iter().map(String::as_str).collect::<BTreeSet<_>>())
+        .unwrap_or_default();
     let enabled = lingxi_core::settings::loader::read_settings_file(&home.join("settings.json"))
         .map_err(|_| anyhow::anyhow!("Desktop plugin settings unavailable"))?
         .and_then(|settings| settings.enabled_plugins)
@@ -131,34 +136,33 @@ async fn plugin_prompts(home: &Path, export: Option<(&str, &Path)>) -> Result<Ve
             let identity =
                 serde_json::to_vec(&(&name, &manifest.version, relative, prompt.command))?;
             let key = format!("desktop:{:x}", Sha256::digest(identity));
-            let dependencies = prompts
-                .iter()
-                .filter(|p| !p.command && p.path != prompt.path)
-                .map(|p| p.name.as_str());
-            let plan = resources::plan(
-                &root,
-                &prompt.path,
-                &prompt.raw,
-                &manifest.name,
-                dependencies,
-            );
-            if let Some((wanted, destination)) = export {
-                if wanted == key {
-                    plan.context("This skill needs its original plugin")?
-                        .write(destination)?;
-                    return Ok(Vec::new());
-                }
-                continue;
-            }
             let mut row = metadata(&prompt.base, "plugin", &name);
             row["key"] = json!(key);
-            row["requiresPlugin"] = json!(plan.is_err());
+            if batch.is_none() || wanted.remove(key.as_str()) {
+                let dependencies = prompts
+                    .iter()
+                    .filter(|p| !p.command && p.path != prompt.path)
+                    .map(|p| p.name.as_str());
+                let plan = resources::plan(
+                    &root,
+                    &prompt.path,
+                    &prompt.raw,
+                    &manifest.name,
+                    dependencies,
+                );
+                row["requiresPlugin"] = json!(plan.is_err());
+                if let Some((_, stage)) = batch {
+                    let destination = stage.join(&key[8..]);
+                    std::fs::create_dir(&destination)?;
+                    plan.context("This skill needs its original plugin")?
+                        .write(&destination)?;
+                }
+            }
             rows.push(row);
         }
     }
-    if export.is_some() {
-        bail!("Plugin skill changed or is no longer available");
-    }
+    // A desktop key may also identify a personal skill or a legacy command.
+    // The host verifies every selection against this same returned inventory.
     Ok(rows)
 }
 

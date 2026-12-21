@@ -2,7 +2,7 @@
 //! resource references can travel with it. Dynamic plugin context stays on Desktop.
 use anyhow::{ensure, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -38,6 +38,7 @@ pub(super) struct Plan {
     markdown: String,
     files: BTreeMap<PathBuf, PathBuf>,
     bytes: u64,
+    pending: VecDeque<(PathBuf, bool)>,
 }
 
 impl Plan {
@@ -80,6 +81,11 @@ impl Plan {
             self.bytes <= MAX_BYTES && self.files.len() + 1 < MAX_FILES,
             "Skill is too large"
         );
+        if relative.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+        }) {
+            self.pending.push_back((relative.to_owned(), plugin_root));
+        }
         self.files.insert(target, source);
         Ok(())
     }
@@ -134,6 +140,55 @@ fn file_token(text: &str) -> &str {
     .trim_end_matches(['.', ':', '!', '。', '，'])
 }
 
+fn local_path(directory: &Path, value: &str) -> Result<PathBuf> {
+    let mut path = directory.to_owned();
+    for part in Path::new(value).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if path.pop() => {}
+            _ => anyhow::bail!("Resource outside the selected folder"),
+        }
+    }
+    Ok(path)
+}
+
+fn resources_in(
+    plan: &mut Plan,
+    base: &Path,
+    directory: &Path,
+    plugin_root: bool,
+    text: &str,
+) -> Result<()> {
+    // Local Markdown links are declared dependencies. Bare tokens may be
+    // examples or instructions referring to a future project, so only copy
+    // an actual adjacent file. Do not infer a dependency from a prefix.
+    for tail in text.split("](").skip(1) {
+        let link = file_token(tail);
+        if !link.is_empty() && !link.contains(':') && !link.starts_with(['/', '$']) {
+            let relative = local_path(directory, link)?;
+            plan.add(base, relative.to_str().unwrap(), plugin_root)?;
+        }
+    }
+    for token in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '`')) {
+        let name = file_token(token);
+        if name.is_empty()
+            || name.starts_with(['/', '$'])
+            || name.contains(':')
+            || Path::new(name).extension().is_none()
+        {
+            continue;
+        }
+        let Ok(relative) = local_path(directory, name) else {
+            continue;
+        };
+        if regular_file(base, &relative).is_ok() {
+            plan.add(base, relative.to_str().unwrap(), plugin_root)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn plan<'a>(
     root: &Path,
     entry: &Path,
@@ -173,6 +228,7 @@ pub(super) fn plan<'a>(
         bytes: markdown.len() as u64,
         markdown,
         files: BTreeMap::new(),
+        pending: VecDeque::new(),
     };
     ensure!(plan.bytes <= MAX_BYTES, "Skill is too large");
     for (token, base) in [(ROOT, root), (SKILL, parent)] {
@@ -184,33 +240,19 @@ pub(super) fn plan<'a>(
             plan.add(base, file_token(path), token == ROOT)?;
         }
     }
-    // Relative Markdown links and ordinary skill resource paths are resolved
-    // from the entry's own folder, even for a plugin with a top-level SKILL.md.
-    for token in
-        normalized.split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '\x60'))
-    {
-        let path = file_token(token);
-        let relative = path.strip_prefix("./").unwrap_or(path);
-        if (relative != path
-            || matches!(
-                relative.split('/').next(),
-                Some(
-                    "scripts" | "assets" | "references" | "templates" | "examples" | "docs" | "bin"
-                )
-            ))
-            && !relative.is_empty()
-            && !relative.ends_with('/')
-            && Path::new(relative).extension().is_some()
-        {
-            plan.add(parent, relative, false)?;
-        }
-    }
-    for tail in normalized.split("](").skip(1) {
-        let link = file_token(tail);
-        let link = link.strip_prefix("./").unwrap_or(link);
-        if !link.is_empty() && !link.contains(':') && !link.starts_with(['/', '$']) {
-            plan.add(parent, link, false)?;
-        }
+    resources_in(&mut plan, parent, Path::new(""), false, &normalized)?;
+    // The files map deduplicates before queuing. Cyclic links cannot grow the
+    // queue and every nested reference counts against the original limits.
+    while let Some((path, plugin_root)) = plan.pending.pop_front() {
+        let base = if plugin_root { root } else { parent };
+        let content = fs::read_to_string(base.join(&path))?;
+        resources_in(
+            &mut plan,
+            base,
+            path.parent().unwrap(),
+            plugin_root,
+            &content,
+        )?;
     }
     Ok(plan)
 }
@@ -240,6 +282,31 @@ mod tests {
         assert!(!out.path().join("plugin.json").exists());
         let copy = fs::read_to_string(out.path().join("SKILL.md")).unwrap();
         assert_eq!(copy.matches("${LINGXI_SKILL_DIR}").count(), 2);
+    }
+
+    #[test]
+    fn follows_links_once_and_distinguishes_example_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("references")).unwrap();
+        fs::write(root.join("references/guide.md"), "[outline](outline.md)").unwrap();
+        fs::write(
+            root.join("references/outline.md"),
+            "[cycle](guide.md) [notes](../summary.txt)",
+        )
+        .unwrap();
+        fs::write(root.join("summary.txt"), "notes").unwrap();
+        let raw = "Read references/guide.md and summary.txt. Check project docs/roadmap.md";
+        let p = plan(root, &root.join("SKILL.md"), raw, "demo", [].into_iter()).unwrap();
+        assert_eq!(p.files.len(), 3);
+        assert!(p.files.contains_key(Path::new("references/outline.md")));
+        assert!(p.files.contains_key(Path::new("summary.txt")));
+        fs::write(
+            root.join("references/outline.md"),
+            "[outside](../../unavailable.md)",
+        )
+        .unwrap();
+        assert!(plan(root, &root.join("SKILL.md"), raw, "demo", [].into_iter()).is_err());
     }
 
     #[test]

@@ -214,6 +214,7 @@ interface PendingSlashCommand {
   client: BridgeClient;
   generation: number;
   fusion: boolean;
+  reloadSkills: boolean;
   snapshotInFlight?: boolean;
   handoffAttempts?: number;
   retryTimer?: ReturnType<typeof setTimeout>;
@@ -1405,6 +1406,9 @@ export class SessionRuntime {
       && !this.disposed && !this.disposing;
   }
 
+  private connectedBotLaunchKey: string | null = null;
+  get appliedBotLaunchKey(): string | null { return this.connectedBotLaunchKey; }
+
   get isStarting(): boolean { return this.startPromise !== null || this.automaticRecovery !== undefined; }
 
   /** Wait for existing lifecycle work without starting a stopped runtime. */
@@ -1878,6 +1882,7 @@ export class SessionRuntime {
       throw new Error('A command with this turn identity is already active.');
     }
     const pending: PendingSlashCommand = {
+      reloadSkills: /^\/reload-skills(?:\s|$)/i.test(command.raw.trim()),
       client, generation: this.generation, fusion: /^\/fusion(?:\s|$)/i.test(command.raw.trim()),
     };
     this.pendingSlashCommands.set(turnId, pending);
@@ -2644,6 +2649,9 @@ export class SessionRuntime {
       const connectStartedAt = Date.now();
       await this.connectBridgeClient(lockfile.path, generation, true, publishConnected, lockfile, audioCapabilitiesReady);
       if (this.freshOwnedSession) this.freshOwnedReplay = { client: this.requireClient(), generation };
+      // Only a newly spawned, connected process has applied this configuration.
+      // Joining an existing start or reconnecting its socket cannot advance it.
+      this.connectedBotLaunchKey = launch.botLaunchKey ?? null;
       established = true;
       this.startupDiagnostic('bridge_start_completed', {
         connectDurationMs: Date.now() - connectStartedAt,
@@ -3099,6 +3107,7 @@ export class SessionRuntime {
         })();
         return;
       }
+      if (event.type === 'commands_changed') this.opts.onSkillCatalogChanged?.();
       if (this.sideChatRecovery.observe(event)) return;
       this.telemetry?.onEvent(event);
       if (event.type === 'side_chat_created') { this.pendingSideCreates.delete(event.request_id); this.liveSideChats.add(event.side_id); }
@@ -3433,6 +3442,7 @@ export class SessionRuntime {
       if (event.type === 'slash_command_result' && event.turn_id !== undefined) {
         const pending = this.pendingSlashCommands.get(event.turn_id);
         if (pending) {
+          if (pending.reloadSkills && !event.is_error) this.opts.onSkillCatalogChanged?.();
           if (pending.fusion && !event.is_error) this.reconcileFusionSlash(event.turn_id, pending);
           else this.finishPendingSlashCommand(event.turn_id, pending);
         }
@@ -4917,7 +4927,9 @@ export class SessionRuntime {
   }
 
   private setState(next: ConnectionState): void {
+    const availabilityChanged = (this.state.status === 'connected') !== (next.status === 'connected');
     this.state = next;
+    if (availabilityChanged) this.opts.onSkillCatalogChanged?.();
     if (next.status === 'disconnected' || next.status === 'idle') {
       // The server drops its queue on socket close, even when the same
       // process reconnects. Already started turns have left this map.

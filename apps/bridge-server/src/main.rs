@@ -163,19 +163,28 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
     }
     if std::env::args().nth(1).as_deref() == Some("--bot-skill-export") {
         let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("Desktop home unavailable"))?;
-        let key = std::env::args()
-            .nth(2)
-            .ok_or_else(|| anyhow::anyhow!("Missing skill key"))?;
-        bridge_server::bot_skills::export_plugin(&home, &key, &std::env::current_dir()?).await?;
-        println!("{{}}");
+        let keys: Vec<_> = std::env::args().skip(2).collect();
+        println!(
+            "{}",
+            bridge_server::bot_skills::desktop_imports(
+                &home,
+                None,
+                Some((&keys, &std::env::current_dir()?)),
+            )
+            .await?
+        );
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--bot-skill-imports-json") {
         let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("Desktop home unavailable"))?;
         println!(
             "{}",
-            bridge_server::bot_skills::desktop_imports(&home, std::env::args().nth(2).as_deref())
-                .await?
+            bridge_server::bot_skills::desktop_imports(
+                &home,
+                std::env::args().nth(2).as_deref(),
+                None
+            )
+            .await?
         );
         return Ok(());
     }
@@ -186,7 +195,7 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
             .map(std::path::PathBuf::from)
             .collect();
         let catalog =
-            bridge_server::bot_skills::preview(&home, &std::env::current_dir()?, &folders).await;
+            bridge_server::bot_skills::preview(&home, &std::env::current_dir()?, &folders).await?;
         println!("{catalog}");
         return Ok(());
     }

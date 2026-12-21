@@ -1,9 +1,29 @@
+import { createHash } from 'node:crypto';
+import { basename, sep } from 'node:path';
 import type { BotSkillCatalog, BotSkillEntry } from '../../shared/bots.js';
 
 type Reader = () => Promise<string>;
+type Workspace = { path: string; label?: string };
+
+/** Only a short, unambiguous display name crosses the renderer boundary. */
+function workspaceLabels(workspaces: readonly Workspace[]): Map<string, string> {
+  const names = workspaces.map(folder => folder.label || basename(folder.path));
+  return new Map(workspaces.map(({ path, label }, index) => {
+    const name = names[index]!;
+    const parts = path.split(sep).filter(Boolean);
+    const peers = workspaces.filter((_, i) => i !== index && names[i] === name);
+    let display = name;
+    for (let depth = 1; peers.length && depth <= parts.length; depth++) {
+      const suffix = parts.slice(-depth).join(sep);
+      display = label ? label + ' · ' + suffix : suffix;
+      if (!peers.some(peer => peer.path.split(sep).slice(-depth).join(sep) === suffix)) break;
+    }
+    return [createHash('sha256').update(path).digest('hex').slice(0, 24), display];
+  }));
+}
 
 /** Only project command metadata. The ordinary Settings catalog also contains paths and diagnostics. */
-function entries(json: string, live: boolean): BotSkillEntry[] {
+function entries(json: string, live: boolean, labels: Map<string, string>): BotSkillEntry[] {
   const rows = JSON.parse(json)?.botSkills;
   if (!Array.isArray(rows)) throw new Error('Invalid Bot skill catalog');
   const unique = new Map<string, BotSkillEntry>();
@@ -13,8 +33,10 @@ function entries(json: string, live: boolean): BotSkillEntry[] {
       || (live && typeof row.loaded !== 'boolean')) throw new Error('Invalid Bot skill');
     unique.set(row.id, {
       id: row.id, name: row.name, source: row.source, chat: row.chat, code: row.code,
+      ...(typeof row.previousId === 'string' ? { previousId: row.previousId } : {}),
+      ...(row.commandOnly === true ? { commandOnly: true } : {}),
       ...(row.manualOnly === true ? { manualOnly: true } : {}),
-      ...(typeof row.workspace === 'string' && row.workspace ? { workspace: row.workspace } : {}),
+      ...(typeof row.workspace === 'string' && row.workspace ? { workspace: labels.get(row.workspaceKey) ?? row.workspace } : {}),
       ...(typeof row.description === 'string' && row.description ? { description: row.description } : {}),
       loaded: live && row.loaded ? 1 : 0,
     });
@@ -23,8 +45,9 @@ function entries(json: string, live: boolean): BotSkillEntry[] {
 }
 
 /** Keep the preview usable without a running chat. Only responding registries count as live. */
-export async function collectBotSkills(preview: Reader, live: Reader[]): Promise<BotSkillCatalog> {
-  const results = await Promise.allSettled([preview, ...live].map(async (read, index) => entries(await read(), index > 0)));
+export async function collectBotSkills(preview: Reader, live: Reader[], workspaces: readonly Workspace[] = []): Promise<BotSkillCatalog> {
+  const labels = workspaceLabels(workspaces);
+  const results = await Promise.allSettled([preview, ...live].map(async (read, index) => entries(await read(), index > 0, labels)));
   const skills = new Map<string, BotSkillEntry>();
   let sessions = 0;
   let incomplete = false;

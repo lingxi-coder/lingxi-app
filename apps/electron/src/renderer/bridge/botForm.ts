@@ -7,6 +7,7 @@
 import type { PermissionModeId } from '@lingxi/bridge-client';
 import {
   BOT_ALLOWED_DOMAINS_MAX,
+  skillProfileTooLarge,
   BOT_CLOCK_TIME,
   BOT_CONFLICT_MESSAGE,
   BOT_REPLY_COOLDOWN_SEC_MAX,
@@ -92,14 +93,14 @@ export interface BotReplyDraft {
 export type BotDraftProblem =
   | 'name_required' | 'name_too_long' | 'name_invalid'
   | 'description_too_long'
-  | 'persona_too_long'
+  | 'persona_too_long' | 'skills_too_large'
   | 'folders_too_many' | 'folders_duplicate' | 'folders_label_too_long'
   | 'accept_too_many'
   | 'sandbox_too_many'
   | 'scope_too_many'
   | 'reply_policy_too_long' | 'reply_keywords_too_many' | 'reply_quiet_invalid' | 'reply_cooldown_invalid' | 'reply_thresholds_invalid';
 
-export type BotDraftProblems = Partial<Record<'name' | 'description' | 'persona' | 'folders' | 'accept' | 'sandbox' | 'scope'
+export type BotDraftProblems = Partial<Record<'name' | 'description' | 'skills' | 'persona' | 'folders' | 'accept' | 'sandbox' | 'scope'
   | 'replyPolicy' | 'replyKeywords' | 'replyQuiet' | 'replyCooldown' | 'replyThresholds', BotDraftProblem>>;
 
 /**
@@ -166,6 +167,7 @@ export function draftWithNewFolders(draft: BotDraft, before: Pick<BotUi, 'worksp
 
 export function botDraftProblems(draft: BotDraft, peers?: BotPeers): BotDraftProblems {
   const problems: BotDraftProblems = {};
+  if (draft.skillProfile && skillProfileTooLarge(draft.skillProfile)) problems.skills = 'skills_too_large';
   const name = draft.name.trim();
   if (name.length === 0) problems.name = 'name_required';
   else if (name.length > BOT_NAME_MAX) problems.name = 'name_too_long';

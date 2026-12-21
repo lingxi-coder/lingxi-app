@@ -76,6 +76,8 @@ export interface BridgeLaunchConfig {
   /** Load only the config home's user settings; the workspace's project and local settings never apply (Bot sessions). */
   userSettingsOnly?: boolean;
   botSkillProfile?: BotSkillProfile;
+  /** Main-process only. Identifies the Bot settings and files used by this launch. */
+  botLaunchKey?: string;
   providerAccounts?: ProviderAccountSnapshot;
   providerAccountHome?: string;
   providerAccountBackend?: 'desktop-broker:development' | 'desktop-broker:production';
@@ -174,6 +176,7 @@ export interface BridgeManagerOptions {
   notifier?: HostNotifier;
   /** Internal cache hook used by SessionRuntimeManager; never exposed to renderer IPC. */
   onActivityChanged?: () => void;
+  onSkillCatalogChanged?: () => void;
   /** A durable result or interaction changed the source-owned inbox projection. */
   onInboxActivity?: () => void;
   /** Invalidate Electron-main launch material after a credential/config mutation. */
@@ -228,7 +231,7 @@ export interface SessionRuntimeSummary {
 
 type SavedSessionTranscript = { path: string; mode: RuntimeSessionMode };
 
-export interface SessionRuntimeManagerOptions extends Omit<BridgeManagerOptions, 'launchConfig' | 'loadPluginSecrets' | 'accessState' | 'onModelChanged' | 'onModelSelected' | 'getSavedModel' | 'getSavedPermissionMode' | 'onPermissionModeSelected' | 'getSavedFastMode' | 'onFastModeSelected' | 'onFirstPromptSent' | 'onPromptAdmitted' | 'onDurableSessionActivity' | 'onActivityChanged' | 'onInboxActivity' | 'sessionId' | 'projectPath' | 'envelopeEvents'> {
+export interface SessionRuntimeManagerOptions extends Omit<BridgeManagerOptions, 'launchConfig' | 'loadPluginSecrets' | 'accessState' | 'onModelChanged' | 'onModelSelected' | 'getSavedModel' | 'getSavedPermissionMode' | 'onPermissionModeSelected' | 'getSavedFastMode' | 'onFastModeSelected' | 'onFirstPromptSent' | 'onPromptAdmitted' | 'onDurableSessionActivity' | 'onActivityChanged' | 'onSkillCatalogChanged' | 'onInboxActivity' | 'sessionId' | 'projectPath' | 'envelopeEvents'> {
   onRendererVisibility?: (sender: import('electron').WebContents, hiddenAndFocused: boolean) => void;
   onInboxActivity?: (ref: SessionRef) => void;
   /** What a session of a working directory is launched with; it is told which session, for settings that belong to the one. */
@@ -385,6 +388,8 @@ export interface WorkspaceLaunchSettings {
   /** A Bot's own settings are the only file-backed settings its sessions read, whichever folder they run in. */
   userSettingsOnly?: boolean;
   botSkillProfile?: BotSkillProfile;
+  /** Main-process only. Identifies the Bot settings and files used by this launch. */
+  botLaunchKey?: string;
   /** Directories granted to every session of this workspace unless the session carries grants of its own. */
   additionalDirectories?: readonly string[];
 }

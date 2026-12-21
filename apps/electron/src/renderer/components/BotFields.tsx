@@ -33,6 +33,7 @@ export function problemText(problem: BotDraftProblem | BotMemoryProblem): string
     case 'name_invalid': return tr('bots_problem_name_invalid');
     case 'description_too_long': return tr('bots_problem_description_too_long');
     case 'persona_too_long': return tr('bots_problem_persona_too_long');
+    case 'skills_too_large': return tr('bots_skills_too_large');
     case 'folders_too_many': return tr('bots_problem_folders_too_many');
     case 'folders_duplicate': return tr('bots_problem_folders_duplicate');
     case 'folders_label_too_long': return tr('bots_problem_folders_label_too_long', BOT_FOLDER_LABEL_MAX);

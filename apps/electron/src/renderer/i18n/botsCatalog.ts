@@ -942,6 +942,34 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "スキルを作成",
     "ko": "새 스킬"
   },
+  "bots_skills_edit": {
+    "zh-Hans": "编辑技能",
+    "zh-Hant": "編輯技能",
+    "en": "Edit skill",
+    "ja": "スキルを編集",
+    "ko": "스킬 편집"
+  },
+  "bots_skills_too_large": {
+    "zh-Hans": "技能选择超过了 1 MiB，请减少选中的技能后再保存。",
+    "zh-Hant": "技能選擇超過了 1 MiB，請減少選取的技能後再儲存。",
+    "en": "The skill selection exceeds 1 MiB. Select fewer skills to save.",
+    "ja": "スキルの選択が 1 MiB を超えています。選択を減らして保存してください。",
+    "ko": "선택한 스킬 목록이 1 MiB를 초과합니다. 스킬 수를 줄인 후 저장하세요."
+  },
+  "bots_skills_command_only": {
+    "zh-Hans": "仅限命令，Skill 工具不可调用",
+    "zh-Hant": "僅限命令，Skill 工具無法呼叫",
+    "en": "Command only · unavailable to the Skill tool",
+    "ja": "コマンド専用 · Skill ツールでは利用不可",
+    "ko": "명령 전용 · Skill 도구에서 호출 불가"
+  },
+  "bots_skills_listed": {
+    "zh-Hans": "已列出 %1$d/%2$d",
+    "zh-Hant": "已列出 %1$d/%2$d",
+    "en": "Listed in %1$d/%2$d",
+    "ja": "%1$d/%2$d 件に表示",
+    "ko": "%1$d/%2$d개에 표시됨"
+  },
   "bots_skills_manual": {
     "zh-Hans": "仅限手动调用",
     "zh-Hant": "僅限手動呼叫",

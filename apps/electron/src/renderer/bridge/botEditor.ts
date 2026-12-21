@@ -94,18 +94,24 @@ export class BotEditorController extends ObservableState<BotEditorState> {
 
   /** Queue the source and the switch in the same synchronous draft update.
    * There is no file IPC racing Save, a tab change or Discard. */
-  addSkill(skill: BotSkillUi, instructions?: string): void {
+  addSkill(skill: BotSkillUi, instructions?: string, previousName?: string): void {
     const { draft } = this.getSnapshot();
     const pending = draft.pendingSkills ?? [];
-    if (skill.requiresPlugin || pending.some(item => item.skill.name === skill.name)) return;
+    if (skill.requiresPlugin || pending.some(item => item.skill.name !== previousName && item.skill.name === skill.name)) return;
+    if (previousName && !pending.some(item => item.skill.name === previousName && 'instructions' in item.request)) return;
     const request = instructions === undefined
       ? { name: skill.name, importKey: skill.importKey ?? skill.name }
       : { name: skill.name, description: skill.description ?? '', instructions };
     const profile = draft.skillProfile;
+    const selected = new Set(profile?.mode === 'custom' ? profile.enabled : []);
+    // Editing a disabled draft must leave it off, including after a rename.
+    const enable = previousName === undefined || selected.delete('user/' + previousName);
+    if (enable && !skill.manualOnly) selected.add('user/' + skill.name);
     this.setDraft({
-      pendingSkills: [...pending, { skill, request }],
-      ...(profile?.mode === 'custom' && !skill.manualOnly
-        ? { skillProfile: customSkills(new Set([...profile.enabled, 'user/' + skill.name])) } : {}),
+      pendingSkills: previousName
+        ? pending.map(item => item.skill.name === previousName ? { skill, request } : item)
+        : [...pending, { skill, request }],
+      ...(profile?.mode === 'custom' ? { skillProfile: customSkills(selected) } : {}),
     });
   }
 

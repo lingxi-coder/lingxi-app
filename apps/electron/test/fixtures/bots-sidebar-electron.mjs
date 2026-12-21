@@ -420,14 +420,25 @@ try {
   await inputValue('.bots-skill-editor label:first-child input', 'release-notes');
   await inputValue('.bots-skill-editor input[maxlength="300"]', 'Release summary');
   await inputValue('.bots-skill-editor textarea', 'Write release notes.');
+  await wait(`document.querySelector('.bots-skill-editor [role="alert"]')`);
+  assert.equal(await run(`Array.from(document.querySelectorAll('dialog.bots-prompt button')).find(button => button.textContent === 'Add').disabled`), true);
+  await inputValue('.bots-skill-editor label:first-child input', 'weekly-release');
   await run(`Array.from(document.querySelectorAll('dialog.bots-prompt button')).find(button => button.textContent === 'Add').click()`);
-  await wait(`document.querySelector('${skillSwitch('release-notes')}')`);
-  assert.equal(await enabled('release-notes'), true);
+  await wait(`document.querySelector('${skillSwitch('weekly-release')}')`);
+  assert.equal(await enabled('weekly-release'), true);
+  await click(skillSwitch('weekly-release'));
+  await run(`Array.from(document.querySelectorAll('.bots-skill-selection button')).find(button => button.textContent === 'Edit skill').click()`);
+  await wait(`document.querySelector('.bots-skill-editor textarea')?.value === 'Write release notes.'`);
+  await inputValue('.bots-skill-editor label:first-child input', 'release-digest');
+  await run(`Array.from(document.querySelectorAll('dialog.bots-prompt button')).find(button => button.textContent === 'Save').click()`);
+  await wait(`document.querySelector('${skillSwitch('release-digest')}')`);
+  assert.equal(await enabled('release-digest'), false);
+  await click(skillSwitch('release-digest'));
   assert.equal(await run(`document.querySelector('.bots-skill-selection').textContent.includes('Pending save')`), true);
   await snapshot('Skills-custom');
   await selectSettingsTab('Tasks');
   await selectSettingsTab('Skills');
-  await wait(`document.querySelector('${skillSwitch('release-notes')}')`);
+  await wait(`document.querySelector('${skillSwitch('release-digest')}')`);
   assert.equal(await enabled('daily-agenda'), true);
   assert.equal((await calls()).filter(call => call[0] === 'updateBot').length, 0);
   await click('.bots-savebar button');
@@ -436,10 +447,10 @@ try {
   assert.equal(updates.length, 1);
   const [, id, revision, patch] = updates[0];
   assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope', 'skillAdditions', 'skillProfile']]);
-  assert.deepEqual(patch.skillProfile, { mode: 'custom', enabled: ['bundled/document-authoring', 'user/daily-agenda', 'user/release-notes'] });
+  assert.deepEqual(patch.skillProfile, { mode: 'custom', enabled: ['bundled/document-authoring', 'user/daily-agenda', 'user/release-digest'] });
   assert.deepEqual(patch.skillAdditions, [
     { name: 'daily-agenda', importKey: 'daily-agenda' },
-    { name: 'release-notes', description: 'Release summary', instructions: 'Write release notes.' },
+    { name: 'release-digest', description: 'Release summary', instructions: 'Write release notes.' },
   ]);
   assert.deepEqual(patch.scope, { localApps: [], datasets: [{ dataset: 'briefs', write: true, reportReview: true }] });
   assert.deepEqual(patch.autoReply.keywords, ['billing']);

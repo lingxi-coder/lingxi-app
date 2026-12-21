@@ -286,7 +286,8 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
               {tab === 'skills' && showDraft ? <BotSkillsPanel controller={skills} profile={state.draft.skillProfile}
                 pending={state.draft.pendingSkills?.map(item => item.skill)}
-                onAdd={(skill, instructions) => editor.addSkill(skill, instructions)} onRemove={name => editor.removePendingSkill(name)}
+                drafts={state.draft.pendingSkills?.flatMap(({ request }) => 'instructions' in request ? [request] : [])}
+                onAdd={(skill, instructions, previous) => editor.addSkill(skill, instructions, previous)} onRemove={name => editor.removePendingSkill(name)}
                 disabled={state.save.kind === 'saving'} onChange={skillProfile => editor.setDraft({ skillProfile })} /> : null}
               {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
               {showDraft ? <>
@@ -306,6 +307,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'general' ? <button type="button" className="bots-detail-delete" data-variant="danger" disabled={state.save.kind === 'saving'} onClick={() => setDeleting({ busy: false, error: '' })}>{tr('bots_delete')}</button> : null}
             </div>
           </div>
+          {problems.skills ? <p className="bots-problem" role="alert">{tr('bots_skills_too_large')}</p> : null}
           {showSaveBar ? <BotSaveBar state={state} dirty={dirty} problems={hasBotDraftProblems(problems)} onSave={() => void editor.save()} onReload={() => void editor.load()} /> : null}
         </div>
       </div>

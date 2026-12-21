@@ -559,9 +559,9 @@ export class ProjectSessionCatalog {
   }
 
   /** Only the main process creates the private staging directory for a selected plugin prompt. */
-  async botSkillImports(request?: 'reserved' | 'personal' | { key: string; directory: string }): Promise<string> {
+  async botSkillImports(request?: import('./bots/skillImports.js').ImportRequest): Promise<string> {
     if (typeof request === 'object') {
-      return boundedOutput(await this.runOutput(realpathSync.native(request.directory), ['--bot-skill-export', request.key]));
+      return boundedOutput(await this.runOutput(realpathSync.native(request.directory), ['--bot-skill-export', ...request.keys]));
     }
     return boundedOutput(await this.runOutput(realpathSync.native(homedir()),
       ['--bot-skill-imports-json', ...(request ? ['--' + request] : [])]));

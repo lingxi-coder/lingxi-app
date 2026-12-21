@@ -37,6 +37,8 @@ import type { SessionRuntime } from '../bridge.js';
 import type { RemoteBot, RemoteBotLookup, BotChat } from '../remoteControl/remoteBots.js';
 import type { RoutineBot, RoutineCatalog, RoutineFolder } from '../scheduled.js';
 import type { ProjectSessionCatalogRow } from '../session-catalog.js';
+import { readSkillSource } from './content.js';
+import { SKILL_NAME } from './skillImports.js';
 import { collectBotSkills } from './skillCatalog.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { ENGINE_SANDBOX_REFUSAL } from '../host-utils.js';
@@ -62,6 +64,7 @@ import {
 
 /** What of the runtime manager the Bots use. */
 export interface BotRuntimes {
+  onSkillCatalogChanged?(callback: (sessionId: string) => void): void;
   newSession(projectPath: string, model: string | undefined, ownership: {
     mode: 'chat' | 'code';
     projectId: string | null;
@@ -216,13 +219,30 @@ export class BotService {
   private readonly claims = new Map<string, string>();
   /** Session and working directory pairs looked for in the Bots' records and not found. */
   private readonly misses = new Set<string>();
-  /** Session id → launch key. Null means files changed since launch. */
-  private readonly launched = new Map<string, string | null>();
+  /** A prepared launch may still be waiting for a process. */
+  private readonly prepared = new Map<string, string>();
+  private readonly fileVersions = new Map<string, number>();
+  private readonly catalogTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly syncing = new Map<string, Promise<void>>();
 
   constructor(private readonly options: BotServiceOptions) {
     this.store = options.store;
+    options.runtimes.onSkillCatalogChanged?.(sessionId => {
+      const owner = this.claims.get(sessionId.toLowerCase());
+      if (!owner || !options.skillsChanged || this.catalogTimers.has(owner)) return;
+      const timer = setTimeout(() => {
+        this.catalogTimers.delete(owner);
+        // The sync publishes its own final notification after all restarts.
+        if (!this.syncing.has(owner)) options.skillsChanged?.(owner);
+      }, 80);
+      timer.unref?.();
+      this.catalogTimers.set(owner, timer);
+    });
+  }
+
+  private launchKey(record: BotRecord): string {
+    return launchKeyOf(record) + '/' + (this.fileVersions.get(record.bot_id) ?? 0);
   }
 
   /** The Windows Bridge must prove isolation before any Bot can be used. */
@@ -296,12 +316,19 @@ export class BotService {
       .map(({ name, description, body }) => ({ name, description, body })));
   }
 
-  async skillCatalog(botId: string): Promise<BotSkillCatalog> {
+  async skillCatalog(botId: string, addedFolders?: readonly BotWorkspaceInput[]): Promise<BotSkillCatalog> {
     const record = this.get(botId);
     const pending = this.retries.has(botId) ? 'waiting' : this.syncing.has(botId) ? 'applying' : undefined;
     const catalog = this.catalog(botId);
     const folders = record.workspaces.filter(folder => stillBound(this.store, folder)).map(folder => folder.path);
     let missingSource = folders.length !== record.workspaces.length;
+    // A single settings save can both bind a folder and add skills. Check
+    // those validated roots too, before publishing any files.
+    if (addedFolders) {
+      for (const path of this.workspaceModes(addedFolders).keys()) {
+        if (!folders.includes(path)) folders.push(path);
+      }
+    }
     const preview = async () => {
       if (!catalog.botSkillCatalog) throw new Error('Bot skill catalog unavailable');
       return catalog.botSkillCatalog(this.store.workspaceDir(botId), folders);
@@ -320,7 +347,12 @@ export class BotService {
         return result;
       }];
     });
-    const result = await collectBotSkills(preview, live);
+    const result = await collectBotSkills(preview, live, this.store.allWorkspaces(record));
+    await Promise.all(result.entries.map(async row => {
+      if (row.source !== 'user' || !SKILL_NAME.test(row.name) || row.name.includes('..')) return;
+      const info = await readSkillSource(join(this.store.homeDir(botId), 'skills', row.name));
+      if (info.originalName) row.originalName = info.originalName;
+    }));
     // Account prompts remain in memory. Project only metadata into Settings
     // and require an explicit switch even for a template that supports them.
     const library = this.options.accountLibrary?.();
@@ -339,10 +371,7 @@ export class BotService {
 
   /** Import and deletion update disk independently of the Bot record revision. */
   skillFilesChanged(botId: string): void {
-    for (const { sessionId } of this.openChatsOf(botId)) {
-      const id = sessionId.toLowerCase();
-      if (this.launched.has(id)) this.launched.set(id, null);
-    }
+    this.fileVersions.set(botId, (this.fileVersions.get(botId) ?? 0) + 1);
     this.syncSoon(botId);
   }
 
@@ -546,11 +575,14 @@ export class BotService {
   private forgetSession(sessionId: string): void {
     const id = sessionId.toLowerCase();
     this.claims.delete(id);
-    this.launched.delete(id);
+    this.prepared.delete(id);
   }
 
   /** Nothing is remembered of the Bot's sessions. */
   private forget(botId: string): void {
+    clearTimeout(this.catalogTimers.get(botId));
+    this.catalogTimers.delete(botId);
+    this.fileVersions.delete(botId);
     for (const [sessionId, owner] of this.claims) if (owner === botId) this.forgetSession(sessionId);
     const retry = this.retries.get(botId);
     if (retry !== undefined) { clearTimeout(retry); this.retries.delete(botId); }
@@ -624,33 +656,40 @@ export class BotService {
 
   private async syncChats(botId: string): Promise<boolean> {
     const record = this.store.get(botId);
-    const current = launchKeyOf(record);
+    const current = this.launchKey(record);
     const earlier = this.retries.get(botId);
     if (earlier !== undefined) { clearTimeout(earlier); this.retries.delete(botId); }
     let behind = false;
     let failed = false;
     let restarted = false;
     for (const chat of this.openChatsOf(botId)) {
-      const launched = this.launched.get(chat.sessionId.toLowerCase());
-      if (launched === current) continue;
+      const id = chat.sessionId.toLowerCase();
+      const prepared = this.prepared.get(id);
       const runtime = this.options.runtimes.get?.(chat.sessionId);
+      const launched = runtime?.appliedBotLaunchKey === undefined ? prepared : runtime.appliedBotLaunchKey;
+      if (launched === current && prepared === current) continue;
       const folder = this.store.allWorkspaces(record).find((workspace) => workspace.path === chat.projectPath);
       if (runtime === undefined || folder === undefined) continue;
       const bound = record.workspaces.filter((workspace) => stillBound(this.store, workspace));
       // Whatever starts the engine next is given these.
       this.options.runtimes.setSessionDirectoryGrants(chat.sessionId, this.grantsFor(record, bound, chat.projectPath));
       // An engine that has not been launched yet reads the settings as they are when it is.
-      if (launched === undefined) continue;
+      if (prepared === undefined) continue;
       if (runtime.hasActiveWork) { behind = true; continue; }
       try {
         // A first turn can finish before asynchronous transcript capture does.
         // Verify its source while the original engine is still connected.
         if (runtime.needsTranscriptSelection) await this.captureSessionSource(chat, runtime);
         await this.options.runtimes.restart({ projectPath: chat.projectPath, sessionId: chat.sessionId, ...(runtime.sessionMode !== undefined ? { mode: runtime.sessionMode } : {}) });
+        // A restart may have joined an earlier open. In that case the
+        // process still has the older selection. Never report it as applied.
+        if (runtime.appliedBotLaunchKey !== undefined && runtime.appliedBotLaunchKey !== current) {
+          behind = true;
+          continue;
+        }
         restarted = true;
       } catch (error) {
-        // launchSettings may have already recorded the new key before a failed start.
-        this.launched.set(chat.sessionId.toLowerCase(), launched);
+        this.prepared.set(id, prepared);
         failed = true;
         this.warn(`Bot ${botId}: a chat could not be restarted yet: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -1084,7 +1123,8 @@ export class BotService {
     if (launchKeyOf(this.store.get(botId)) !== launchKeyOf(record)) throw new Error('Bot settings changed during launch. Open the chat again.');
     const grants = this.grantsFor(record, bound, folder.path);
     if (sessionId !== undefined) {
-      this.launched.set(sessionId.toLowerCase(), launchKeyOf(record));
+      this.claimSession(botId, sessionId);
+      this.prepared.set(sessionId.toLowerCase(), this.launchKey(record));
       // The runtime manager prefers a session's own grants over these; what an earlier sync left there must not outlive the folders it named.
       this.options.runtimes.setSessionDirectoryGrants(sessionId, grants);
     }
@@ -1097,6 +1137,7 @@ export class BotService {
       // A bound folder is someone's project: its own settings, hooks and permission rules must not
       // loosen the Bot's sandbox or isolation, so only the Bot's settings apply.
       userSettingsOnly: true,
+      ...(sessionId !== undefined ? { botLaunchKey: this.launchKey(record) } : {}),
       botSkillProfile: record.skillProfile?.mode === 'custom'
         ? { mode: 'custom', enabled: record.skillProfile.enabled.map(id => id.replace(/^account\/[^/]+\/(lingxi-skills:)/, 'account/$1')) }
         : record.skillProfile ?? { mode: 'code' },

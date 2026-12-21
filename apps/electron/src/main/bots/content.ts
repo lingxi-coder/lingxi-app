@@ -8,12 +8,13 @@
 
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { constants, lstatSync, renameSync } from 'node:fs';
-import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory } from './skillImports.js';
+import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory, type ImportRequest } from './skillImports.js';
 import { dirname, join, relative, sep } from 'node:path';
 
-import type { BotMemoryEntryUi, BotSkillAddition, BotSkillCreate, BotSkillInventory, BotSkillUi } from '../../shared/bots.js';
+import { assignSkillNames, workspaceSkillNames } from '../../shared/botSkillNames.js';
+import type { BotSkillCatalog, BotMemoryEntryUi, BotSkillAddition, BotSkillCreate, BotSkillInventory, BotSkillUi } from '../../shared/bots.js';
 import { writeFileAtomic } from './files.js';
-import { personaText, MAX_PERSONA_BYTES, type BotStore } from './store.js';
+import { personaText, MAX_PERSONA_BYTES, type BotStore, type BotWorkspaceInput } from './store.js';
 
 export const MAX_MEMORY_BYTES = 128 * 1024;
 export const MAX_MEMORY_FILES = 500;
@@ -84,8 +85,23 @@ async function readHead(path: string): Promise<string> {
   }
 }
 
+const SOURCE_INFO = '.bot-skill-source.json';
+
+/** A copied skill owns its display metadata, even after the original is gone. */
+export async function readSkillSource(directory: string): Promise<Pick<BotSkillUi, 'originalName' | 'importKey'>> {
+  try {
+    const value = JSON.parse(await readHead(join(directory, SOURCE_INFO)));
+    if (typeof value.originalName === 'string' && value.originalName.length <= 512
+        && typeof value.importKey === 'string' && (DESKTOP_KEY.test(value.importKey) || SKILL_NAME.test(value.importKey))) {
+      return { originalName: value.originalName, importKey: value.importKey };
+    }
+  } catch { /* Locally authored and older skills need no source record. */ }
+  return {};
+}
+
 export class BotContent {
-  constructor(private readonly store: BotStore, private readonly desktopImports?: DesktopImportReader) {}
+  constructor(private readonly store: BotStore, private readonly desktopImports?: DesktopImportReader,
+    private readonly catalog?: (botId: string, folders?: readonly BotWorkspaceInput[]) => Promise<BotSkillCatalog>) {}
 
   // Persona
 
@@ -196,7 +212,7 @@ export class BotContent {
     for (const dirent of dirents) {
       if (!dirent.isDirectory() || !SKILL_NAME.test(dirent.name) || dirent.name.includes('..')) continue;
       const fields = frontMatter(await readHead(join(directory, dirent.name, 'SKILL.md')));
-      skills.push({ name: dirent.name, ...(fields['description'] ? { description: fields['description'] } : {}) });
+      skills.push({ name: dirent.name, ...await readSkillSource(join(directory, dirent.name)), ...(fields['description'] ? { description: fields['description'] } : {}) });
     }
     return skills.sort((left, right) => left.name.localeCompare(right.name));
   }
@@ -234,15 +250,15 @@ export class BotContent {
     return skills.sort((left, right) => left.name.localeCompare(right.name));
   }
 
-  private async importInventory(scope?: 'reserved' | 'personal'): Promise<ImportInventory> {
+  private async importInventory(scope?: ImportRequest): Promise<ImportInventory> {
     if (this.desktopImports) return desktopInventory(this.store.locations.defaultConfigHomes[0]!, this.desktopImports, scope);
     return { sources: new Map(), choices: scope === 'reserved' ? [] : await this.personalSkills(),
       reserved: new Set<string>(), pluginsUnavailable: false };
   }
 
   async importOptions(): Promise<BotSkillInventory> {
-    const { choices, pluginsUnavailable } = await this.importInventory();
-    return { skills: choices, pluginsUnavailable };
+    const { choices, pluginsUnavailable, reserved } = await this.importInventory();
+    return { skills: choices, pluginsUnavailable, reserved: [...reserved] };
   }
 
   async listImportableSkills(): Promise<BotSkillUi[]> {
@@ -267,16 +283,18 @@ export class BotContent {
     if (input.name && name !== input.name) throw new Error('The skill name changed. Refresh the skill list.');
     if (item?.requiresPlugin) throw new Error('This skill needs its original plugin.');
     const staging = join(stage, name);
-    await mkdir(staging, { mode: 0o700 });
+    if (item?.origin === 'plugin') {
+      renameSync(join(stage, '.exports', item.importKey!.slice('desktop:'.length)), staging);
+    } else {
+      await mkdir(staging, { mode: 0o700 });
+    }
     if (!('importKey' in input)) {
       writeFileAtomic(join(staging, 'SKILL.md'), this.newSkill(input, inventory.reserved));
     } else {
       const source = inventory.sources.get(input.importKey);
-      if (source?.skill.origin === 'plugin') {
-        await this.desktopImports!({ key: input.importKey, directory: staging });
-      } else if (source?.skill.origin === 'command') {
+      if (source?.skill.origin === 'command') {
         writeFileAtomic(join(staging, 'SKILL.md'), await readRegularText(source.path!, MAX_SKILL_BYTES, 'command'));
-      } else {
+      } else if (source?.skill.origin !== 'plugin') {
         const folder = source?.path ? dirname(source.path) : join(this.store.locations.defaultConfigHomes[0]!, 'skills', skillName(input.importKey));
         await this.copyFolder(folder, staging);
       }
@@ -285,20 +303,30 @@ export class BotContent {
     const fields = frontMatter(await readHead(join(staging, 'SKILL.md')));
     const description = item?.description ?? fields['description'];
     const manualOnly = item ? item.manualOnly : /^(true|yes|on|1)$/i.test(fields['disable-model-invocation'] ?? '');
-    return { name, ...(description ? { description } : {}), ...(manualOnly ? { manualOnly: true } : {}) };
+    const sourceInfo = item?.originalName ? { originalName: item.originalName, importKey: item.importKey } : {};
+    if (item?.originalName) writeFileAtomic(join(staging, SOURCE_INFO), JSON.stringify(sourceInfo));
+    return { name, ...sourceInfo, ...(description ? { description } : {}), ...(manualOnly ? { manualOnly: true } : {}) };
   }
 
   /** Prepare outside the watched tree. Only publish from the revision-checked
    * record update, with a rollback if the record cannot be written. */
-  async prepareSkills(botId: string, additions: readonly BotSkillAddition[]) {
+  async prepareSkills(botId: string, additions: readonly BotSkillAddition[], folders?: readonly BotWorkspaceInput[]) {
     const directory = this.skillsDirectory(botId);
     const imports = additions.filter(item => 'importKey' in item);
-    const scope = !imports.length ? 'reserved' : imports.every(item => !DESKTOP_KEY.test(item.importKey)) ? 'personal' : undefined;
-    const inventory = await this.importInventory(scope);
+    const keys = imports.map(item => item.importKey).filter(key => DESKTOP_KEY.test(key));
     const stage = await mkdtemp(join(this.store.botDir(botId), '.skill-save-'));
     const dispose = () => rm(stage, { recursive: true, force: true });
     const skills: BotSkillUi[] = [];
     try {
+      const exportDir = join(stage, '.exports');
+      if (keys.length) await mkdir(exportDir, { mode: 0o700 });
+      const inventory = await this.importInventory(keys.length ? { keys, directory: exportDir } : imports.length ? 'personal' : 'reserved');
+      if (this.catalog) {
+        const catalog = await this.catalog(botId, folders);
+        const names = workspaceSkillNames(catalog.entries);
+        inventory.choices = assignSkillNames(inventory.choices, [...inventory.reserved, ...names]);
+        for (const name of names) inventory.reserved.add(name);
+      }
       for (const input of additions) skills.push(await this.stageSkill(stage, input, inventory));
       const publish = () => {
         const moved: string[] = [];

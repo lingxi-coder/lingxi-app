@@ -3,6 +3,9 @@ import test from 'node:test';
 
 import { collectBotSkills } from '../src/main/bots/skillCatalog.js';
 import { BotSkillsController, customSkills, selectedSkills } from '../src/renderer/bridge/botSkills';
+import { parseSkillProfile } from '../src/main/bots/store.js';
+import { skillProfileTooLarge } from '../src/shared/bots.js';
+import { createHash } from 'node:crypto';
 import type { BotSkillCatalog } from '../src/shared/bots.js';
 
 const entry = (name: string, loaded: boolean | null) => ({
@@ -100,4 +103,24 @@ test('a stale catalog cannot overwrite refresh and a failed catalog leaves the B
   await controller.load();
   assert.equal(controller.getSnapshot().catalogError, 'catalog unavailable');
   assert.deepEqual(controller.getSnapshot().skills, [{ name: 'file' }]);
+});
+
+test('skill profile byte limits agree in renderer and host, including multibyte IDs', () => {
+  const profile = (count: number) => ({ mode: 'custom' as const,
+    enabled: Array.from({ length: count }, (_, i) => 'project/' + i + '/' + '测'.repeat(240)) });
+  assert.equal(skillProfileTooLarge(profile(1300)), false);
+  assert.doesNotThrow(() => parseSkillProfile(profile(1300)));
+  assert.equal(skillProfileTooLarge(profile(1600)), true);
+  assert.throws(() => parseSkillProfile(profile(1600)), /1 MiB/);
+});
+
+test('same workspace basenames use short disambiguating suffixes until labeled', async () => {
+  const workspaces = ['one', 'two'].map(prefix => ({ path: '/tmp/test/' + prefix + '/repo' }));
+  const preview = read(...workspaces.map(({ path }, index) => ({
+    ...entry('notes', null), source: 'project', id: 'project/' + index + '/notes', workspace: 'repo',
+    workspaceKey: createHash('sha256').update(path).digest('hex').slice(0, 24),
+  })));
+  const result = await collectBotSkills(preview, [], workspaces);
+  assert.deepEqual(result.entries.map(row => row.workspace), ['one/repo', 'two/repo']);
+  assert.ok(!JSON.stringify(result).includes('/tmp/test'));
 });

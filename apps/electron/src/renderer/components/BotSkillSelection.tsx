@@ -19,7 +19,7 @@ function sourceLabel(source: string): string {
 
 type View = 'all' | 'chat' | 'code' | 'available';
 
-export function BotSkillSelection({ catalog, profile, disabled, onChange, refresh, importButton, available = [], pending = [], onAdd, onRemove }: {
+export function BotSkillSelection({ catalog, profile, disabled, onChange, refresh, importButton, available = [], pending = [], onAdd, onRemove, onEdit }: {
   catalog: BotSkillCatalog;
   profile: BotSkillProfile;
   disabled: boolean;
@@ -30,6 +30,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
   pending?: readonly BotSkillUi[];
   onAdd?: (skill: BotSkillUi) => void;
   onRemove?: (name: string) => void;
+  onEdit?: (name: string) => void;
 }) {
   const [query, setQuery] = useState('');
   const [view, setView] = useState<View>('all');
@@ -109,15 +110,19 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
               <span className="bots-tag">{entry.source ? sourceLabel(entry.source) : tr('bots_skills_missing')}</span>
               {entry.workspace ? <span className="bots-muted">{entry.workspace}</span> : null}
               {entry.chat || entry.code ? <span className="bots-skill-modes">{entry.chat && entry.code ? 'Chat / Code' : entry.chat ? 'Chat' : 'Code'}</span> : null}
+              {entry.commandOnly ? <span className="bots-muted">{tr('bots_skills_command_only')}</span> : null}
               {entry.manualOnly ? <span className="bots-muted">{tr('bots_skills_manual')}</span> : null}
               {queued.has(entry.id) ? <span className="bots-muted">{tr('bots_skills_pending')}</span> : null}
               {!queued.has(entry.id) && !entry.manualOnly && sessions > 0 && known.has(entry.id) ? <span className="bots-skill-state" data-loaded={entry.loaded > 0}>
-                {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.loaded === sessions
+                {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.commandOnly
+                  ? tr('bots_skills_listed', entry.loaded, sessions) : entry.loaded === sessions
                   ? tr('bots_skills_loaded') : tr('bots_skills_partial', entry.loaded, sessions)}
               </span> : null}
             </span>
             {entry.description ? <span className="bots-row-text" title={entry.description}>{entry.description}</span> : null}
           </div>
+          {queued.has(entry.id) && onEdit && pending.some(item => item.name === entry.name && !item.importKey) ?
+            <button type="button" data-variant="quiet" disabled={disabled} onClick={() => onEdit(entry.name)}>{tr('bots_skills_edit')}</button> : null}
           {queued.has(entry.id) ? <button type="button" data-variant="quiet" disabled={disabled}
             onClick={() => onRemove?.(entry.name)}>{tr('common_cancel')}</button> : null}
           {entry.requiresPlugin ? <span className="bots-muted">{tr('bots_skills_needs_plugin')}</span> :

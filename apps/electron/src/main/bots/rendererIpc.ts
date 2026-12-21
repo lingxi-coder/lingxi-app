@@ -334,7 +334,7 @@ export class BotsUi {
         const expected = revision(expectedRevision);
         const { skillAdditions, ...changes } = updateRequest(patch);
         if (!skillAdditions) return present(await service.update(owner, expected, changes));
-        const batch = await content.prepareSkills(owner, skillAdditions);
+        const batch = await content.prepareSkills(owner, skillAdditions, changes.workspaces);
         try {
           const profile = changes.skillProfile;
           if (profile?.mode === 'custom') {

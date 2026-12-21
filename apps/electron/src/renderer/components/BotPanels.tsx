@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { BotSkillProfile, BotSkillUi, BotUi } from '../../shared/bots';
+import type { BotSkillCreate, BotSkillProfile, BotSkillUi, BotUi } from '../../shared/bots';
 import { importCandidates } from '../bridge/botSkills';
 import { BotSkillSelection } from './BotSkillSelection';
 import { tr } from '../i18n/locale';
@@ -89,27 +89,28 @@ export function BotMemoryPanel({ controller }: { controller: BotMemoryController
   </div>;
 }
 
-function NewBotSkill({ controller, pending, onAdded, onClose }: {
+function NewBotSkill({ controller, pending, initial, onAdded, onClose }: {
+  initial?: BotSkillCreate;
   controller: BotSkillsController;
   pending: readonly BotSkillUi[];
-  onAdded: (skill: BotSkillUi, instructions: string) => void;
+  onAdded: (skill: BotSkillUi, instructions: string, previousName?: string) => void;
   onClose: () => void;
 }) {
   const state = useObservable(controller);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [instructions, setInstructions] = useState('');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [instructions, setInstructions] = useState(initial?.instructions ?? '');
   const valid = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) && !name.includes('..');
-  const duplicate = [...state.catalog?.entries ?? [], ...state.skills ?? [], ...pending].some(skill => skill.name === name);
+  const duplicate = state.reserved?.includes(name) || [...state.catalog?.entries ?? [], ...state.skills ?? [], ...pending.filter(item => item.name !== initial?.name)].some(skill => skill.name === name);
   const disabled = !valid || duplicate || !description.trim() || !instructions.trim()
     || new TextEncoder().encode(instructions).length > 128 * 1024;
   const create = () => {
     if (disabled) return;
-    onAdded({ name, description: description.trim() }, instructions);
+    onAdded({ name, description: description.trim() }, instructions, initial?.name);
     onClose();
   };
-  return <BotConfirm title={tr('bots_skills_create')} danger={false} icon="puzzle"
-    confirmLabel={tr('bots_skills_add')} disabled={disabled}
+  return <BotConfirm title={tr(initial ? 'bots_skills_edit' : 'bots_skills_create')} danger={false} icon="puzzle"
+    confirmLabel={tr(initial ? 'common_save' : 'bots_skills_add')} disabled={disabled}
     onConfirm={create} onCancel={onClose}>
     <div className="bots-skill-editor">
       <label>{tr('bots_field_name')}<input value={name} onChange={event => setName(event.target.value)}
@@ -125,18 +126,20 @@ function NewBotSkill({ controller, pending, onAdded, onClose }: {
   </BotConfirm>;
 }
 
-export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending = [], disabled = false, onChange, onAdd, onRemove }: {
+export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending = [], drafts = [], disabled = false, onChange, onAdd, onRemove }: {
   controller: BotSkillsController;
   profile?: BotSkillProfile;
   pending?: readonly BotSkillUi[];
-  onAdd(skill: BotSkillUi, instructions?: string): void;
+  drafts?: BotSkillCreate[];
+  onAdd(skill: BotSkillUi, instructions?: string, previousName?: string): void;
   onRemove(name: string): void;
   disabled?: boolean;
   onChange(profile: BotSkillProfile): void;
 }) {
   const state = useObservable(controller);
   const { importing, deleting } = state;
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<BotSkillCreate | true>();
+  const edit = (name: string) => setCreating(drafts.find(item => item.name === name));
   const busy = disabled || state.loading || !!state.adding;
   const available = importCandidates(state.available ?? [], pending);
   const candidates = importing?.candidates && importCandidates(importing.candidates, pending);
@@ -146,10 +149,10 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
   </>;
   return <div className="bots-panel">
     {state.catalog ? <BotSkillSelection catalog={state.catalog} profile={profile} disabled={busy}
-      available={available} pending={pending} onRemove={onRemove}
+      available={available} pending={pending} onRemove={onRemove} onEdit={edit}
       onAdd={skill => onAdd(skill)} onChange={onChange}
       refresh={() => void controller.load()} importButton={importButton} /> : null}
-    {creating ? <NewBotSkill controller={controller} pending={pending} onAdded={onAdd} onClose={() => setCreating(false)} /> : null}
+    {creating ? <NewBotSkill controller={controller} pending={pending} initial={creating === true ? undefined : creating} onAdded={onAdd} onClose={() => setCreating(undefined)} /> : null}
     {state.pluginsUnavailable ? <p className="bots-muted" role="status">{tr('bots_skills_plugins_unavailable')}</p> : null}
     {pending.length && !state.catalog ? <div className="bots-skill-files">
       <span className="bots-label">{tr('bots_skills_pending')} · {pending.length}</span>
@@ -168,7 +171,7 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
       <ul className="bots-rows" aria-label={tr('bots_skills_own')}>
       {state.skills.map((skill) => <li key={skill.name} className="bots-row">
         <div className="bots-row-main">
-          <span className="bots-row-title">{skill.name}</span>
+          <span className="bots-row-title">{skill.originalName ?? skill.name}</span>
           {skill.description ? <span className="bots-row-text">{skill.description}</span> : null}
         </div>
         <div className="bots-row-actions">

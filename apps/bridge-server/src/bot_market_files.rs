@@ -24,7 +24,17 @@ const JOURNAL: &str = ".market-upgrade.json";
 const PROGRESS: &str = ".market-upgrade-progress.json";
 const MAX_TEXT: usize = 1024 * 1024;
 const MAX_FILES: usize = 203;
-const MAX_ENCODED_TEXT: usize = MAX_TEXT.div_ceil(3) * 4;
+// Match BotStore's independent 64 KiB record and 1 MiB skill budgets.
+// Decode up to the largest possible field, then enforce the per-path limit.
+const MAX_RECORD: usize = MAX_TEXT + 64 * 1024;
+const MAX_ENCODED_TEXT: usize = MAX_RECORD.div_ceil(3) * 4;
+fn text_limit(path: &str) -> usize {
+    if path == RECORD {
+        MAX_RECORD
+    } else {
+        MAX_TEXT
+    }
+}
 const MAX_JOURNAL: usize = MAX_FILES * (2 * MAX_ENCODED_TEXT + 1024);
 
 #[derive(Deserialize)]
@@ -158,7 +168,7 @@ fn checked_edits(edits: &[Edit]) -> Result<()> {
                     .before
                     .iter()
                     .chain(&edit.after)
-                    .all(|text| text.len() <= MAX_TEXT),
+                    .all(|text| text.len() <= text_limit(&edit.path)),
             "INVALID_BOT_UPGRADE_JOURNAL"
         );
     }
@@ -256,7 +266,7 @@ fn exchange(bot: &platform::Directory, edit: &Edit, progress: &mut Progress) -> 
     let index = progress.entries.len();
     if edit.before == edit.after {
         ensure!(
-            read(bot, &edit.path, MAX_TEXT)? == edit.before,
+            read(bot, &edit.path, text_limit(&edit.path))? == edit.before,
             "BOT_UPGRADE_CHANGED"
         );
         progress.entries.push(None);
@@ -264,7 +274,7 @@ fn exchange(bot: &platform::Directory, edit: &Edit, progress: &mut Progress) -> 
     }
     let (directory, name) =
         parent(bot, &edit.path, edit.after.is_some())?.context("BOT_UPGRADE_CHANGED")?;
-    let current = snapshot(&directory, &name, MAX_TEXT)?;
+    let current = snapshot(&directory, &name, text_limit(&edit.path))?;
     ensure!(
         current.as_ref().map(|(text, _)| text) == edit.before.as_ref(),
         "BOT_UPGRADE_CHANGED"
@@ -292,7 +302,7 @@ fn exchange(bot: &platform::Directory, edit: &Edit, progress: &mut Progress) -> 
             .context("BOT_UPGRADE_CHANGED")?;
         directory.sync()?;
         ensure!(
-            snapshot(&directory, &backup, MAX_TEXT)? == current,
+            snapshot(&directory, &backup, text_limit(&edit.path))? == current,
             "BOT_UPGRADE_CHANGED"
         );
     }
@@ -405,7 +415,7 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
     };
     let record = edits.last().context("INVALID_BOT_UPGRADE_JOURNAL")?;
     let committed = progress.as_ref().is_some_and(|step| step.committed)
-        || snapshot(bot, RECORD, MAX_TEXT)?.is_some_and(|(text, file)| {
+        || snapshot(bot, RECORD, MAX_RECORD)?.is_some_and(|(text, file)| {
             version(edits.len() - 1).and_then(|edit| edit.after) == Some(file)
                 && Some(&text) == record.after.as_ref()
         });
@@ -418,7 +428,7 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
         if let Some(prepared) = version(index) {
             if !committed {
                 let displaced = format!(".market-undo-{}-{index}", transaction.simple());
-                let current = snapshot(&directory, &name, MAX_TEXT)?;
+                let current = snapshot(&directory, &name, text_limit(&edit.path))?;
                 let installed = |text: &String, file: &FileVersion| {
                     prepared.after == Some(*file) && edit.after.as_ref() == Some(text)
                 };
@@ -432,7 +442,9 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
                         Err(error) => return Err(error.into()),
                     };
                 }
-                if let Some((text, file)) = snapshot(&directory, &displaced, MAX_TEXT)? {
+                if let Some((text, file)) =
+                    snapshot(&directory, &displaced, text_limit(&edit.path))?
+                {
                     if installed(&text, &file) {
                         directory.remove(&displaced)?;
                     } else {
@@ -440,7 +452,7 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
                     }
                 }
             }
-            if let Some((text, file)) = snapshot(&directory, &backup, MAX_TEXT)? {
+            if let Some((text, file)) = snapshot(&directory, &backup, text_limit(&edit.path))? {
                 let unchanged =
                     prepared.before == Some(file) && edit.before.as_ref() == Some(&text);
                 if committed {
@@ -480,7 +492,7 @@ fn apply(bot: &platform::Directory, edits: Vec<Edit>) -> Result<()> {
     checked_edits(&edits)?;
     for edit in &edits {
         ensure!(
-            read(bot, &edit.path, MAX_TEXT)? == edit.before,
+            read(bot, &edit.path, text_limit(&edit.path))? == edit.before,
             "BOT_UPGRADE_CHANGED"
         );
     }
@@ -551,7 +563,8 @@ pub fn run() -> Result<()> {
             let values = paths
                 .iter()
                 .map(|path| {
-                    read(&bot, path, MAX_TEXT).map(|text| text.map(|text| STANDARD.encode(text)))
+                    read(&bot, path, text_limit(path))
+                        .map(|text| text.map(|text| STANDARD.encode(text)))
                 })
                 .collect::<Result<Vec<_>>>()?;
             serde_json::to_writer(io::stdout().lock(), &values)?;

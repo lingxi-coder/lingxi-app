@@ -949,7 +949,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
   accountSkills = new AccountSkillsService(account, accountConfig.projectId, userData, refreshRuntime => {
     try { if (refreshRuntime) bridge?.refreshAccountSkills(); }
-    finally { host?.sendToWindows(CH_ACCOUNT_SKILLS_CHANGED, null); }
+    finally {
+      host?.sendToWindows(CH_ACCOUNT_SKILLS_CHANGED, null);
+      // Sync progress alone does not change any Bot's skill inventory.
+      if (refreshRuntime) host?.sendToWindows(CH_BOTS_SKILLS_CHANGED, null);
+    }
   });
   host.attachAccountSkills(accountSkills);
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);

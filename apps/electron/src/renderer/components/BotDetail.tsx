@@ -180,10 +180,12 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => { if (tab === 'memory') void memory.load(); }, [tab, memory]);
   useEffect(() => {
     if (tab !== 'skills' || !state.bot) return undefined;
+    const saved = new Set(state.bot.workspaces.map(folder => folder.path));
+    skills.setDraftFolders(state.draft.workspaces.filter(folder => !saved.has(folder.path)));
     const unsubscribe = skills.watch();
     void skills.load();
     return unsubscribe;
-  }, [tab, skills, state.bot]);
+  }, [tab, skills, state.bot, state.draft.workspaces]);
   // The tasks are read when their tab is shown, or the question whether to delete the Bot is asked, and then follow the host's word that they changed.
   const watchingTasks = tab === 'tasks' || deleting !== undefined;
   useEffect(() => {

@@ -87,7 +87,7 @@ function isolatedBots(t: TestContext) {
   }, id, () => {});
   const panel = (botId: string) => {
     const controller = new BotSkillsController({
-      catalog: id => service.skillCatalog(id), list: id => content.listSkills(id),
+      catalog: (id, folders, accountOnly) => service.skillCatalog(id, folders, accountOnly), list: id => content.listSkills(id),
       listImportable: () => content.listImportableSkills(),
       inventory: () => content.importOptions(),
       create: (id, skill) => handlers[CH_BOTS_SKILL_CREATE]!(id, skill) as ReturnType<BotContent['createSkill']>,
@@ -222,6 +222,11 @@ test('Desktop choices are private until added and account selection is scoped an
   await panel.create({ name: 'written', description: 'Only this Bot', instructions: 'Use a short summary.' });
   await f.service.settled();
   const account = catalog!.entries.find(row => row.name === 'lingxi-skills:first')!;
+  const settingsFile = join(f.store.homeDir(id), 'settings.json');
+  writeFileSync(settingsFile, JSON.stringify({
+    ...JSON.parse(readFileSync(settingsFile, 'utf8')),
+    skillOverrides: { [account.name]: 'name-only' },
+  }));
   const enabled = [account.id, 'user/demo-weekly', 'user/written', 'user/command-brief', 'user/personal'];
   await f.save(id, { mode: 'custom', enabled });
   assert.deepEqual(JSON.parse(f.service.accountSkillPayload(id)).map((s: AccountSkill) => s.name), ['first']);
@@ -230,6 +235,8 @@ test('Desktop choices are private until added and account selection is scoped an
   const loaded = async () => (await f.service.skillCatalog(id)).entries.filter(row => row.loaded).map(row => row.id).sort();
   await until(async () => (await loaded()).length === enabled.length, 'The real Bot did not load the selected Desktop skills');
   assert.deepEqual(await loaded(), [...enabled].sort());
+  const liveAccount = (await f.service.skillCatalog(id)).entries.find(row => row.id === account.id);
+  assert.deepEqual([liveAccount?.listed, liveAccount?.nameOnly], [1, 1]);
   f.library.scope = 'owner-two';
   f.manager.refreshAccountSkills();
   assert.equal(f.service.accountSkillPayload(id), '[]');
@@ -245,6 +252,7 @@ const name = 'notes-for-check';
 
 async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, home: string, tool?: 'Skill' | 'Agent', changeWhileBusy = false, target = name, discovery = false) {
   let sentToolCall = false;
+  let summarizing = false;
   const requests: string[] = [];
   const firstRequest = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
@@ -287,7 +295,9 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
       send({ tool_calls: [{ index: 0, id: 'call_notes', type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }] });
       send({}, 'tool_calls');
     } else {
-      send({ content: 'Local turn complete' });
+      // A real compact accepts the summary envelope. Use a neutral response
+      // independent of the skill text so the next request tests restoration.
+      send({ content: summarizing ? '<summary>The user asked for a greeting.</summary>' : 'Local turn complete' });
       send({}, 'stop');
     }
     res.end('data: [DONE]\n\n');
@@ -313,7 +323,7 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
   f.launch.providerAccountCredentials = { [accountId]: {
     identity_generation: identityGeneration, credential_revision: 1, kind: { kind: 'api_key', key: 'loopback-test-only' },
   } };
-  return { firstRequest, reply, requests };
+  return { firstRequest, reply, requests, setCompaction: (active: boolean) => { summarizing = active; } };
 }
 
 /** Extract the actual Skill reminder independently of the settings under test.
@@ -741,6 +751,19 @@ test('a disabled personal import cannot shadow its selected project namesake', {
   const draft = f.service.create({ name: 'Simultaneous workspace addition', sandbox });
   await assert.rejects(f.content.prepareSkills(draft.bot_id, [{ name: 'daily', importKey: 'daily' }], [{ path, mode: 'read' }]),
     /name changed/, 'A folder added in the same save must not be shadowed');
+  const editorBeforeBinding = f.editor(draft.bot_id);
+  await editorBeforeBinding.load();
+  const before = f.panel(draft.bot_id);
+  await before.load();
+  editorBeforeBinding.setDraft({ skillProfile: { mode: 'custom', enabled: [] } });
+  editorBeforeBinding.addSkill(before.getSnapshot().available!.find(row => row.name === 'daily')!);
+  editorBeforeBinding.setDraft({ workspaces: [{ path, mode: 'read' }] });
+  before.setDraftFolders([{ path, mode: 'read' }]);
+  await before.load();
+  assert.ok(before.getSnapshot().available!.some(row => row.name === 'my-daily'));
+  await editorBeforeBinding.save();
+  assert.deepEqual(editorBeforeBinding.getSnapshot().save, { kind: 'saved' });
+  assert.deepEqual(f.service.get(draft.bot_id).skillProfile, { mode: 'custom', enabled: ['user/my-daily'] });
   const bot = f.service.create({ name: 'Distinct names', model, sandbox, workspaces: [{ path, mode: 'read' }] });
   const id = bot.bot_id;
   const { requests } = await localModel(t, f, f.store.homeDir(id), 'Skill', false, 'daily');
@@ -768,6 +791,42 @@ test('a disabled personal import cannot shadow its selected project namesake', {
   assert.ok(requests.some(body => body.includes('PRIVATE-NOTES-MARKER')),
     JSON.stringify(requests.map(body => JSON.parse(body).messages.at(-1))).slice(-800));
   t.diagnostic('The selected project daily remained callable with my-daily switched off.');
+});
+
+test('a Bot can move a conflicting copy after binding a project and keep its custom selection', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Late binding', model, sandbox }).bot_id;
+  const path = f.folder('bound-later');
+  const home = f.store.homeDir(id);
+  writeSkill(join(path, '.lingxi'), 'daily', 'Project daily');
+  await f.content.createSkill(id, { name: 'daily', description: 'My daily', instructions: 'MY-DAILY-BODY' });
+  writeFileSync(join(home, 'skills/daily/notes.txt'), 'Fixture asset');
+  await f.save(id, { mode: 'custom', enabled: ['user/daily'] });
+  await f.service.addWorkspace(id, { path, mode: 'read' });
+  await f.service.settled();
+  assert.ok((await f.service.skillCatalog(id)).entries.find(row => row.id === 'user/daily')?.shadowsProject);
+  const editor = f.editor(id);
+  await editor.load();
+  const move = { name: 'my-daily', renameFrom: 'daily' };
+  editor.addSkill(move);
+  editor.removePendingSkill(move.name);
+  assert.deepEqual(editor.getSnapshot().draft.skillProfile, { mode: 'custom', enabled: ['user/daily'] });
+  assert.ok(existsSync(join(home, 'skills/daily/notes.txt')));
+  editor.addSkill(move);
+  assert.ok(!existsSync(join(home, 'skills/my-daily')));
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  assert.deepEqual(f.service.get(id).skillProfile, { mode: 'custom', enabled: ['user/my-daily'] });
+  assert.equal(readFileSync(join(home, 'skills/my-daily/notes.txt'), 'utf8'), 'Fixture asset');
+  const { requests } = await localModel(t, f, home, 'Skill', false, 'my-daily');
+  const ref = await f.service.openSession(id, undefined, undefined, true, f.service.get(id).workspaces[0]!.id);
+  const view = await f.service.skillCatalog(id);
+  assert.equal(view.entries.find(row => row.id === 'user/my-daily')?.loaded, 1);
+  assert.equal(view.entries.find(row => row.name === 'daily' && row.source === 'project')?.loaded, 0);
+  const turn = await f.manager.get(ref.sessionId)!.runHostTurn('Read my-daily', { signal: AbortSignal.timeout(45_000) });
+  assert.equal(turn.status, 'completed', turn.error);
+  assert.ok(requests.some(raw => raw.includes('MY-DAILY-BODY')));
+  assert.ok(!requests.some(raw => raw.includes('PRIVATE-NOTES-MARKER')));
 });
 
 test('command-only entries match actual Skill rejection without changing the Desktop reminder', { timeout: 90_000 }, async t => {
@@ -911,3 +970,210 @@ test('Skill Search uses the active Bot before truncation and excludes disabled p
   }
   assert.deepEqual(results, [['document-authoring', 'project-recap', target], []]);
 });
+
+test('a Bot with an idle side session applies a profile-only edit to both listings', { timeout: 100_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Live profile', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  writeSkill(home, name, 'Keep the session');
+  writeSkill(home, 'hidden-note', 'Override description');
+  writeSkill(home, 'name-note', 'Name-only description');
+  const settings = join(home, 'settings.json');
+  writeFileSync(settings, JSON.stringify({
+    ...JSON.parse(readFileSync(settings, 'utf8')),
+    skillOverrides: { 'hidden-note': 'off', 'name-note': 'name-only' },
+  }));
+  const { requests } = await localModel(t, f, home);
+  const ref = await f.service.openSession(id);
+  const engine = f.manager.get(ref.sessionId)!;
+  const view = await f.service.skillCatalog(id);
+  assert.equal(view.entries.find(row => row.name === 'hidden-note')?.listed, 0);
+  assert.equal(view.entries.find(row => row.name === 'name-note')?.nameOnly, 1);
+  let side: string | undefined;
+  const errors: unknown[] = [];
+  t.after(engine.observeRemote(o => {
+    if (o.type !== 'event') return;
+    const e = o.envelope.event;
+    if (e.type === 'side_chat_created') side = e.side_id;
+    if (e.type === 'side_chat_error') errors.push(e);
+  }));
+  await engine.dispatchCommand({ type: 'side_chat_create', request_id: 'live-create' });
+  await until(() => !!side || !!errors.length, 'Side session missing');
+  assert.deepEqual(errors, []);
+  await engine.dispatchCommand({ type: 'side_chat_submit', request_id: 'child-turn', side_id: side!,
+    command_json: JSON.stringify({ type: 'send_prompt', text: 'A brief greeting.', images: [] }) });
+  await until(() => requests.length >= 1, 'No side prompt');
+  assert.ok(requests[0]!.includes(name) && requests[0]!.includes('name-note'));
+  assert.ok(!requests[0]!.includes('hidden-note') && !requests[0]!.includes('Name-only description'));
+  await f.save(id, { mode: 'custom', enabled: [] });
+  await f.service.settled();
+  await until(async () => {
+    const catalog = await f.service.skillCatalog(id);
+    return !catalog.pending && catalog.sessions === 1 && !catalog.entries.some(row => row.loaded);
+  }, 'Open side session prevented the selection change');
+  assert.equal(f.manager.get(ref.sessionId), engine);
+  const next = requests.length;
+  const result = await engine.runHostTurn('Say hello.', { signal: AbortSignal.timeout(45_000) });
+  assert.equal(result.status, 'completed', result.error);
+  assert.ok(!requests[next]!.includes(name));
+  const editor = f.editor(id);
+  await editor.load();
+  editor.addSkill({ name: 'late-skill', description: 'Added during side chat' }, 'Late instructions.');
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  await f.service.settled();
+  await until(async () => {
+    const catalog = await f.service.skillCatalog(id);
+    return !catalog.pending && catalog.entries.some(row => row.name === 'late-skill' && row.listed === 1);
+  }, 'An open Side Chat blocked new Bot files');
+  const count = requests.length;
+  await engine.dispatchCommand({ type: 'side_chat_submit', request_id: 'after-add', side_id: side!,
+    command_json: JSON.stringify({ type: 'send_prompt', text: 'Hello again.', images: [] }) });
+  await until(() => requests.length > count || !!errors.length, 'Original side session did not answer');
+  assert.deepEqual(errors, []);
+  assert.ok(requests[count]!.includes('Added during side chat'));
+  assert.equal(f.manager.get(ref.sessionId), engine);
+  await engine.dispatchCommand({ type: 'side_chat_end', side_id: side! });
+  assert.deepEqual(errors, []);
+});
+
+test('Bot-owned plugins survive conversion and resolution-only aliases are reserved', { timeout: 100_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Plugin test', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  installPlugin(home, 'labtools', { 'skills/weekly/SKILL.md': '---\nname: weekly\ndescription: Weekly\n---\nWeekly.' }, true);
+  const view = await f.service.skillCatalog(id);
+  assert.equal(view.incomplete, false);
+  const plugin = view.entries.find(e => e.name === 'labtools:weekly')!;
+  assert.ok(plugin && plugin.chat && plugin.code);
+  const inventory = await f.content.importOptions();
+  for (const reserved of ['settings', 'continue', 'allowed-tools']) assert.ok(inventory.reserved?.includes(reserved), reserved);
+  const selected = selectedSkills({ mode: 'code' }, view.entries);
+  selected.delete('bundled/simplify');
+  await f.save(id, customSkills(selected));
+  await f.service.settled();
+  const { requests } = await localModel(t, f, home);
+  const ref = await f.service.openSession(id);
+  const result = await f.manager.get(ref.sessionId)!.runHostTurn('Say hello.', { signal: AbortSignal.timeout(45_000) });
+  assert.equal(result.status, 'completed', result.error);
+  assert.ok(modelSkills(requests[0]!).includes(plugin.name));
+});
+
+test('an already open Bot follows market updates and removals of its skills', { timeout: 100_000 }, async t => {
+  const f = isolatedBots(t);
+  const before = '---\ndescription: Release v1\n---\nMARKET-TEXT-V1\n';
+  const after = '---\ndescription: Release v2\n---\nMARKET-TEXT-V2\n';
+  const id = f.service.createFromMarket({ name: 'Release', model, sandbox }, {
+    market: 'https://example.invalid', accountId: 'test', listingId: 'listing', releaseId: 'r1',
+    digest: '1'.repeat(64), installIntent: '2'.repeat(64), copyIntent: '',
+  }, record => {
+    const dir = join(f.store.homeDir(record.bot_id), 'skills', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), before);
+  }).bot_id;
+  const home = f.store.homeDir(id);
+  const { requests } = await localModel(t, f, home, 'Skill');
+  const ref = await f.service.openSession(id);
+  const runtime = f.manager.get(ref.sessionId)!;
+  const active = async () => (await f.service.skillCatalog(id)).entries.find(row => row.name === name && row.loaded);
+  const path = 'home/skills/' + name + '/SKILL.md';
+  await until(async () => (await active())?.description === 'Release v1' && !runtime.hasActiveWork, 'No original release');
+  f.service.upgradeFromMarket(id, f.service.get(id).revision,
+    { releaseId: 'r2', digest: '3'.repeat(64) }, [{ path, before, after }]);
+  await f.service.settled();
+  await until(async () => (await active())?.description === 'Release v2', 'Old skill remained loaded');
+  const turn = await runtime.runHostTurn('Read notes-for-check.', { signal: AbortSignal.timeout(42_000) });
+  assert.equal(turn.status, 'completed', turn.error);
+  assert.ok(requests.some(body => body.includes('MARKET-TEXT-V2')));
+  assert.ok(!requests.some(body => body.includes('MARKET-TEXT-V1')));
+  await until(() => !runtime.hasActiveWork, 'Bot still busy');
+  f.service.upgradeFromMarket(id, f.service.get(id).revision,
+    { releaseId: 'r3', digest: '4'.repeat(64) }, [{ path, before: after, after: null }]);
+  await f.service.settled();
+  await until(async () => {
+    const view = await f.service.skillCatalog(id);
+    return !view.pending && view.sessions === 1 && !view.incomplete && !view.entries.some(row => row.name === name);
+  }, 'Removed skill remained in the live catalog');
+  assert.ok(!existsSync(join(home, 'skills', name, 'SKILL.md')));
+});
+
+for (const [source, action] of [
+  ['local', 'withdraw'], ['account', 'withdraw'], ['account', 'replace'], ['local', 'retain'], ['account', 'retain'],
+] as const) {
+  test('skill activation after compact: ' + action + ' ' + source, { timeout: 140_000 }, async t => {
+    const f = isolatedBots(t);
+    const id = f.service.create({ name: 'Compact ' + source, model, sandbox }).bot_id;
+    const home = f.store.homeDir(id);
+    const account = source === 'account';
+    const target = account ? 'lingxi-skills:reports' : name;
+    if (account) f.library.skills = [{ name: 'reports', description: 'Reports', body: 'PRIVATE-NOTES-MARKER', enabled: true }];
+    else writeSkill(home, target, 'Neutral notes');
+    const { requests, setCompaction } = await localModel(t, f, home, 'Skill', false, target);
+    await f.save(id, { mode: 'custom', enabled: [(account ? 'account/owner-one/' : 'user/') + target] });
+    await f.service.settled();
+    const ref = await f.service.openSession(id);
+    const runtime = f.manager.get(ref.sessionId)!;
+    const ask = async (text: string) => {
+      const result = await runtime.runHostTurn(text, { signal: AbortSignal.timeout(45_000) });
+      assert.equal(result.status, 'completed', result.error);
+    };
+    await until(async () => (await f.service.skillCatalog(id)).entries.some(row => row.name === target && row.loaded === 1), 'No initial skill');
+    await ask('Read the notes using ' + target);
+    assert.ok(requests.some(raw => raw.includes('PRIVATE-NOTES-MARKER')));
+    if (action === 'replace') {
+      f.library.skills = [{ name: 'reports', description: 'Updated', body: 'REPLACED-SKILL-MARKER', enabled: true }];
+      f.manager.refreshAccountSkills();
+    } else if (action === 'withdraw') {
+      if (account) {
+        f.library.skills = [];
+        f.manager.refreshAccountSkills();
+      } else {
+        await f.save(id, { mode: 'custom', enabled: [] });
+        await f.service.settled();
+      }
+    }
+    await until(async () => {
+      const catalog = await f.service.skillCatalog(id);
+      if (catalog.pending || catalog.sessions !== 1 || catalog.incomplete) return false;
+      const selected = catalog.entries.filter(e => e.loaded);
+      if (action === 'withdraw') return selected.length === 0;
+      return selected.length === 1 && selected[0]?.name === target
+        && (action !== 'replace' || selected[0].description === 'Updated');
+    }, 'Skill status did not settle before compact');
+    await ask('A short greeting.');
+    let compact: 'pending' | 'busy' | 'complete' | 'failed' = 'pending';
+    const states: string[] = [];
+    t.after(runtime.observeRemote(o => {
+      if (o.type !== 'event') return;
+      const e = o.envelope.event;
+      if (e.type === 'compaction_completed') compact = 'complete';
+      if (e.type === 'compaction_status') {
+        states.push(e.phase);
+        if (['error', 'cancelled', 'skipped'].includes(e.phase)) compact = 'failed';
+      }
+      if (e.type === 'error') compact = String(e.message).includes('turn is in flight') ? 'busy' : 'failed';
+    }));
+    setCompaction(true);
+    // The bridge can still be committing the preceding turn after the UI
+    // reports it complete. Retry only the explicit pre-admission busy result.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await until(() => !runtime.hasActiveWork, 'Turn still active');
+      await delay(250);
+      compact = 'pending';
+      await runtime.dispatchCommand({ type: 'force_compact' });
+      await until(() => compact !== 'pending', 'Compact did not finish');
+      if (String(compact) !== 'busy') break;
+    }
+    assert.equal(compact, 'complete', JSON.stringify(states));
+    setCompaction(false);
+    await until(() => !runtime.hasActiveWork, 'Compaction still running');
+    const next = requests.length;
+    await ask('What is two plus two?');
+    assert.ok(requests.length > next);
+    const restored = requests.slice(next);
+    assert.equal(restored.some(raw => raw.includes('### Skill: ' + target)), action === 'retain');
+    assert.equal(restored.some(raw => raw.includes('PRIVATE-NOTES-MARKER')), action === 'retain');
+    assert.ok(!restored.some(raw => raw.includes('REPLACED-SKILL-MARKER')));
+    t.diagnostic(source + ' / ' + action + ' – ' + states.join(', '));
+  });
+}

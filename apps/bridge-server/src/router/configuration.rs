@@ -1148,9 +1148,56 @@ impl EngineCommandRouter {
                 }
                 self.emit_listing(ListingKindDto::SlashCommands, sink).await;
             }
-            "get_bot_skills" => {
+            // The host can change only the Bot selection, using the same
+            // policy as boot. Ordinary renderer administration has no such action.
+            "get_bot_skills" | "apply_bot_skill_profile" => {
                 if let (Some(registry), true) = (&self.slash_registry, self.bot_skill_catalog) {
-                    let catalog_json = crate::bot_skills::catalog(&*registry.read().await);
+                    let mut request_id = command.payload_json.clone();
+                    if command.action == "apply_bot_skill_profile" {
+                        #[derive(serde::Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Update {
+                            id: String,
+                            profile: crate::bot_skills::Profile,
+                            #[serde(default)]
+                            reload: bool,
+                        }
+                        let Some(update) = command
+                            .payload_json
+                            .as_deref()
+                            .and_then(|json| serde_json::from_str::<Update>(json).ok())
+                        else {
+                            return;
+                        };
+                        // A Bot may have added or renamed a skill while a
+                        // Side Chat is open. Reuse the normal live reload,
+                        // without replacing the process or its folder grants.
+                        if update.reload && self.refresh_skills_runtime().await.is_err() {
+                            let catalog_json = serde_json::json!({
+                                "botSkills": [], "reloadFailed": true, "requestId": update.id,
+                            })
+                            .to_string();
+                            sink.emit(ClientEvent::SkillCatalog { catalog_json }).await;
+                            return;
+                        }
+                        update.profile.apply(&mut *registry.write().await);
+                        request_id = Some(update.id);
+                    }
+                    // Compute the actual listing before locking the registry.
+                    // A snapshot can itself refresh workflows and commands.
+                    let provider = self
+                        .side_chat_runtime
+                        .as_ref()
+                        .and_then(|(parent, _)| parent.skill_listing_provider());
+                    let snapshot = match provider {
+                        Some(provider) => provider.skill_listing_snapshot().await.ok(),
+                        None => None,
+                    };
+                    let catalog_json = crate::bot_skills::catalog(
+                        &*registry.read().await,
+                        snapshot.as_ref(),
+                        request_id.as_deref(),
+                    );
                     sink.emit(ClientEvent::SkillCatalog { catalog_json }).await;
                 }
             }

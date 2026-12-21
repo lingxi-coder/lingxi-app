@@ -6,7 +6,7 @@ use command_api::{builtins, CommandRegistry, CommandSource, SlashCommand, SlashC
 use lingxi_core::host::session_context::ConversationMode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 mod resources;
@@ -82,9 +82,9 @@ pub async fn desktop_imports(
     let reserved = builtins
         .list_all()
         .into_iter()
-        .flat_map(|cmd| std::iter::once(&cmd.name).chain(cmd.aliases.iter()))
-        .filter_map(|name| name.string_at(""))
-        .collect::<Vec<_>>();
+        .flat_map(|cmd| std::iter::once(cmd.name.clone()).chain(builtins.aliases_for(&cmd.name)))
+        .filter_map(|name| name.string_at("").map(str::to_owned))
+        .collect::<BTreeSet<_>>();
     let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
     let mut imports = if scope == Some("--reserved") {
         Vec::new()
@@ -106,31 +106,41 @@ async fn plugin_prompts(home: &Path, batch: Option<(&[String], &Path)>) -> Resul
     let mut wanted = batch
         .map(|(keys, _)| keys.iter().map(String::as_str).collect::<BTreeSet<_>>())
         .unwrap_or_default();
-    let enabled = lingxi_core::settings::loader::read_settings_file(&home.join("settings.json"))
-        .map_err(|_| anyhow::anyhow!("Desktop plugin settings unavailable"))?
-        .and_then(|settings| settings.enabled_plugins)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(id, value)| value.as_bool().map(|active| (id, active)))
-        .collect::<BTreeMap<_, _>>();
+    // Startup tolerates malformed user settings by falling back to defaults.
+    // The editor must instead flag a partial inventory while preserving
+    // independent personal imports and new skill creation.
+    lingxi_core::settings::loader::read_settings_file(&home.join("settings.json"))
+        .map_err(|_| anyhow::anyhow!("Desktop plugin settings unavailable"))?;
+    // Use the same read-only plugin discovery and validated workflows as
+    // Bot preview. Scripts cannot be converted to standalone Markdown.
     let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
-    let context = plugin::PluginDiscoveryContext::new(user.clone(), user, Default::default());
-    let plugins =
-        plugin::discover_effective_plugins(&home.join("plugins"), &enabled, &context).await;
+    let sources = harness_runtime::desktop::desktop_skill_sources(home, &user).await?;
     let mut rows = Vec::new();
-    for (_, manifest, root) in plugins {
-        let mut prompts = Vec::new();
-        let components = &manifest.components;
-        for (entries, command) in [(&components.commands, true), (&components.skills, false)] {
-            for entry in entries {
-                if let Some(prompt) = plugin_prompt(&root, entry, command).await {
-                    prompts.push(prompt);
-                }
+    if batch.is_none() {
+        for cmd in sources.registry.list_all() {
+            if cmd.native_slash_kind != Some(command_api::NativeSlashKind::Workflow)
+                || !matches!(source(cmd), "user" | "plugin")
+                || !catalog_skill(cmd)
+            {
+                continue;
             }
+            let Some(name) = cmd.name.string_at("") else {
+                continue;
+            };
+            let mut row = metadata(cmd, "workflow", name);
+            row["key"] = json!(format!(
+                "desktop:{:x}",
+                Sha256::digest(format!("workflow/{name}"))
+            ));
+            row["requiresPlugin"] = json!(true);
+            rows.push(row);
         }
+    }
+    for (_, manifest, root) in &sources.plugins {
+        let (prompts, _) = read_prompts(manifest, root).await;
         for prompt in &prompts {
             let name = format!("{}:{}", manifest.name, prompt.name);
-            let relative = prompt.path.strip_prefix(&root)?;
+            let relative = prompt.path.strip_prefix(root)?;
             // Archive extraction roots are random, and distinct plugins can
             // contain the same relative path. Include the prompt and version.
             let identity =
@@ -144,7 +154,7 @@ async fn plugin_prompts(home: &Path, batch: Option<(&[String], &Path)>) -> Resul
                     .filter(|p| !p.command && p.path != prompt.path)
                     .map(|p| p.name.as_str());
                 let plan = resources::plan(
-                    &root,
+                    root,
                     &prompt.path,
                     &prompt.raw,
                     &manifest.name,
@@ -230,4 +240,43 @@ async fn plugin_prompt(
         raw,
         base,
     })
+}
+
+async fn read_prompts(manifest: &plugin::PluginManifest, root: &Path) -> (Vec<PluginPrompt>, bool) {
+    let mut prompts = Vec::new();
+    let mut complete = true;
+    let parts = &manifest.components;
+    for (entries, command) in [(&parts.commands, true), (&parts.skills, false)] {
+        for entry in entries {
+            if let Some(prompt) = plugin_prompt(root, entry, command).await {
+                prompts.push(prompt);
+            } else {
+                complete = false;
+            }
+        }
+    }
+    (prompts, complete)
+}
+
+/// Preview the Bot's own plugins, independent of the owner's import list.
+pub(super) async fn preview_plugins(
+    sources: &mut harness_runtime::desktop::DesktopSkillSources,
+) -> bool {
+    let mut complete = true;
+    for (id, manifest, root) in &sources.plugins {
+        let (prompts, ok) = read_prompts(manifest, root).await;
+        complete &= ok;
+        let commands = prompts
+            .into_iter()
+            .map(|prompt| {
+                let mut cmd = prompt.base;
+                cmd.name = format!("{}:{}", manifest.name, prompt.name).into();
+                cmd.loaded_from = Some("plugin".into());
+                cmd.plugin_name = Some(manifest.name.as_str().into());
+                cmd
+            })
+            .collect();
+        sources.registry.register_plugin_commands(*id, commands);
+    }
+    complete
 }

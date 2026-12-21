@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { BotSkillCatalog, BotSkillEntry, BotSkillProfile, BotSkillUi } from '../../shared/bots';
+import { assignSkillNames } from '../../shared/botSkillNames';
 import { customSkills, selectedSkills } from '../bridge/botSkills';
 import { tr } from '../i18n/locale';
 import { Toggle } from './settings/primitives';
@@ -11,6 +12,7 @@ function sourceLabel(source: string): string {
     case 'mcp': return 'MCP';
     case 'user': return tr('bots_skills_own');
     case 'account': return 'lingxi.ai';
+    case 'workflow': return tr('bots_skills_workflow');
     case 'personal': return tr('bots_skills_personal');
     case 'command': return tr('bots_skills_command');
     default: return source;
@@ -19,7 +21,7 @@ function sourceLabel(source: string): string {
 
 type View = 'all' | 'chat' | 'code' | 'available';
 
-export function BotSkillSelection({ catalog, profile, disabled, onChange, refresh, importButton, available = [], pending = [], onAdd, onRemove, onEdit }: {
+export function BotSkillSelection({ catalog, profile, disabled, onChange, refresh, importButton, available = [], pending = [], reserved = [], onAdd, onRemove, onEdit }: {
   catalog: BotSkillCatalog;
   profile: BotSkillProfile;
   disabled: boolean;
@@ -28,6 +30,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
   importButton: ReactNode;
   available?: readonly BotSkillUi[];
   pending?: readonly BotSkillUi[];
+  reserved?: readonly string[];
   onAdd?: (skill: BotSkillUi) => void;
   onRemove?: (name: string) => void;
   onEdit?: (name: string) => void;
@@ -36,23 +39,32 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
   const [view, setView] = useState<View>('all');
   const { sessions } = catalog;
   const queued = new Set(pending.map(skill => 'user/' + skill.name));
+  const moving = new Set(pending.flatMap(skill => skill.renameFrom ? ['user/' + skill.renameFrom] : []));
   const entries: BotSkillEntry[] = [...pending.map(skill => ({
     name: skill.name, originalName: skill.originalName, description: skill.description, manualOnly: skill.manualOnly,
     id: 'user/' + skill.name, source: 'user', loaded: 0, chat: skill.chat ?? true, code: skill.code ?? true,
-  })), ...catalog.entries.filter(row => !queued.has(row.id))];
+  })), ...catalog.entries.filter(row => !queued.has(row.id) && !moving.has(row.id))];
   const selected = selectedSkills(profile, entries);
   const known = new Set(entries.map(entry => entry.id));
-  const selectable = entries.filter(entry => !entry.manualOnly);
+  const managed = (entry: BotSkillEntry) => catalog.managedOnly && ['user', 'account', 'local', 'project'].includes(entry.source);
+  const selectable = entries.filter(entry => !entry.manualOnly && !managed(entry));
   const additions: BotSkillEntry[] = available.map(item => ({
     ...item, importKey: item.importKey ?? item.name, id: 'import/' + (item.importKey ?? item.name),
     source: item.origin ?? 'personal', chat: item.chat ?? true, code: item.code ?? true, loaded: 0,
   }));
   const all = [...entries, ...additions];
   const importable = additions.filter(row => !row.requiresPlugin);
+  const rename = (row: BotSkillEntry) => {
+    const [copy] = assignSkillNames([{
+      name: row.name, renameFrom: row.name, description: row.description,
+      chat: row.chat, code: row.code, manualOnly: row.manualOnly,
+    }], [...reserved, ...all.map(entry => entry.name)]);
+    if (copy) onAdd?.(copy);
+  };
   const missing: BotSkillEntry[] = [...selected].filter(id => !known.has(id)).map(id =>
     ({ id, name: id.split('/').at(-1) || id, source: '', chat: false, code: false, loaded: 0 }));
   // A partial template cannot be safely converted into an explicit list.
-  const lockSelection = disabled || catalog.incomplete || catalog.pending === 'applying';
+  const lockSelection = disabled || (catalog.incomplete && profile.mode !== 'custom') || catalog.pending === 'applying';
   const needle = query.trim().toLowerCase();
   const rows = view === 'available' ? importable : view === 'all' ? [...all, ...missing] : all.filter(row => row[view]);
   const visible = rows.filter(entry =>
@@ -86,12 +98,13 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
     {view === 'available' ? <p className="bots-hint">{tr('bots_skills_import_body')}</p> : <div className="bots-skills-toolbar">
       <span className="bots-label">{tr('bots_skills_selected', selected.size, selectable.length + missing.length)}</span>
       {!needle && view === 'all' ? <div className="bots-row-actions">
-        <button type="button" data-variant="quiet" disabled={lockSelection || selectable.every(row => selected.has(row.id))}
+        <button type="button" data-variant="quiet" disabled={lockSelection || catalog.incomplete || selectable.every(row => selected.has(row.id))}
           onClick={() => onChange(customSkills(new Set([...selected, ...selectable.map(row => row.id)])))}>{tr('bots_skills_all')}</button>
         <button type="button" data-variant="quiet" disabled={lockSelection || !selected.size}
           onClick={() => onChange(customSkills(new Set()))}>{tr('bots_skills_none')}</button>
       </div> : null}
     </div>}
+    {catalog.managedOnly ? <p className="bots-muted" role="status">{tr('bots_skills_managed')}</p> : null}
     {catalog.pending ? <p className="bots-muted" role="status">
       {tr(catalog.pending === 'applying' ? 'bots_skills_applying' : 'bots_skills_waiting')}
     </p> : null}
@@ -111,26 +124,33 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
               {entry.workspace ? <span className="bots-muted">{entry.workspace}</span> : null}
               {entry.chat || entry.code ? <span className="bots-skill-modes">{entry.chat && entry.code ? 'Chat / Code' : entry.chat ? 'Chat' : 'Code'}</span> : null}
               {entry.commandOnly ? <span className="bots-muted">{tr('bots_skills_command_only')}</span> : null}
+              {entry.conditional ? <span className="bots-muted">{tr('bots_skills_conditional')}</span> : null}
+              {entry.shadowsProject ? <span className="bots-muted">{tr('bots_skills_shadows_project')}</span> : null}
               {entry.manualOnly ? <span className="bots-muted">{tr('bots_skills_manual')}</span> : null}
               {queued.has(entry.id) ? <span className="bots-muted">{tr('bots_skills_pending')}</span> : null}
               {!queued.has(entry.id) && !entry.manualOnly && sessions > 0 && known.has(entry.id) ? <span className="bots-skill-state" data-loaded={entry.loaded > 0}>
-                {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.commandOnly
-                  ? tr('bots_skills_listed', entry.loaded, sessions) : entry.loaded === sessions
+                {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.listed === 0
+                  ? tr('bots_skills_not_listed') : entry.commandOnly
+                  ? tr('bots_skills_listed', entry.listed ?? entry.loaded, sessions) : entry.loaded === sessions
                   ? tr('bots_skills_loaded') : tr('bots_skills_partial', entry.loaded, sessions)}
+                {!entry.commandOnly && entry.listed && entry.listed < entry.loaded ? ' · ' + tr('bots_skills_listed', entry.listed, sessions) : null}
+                {entry.nameOnly ? ' · ' + tr('bots_skills_name_only', entry.nameOnly) : null}
               </span> : null}
             </span>
             {entry.description ? <span className="bots-row-text" title={entry.description}>{entry.description}</span> : null}
           </div>
-          {queued.has(entry.id) && onEdit && pending.some(item => item.name === entry.name && !item.importKey) ?
+          {entry.shadowsProject && onAdd && !catalog.managedOnly ? <button type="button" data-variant="quiet"
+            disabled={disabled} onClick={() => rename(entry)}>{tr('bots_skills_rename_copy')}</button> : null}
+          {queued.has(entry.id) && onEdit && pending.some(item => item.name === entry.name && !item.importKey && !item.renameFrom) ?
             <button type="button" data-variant="quiet" disabled={disabled} onClick={() => onEdit(entry.name)}>{tr('bots_skills_edit')}</button> : null}
           {queued.has(entry.id) ? <button type="button" data-variant="quiet" disabled={disabled}
             onClick={() => onRemove?.(entry.name)}>{tr('common_cancel')}</button> : null}
-          {entry.requiresPlugin ? <span className="bots-muted">{tr('bots_skills_needs_plugin')}</span> :
-          entry.importKey ? <button type="button" disabled={disabled || !onAdd}
+          {entry.requiresPlugin ? <span className="bots-muted">{tr(entry.source === 'workflow' ? 'bots_skills_workflow_host' : 'bots_skills_needs_plugin')}</span> :
+          entry.importKey ? <button type="button" disabled={disabled || !onAdd || catalog.managedOnly}
             aria-label={`${tr('bots_skills_add')} ${entry.originalName ?? entry.name}`} onClick={() => onAdd?.(entry)}>
             {tr('bots_skills_add')}
           </button> : !entry.manualOnly ?
-            <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection}
+            <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection || (managed(entry) && !selected.has(entry.id))}
               onChange={() => onChange(customSkills(selected, entry.id))} /> : null}
         </li>)}
       </ul>}

@@ -35,6 +35,11 @@ export interface BotSkillsState {
 
 export class BotSkillsController extends ObservableState<BotSkillsState> {
   private request = 0;
+  private folders?: Parameters<BotsApi['skills']['catalog']>[1];
+
+  setDraftFolders(folders: Parameters<BotsApi['skills']['catalog']>[1]): void {
+    this.folders = folders?.length ? folders : undefined;
+  }
   private latestRead?: Promise<void>;
   private inventory?: Promise<BotSkillInventory>;
 
@@ -43,17 +48,17 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
   }
 
   watch(): (() => void) | undefined {
-    return this.api.onChanged?.(id => { if (id === null || id === this.botId) void this.load(id === this.botId); });
+    return this.api.onChanged?.(id => { if (id === null || id === this.botId) void this.load(true, id === null); });
   }
 
-  load(runtimeChange = false): Promise<void> {
+  load(runtimeChange = false, accountChange = false): Promise<void> {
     const request = ++this.request;
-    const read = this.readCatalog(request, runtimeChange);
+    const read = this.readCatalog(request, runtimeChange, accountChange);
     if (request === this.request) this.latestRead = read;
     return read;
   }
 
-  private async readCatalog(request: number, runtimeChange: boolean): Promise<void> {
+  private async readCatalog(request: number, runtimeChange: boolean, accountChange: boolean): Promise<void> {
     this.update({ loading: true });
     // A session changing does not change the owner's Desktop plugin archives.
     // Reuse the inventory, but always recheck names against the live catalog.
@@ -62,7 +67,8 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
         ?? this.api.listImportable().then(skills => ({ skills, pluginsUnavailable: false }));
     }
     const [files, catalog, imports] = await Promise.allSettled([
-      this.api.list(this.botId), this.api.catalog(this.botId), this.inventory,
+      accountChange && this.getSnapshot().skills ? Promise.resolve(this.getSnapshot().skills!) : this.api.list(this.botId),
+      this.api.catalog(this.botId, this.folders, accountChange), this.inventory,
     ]);
     // A connection notification can supersede the initial load. Its caller
     // must see the replacement snapshot before opening the import dialog.
@@ -71,7 +77,9 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     const reserved = imports.status === 'fulfilled' ? imports.value.reserved ?? [] : [];
     const names = catalog.status === 'fulfilled' ? workspaceSkillNames(catalog.value.entries) : [];
     const choices = imports.status === 'fulfilled'
-      ? assignSkillNames(imports.value.skills, [...reserved, ...names]) : [];
+      ? assignSkillNames(imports.value.skills.filter(item => item.importKey || files.status !== 'fulfilled'
+        || !files.value.some(file => file.name === item.name)), [...reserved, ...names,
+        ...(files.status === 'fulfilled' ? files.value.map(file => file.name) : [])]) : [];
     this.update({
       reserved,
       loading: false,

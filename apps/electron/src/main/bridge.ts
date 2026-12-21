@@ -1159,12 +1159,58 @@ export class SessionRuntime {
 
   private readonly modelCatalogWaiters = new Set<(event: Extract<ClientEvent, { type: 'model_list' }>) => void>();
 
-  private pendingBotSkills?: { generation: number; promise: Promise<string>; finish(json?: string): void };
+  private pendingBotSkills?: { id: string; applying: boolean; generation: number; promise: Promise<string>; finish(json?: string): void };
+
+  /** A detached Bot engine has no verified launch configuration in this host. */
+  get needsBotReconciliation(): boolean {
+    return !!this.adoptedPid && this.connectedBotLaunchKey === null && this.state.status === 'connected';
+  }
+
+  get canUpdateSideChatSkills(): boolean {
+    return this.liveSideChats.size > 0 && !this.turnActive && !this.isStarting && !this.hasWorkBeyondSideChats;
+  }
+
+  async applySideChatSkills(profile: import('../shared/bots.js').BotSkillProfile, key: string, reload: boolean): Promise<void> {
+    if (!this.canUpdateSideChatSkills) throw new Error('Side Chat settings are busy');
+    const generation = this.generation;
+    await this.readBotSkills(profile, reload);
+    if (generation !== this.generation) throw new Error('The Bot session changed while saving');
+    this.connectedBotLaunchKey = key;
+    this.refreshAccountSkills();
+  }
+
+  private refreshSideChatCommands(): void {
+    for (const side_id of this.liveSideChats) {
+      this.client?.sendCommand({ type: 'side_chat_submit', side_id, request_id: randomUUID(),
+        command_json: JSON.stringify({ type: 'refresh_listings', which: [{ type: 'slash_commands' }] }) });
+    }
+  }
 
   /** Query this live registry without opening, resuming or activating a chat. */
   botSkillCatalog(): Promise<string> {
     if (this.pendingBotSkills?.generation === this.generation) return this.pendingBotSkills.promise;
+    return this.readBotSkills();
+  }
+
+  private readBotSkills(profile?: import('../shared/bots.js').BotSkillProfile, reload = false): Promise<string> {
     const client = this.requireClient();
+    const id = randomUUID();
+    // A reload or a profile update supersedes the response, not the readers.
+    // Share the same deadline. Earlier replies cannot complete the new read.
+    const send = () => client.sendCommand({ type: 'skill_admin', command: profile
+      ? { action: 'apply_bot_skill_profile', payload_json: JSON.stringify({ id, profile, reload }) }
+      : { action: 'get_bot_skills', payload_json: id } });
+    const pending = this.pendingBotSkills;
+    if (pending?.generation === this.generation) {
+      // A commands_changed notification emitted by the reload itself
+      // must never replace the acknowledgement of a pending update.
+      if (pending.applying && !profile) return pending.promise;
+      pending.applying = !!profile;
+      pending.id = id;
+      try { send(); } catch { pending.finish(); }
+      return pending.promise;
+    }
+    pending?.finish();
     let finish!: (json?: string) => void;
     const promise = new Promise<string>((resolve, reject) => {
       finish = (json?: string) => {
@@ -1175,9 +1221,8 @@ export class SessionRuntime {
       };
       const timer = setTimeout(finish, 5000);
     });
-    this.pendingBotSkills = { generation: this.generation, promise, finish };
-    try { client.sendCommand({ type: 'skill_admin', command: { action: 'get_bot_skills' } }); }
-    catch { finish(); }
+    this.pendingBotSkills = { id, applying: !!profile, generation: this.generation, promise, finish };
+    try { send(); } catch { finish(); }
     return promise;
   }
 
@@ -1392,8 +1437,12 @@ export class SessionRuntime {
   get hasActiveMetadata(): boolean { return this.metadataOperations > 0; }
 
   private get hasNonTurnWork(): boolean {
+    return this.liveSideChats.size > 0 || this.hasWorkBeyondSideChats;
+  }
+
+  private get hasWorkBeyondSideChats(): boolean {
     return this.hasActiveAudio || this.metadataOperations > 0 || this.resumeOperationInProgress || this.changingWorkspace
-      || this.liveSideChats.size > 0 || this.pendingSideCreates.size > 0 || this.pendingCompaction !== undefined
+      || this.pendingSideCreates.size > 0 || this.pendingCompaction !== undefined
       || this.pendingSlashCommands.size > 0 || this.hasActiveAgents || this.pendingInteractions > 0;
   }
 
@@ -3090,7 +3139,13 @@ export class SessionRuntime {
       }
       // A Bot settings probe must never replace the general Settings skill catalog.
       if (event.type === 'skill_catalog' && event.catalog_json.startsWith('{"botSkills":')) {
-        if (this.pendingBotSkills?.generation === generation) this.pendingBotSkills.finish(event.catalog_json);
+        const pending = this.pendingBotSkills;
+        if (pending?.generation === generation) {
+          try {
+            const { requestId, reloadFailed } = JSON.parse(event.catalog_json);
+            if (requestId === pending.id) pending.finish(reloadFailed ? undefined : event.catalog_json);
+          } catch { pending.finish(); }
+        }
         return;
       }
       if (event.type === 'session_started' || event.type === 'session_resumed' || event.type === 'session_ended') this.confirmedTranscript = undefined;
@@ -3128,7 +3183,11 @@ export class SessionRuntime {
         })();
         return;
       }
-      if (event.type === 'commands_changed') this.opts.onSkillCatalogChanged?.();
+      if (event.type === 'commands_changed') {
+        if (this.pendingBotSkills?.generation === generation) void this.readBotSkills();
+        this.opts.onSkillCatalogChanged?.();
+        this.refreshSideChatCommands();
+      }
       if (this.sideChatRecovery.observe(event)) return;
       this.telemetry?.onEvent(event);
       if (event.type === 'side_chat_created') { this.pendingSideCreates.delete(event.request_id); this.liveSideChats.add(event.side_id); }
@@ -3470,7 +3529,10 @@ export class SessionRuntime {
       if (event.type === 'slash_command_result' && event.turn_id !== undefined) {
         const pending = this.pendingSlashCommands.get(event.turn_id);
         if (pending) {
-          if (pending.reloadSkills && !event.is_error) this.opts.onSkillCatalogChanged?.();
+          if (pending.reloadSkills && !event.is_error) {
+            this.opts.onSkillCatalogChanged?.();
+            this.refreshSideChatCommands();
+          }
           if (pending.fusion && !event.is_error) this.reconcileFusionSlash(event.turn_id, pending);
           else this.finishPendingSlashCommand(event.turn_id, pending);
         }
@@ -4960,6 +5022,8 @@ export class SessionRuntime {
     const payload = this.opts.accountSkills?.(this.projectPath, this.sessionId);
     if (payload === undefined) return;
     this.client.sendCommand({ type: 'skill_admin', command: { action: 'replace_account_skills', payload_json: payload } });
+    if (this.pendingBotSkills?.generation === this.generation) void this.readBotSkills();
+    this.refreshSideChatCommands();
   }
 
   private setState(next: ConnectionState): void {

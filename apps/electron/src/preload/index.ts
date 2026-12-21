@@ -711,12 +711,8 @@ const api: LingxiApi = {
     },
     skills: {
       list: botId => ipcRenderer.invoke(CH_BOTS_SKILLS_LIST, botId),
-      catalog: botId => ipcRenderer.invoke(CH_BOTS_SKILLS_CATALOG, botId),
-      onChanged: callback => {
-        const stop = subscribe(CH_BOTS_SKILLS_CHANGED, callback);
-        const stopAccount = subscribe(CH_ACCOUNT_SKILLS_CHANGED, () => callback(null));
-        return () => { stop(); stopAccount(); };
-      },
+      catalog: (botId, folders, accountOnly) => ipcRenderer.invoke(CH_BOTS_SKILLS_CATALOG, botId, folders, accountOnly),
+      onChanged: callback => subscribe(CH_BOTS_SKILLS_CHANGED, callback),
       create: (botId, skill) => ipcRenderer.invoke(CH_BOTS_SKILL_CREATE, botId, skill),
       delete: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_DELETE, botId, name),
       importFromUser: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_IMPORT, botId, name),

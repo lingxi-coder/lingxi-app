@@ -877,3 +877,40 @@ test('a Bot\'s chat is titled with the Bot, not with a folder path, and offers t
   assert.deepEqual(avatarsOf(project), [], 'a project\'s chat has its folder, no avatar');
   assert.match(project, /\/data\/bots\/a\/workspace/, 'a project chat still shows its folder');
 });
+
+test('an offline workspace never blocks removal from a saved custom selection', () => {
+  const html = render(React.createElement(BotSkillSelection, {
+    catalog: { sessions: 1, incomplete: true, entries: [
+      { id: 'user/reports', source: 'user', name: 'reports', loaded: 1, listed: 0, chat: true, code: true },
+    ] },
+    profile: { mode: 'custom', enabled: ['user/reports', 'project/offline/absent'] },
+    disabled: false, onChange: noop, refresh: noop, importButton: null,
+  }));
+  assert.match(html, /Registered, currently hidden/);
+  assert.match(html, /aria-checked="true" aria-label="reports"/);
+  assert.doesNotMatch(html, /<button[^>]+disabled=""[^>]*aria-label="reports"/);
+  assert.doesNotMatch(html, /<button[^>]+disabled=""[^>]*>Turn all off<\/button>/);
+});
+
+test('a masked project skill has a rename action and a file condition is visible', () => {
+  const html = render(React.createElement(BotSkillSelection, {
+    catalog: { sessions: 1, incomplete: false, entries: [
+      { id: 'user/reports', source: 'user', name: 'reports', loaded: 1, listed: 0, conditional: true,
+        shadowsProject: true, chat: true, code: true },
+    ] },
+    profile: { mode: 'custom', enabled: ['user/reports'] },
+    onAdd: noop, disabled: false, onChange: noop, refresh: noop, importButton: null,
+  }));
+  assert.match(html, /Listed after a file matches/);
+  assert.match(html, /Rename Bot copy/);
+});
+
+test('managed policy is visible and prevents adding a personal skill', () => {
+  const html = render(React.createElement(BotSkillSelection, {
+    catalog: { sessions: 0, incomplete: false, managedOnly: true, entries: [] },
+    profile: { mode: 'code' }, available: [{ name: 'reports' }],
+    onAdd: noop, disabled: false, onChange: noop, refresh: noop, importButton: null,
+  }));
+  assert.match(html, /Managed settings restrict/);
+  assert.match(html, /<button[^>]+disabled=""[^>]*aria-label="Add reports"/);
+});

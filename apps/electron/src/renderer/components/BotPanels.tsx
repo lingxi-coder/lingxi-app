@@ -144,12 +144,12 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
   const available = importCandidates(state.available ?? [], pending);
   const candidates = importing?.candidates && importCandidates(importing.candidates, pending);
   const importButton = <>
-    <button type="button" disabled={busy} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>
-    <button type="button" disabled={busy} onClick={() => setCreating(true)}>{tr('bots_skills_create')}</button>
+    <button type="button" disabled={busy || state.catalog?.managedOnly} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>
+    <button type="button" disabled={busy || state.catalog?.managedOnly} onClick={() => setCreating(true)}>{tr('bots_skills_create')}</button>
   </>;
   return <div className="bots-panel">
     {state.catalog ? <BotSkillSelection catalog={state.catalog} profile={profile} disabled={busy}
-      available={available} pending={pending} onRemove={onRemove} onEdit={edit}
+      available={available} pending={pending} reserved={state.reserved} onRemove={onRemove} onEdit={edit}
       onAdd={skill => onAdd(skill)} onChange={onChange}
       refresh={() => void controller.load()} importButton={importButton} /> : null}
     {creating ? <NewBotSkill controller={controller} pending={pending} initial={creating === true ? undefined : creating} onAdded={onAdd} onClose={() => setCreating(undefined)} /> : null}
@@ -194,8 +194,8 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
               {skill.description ? <span className="bots-row-text">{skill.description}</span> : null}
             </div>
             <div className="bots-row-actions">
-              <button type="button" disabled={busy || skill.requiresPlugin} aria-label={`${tr('bots_skills_import_action')}: ${skill.originalName ?? skill.name}`} onClick={() => onAdd(skill)}>
-                {skill.requiresPlugin ? tr('bots_skills_needs_plugin') : importing.busy === (skill.importKey ?? skill.name) ? tr('bots_skills_importing') : tr('bots_skills_import_action')}
+              <button type="button" disabled={busy || skill.requiresPlugin || state.catalog?.managedOnly} aria-label={`${tr('bots_skills_import_action')}: ${skill.originalName ?? skill.name}`} onClick={() => onAdd(skill)}>
+                {skill.requiresPlugin ? tr(skill.origin === 'workflow' ? 'bots_skills_workflow_host' : 'bots_skills_needs_plugin') : importing.busy === (skill.importKey ?? skill.name) ? tr('bots_skills_importing') : tr('bots_skills_import_action')}
               </button>
             </div>
           </li>)}

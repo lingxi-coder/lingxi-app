@@ -1288,3 +1288,75 @@ for (const [source, action] of [
     t.diagnostic(source + ' / ' + action + ' – ' + states.join(', '));
   });
 }
+
+test('import never reenables a disabled namesake command and manual-only slash stays active', { timeout: 120_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Import collision', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  fixtureFile(join(home, 'commands/daily.md'), '---\ndescription: Old command\n---\nOLD-COMMAND-BODY');
+  fixtureFile(join(home, 'skills/manual/SKILL.md'), '---\ndescription: Explicit\ndisable-model-invocation: true\n---\nEXPLICIT-MARKER');
+  writeSkill(f.defaultConfigHome, 'daily', 'Personal skill');
+  await f.save(id, { mode: 'custom', enabled: [] });
+  await f.service.settled();
+  const panel = f.panel(id);
+  await panel.load();
+  const copy = panel.getSnapshot().available!.find(row => row.importKey === 'daily')!;
+  assert.equal(copy.name, 'my-daily');
+  const editor = f.editor(id);
+  await editor.load();
+  editor.addSkill(copy);
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  assert.deepEqual(f.service.get(id).skillProfile, { mode: 'custom', enabled: ['user/my-daily'] });
+  const { requests } = await localModel(t, f, home, 'Skill', false, copy.name);
+  const ref = await f.service.openSession(id);
+  const runtime = f.manager.get(ref.sessionId)!;
+  const turn = await runtime.runHostTurn('Use the imported report.', { signal: AbortSignal.timeout(45_000) });
+  assert.equal(turn.status, 'completed', turn.error);
+  assert.ok(requests.at(-1)!.includes('PRIVATE-NOTES-MARKER'));
+  assert.ok(!requests.some(raw => raw.includes('OLD-COMMAND-BODY')));
+  const start = requests.length;
+  await runtime.dispatchCommand({ type: 'run_slash_command', raw: '/manual', images: [] });
+  await until(() => requests.length > start, 'Manual slash did not reach the model');
+  assert.ok(requests[start]!.includes('EXPLICIT-MARKER'));
+  assert.ok(!requests[start]!.includes('no active invocation in the current context'));
+});
+
+test('Bot reloading unchanged commands preserves directory skill precedence over workflows', { timeout: 80_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Reload collision', sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  writeSkill(home, 'weekly', 'Directory version');
+  fixtureFile(join(home, 'workflows/weekly.js'), 'export const meta = { name: "weekly", description: "Workflow version" };\nawait agent("report");\n');
+  const ref = await f.service.openSession(id);
+  const runtime = f.manager.get(ref.sessionId)!;
+  const selected = async () => (await f.service.skillCatalog(id)).entries.find(row => row.id === 'user/weekly');
+  assert.equal((await selected())?.description, 'Directory version');
+  writeSkill(home, 'probe', 'New skill after reload');
+  await runtime.dispatchCommand({ type: 'run_slash_command', raw: '/reload-skills', images: [] });
+  await until(async () => (await f.service.skillCatalog(id)).entries.some(row => row.name === 'probe' && row.loaded > 0),
+    'Reload did not publish new entries');
+  assert.equal((await selected())?.description, 'Directory version');
+});
+
+test('removing the last workspace in an import draft releases its names', { timeout: 60_000 }, async t => {
+  const f = isolatedBots(t);
+  const path = f.folder('old');
+  const id = f.service.create({ name: 'Release names', sandbox, workspaces: [{ path, mode: 'read' }] }).bot_id;
+  writeSkill(join(path, '.lingxi'), 'draft', 'Workspace skill');
+  writeSkill(f.defaultConfigHome, 'draft', 'Personal skill');
+  const panel = f.panel(id);
+  await panel.load();
+  const choice = () => panel.getSnapshot().available!.find(row => row.importKey === 'draft')!;
+  assert.equal(choice().name, 'my-draft');
+  panel.setDraftFolders([]);
+  await panel.load();
+  assert.equal(choice().name, 'draft');
+  const editor = f.editor(id);
+  await editor.load();
+  editor.setDraft({ workspaces: [] });
+  editor.addSkill(choice());
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  assert.ok(existsSync(join(f.store.homeDir(id), 'skills/draft/SKILL.md')));
+});

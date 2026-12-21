@@ -1,7 +1,7 @@
 import { CH_BOTS_MARKET } from '../src/shared/botMarket.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -386,6 +386,7 @@ test('Bot skill settings use the isolated catalog, persist independently and nev
   const one = await s.call(CH_BOTS_CREATE, { name: 'One' });
   const two = await s.call(CH_BOTS_CREATE, { name: 'Two' });
   assert.deepEqual(await s.call(CH_BOTS_SKILLS_CATALOG, one.botId), {
+    ...(existsSync(join(s.store.botDir(one.botId), 'BOT.JSON')) ? { caseInsensitive: true } : {}),
     sessions: 0, incomplete: false, entries: [{ id: 'bundled/simplify', name: 'simplify', source: 'bundled', description: 'Check work', chat: true, code: true, loaded: 0 }],
   });
   assert.deepEqual(s.calls.find(row => row[0] === 'skillCatalog'), ['skillCatalog', s.store.homeDir(one.botId),

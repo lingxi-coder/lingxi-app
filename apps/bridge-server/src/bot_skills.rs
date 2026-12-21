@@ -3,7 +3,7 @@
 use command_api::{CommandRegistry, SlashCommand, SlashCommandKind};
 #[cfg(test)]
 use harness_runtime::desktop::desktop_skill_preview;
-use harness_runtime::desktop::{desktop_skill_sources, mode_allows_skill, skill_tool_supports};
+use harness_runtime::desktop::{mode_allows_skill, skill_tool_supports, DesktopSkillPreviewBatch};
 use lingxi_core::host::session_context::ConversationMode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -74,7 +74,14 @@ fn path_key(path: &Path) -> String {
 fn skill_id(command: &SlashCommand, name: &str) -> String {
     let source = source(command);
     if let Some(file) = project_file(command) {
-        format!("{source}/{}/{name}", path_key(file))
+        // Qualification changes as directories are discovered. A disk
+        // command's identity is its own file and original command name.
+        let original = command
+            .unqualified_name
+            .as_ref()
+            .and_then(|n| n.string_at(""))
+            .unwrap_or(name);
+        format!("{source}/{}/{original}", path_key(file))
     } else {
         format!("{source}/{name}")
     }
@@ -82,7 +89,12 @@ fn skill_id(command: &SlashCommand, name: &str) -> String {
 
 // Existing custom profiles used one key for every project workflow of a
 // given name. Keep their selection until the editor saves individual IDs.
-fn previous_workflow_id(command: &SlashCommand, name: &str) -> Option<String> {
+fn previous_id(command: &SlashCommand, name: &str) -> Option<String> {
+    if command.unqualified_name.is_some() {
+        if let Some(file) = project_file(command) {
+            return Some(format!("{}/{}/{name}", source(command), path_key(file)));
+        }
+    }
     (command.native_slash_kind == Some(command_api::NativeSlashKind::Workflow)
         && project_file(command).is_some())
     .then(|| format!("{}/{name}", source(command)))
@@ -106,7 +118,7 @@ impl Profile {
                 // Older Bot records used exact command names. New selections
                 // always carry the source and, for project skills, file identity.
                 enabled.contains(&skill_id(command, name))
-                    || previous_workflow_id(command, name).is_some_and(|id| enabled.contains(&id))
+                    || previous_id(command, name).is_some_and(|id| enabled.contains(&id))
                     || (!name.contains('/') && enabled.contains(name))
             }),
         }
@@ -123,13 +135,25 @@ impl Profile {
 /// an extra root of a single registry would shadow same-named project skills.
 pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Result<String> {
     let mut skills = BTreeMap::new();
+    let batch = DesktopSkillPreviewBatch::default();
+    let mut plugins = imports::PreviewPlugins::default();
+    let mut reserved = std::collections::BTreeSet::new();
     let mut managed_only = false;
     let mut incomplete = false;
     for root in std::iter::once(cwd).chain(folders.iter().map(PathBuf::as_path)) {
-        let mut sources = desktop_skill_sources(home, root).await?;
+        let mut sources = batch.sources(home, root).await?;
         managed_only |= sources.managed_only;
         incomplete |= sources.incomplete;
-        incomplete |= !imports::preview_plugins(&mut sources).await;
+        incomplete |= !imports::preview_plugins(&mut sources, &mut plugins).await;
+        for cmd in sources.registry.list_all() {
+            if source(cmd) == "user" {
+                reserved.extend(
+                    std::iter::once(&cmd.name)
+                        .chain(&cmd.aliases)
+                        .filter_map(|n| n.string_at("").map(str::to_owned)),
+                );
+            }
+        }
         // The Runtime resolves collisions before exposing its registry. Keep
         // that ordering and flag a newly bound project with a hidden namesake.
         let project_names = sources.project_names;
@@ -148,7 +172,7 @@ pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Re
     }
     Ok(
         serde_json::json!({"botSkills": skills.into_values().collect::<Vec<_>>(),
-        "managedOnly": managed_only, "incomplete": incomplete})
+        "managedOnly": managed_only, "incomplete": incomplete, "reserved": reserved})
         .to_string(),
     )
 }
@@ -168,7 +192,7 @@ fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
                 .and_then(Path::parent);
             Some(serde_json::json!({
                 "id": skill_id(command, name),
-                "previousId": previous_workflow_id(command, name),
+                "previousId": previous_id(command, name),
                 "name": name,
                 "workspace": project.and_then(Path::file_name).and_then(|name| name.to_str()),
                 "workspaceKey": project.map(path_key),
@@ -201,10 +225,15 @@ pub(crate) fn catalog(
             .as_str()
             .and_then(|name| names.get(name))
             .copied();
-        row["listed"] = visible.is_some().into();
-        row["nameOnly"] = visible.unwrap_or(false).into();
+        if listing.is_some() {
+            row["listed"] = visible.is_some().into();
+            row["nameOnly"] = visible.unwrap_or(false).into();
+        } else {
+            row["listingUnknown"] = true.into();
+        }
     }
-    serde_json::json!({"botSkills": entries, "incomplete": listing.is_none(), "requestId": request_id}).to_string()
+    serde_json::json!({"botSkills": entries, "incomplete": listing.is_none(), "requestId": request_id,
+        "launchBase": std::env::var("LINGXI_BOT_LAUNCH_BASE").ok()}).to_string()
 }
 
 mod imports;
@@ -243,6 +272,24 @@ mod tests {
         }
         registry.replace_account_skills("[]").unwrap();
         assert!(rows(&registry, true).is_empty());
+    }
+
+    #[test]
+    fn missing_snapshot_does_not_claim_a_loaded_skill_was_hidden() {
+        let mut registry = CommandRegistry::new();
+        builtins::register_bundled_skills(&mut registry, true);
+        let value: serde_json::Value =
+            serde_json::from_str(&catalog(&registry, None, None)).unwrap();
+        assert_eq!(value["incomplete"], true);
+        let row = value["botSkills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "simplify")
+            .unwrap();
+        assert_eq!(row["loaded"], true);
+        assert_eq!(row["listingUnknown"], true);
+        assert!(row.get("listed").is_none());
     }
 
     #[test]

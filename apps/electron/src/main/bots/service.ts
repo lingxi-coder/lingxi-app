@@ -23,6 +23,7 @@
  * computer makes no Bot with the sandbox on and starts none that has it.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
@@ -201,6 +202,12 @@ function launchKeyOf(record: BotRecord): string {
     record.scope.localApps.length > 0, record.skillProfile ?? { mode: 'code' }]);
 }
 
+// The profile is mutable. Workspace modes, sandbox and Local Apps belong
+// to the original process, even when a different host attaches to it.
+function launchBase(record: BotRecord): string {
+  return createHash('sha256').update(launchKeyOf({ ...record, skillProfile: { mode: 'code' } })).digest('hex');
+}
+
 function runtimeProfile(record: BotRecord): import('../../shared/bots.js').BotSkillProfile {
   const profile = record.skillProfile;
   return profile?.mode === 'custom'
@@ -346,7 +353,15 @@ export class BotService {
       this.accountRetries.delete(botId);
       for (const [id, owner] of this.claims) {
         if (owner !== botId) continue;
-        try { this.options.runtimes.get?.(id)?.refreshAccountSkills(); }
+        try {
+          const runtime = this.options.runtimes.get?.(id);
+          if (!runtime) continue;
+          runtime.refreshAccountSkills();
+          // Read after the replacement to fence the Bridge acknowledgement.
+          void runtime.botSkillCatalog().then(() => {
+            if (this.claims.get(id) === botId && this.options.runtimes.get?.(id) === runtime) this.options.skillsChanged?.(botId);
+          }, () => { if (this.claims.get(id) === botId) this.retryAccountSkills(botId); });
+        }
         catch { this.retryAccountSkills(botId); }
       }
     }, this.options.retryMs ?? DEFAULT_RETRY_MS);
@@ -354,22 +369,23 @@ export class BotService {
     this.accountRetries.set(botId, timer);
   }
 
-  async skillCatalog(botId: string, addedFolders?: readonly BotWorkspaceInput[], accountOnly = false, retry = true): Promise<BotSkillCatalog> {
+  async skillCatalog(botId: string, draftFolders?: readonly BotWorkspaceInput[], accountOnly = false, retry = true): Promise<BotSkillCatalog> {
     // Capture scalar values, not a mutable account object. A library may
     // update its owner in place before the current snapshot finishes.
     const { scope: initialScope, revision: initialRevision } = this.options.accountLibrary?.() ?? {};
     const record = this.get(botId);
     const pending = this.retries.has(botId) ? 'waiting' : this.syncing.has(botId) ? 'applying' : undefined;
     const catalog = this.catalog(botId);
-    const folders = record.workspaces.filter(folder => stillBound(this.store, folder)).map(folder => folder.path);
-    let missingSource = folders.length !== record.workspaces.length;
-    // A single settings save can both bind a folder and add skills. Check
-    // those validated roots too, before publishing any files.
-    if (addedFolders) {
-      for (const path of this.workspaceModes(addedFolders).keys()) {
-        if (!folders.includes(path)) folders.push(path);
-      }
-    }
+    // Preview the exact post-save workspace set, including an empty draft.
+    const desired = draftFolders ?? record.workspaces;
+    const validated = desired.flatMap(input => {
+      const existing = record.workspaces.find(row => row.path === input.path);
+      if (existing && !stillBound(this.store, existing)) return [];
+      const path = existing?.path ?? this.store.workspace(input.path, input.mode).path;
+      return [{ path, label: input.label }];
+    });
+    const folders = [...new Set(validated.map(folder => folder.path))];
+    let missingSource = validated.length !== desired.length;
     const preview = async () => {
       if (!catalog.botSkillCatalog) throw new Error('Bot skill catalog unavailable');
       const key = JSON.stringify([botId, record.revision, this.fileVersions.get(botId), folders]);
@@ -382,7 +398,9 @@ export class BotService {
         throw error;
       }
     };
+    const workspace = this.store.workspaceDir(botId);
     const live = this.openChatsOf(botId).flatMap(chat => {
+      if (draftFolders && chat.projectPath !== workspace && !folders.includes(chat.projectPath)) return [];
       const runtime = this.options.runtimes.get?.(chat.sessionId);
       if (runtime?.connectionState.status !== 'connected') {
         if (runtime && runtime.connectionState.status !== 'idle') missingSource = true;
@@ -396,7 +414,12 @@ export class BotService {
         return result;
       }];
     });
-    const result = await collectBotSkills(preview, live, this.store.allWorkspaces(record));
+    const result = await collectBotSkills(preview, live, [{ path: workspace }, ...validated]);
+    // Probe the existing record on the Bot volume without creating a file.
+    const folder = this.store.botDir(botId);
+    const recordFile = lstatSync(join(folder, 'bot.json'), { throwIfNoEntry: false });
+    const alias = lstatSync(join(folder, 'BOT.JSON'), { throwIfNoEntry: false });
+    if (recordFile && alias && recordFile.ino === alias.ino) result.caseInsensitive = true;
     await Promise.all(result.entries.map(async row => {
       if (row.source !== 'user' || !SKILL_NAME.test(row.name) || row.name.includes('..')) return;
       const info = await readSkillSource(join(this.store.homeDir(botId), 'skills', row.name));
@@ -406,7 +429,7 @@ export class BotService {
     // and require an explicit switch even for a template that supports them.
     const library = this.options.accountLibrary?.();
     if (library?.scope !== initialScope || library?.revision !== initialRevision) {
-      if (retry) return this.skillCatalog(botId, addedFolders, true, false);
+      if (retry) return this.skillCatalog(botId, draftFolders, true, false);
       throw new Error('Account changed during the skill refresh.');
     }
     const active = new Map(result.entries.filter(row => row.source === 'account').map(row => [row.name, row]));
@@ -417,6 +440,7 @@ export class BotService {
         const current = active.get(name);
         result.entries.push({ id: `account/${library.scope}/${name}`, name, source: 'account',
           description: skill.description, chat: true, code: true, loaded: current?.loaded ?? 0,
+          ...(current?.listingUnknown ? { listingUnknown: true } : {}),
           ...(current?.listed !== undefined ? { listed: current.listed, nameOnly: current.nameOnly } : {}) });
       }
     }
@@ -461,7 +485,6 @@ export class BotService {
     const nextFolders = patch.workspaces === undefined ? undefined : this.workspaceModes(patch.workspaces);
     const removed = nextFolders ? before.workspaces.filter(folder => !nextFolders.has(folder.path)) : [];
     const revoked = removed.length > 0 || before.workspaces.some(folder => folder.mode === 'write' && nextFolders?.get(folder.path) === 'read');
-    this.options.teamRevoking?.(botId);
     const record = await this.changeWorkspaceAccess(botId, revoked, removed, () => this.store.update(botId, expectedRevision, patch, (draft) => {
       // Only turning the sandbox on asks the computer for one: a Bot that has it on and cannot run can still be given up, or made free.
       if (!before.sandbox.enabled) this.assertSandboxPossible(draft);
@@ -512,7 +535,6 @@ export class BotService {
   async changeWorkspace(botId: string, workspaceId: string, change: { mode?: BotWorkspaceMode; label?: string | null }): Promise<BotRecord> {
     this.assertAvailable();
     this.assertNotDeleting(botId);
-    this.options.teamRevoking?.(botId);
     const before = this.store.get(botId);
     const downgrade = change.mode === 'read' && before.workspaces.some(folder => folder.id === workspaceId && folder.mode === 'write');
     const record = await this.changeWorkspaceAccess(botId, downgrade, [], () =>
@@ -528,7 +550,6 @@ export class BotService {
   async removeWorkspace(botId: string, workspaceId: string): Promise<BotRecord> {
     this.assertAvailable();
     this.assertNotDeleting(botId);
-    this.options.teamRevoking?.(botId);
     const before = this.store.get(botId);
     const folder = before.workspaces.find((workspace) => workspace.id === workspaceId);
     const record = await this.changeWorkspaceAccess(botId, folder !== undefined, folder ? [folder] : [], () =>
@@ -671,10 +692,14 @@ export class BotService {
 
   /** Every engine of this Bot inherited its bound directories, regardless of its working directory. */
   private async changeWorkspaceAccess(botId: string, revoked: boolean, removed: readonly BotWorkspace[], save: () => BotRecord): Promise<BotRecord> {
-    if (!revoked) return save();
+    if (!revoked) {
+      this.options.teamRevoking?.(botId);
+      return save();
+    }
     const sessions = this.sessionsOf(botId);
     const busy = sessions.find(chat => this.working(chat.sessionId));
     if (busy) throw new Error(`A chat is working in ${basename(busy.projectPath)}. Wait for it to finish, or stop it, before reducing the Bot's folder permissions.`);
+    this.options.teamRevoking?.(botId);
     const removedPaths = new Set(removed.map(folder => folder.path));
     this.changingWorkspaceAccess.add(botId);
     try {
@@ -743,10 +768,12 @@ export class BotService {
         const external = runtime.externallyOwnedBotProcess;
         // An externally owned engine cannot be replaced by disconnecting it.
         // Reconcile the profile in place. Do not acknowledge new directory grants.
-        const compatible = base ? base.grants === grants : external;
+        const compatible = external || base?.grants === grants;
         if (runtime.canUpdateSideChatSkills && compatible && (external || prepared === launched || launched === null)) {
           const files = this.fileVersions.get(botId) ?? 0;
-          await runtime.applySideChatSkills(runtimeProfile(record), current, launched === null || files !== base?.files);
+          const expected = external ? { base: launchBase(record), directories: this.grantsFor(record, bound, chat.projectPath) } : undefined;
+          const confirmed = await runtime.applySideChatSkills(runtimeProfile(record), current, launched === null || files !== base?.files, expected);
+          if (confirmed === false) { behind = true; continue; }
           this.preparedBase.set(id, { grants, files });
           this.prepared.set(id, current);
           restarted = true;
@@ -1217,7 +1244,7 @@ export class BotService {
       // A bound folder is someone's project: its own settings, hooks and permission rules must not
       // loosen the Bot's sandbox or isolation, so only the Bot's settings apply.
       userSettingsOnly: true,
-      ...(sessionId !== undefined ? { botLaunchKey: this.launchKey(record) } : {}),
+      ...(sessionId !== undefined ? { botLaunchKey: this.launchKey(record), botLaunchBase: launchBase(record) } : {}),
       botSkillProfile: runtimeProfile(record),
       additionalDirectories: grants,
     };

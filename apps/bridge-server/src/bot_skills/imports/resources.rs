@@ -169,7 +169,15 @@ fn resources_in(
     // Local Markdown links are declared dependencies. Bare tokens may be
     // examples or instructions referring to a future project, so only copy
     // an actual adjacent file. Do not infer a dependency from a prefix.
-    for tail in text.split("](").skip(1) {
+    // Reference links and images declare their local destination on the
+    // definition line. Route them through the same bounds checks as inline links.
+    let definitions = text.lines().filter_map(|line| {
+        let line = line.trim_start();
+        let (label, destination) = line.strip_prefix('[')?.split_once("]:")?;
+        (!label.is_empty() && !label.starts_with('^') && !label.contains(']'))
+            .then_some(destination)
+    });
+    for tail in text.split("](").skip(1).chain(definitions) {
         let tail = tail.trim_start();
         let link = if let Some(quoted) = tail.strip_prefix('<') {
             let (destination, _) = quoted

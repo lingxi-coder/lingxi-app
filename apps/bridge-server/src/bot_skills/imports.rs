@@ -255,15 +255,28 @@ async fn read_prompts(manifest: &plugin::PluginManifest, root: &Path) -> (Vec<Pl
     (prompts, complete)
 }
 
+/// Shared only during one preview. Each registry still admits its own plugin set.
+pub(super) type PreviewPlugins =
+    std::collections::HashMap<(PathBuf, String), (Vec<SlashCommand>, bool)>;
+
 /// Preview the Bot's own plugins, independent of the owner's import list.
 pub(super) async fn preview_plugins(
     sources: &mut harness_runtime::desktop::DesktopSkillSources,
+    cache: &mut PreviewPlugins,
 ) -> bool {
     let mut complete = true;
     for (id, manifest, root) in &sources.plugins {
+        let key = (root.clone(), manifest.name.clone());
+        if let Some((commands, ok)) = cache.get(&key) {
+            complete &= *ok;
+            sources
+                .registry
+                .register_plugin_commands(*id, commands.clone());
+            continue;
+        }
         let (prompts, ok) = read_prompts(manifest, root).await;
         complete &= ok;
-        let commands = prompts
+        let commands: Vec<_> = prompts
             .into_iter()
             .map(|prompt| {
                 let mut cmd = prompt.base;
@@ -273,6 +286,7 @@ pub(super) async fn preview_plugins(
                 cmd
             })
             .collect();
+        cache.insert(key, (commands.clone(), ok));
         sources.registry.register_plugin_commands(*id, commands);
     }
     complete

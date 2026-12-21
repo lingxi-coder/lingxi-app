@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { skillNameKey } from '../../shared/botSkillNames';
 import type { BotSkillCreate, BotSkillProfile, BotSkillUi, BotUi } from '../../shared/bots';
 import { importCandidates } from '../bridge/botSkills';
 import { BotSkillSelection } from './BotSkillSelection';
@@ -101,7 +102,8 @@ function NewBotSkill({ controller, pending, initial, onAdded, onClose }: {
   const [description, setDescription] = useState(initial?.description ?? '');
   const [instructions, setInstructions] = useState(initial?.instructions ?? '');
   const valid = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) && !name.includes('..');
-  const duplicate = state.reserved?.includes(name) || [...state.catalog?.entries ?? [], ...state.skills ?? [], ...pending.filter(item => item.name !== initial?.name)].some(skill => skill.name === name);
+  const key = (value: string) => skillNameKey(value, state.catalog?.caseInsensitive);
+  const duplicate = state.reserved?.some(value => key(value) === key(name)) || [...state.catalog?.entries ?? [], ...state.skills ?? [], ...pending.filter(item => item.name !== initial?.name)].some(skill => key(skill.name) === key(name));
   const disabled = !valid || duplicate || !description.trim() || !instructions.trim()
     || new TextEncoder().encode(instructions).length > 128 * 1024;
   const create = () => {

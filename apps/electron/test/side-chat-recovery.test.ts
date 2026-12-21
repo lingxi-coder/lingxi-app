@@ -144,3 +144,17 @@ test('host-private checkpoint context never reaches renderer or remote event bro
   assert.deepEqual(events, []);
   await runtime.dispose();
 });
+
+test('transport recovery only restores absent children and never replays a turn', async () => {
+  const recovery = new SideChatRecovery();
+  for (const id of ['kept', 'closed', 'lost']) recovery.observe(checkpoint(id));
+  recovery.requestEnd('closed');
+  const restored: string[] = [];
+  await recovery.restoreMissing(new Set(['kept']), command => {
+    assert.equal(command.type, 'side_chat_restore');
+    if (command.type !== 'side_chat_restore') return;
+    restored.push(command.side_id);
+    recovery.observe({ type: 'side_chat_snapshot', side_id: command.side_id, events_json: [] });
+  });
+  assert.deepEqual(restored, ['lost']);
+});

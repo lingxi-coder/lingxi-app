@@ -392,12 +392,15 @@ export interface BotSkillEntry extends BotSkillUi {
   loaded: number;
   /** Actual model-facing projections, before truncation of descriptions. */
   listed?: number;
+  listingUnknown?: boolean;
   nameOnly?: number;
   shadowsProject?: boolean;
   conditional?: boolean;
 }
 
 export interface BotSkillCatalog {
+  reserved?: string[];
+  caseInsensitive?: boolean;
   managedOnly?: boolean;
   entries: BotSkillEntry[];
   sessions: number;

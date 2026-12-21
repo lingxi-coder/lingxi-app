@@ -558,3 +558,27 @@ test('a file cannot be handed back to a Bot that is being deleted, or one whose 
   s.store.trash(s.Alice.bot_id);
   await refused(s.tasks.attachArtifact(s.doing(s.task.task_id), s.task.task_id, 'ok.txt'), 'unavailable', /workspace is no longer there/);
 });
+
+test('a first session failure preserves the initial mode, goal and follow-up on retry', async t => {
+  const s = setupTasks(t, ['Alice', 'Bob']);
+  const sender = s.bots['Alice']!;
+  const target = s.bots['Bob']!;
+  s.allow(target, sender);
+  const caller = s.chat(sender);
+  s.runtimes.failWith = new Error('The worker is starting');
+  const task = await s.tasks.delegate(caller, delegation(target, 'Summarise the report.'));
+  await eventually(() => s.record(task.task_id).state === 'failed', 'first launch to fail');
+  assert.equal(s.record(task.task_id).turns, 0);
+  s.runtimes.failWith = undefined;
+  await s.tasks.messageBot(caller, task.task_id, 'Use three bullets.');
+  await eventually(() => s.runtimes.opened.length === 2, 'retry to open');
+  const retry = s.runtimes.opened[1]!;
+  assert.equal(retry.empty, true);
+  assert.equal(retry.ref.mode, 'code');
+  const turn = s.sessionOf(task.task_id).last;
+  assert.match(turn.prompt, /Summarise the report/);
+  assert.match(turn.prompt, /Use three bullets/);
+  turn.finish({ status: 'completed', text: 'Done' });
+  await eventually(() => s.record(task.task_id).state === 'completed', 'retry to finish');
+  assert.equal(s.record(task.task_id).turns, 1);
+});

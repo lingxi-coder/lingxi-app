@@ -319,9 +319,11 @@ export class BotTasks implements DelegationBackend {
       if (parent.deadline_at - this.now() < this.minuteMs) throw new DelegationError('deadline', 'The task you are doing has less than a minute left.');
       deadlineAt = Math.min(deadlineAt, parent.deadline_at);
     }
+    // turns remains zero until the first withSession actually admits work.
+    const fresh = task.turns === 0;
     const next: TaskRecord = {
       ...task, messages: [...task.messages, { at: this.now(), text }],
-      state: 'working', deadline_at: deadlineAt, turns: task.turns + 1, updated_at: Math.max(this.now(), task.updated_at),
+      state: 'working', deadline_at: deadlineAt, turns: fresh ? 0 : task.turns + 1, updated_at: Math.max(this.now(), task.updated_at),
     };
     delete next.reason;
     delete next.result;
@@ -335,7 +337,12 @@ export class BotTasks implements DelegationBackend {
     }
     this.tasks.set(taskId, next);
     this.announce(next);
-    this.launch(next, followUpPrompt({ taskId, from: this.nameOf(caller.botId), deadline: deadlineAt, attachTool: engineToolName('attach_artifact') }, text, this.now()), false);
+    const envelope = { taskId, from: this.nameOf(caller.botId), deadline: deadlineAt, attachTool: engineToolName('attach_artifact') };
+    const prompt = fresh
+      ? [taskPrompt({ ...envelope, goal: task.goal, inputs: task.inputs }, this.now()),
+        ...next.messages.map(message => followUpPrompt(envelope, message.text, this.now()))].join('\n\n')
+      : followUpPrompt(envelope, text, this.now());
+    this.launch(next, prompt, fresh);
     return this.view(next);
   }
 
@@ -602,7 +609,7 @@ export class BotTasks implements DelegationBackend {
           if (observation.type === 'pending' && !controller.signal.aborted) this.interaction(task, runtime);
         });
         try {
-          if (task.state === 'submitted') {
+          if (fresh && task.turns === 0) {
             task.state = 'working';
             task.turns += 1;
             this.touch(task);

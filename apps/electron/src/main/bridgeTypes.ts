@@ -78,6 +78,8 @@ export interface BridgeLaunchConfig {
   botSkillProfile?: BotSkillProfile;
   /** Main-process only. Identifies the Bot settings and files used by this launch. */
   botLaunchKey?: string;
+  /** Digest of the launch-only Bot settings. Never contains user paths. */
+  botLaunchBase?: string;
   providerAccounts?: ProviderAccountSnapshot;
   providerAccountHome?: string;
   providerAccountBackend?: 'desktop-broker:development' | 'desktop-broker:production';
@@ -390,6 +392,8 @@ export interface WorkspaceLaunchSettings {
   botSkillProfile?: BotSkillProfile;
   /** Main-process only. Identifies the Bot settings and files used by this launch. */
   botLaunchKey?: string;
+  /** Digest of the launch-only Bot settings. Never contains user paths. */
+  botLaunchBase?: string;
   /** Directories granted to every session of this workspace unless the session carries grants of its own. */
   additionalDirectories?: readonly string[];
 }

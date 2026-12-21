@@ -196,3 +196,29 @@ test('Bot-owned names and plugin identity remain distinct across draft and accou
   assert.deepEqual(panel.getSnapshot().available, [{ ...plugin, name: 'my-demo-weekly' }]);
   stop?.();
 });
+
+test('missing live listing stays unknown even when another session has a complete snapshot', async () => {
+  const valid = { ...entry('notes', true), listed: true };
+  const unavailable = async () => JSON.stringify({ incomplete: true, botSkills: [{ ...entry('notes', true), listingUnknown: true }] });
+  const partial = await collectBotSkills(read(valid), [read(valid), unavailable]);
+  assert.equal(partial.incomplete, true);
+  assert.equal(partial.entries[0]?.listingUnknown, true);
+  assert.equal(partial.entries[0]?.listed, 1);
+  assert.equal(partial.entries[0]?.loaded, 2);
+  const unknown = await collectBotSkills(read(valid), [unavailable]);
+  assert.equal(unknown.entries[0]?.listed, undefined);
+  const absent = await collectBotSkills(read(valid), [read({ ...valid, listed: false })]);
+  assert.equal(absent.entries[0]?.listed, 0);
+  assert.equal(absent.entries[0]?.listingUnknown, undefined);
+});
+
+test('ancestor projects with identical names still have distinct short labels', async () => {
+  const roots = ['/tmp/alpha/repo', '/tmp/beta/repo'];
+  const preview = read(...roots.map((root, index) => ({
+    ...entry('notes', null), source: 'project', id: 'project/' + index + '/notes', workspace: 'repo',
+    workspaceKey: createHash('sha256').update(root).digest('hex').slice(0, 24),
+  })));
+  const result = await collectBotSkills(preview, [], roots.map(root => ({ path: root + '/app' })));
+  assert.deepEqual(result.entries.map(row => row.workspace), ['alpha/repo', 'beta/repo']);
+  assert.ok(!JSON.stringify(result).includes('/tmp/'));
+});

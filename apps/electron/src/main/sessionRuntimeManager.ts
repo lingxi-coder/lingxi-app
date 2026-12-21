@@ -1152,6 +1152,7 @@ export class SessionRuntimeManager {
           // The config owner is fixed for the transcript, but the owner's skill choices may change.
           botSkillProfile: settings?.botSkillProfile,
           botLaunchKey: settings?.botLaunchKey,
+          botLaunchBase: settings?.botLaunchBase,
           additionalDirectories: this.sessionDirectoryGrants.get(ref.sessionId) ?? settings?.additionalDirectories,
           promptDirectories: this.sessionPromptDirectories.get(ref.sessionId) };
       };

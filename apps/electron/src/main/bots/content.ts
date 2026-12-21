@@ -11,7 +11,7 @@ import { constants, lstatSync, renameSync } from 'node:fs';
 import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory, type ImportRequest } from './skillImports.js';
 import { dirname, join, relative, sep } from 'node:path';
 
-import { assignSkillNames, workspaceSkillNames } from '../../shared/botSkillNames.js';
+import { assignSkillNames, skillNameKey, workspaceSkillNames } from '../../shared/botSkillNames.js';
 import type { BotSkillCatalog, BotMemoryEntryUi, BotSkillAddition, BotSkillCreate, BotSkillInventory, BotSkillUi } from '../../shared/bots.js';
 import { writeFileAtomic } from './files.js';
 import { personaText, MAX_PERSONA_BYTES, type BotStore, type BotWorkspaceInput } from './store.js';
@@ -328,29 +328,30 @@ export class BotContent {
         const present = await this.listSkills(botId);
         const copied = new Set(present.flatMap(row => row.importKey ? [row.importKey] : []));
         if (imports.some(row => copied.has(row.importKey))) throw new Error('This skill has already been imported.');
-        const names = workspaceSkillNames(catalog.entries);
+        const names = [...workspaceSkillNames(catalog.entries), ...catalog.reserved ?? []];
+        const key = (name: string) => skillNameKey(name, catalog.caseInsensitive);
         // A move is offered only for a real Bot directory that masks a
         // project skill. Keep assets and import metadata in that directory.
-        const occupied = new Set([...inventory.reserved, ...names, ...present.map(row => row.name)]);
+        const occupied = new Set([...inventory.reserved, ...names, ...present.map(row => row.name)].map(key));
         for (const item of additions) {
           if (!('renameFrom' in item)) continue;
           const from = skillName(item.renameFrom);
           const name = skillName(item.name);
           const row = catalog.entries.find(e => e.source === 'user' && e.name === from && e.shadowsProject);
-          if (!row || !present.some(s => s.name === from) || occupied.has(name) || moves.has(from)) {
+          if (!row || !present.some(s => s.name === from) || occupied.has(key(name)) || moves.has(from)) {
             throw new Error('Skill name conflict changed. Refresh the skill list.');
           }
           moves.set(from, { name, renameFrom: from, manualOnly: row.manualOnly });
-          occupied.add(name);
+          occupied.add(key(name));
         }
         // Explicit names have priority over automatic names from imports.
         for (const item of additions) {
           if ('renameFrom' in item || 'importKey' in item) continue;
           const name = skillName(item.name);
-          if (occupied.has(name)) throw new Error('This name is already used by a command or skill.');
-          occupied.add(name);
+          if (occupied.has(key(name))) throw new Error('This name is already used by a command or skill.');
+          occupied.add(key(name));
         }
-        inventory.choices = assignSkillNames(inventory.choices, occupied);
+        inventory.choices = assignSkillNames(inventory.choices, occupied, catalog.caseInsensitive);
         for (const name of names) inventory.reserved.add(name);
       }
       for (const input of additions) {

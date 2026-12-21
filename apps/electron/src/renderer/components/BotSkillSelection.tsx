@@ -62,7 +62,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
     const [copy] = assignSkillNames([{
       name: row.name, renameFrom: row.name, description: row.description,
       chat: row.chat, code: row.code, manualOnly: row.manualOnly,
-    }], [...reserved, ...all.map(entry => entry.name)]);
+    }], [...reserved, ...all.map(entry => entry.name)], catalog.caseInsensitive);
     if (copy) onAdd?.(copy);
   };
   const missing: BotSkillEntry[] = [...selected].filter(id => !known.has(id)).map(id =>
@@ -133,11 +133,11 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
               {entry.manualOnly ? <span className="bots-muted">{tr('bots_skills_manual')}</span> : null}
               {queued.has(entry.id) ? <span className="bots-muted">{tr('bots_skills_pending')}</span> : null}
               {!queued.has(entry.id) && !entry.manualOnly && sessions > 0 && known.has(entry.id) ? <span className="bots-skill-state" data-loaded={entry.loaded > 0}>
-                {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.listed === 0
+                {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.listingUnknown ? tr('bots_skills_incomplete') : entry.listed === 0
                   ? tr('bots_skills_not_listed') : entry.commandOnly
                   ? tr('bots_skills_listed', entry.listed ?? entry.loaded, sessions) : entry.loaded === sessions
                   ? tr('bots_skills_loaded') : tr('bots_skills_partial', entry.loaded, sessions)}
-                {!entry.commandOnly && entry.listed && entry.listed < entry.loaded ? ' · ' + tr('bots_skills_listed', entry.listed, sessions) : null}
+                {!entry.listingUnknown && !entry.commandOnly && entry.listed && entry.listed < entry.loaded ? ' · ' + tr('bots_skills_listed', entry.listed, sessions) : null}
                 {entry.nameOnly ? ' · ' + tr('bots_skills_name_only', entry.nameOnly) : null}
               </span> : null}
             </span>

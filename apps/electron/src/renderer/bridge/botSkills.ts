@@ -38,7 +38,7 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
   private folders?: Parameters<BotsApi['skills']['catalog']>[1];
 
   setDraftFolders(folders: Parameters<BotsApi['skills']['catalog']>[1]): void {
-    this.folders = folders?.length ? folders : undefined;
+    this.folders = folders;
   }
   private latestRead?: Promise<void>;
   private inventory?: Promise<BotSkillInventory>;
@@ -74,12 +74,14 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     // must see the replacement snapshot before opening the import dialog.
     if (request !== this.request) return this.latestRead;
     if (imports.status === 'rejected') this.inventory = undefined;
-    const reserved = imports.status === 'fulfilled' ? imports.value.reserved ?? [] : [];
+    const reserved = [...(imports.status === 'fulfilled' ? imports.value.reserved ?? [] : []),
+      ...(catalog.status === 'fulfilled' ? catalog.value.reserved ?? [] : [])];
     const names = catalog.status === 'fulfilled' ? workspaceSkillNames(catalog.value.entries) : [];
     const choices = imports.status === 'fulfilled'
       ? assignSkillNames(imports.value.skills.filter(item => item.importKey || files.status !== 'fulfilled'
         || !files.value.some(file => file.name === item.name)), [...reserved, ...names,
-        ...(files.status === 'fulfilled' ? files.value.map(file => file.name) : [])]) : [];
+        ...(files.status === 'fulfilled' ? files.value.map(file => file.name) : [])],
+        catalog.status === 'fulfilled' && catalog.value.caseInsensitive) : [];
     this.update({
       reserved,
       loading: false,

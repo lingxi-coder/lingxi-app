@@ -1177,16 +1177,35 @@ export class SessionRuntime {
       && !this.compactingSides.size && !this.sideInteractions.size;
   }
 
-  async applySideChatSkills(profile: import('../shared/bots.js').BotSkillProfile, key: string, reload: boolean): Promise<void> {
+  private pendingLaunch?: { generation: number; key: string };
+
+  async applySideChatSkills(profile: import('../shared/bots.js').BotSkillProfile, key: string, reload: boolean,
+    expected?: { base: string; directories: string[] }): Promise<boolean> {
     if (!this.canUpdateSideChatSkills) throw new Error('Side Chat settings are busy');
     const generation = this.generation;
     // A timed-out write may already have taken effect. Keep the launch key
     // unknown until this exact generation acknowledges the requested state.
     this.connectedBotLaunchKey = null;
-    await this.readBotSkills(profile, reload);
+    // Do not resend a profile or a reload on every timer tick while a
+    // different host still owns an incompatible launch.
+    if (expected && this.pendingLaunch?.generation === generation && this.pendingLaunch.key === key) return false;
+    this.pendingLaunch = undefined;
+    const catalog = await this.readBotSkills(profile, reload);
+    if (expected) {
+      const live = await this.getWorkspaceState();
+      if (generation !== this.generation) throw new Error('The Bot session changed while saving');
+      const actual = new Set(live.additional_directories);
+      if (JSON.parse(catalog).launchBase !== expected.base || actual.size !== expected.directories.length ||
+        expected.directories.some(path => !actual.has(path))) {
+        this.pendingLaunch = { generation, key };
+        this.refreshAccountSkills();
+        return false;
+      }
+    }
     if (generation !== this.generation) throw new Error('The Bot session changed while saving');
     this.connectedBotLaunchKey = key;
     this.refreshAccountSkills();
+    return true;
   }
 
   private refreshSideChatCommands(): void {
@@ -2174,6 +2193,34 @@ export class SessionRuntime {
     return completion;
   }
 
+  private recoveringSideList?: () => void;
+
+  private async recoverSideChats(client: BridgeClient, generation: number): Promise<void> {
+    if (!this.sideChatRecovery.size) return;
+    const send = (command: ClientCommand) => {
+      if (this.disposed || this.disposing || generation !== this.generation || this.client !== client)
+        throw new Error('Side Chat connection superseded');
+      client.sendCommand(command);
+    };
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.recoveringSideList === complete) this.recoveringSideList = undefined;
+        reject(new Error('Side Chat list timed out.'));
+      }, 10_000);
+      timer.unref();
+      const complete = () => {
+        clearTimeout(timer);
+        this.recoveringSideList = undefined;
+        resolve();
+      };
+      this.recoveringSideList = complete;
+      try { send({ type: 'side_chat_list' }); }
+      catch (error) { clearTimeout(timer); this.recoveringSideList = undefined; reject(error); }
+    });
+    await this.sideChatRecovery.restoreMissing(this.liveSideChats, send);
+    send({ type: 'side_chat_list' });
+  }
+
   private async recoverConnection(reconnectOnly = false): Promise<void> {
     this.liveConnectionRecovered = false;
     const interruptedForeground = this.disconnectedForegroundPending || this.activeTurn || this.pendingSlashCommands.size > 0 || this.pendingInteractions > 0 || this.pendingPromptHydrations.size > 0;
@@ -2218,6 +2265,7 @@ export class SessionRuntime {
         return;
       }
       const recoveredClient = this.requireClient(true);
+      await this.recoverSideChats(recoveredClient, recoveredGeneration);
       await recoveredClient.requestRuntimeSnapshot((events) => {
         // Apply at the response boundary, before later live frames. An old
         // connection response must never overwrite a newer runtime's roster.
@@ -2905,7 +2953,7 @@ export class SessionRuntime {
     }
     assertCurrentConnection();
     assertCurrentConnection();
-    if (this.liveSideChats.size > 0 || this.pendingSideCreates.size > 0) this.requireClient().sendCommand({ type: 'side_chat_list' });
+    if ((publishConnected || !this.sideChatRecovery.size) && (this.liveSideChats.size > 0 || this.pendingSideCreates.size > 0)) this.requireClient().sendCommand({ type: 'side_chat_list' });
     if (publishConnected) this.setState({ status: 'connected' });
     this.startupDiagnostic('bridge_connect_completed', {
       durationMs: Date.now() - startedAt,
@@ -2995,6 +3043,8 @@ export class SessionRuntime {
     }
     // These paths belong to Desktop main, never a workspace or a remembered
     // environment snapshot. Absence must also clear inherited integration flags.
+    delete environment.LINGXI_BOT_LAUNCH_BASE;
+    if (launch.botLaunchBase) environment.LINGXI_BOT_LAUNCH_BASE = launch.botLaunchBase;
     delete environment.LINGXI_DESKTOP_COMPUTER_POLICY;
     delete environment.LINGXI_DESKTOP_BROWSER_DESCRIPTOR;
     if (launch.computerUseEnvironment) {
@@ -3279,6 +3329,10 @@ export class SessionRuntime {
         for (const id of [...this.runningSides, ...this.compactingSides, ...this.sideInteractions.keys(), ...Array.from(this.pendingSideWork.values(), work => work.side)]) {
           if (!this.liveSideChats.has(id)) this.clearSideWork(id);
         }
+      }
+      if (event.type === 'side_chat_list' && this.recoveringSideList) {
+        this.recoveringSideList();
+        return;
       }
       if (event.type === 'side_chat_ended') {
         this.liveSideChats.delete(event.side_id);

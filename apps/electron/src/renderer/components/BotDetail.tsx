@@ -180,8 +180,8 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => { if (tab === 'memory') void memory.load(); }, [tab, memory]);
   useEffect(() => {
     if (tab !== 'skills' || !state.bot) return undefined;
-    const saved = new Set(state.bot.workspaces.map(folder => folder.path));
-    skills.setDraftFolders(state.draft.workspaces.filter(folder => !saved.has(folder.path)));
+    // The empty set is a real draft when removing the last folder.
+    skills.setDraftFolders(state.draft.workspaces.map(({ path, mode, label }) => ({ path, mode, label })));
     const unsubscribe = skills.watch();
     void skills.load();
     return unsubscribe;

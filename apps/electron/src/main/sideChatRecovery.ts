@@ -169,6 +169,17 @@ export class SideChatRecovery {
     return false;
   }
 
+  /** Reconcile a live transport without replaying turns or replacing
+   * children that the same engine retained. */
+  async restoreMissing(live: ReadonlySet<string>, send: (command: ClientCommand) => void): Promise<void> {
+    const generation = this.generation;
+    for (const [id, checkpoint] of [...this.checkpoints]) {
+      if (generation !== this.generation) return;
+      if (live.has(id) || this.ending.has(id) || this.pending.has(id) || !this.checkpoints.has(id)) continue;
+      await this.restore(send, [[id, checkpoint]]);
+    }
+  }
+
   async restore(send: (command: ClientCommand) => void, entries = [...this.checkpoints]): Promise<void> {
     for (const [id, checkpoint] of entries) {
       await new Promise<void>((resolve, reject) => {

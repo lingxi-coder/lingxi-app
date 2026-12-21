@@ -590,11 +590,7 @@ export function Voice({ bridge }: PageContentProps) {
       <Card>
         <div style={{ padding: "12px 18px", color: t.text3, fontSize: 12 }}>{tr("audio_offline_models_hint")}</div>
         {model.models.map((entry) => {
-          if (entry.state.type === 'ready') {
-      if (snapshot.activeModelReferenceCount > 0 || trial) { setOperationError('busy'); return; }
-      if (!window.confirm(entry.displayName + '\n' + tr('audio_remove_notice'))) return;
-    }
-    const busy = ['queued', 'downloading', 'verifying', 'extracting'].includes(entry.state.type);
+          const busy = ['queued', 'downloading', 'verifying', 'extracting'].includes(entry.state.type);
           const action = entry.state.type === 'ready' ? tr("common_delete") : busy ? tr("common_cancel") : entry.state.type === 'failed' ? tr("common_retry") : tr("voice_offline_download");
           return <Row key={entry.modelId} title={entry.displayName} desc={`${entry.kind === 'stt' ? tr("desktop_voice_recognition") : tr("audio_settings_output")} · ${formatBytes(entry.approxSizeBytes)}${entry.state.type === 'failed' ? ` · ${entry.state.message}` : ''}`} align="center"><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><span style={{ fontSize: 12, color: entry.state.type === 'failed' ? t.danger : t.text3 }}>{tr(MODEL_STATE_LABELS[entry.state.type])}{modelProgress(entry) ? ` ${modelProgress(entry)}` : ''}</span><button type="button" onClick={() => changeModel(entry)} style={ghostButtonStyle(t, false, entry.state.type === 'ready')}>{action}</button></div></Row>;
         })}

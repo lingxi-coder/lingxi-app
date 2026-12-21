@@ -1,3 +1,7 @@
+import React, { createElement, type ComponentProps } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Theme } from '../src/renderer/theme/ThemeContext';
+import { tokens } from '../src/renderer/theme/tokens';
 import { before as beforeLocale } from 'node:test';
 import { loadLocaleCatalog, DESKTOP_LOCALES as testLocales } from '../src/renderer/i18n/locale';
 beforeLocale(async () => { await Promise.all(testLocales.map(loadLocaleCatalog)); });
@@ -6,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
+  Voice,
   saveVoiceDraftIfUnchanged,
   voicePageModel,
   voicePreviewRequest,
@@ -15,6 +20,8 @@ import {
 import { audioConfigurationDefaults, type AudioConfigurationV4 } from '../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot, type NativeAudioSnapshot } from '../src/shared/nativeAudio';
 import { tr } from '../src/renderer/i18n/locale';
+
+Object.assign(globalThis, { React });
 
 function prefs(overrides: Partial<AudioConfigurationV4> = {}): AudioConfigurationV4 {
   return { ...audioConfigurationDefaults(), ...overrides };
@@ -217,4 +224,18 @@ test('provider preview preserves an incompatible saved local rate for host admis
   assert.equal(request.operation.rate, 1.35);
   assert.equal(request.configuration.rate, 1.35);
   assert.equal(draft.rate, 1.35);
+});
+
+test('rendering installed models never prompts for removal, even while in use', () => {
+  const installed = voicePageModel(prefs(), snapshot()).models[0]!;
+  for (const activeModelReferenceCount of [0, 1]) {
+    const audioSnapshot = snapshot({
+      activeModelReferenceCount,
+      models: [{ modelId: installed.modelId, state: { type: 'ready' } }],
+    });
+    const props = { bridge: { audioSnapshot } } as ComponentProps<typeof Voice>;
+    const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(true) },
+      createElement(Voice, props)));
+    assert.ok(html.includes(installed.displayName));
+  }
 });

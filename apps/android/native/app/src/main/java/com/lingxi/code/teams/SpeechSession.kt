@@ -38,6 +38,7 @@ internal class SpeechSession(
     var minimizing by mutableStateOf(false)
     private var parts: SpeechParts? = null
     private var lifetime: Job? = null
+    private var finishVoice: (() -> Unit)? = null
     private var expiry: Job? = null
     private var work: Job? = null
     private var input: Job? = null
@@ -148,6 +149,7 @@ internal class SpeechSession(
         val info = offer ?: return
         val target = port() ?: return
         if (closed || phase != 0 || wave != null || target.busy || busy || !target.current()) return
+        finishVoice = target.retainUntilStopped?.invoke()
         direct = true
         phase = R.string.teams_speech_connecting
         link.start(scope, info, ready = {
@@ -439,6 +441,8 @@ internal class SpeechSession(
                     if (retry) releaseMedia()
                     media == null && (!direct || runCatching { live?.confirmStopped(transfer) == true }.getOrDefault(false))
                 }
+                finishVoice?.invoke()
+                finishVoice = null
                 phase = if (released == true) R.string.teams_speech_ended else R.string.teams_speech_unconfirmed
             }
         }

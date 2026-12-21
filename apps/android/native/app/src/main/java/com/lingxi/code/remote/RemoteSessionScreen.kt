@@ -100,6 +100,19 @@ class RemoteChat internal constructor(
     internal var savedDraft by mutableStateOf("")
         private set
     internal var needsReattach: Boolean = false
+    private val voiceStops = mutableSetOf<kotlinx.coroutines.CompletableDeferred<Unit>>()
+
+    // Detach can invalidate the only transport that may acknowledge a local stop.
+    internal fun retainVoice(): () -> Unit {
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        voiceStops.add(done)
+        return { voiceStops.remove(done); done.complete(Unit) }
+    }
+
+    internal suspend fun drainVoice() {
+        val pending = voiceStops.toList()
+        kotlinx.coroutines.withTimeoutOrNull(7000) { pending.forEach { it.await() } }
+    }
     internal val attachments = mutableStateListOf<ComposerAttachment>()
 
     internal fun updateDraft(value: String) { savedDraft = value }
@@ -151,6 +164,7 @@ class RemoteSessionHolder : ViewModel() {
             combine(remote.chat.externalSendInFlight, remote.chat.externalSendFailures) { count, failed ->
                 count == 0 && failed.isEmpty()
             }.first { it }
+            remote.drainVoice()
             if (open[key] === remote) {
                 open.remove(key)
                 remote.release()
@@ -379,7 +393,7 @@ internal fun RemoteSessionScreen(
                     }, raw = { command ->
                         check(current())
                         manager.port(admittedUid, hostId).botVoice(sessionId, command)
-                    })
+                    }, retainUntilStopped = remote::retainVoice)
                 com.lingxi.code.teams.BotSpeechButton(botName, true, 8192 - draft.toByteArray().size - 1, port) { body ->
                     if (current()) remote.updateDraft(if (draft.isBlank()) body else draft + "\n" + body)
                 }

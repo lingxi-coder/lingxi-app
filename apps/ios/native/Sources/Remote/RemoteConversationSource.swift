@@ -129,10 +129,35 @@ final class RemoteConversationSource: ConversationSource {
         catch { if valid { model.error = ConversationError(kind: .host, message: String(localized: "remote_err_generic")) } }
     }
 
+    @ObservationIgnored private var voiceStops: [UUID: (stream: AsyncStream<Void>, end: AsyncStream<Void>.Continuation)] = [:]
+
+    private func retainVoice() -> () -> Void {
+        let id = UUID()
+        let (events, end) = AsyncStream<Void>.makeStream()
+        voiceStops[id] = (events, end)
+        return { [weak self] in
+            self?.voiceStops[id] = nil
+            end.finish()
+        }
+    }
+
     func stop() async {
         // Fence pending account replies before detaching, which may wait for
         // already-admitted requests to finish.
         accountEpoch &+= 1
+        // Keep the original binding alive until device.stop and the bounded
+        // receipt attempt complete. A timeout never substitutes for a receipt.
+        if !voiceStops.isEmpty {
+            let pending = Array(voiceStops.values)
+            let deadline = Task {
+                do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                for item in pending { item.end.finish() }
+            }
+            for item in pending {
+                for await _ in item.stream {}
+            }
+            deadline.cancel()
+        }
         setPhase(.offline)
         await manager.unfollow(self)
     }
@@ -278,7 +303,7 @@ final class RemoteConversationSource: ConversationSource {
             }, raw: { [weak self] command in
                 guard let self, valid() else { throw CancellationError() }
                 return try await self.client().botVoice(sessionId: self.sessionID, commandJson: command)
-            })
+            }, retainUntilStopped: { [weak self] in self?.retainVoice() ?? {} })
     }
 
     private func applyUpdate(_ update: RemoteSessionUpdateFfi) {

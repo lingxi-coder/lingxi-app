@@ -25,6 +25,12 @@ type Seat = { who: Member; lease: Lease; listener: Listener; queue: Int16Array[]
 function wipe(turn?: Utterance) {
   if (turn) for (const pcm of turn.frames) pcm.fill(0);
 }
+function clearInput(m: Seat) {
+  wipe(m.turn);
+  m.turn = undefined;
+  for (const pcm of m.queue) pcm.fill(0);
+  m.queue = [];
+}
 function denied(): never {
   throw new Error('CALL_NOT_ADMITTED');
 }
@@ -108,12 +114,7 @@ export class TeamRoom {
   }
   private reset() {
     this.cut();
-    for (const m of this.members.values()) {
-      wipe(m.turn);
-      m.turn = undefined;
-      for (const frame of m.queue) frame.fill(0);
-      m.queue = [];
-    }
+    for (const m of this.members.values()) clearInput(m);
   }
   /** Called from the membership, Bot host and settings subscriptions. */
   reconcile() {
@@ -127,6 +128,9 @@ export class TeamRoom {
       return;
     }
     this.consent.reconcile([...this.members.keys()]);
+    for (const bot of this.rawUntil.keys()) {
+      if (!this.consent.rawDeadline(bot)) this.rawUntil.delete(bot);
+    }
     for (const bot of this.invited)
       if (!this.consent.status(bot)) {
         this.invited.delete(bot);
@@ -241,8 +245,16 @@ export class TeamRoom {
         return;
       case 'mute':
         if (typeof msg.muted !== 'boolean') denied();
+        if ((this.seats.status(m.lease) === 'muted') === msg.muted) return;
         this.seats.mute(m.lease, msg.muted);
-        break;
+        if (msg.muted) {
+          // Discard a mix already submitted with this source. Do not cancel
+          // other speakers' turns, approval prompts or queued Bot speech.
+          if (this.mixing) this.generation++;
+          clearInput(m);
+        }
+        this.update();
+        return;
       case 'invite':
         if (!this.host.bots().some((b) => b.sharedBotId === msg.bot) || !this.consent.invite(uid, msg.bot)) denied();
         this.invited.add(msg.bot);
@@ -260,7 +272,7 @@ export class TeamRoom {
         )
           denied();
         if (msg.scope === 'raw' && msg.allow) {
-          this.rawUntil.set(msg.bot, Math.min(this.rawUntil.get(msg.bot) ?? Infinity, this.now() + 60000));
+          this.rawUntil.set(msg.bot, this.consent.rawDeadline(msg.bot)!);
         } else if (!msg.allow) this.rawUntil.delete(msg.bot);
         break;
       }
@@ -275,8 +287,7 @@ export class TeamRoom {
     this.lastCommands.delete(m.lease);
     const request = this.seats.hangup(m.lease);
     if (request !== undefined) this.receipts.set(m.lease, request);
-    wipe(m.turn);
-    for (const pcm of m.queue) pcm.fill(0);
+    clearInput(m);
     m.listener.cut();
     m.listener.close();
   }

@@ -20,7 +20,8 @@ internal class BotLiveLink(
     private var seq = 0
     private var out = 0
     private var stopped = false
-    private val block = ByteArray(2560)
+    private var block = ByteArray(2560)
+    private var packetBytes = 2560
     private var used = 0
 
     private suspend fun request(action: String, fields: JSONObject = JSONObject()): JSONObject {
@@ -47,7 +48,14 @@ internal class BotLiveLink(
                     launch {
                         for (command in outgoing) {
                             val action = command.remove("action") as String
+                            val sent = System.nanoTime()
                             check(request(action, command).getBoolean("ok"))
+                            if (action == "input") {
+                                // Keep ordering and a bounded queue while allowing one
+                                // request to cover a slower round trip (80 to 200 ms).
+                                val frames = ((System.nanoTime() - sent) / 20_000_000 + 2).coerceIn(4, 10)
+                                packetBytes = 640 * frames.toInt()
+                            }
                         }
                     }
                     var playback: Job? = null
@@ -115,6 +123,7 @@ internal class BotLiveLink(
         if (epoch == 0 || stopped) return
         var offset = 0
         while (offset < bytes.size) {
+            if (used == 0 && block.size != packetBytes) block = ByteArray(packetBytes)
             val count = minOf(block.size - used, bytes.size - offset)
             bytes.copyInto(block, used, offset, offset + count)
             used += count

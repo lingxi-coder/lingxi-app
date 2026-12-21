@@ -263,11 +263,28 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
     JSON.stringify([
       teamPresent,
       channelPolicy(conversation),
-      [...members].map(([uid, m]) => [uid, m.generation, m.role]),
-      [...bots],
-      [...grants],
-      [...deployments].map(([id, d]) => [id, deploymentPolicy(d)]),
+      (conversation?.participants ?? []).map((key) => {
+        if (key.startsWith('user:')) {
+          const member = members.get(key.slice(5));
+          return [key, member?.generation, member?.role];
+        }
+        if (!key.startsWith('shared_bot:')) return key;
+        const id = key.slice('shared_bot:'.length);
+        const bot = bots.get(id);
+        const deployment = currentDeployment(id);
+        return [
+          key, bot, grants.get(id), labels.get(id), deploymentPolicy(deployment),
+          deployment && provider.destination(id, bot, deployment),
+        ];
+      }),
     ]);
+  const checkPolicy = () => {
+    if (stopped) return;
+    const next = policyState();
+    if (previous === next) return;
+    previous = next;
+    if (initialized) changed();
+  };
   try {
     await Promise.all(
       channels.map(
@@ -280,9 +297,7 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
                   try {
                     assign[i](snapshot);
                     if (initialized) void refreshPresence().catch(lost);
-                    const next = policyState();
-                    if (initialized && next !== previous) changed();
-                    previous = next;
+                    checkPolicy();
                     resolve();
                   } catch {
                     failed = true;
@@ -303,7 +318,9 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
     await refreshPresence();
     if (failed) throw new Error('CALL_ACCESS_LOST');
     initialized = true;
-    stops.push(provider.subscribe(changed, lost));
+    // The registry notifies the whole team. Only this channel's exact
+    // publication epochs can interrupt a pending room approval.
+    stops.push(provider.subscribe(checkPolicy, lost));
   } catch (e) {
     close();
     throw e;

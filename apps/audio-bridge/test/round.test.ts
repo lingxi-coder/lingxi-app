@@ -4,7 +4,7 @@ import { TeamRoom, type RoomHost } from '../src/teamRoom.js';
 import { AudioSeats } from '../src/audioSeats.js';
 import { samples } from '../src/roomMixer.js';
 
-for (const failure of ['approval', 'quota', 'revoke']) {
+for (const failure of ['approval', 'quota', 'revoke', 'other-muted']) {
   test('two selected Bots keep independent decisions on ' + failure, async () => {
     const targets = ['first', 'second'];
     const attempts: string[] = [];
@@ -40,6 +40,10 @@ for (const failure of ['approval', 'quota', 'revoke']) {
       async speak(bot) {
         attempts.push('speak:' + bot);
         if (bot === 'first') {
+          if (failure === 'other-muted') {
+            other!.control({ action: 'mute', muted: true });
+            other!.control({ action: 'mute', muted: false });
+          }
           if (failure === 'revoke')
             session.control({
               action: 'consent',
@@ -55,7 +59,7 @@ for (const failure of ['approval', 'quota', 'revoke']) {
     };
     const room = new TeamRoom('meeting', host, new AudioSeats(), {
       async mix(_frames, speech) {
-        return [speech.slice()];
+        return _frames.map(() => speech.slice());
       },
       close() {},
     });
@@ -71,10 +75,15 @@ for (const failure of ['approval', 'quota', 'revoke']) {
         close() {},
       },
     );
+    const other = failure === 'other-muted' ? room.join(
+      { uid: 'b', generation: 1, displayName: 'Other', device: 'phone' },
+      { state() {}, audio() {}, cut() {}, close() {} },
+    ) : undefined;
     for (const bot of targets) {
       session.control({ action: 'invite', bot });
       const { version } = room.view('u').bots.find((b) => b.id === bot)!.consent!;
       session.control({ action: 'consent', scope: 'text', allow: true, bot, version });
+      other?.control({ action: 'consent', scope: 'text', allow: true, bot, version });
     }
     for (let i = 0; i < 23; i++) session.input(i, new Int16Array(samples).fill(i < 5 ? 3500 : 0));
     await new Promise((resolve) => setImmediate(resolve));

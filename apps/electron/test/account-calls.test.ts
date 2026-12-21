@@ -44,7 +44,7 @@ function linkPair() {
   return [side(0), side(1)] as const;
 }
 
-function fixture(publishing?: (label: string) => Promise<void>) {
+function fixture(publishing?: (label: string) => Promise<void>, clock?: () => number) {
   let seat: Listing | undefined, accept: ((link: PeerLink, label: string) => void) | undefined;
   let last: PeerLink | undefined,
     opens = 0,
@@ -130,6 +130,7 @@ function fixture(publishing?: (label: string) => Promise<void>) {
       new BotLiveRelay(
         async () => route,
         async () => true,
+        clock,
       ),
     );
     host.bind(exchange);
@@ -186,6 +187,32 @@ function fixture(publishing?: (label: string) => Promise<void>) {
   }
   return { a, b, handoff, lose: () => last!.close('offline'), counts: () => ({ opens, stops }), seat: () => seat };
 }
+
+test('a remote handoff timeout clears only the waiting host and permits a second request', async (t) => {
+  let now = 0;
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { a, b, seat, counts } = fixture(undefined, () => now);
+  await a.rpc('start', { stamp: (await a.rpc('probe')).stamp });
+  await b.rpc('take', { stamp: (await b.rpc('probe')).stamp });
+  await setImmediate();
+  assert.equal(a.events.at(-1)?.type, 'offer');
+  now = 11000;
+  await a.rpc('beat');
+  now = 21000;
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(b.events.at(-1)?.type, 'closed');
+  assert.equal((await b.rpc('end', receipt)).closed, true);
+  assert.equal(b.host.active, false);
+  assert.equal(seat()?.label, 'alpha');
+  await b.rpc('take', { stamp: (await b.rpc('probe')).stamp });
+  await setImmediate();
+  assert.equal(a.events.filter((e) => e.type === 'offer').length, 2);
+  await b.rpc('end', receipt);
+  assert.equal(counts().opens, 1);
+  await a.rpc('end', receipt);
+  assert.equal(seat(), undefined);
+});
 
 test('two valid probes race for one account and only one model starts', async () => {
   const { a, b, counts, seat } = fixture();

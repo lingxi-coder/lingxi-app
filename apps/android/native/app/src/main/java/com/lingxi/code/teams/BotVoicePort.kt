@@ -18,6 +18,7 @@ internal class BotVoicePort(
     val read: suspend (String) -> BotVoiceReply,
     val audio: suspend (TeamMessage, TeamMessageAttachment) -> ByteArray = { _, _ -> error("No team") },
     val raw: (suspend (String) -> String)? = null,
+    val retainUntilStopped: (() -> () -> Unit)? = null,
 )
 
 internal fun teamVoicePort(model: TeamMessagingModel, state: TeamMessagingState, id: String, bot: String): BotVoicePort {

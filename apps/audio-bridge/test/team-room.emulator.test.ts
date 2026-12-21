@@ -127,6 +127,37 @@ test(
         await ref.update({ [field]: earlier });
       }
     }
+    // A team-wide host notification or an unrelated member must not cancel
+    // this channel's approval. Its own host epoch or roster still must.
+    let notify = () => {};
+    let epoch = 'host-a';
+    let invalidations = 0;
+    const observer = await watchRoomAuthority(
+      db, aliceScope,
+      {
+        subscribe(changed: () => void) { notify = changed; return () => {}; },
+        destination: () => epoch,
+      },
+      () => { invalidations++; },
+      () => assert.fail('authority unexpectedly lost'),
+      () => undefined,
+    );
+    try {
+      notify();
+      await members.doc('outside').set({ uid: 'outside', generation: 1, displayName: 'outside', role: 'member' });
+      await until(() => observer.host.mentionsPerson('@outside'));
+      assert.equal(invalidations, 0);
+      epoch = 'host-b';
+      notify();
+      assert.equal(invalidations, 1);
+      await members.doc('bob').update({ generation: 2 });
+      await until(() => invalidations === 2);
+      assert.equal(observer.host.current(audience[1]!), false);
+    } finally {
+      observer.close();
+      await members.doc('bob').update({ generation: 1 });
+      await members.doc('outside').delete();
+    }
     let recognized = 0,
       originals = 0,
       permitted = 0,

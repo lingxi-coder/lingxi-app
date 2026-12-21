@@ -49,6 +49,7 @@ interface Call {
   off(): void;
   timer?: ReturnType<typeof setTimeout>;
   items: Set<string>;
+  expiredTakes?: Map<string, number>;
   pending?: { party: Party; request: string; deadline: number };
 }
 
@@ -60,6 +61,9 @@ function matches(p: Party, e: LiveEndpoint, ticket: string) {
   const source = p.endpoint;
   return p.ticket === ticket && source.uid === e.uid && source.device === e.device &&
     source.connection === e.connection && source.session === e.session;
+}
+function takeKey(e: LiveEndpoint, ticket: string) {
+  return JSON.stringify([e.uid, e.session, e.connection, e.device, ticket]);
 }
 function deliver(p: Party, event: Record<string, unknown>) {
   p.endpoint.publish({ ...event, ticket: p.ticket, session_id: p.endpoint.session });
@@ -164,7 +168,12 @@ export class BotLiveRelay {
       c.pending = undefined; deliver(c.owner, { type:'withdrawn' });
       return { closed:true };
     }
-    if (!matches(c.owner,e,ticket)) fail();
+    if (!matches(c.owner,e,ticket)) {
+      // Only an expired, never-activated applicant may acknowledge this
+      // specific transfer. This cannot end or release the active owner.
+      if (action === 'end' && (c.expiredTakes?.get(takeKey(e,ticket)) ?? 0) > this.now()) return { closed:true };
+      fail();
+    }
     if (action === 'end') {
       this.shutdown(c, true);
       return { closed:true };
@@ -291,8 +300,14 @@ export class BotLiveRelay {
     if (this.call !== c) return;
     if (!this.usable(c) || (!c.rate && this.now()-c.started>20000)) return this.shutdown(c);
     if (c.pending && (!valid(c.pending.party.endpoint) || this.now()>=c.pending.deadline)) {
-      deliver(c.pending.party,{type:'closed'}); c.pending=undefined;
-      deliver(c.owner,{type:'withdrawn'});
+      const withdrawn = c.pending.party;
+      c.pending = undefined;
+      const expired = c.expiredTakes ??= new Map<string, number>();
+      for (const [key, deadline] of expired) if (deadline <= this.now()) expired.delete(key);
+      if (expired.size >= 64) expired.delete(expired.keys().next().value!);
+      expired.set(takeKey(withdrawn.endpoint, withdrawn.ticket), this.now()+60000);
+      try { deliver(withdrawn,{type:'closed'}); } catch { /* applicant disconnected */ }
+      try { deliver(c.owner,{type:'withdrawn'}); } catch { this.shutdown(c); }
     }
   }
   private cancelOpening() {

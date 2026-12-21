@@ -121,11 +121,14 @@ impl SessionController {
         if ending {
             inbox.end(ticket);
         }
+        // The host may first wait 30 seconds for a native confirmation.
+        // Keep media and stop RPCs on their short deadline.
+        let timeout = Duration::from_secs(if action == "start" { 45 } else { 10 });
         let params = json!({"session_id":self.inner.session_id, "command":body});
         let response = self
             .inner
             .io
-            .request("bot.voice", Some(params), Some(Duration::from_secs(10)))
+            .request("bot.voice", Some(params), Some(timeout))
             .await;
         if opening && (response.is_err() || !response.as_ref().is_ok_and(|v| v["accepted"] == true))
         {

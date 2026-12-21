@@ -14,6 +14,64 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TeamRoomCallTest {
+    @Test fun rejectedStopOrReleaseUsesOnlyTheOriginalProof() {
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            runBlocking(dispatcher) {
+                for (rejected in listOf("stop", "released", "overflow")) {
+                    val connections = mutableListOf<Pair<WebSocket, WebSocketListener>>()
+                    val sent = mutableListOf<JSONObject>()
+                    val sockets = WebSocket.Factory { request, listener ->
+                        object : WebSocket {
+                            override fun request() = request
+                            override fun queueSize() = 0L
+                            override fun send(text: String): Boolean {
+                                val body = JSONObject(text)
+                                sent.add(body)
+                                return body.getString("action") != rejected
+                            }
+                            override fun send(bytes: okio.ByteString) = false
+                            override fun cancel() {}
+                            override fun close(code: Int, reason: String?) = true
+                        }.also { connections.add(it to listener) }
+                    }
+                    val call = TeamRoomCall({ error("Never activated") }, sockets, { 0L })
+                    call.join({ JSONObject().put("url","wss://room.invalid/voice").put("ticket","guest") }) {}
+                    suspend fun settle(expected: () -> Boolean) = withTimeout(2500) { while (!expected()) yield() }
+                    settle { connections.size == 1 }
+                    val (first, listener) = connections.single()
+                    listener.onMessage(first, """{"type":"ready","proof":"fixture-proof"}""")
+                    settle { sent.isNotEmpty() }
+                    if (rejected == "overflow") {
+                        repeat(48) { listener.onMessage(first, """{"type":"alive"}""") }
+                    } else {
+                        call.stop()
+                        if (rejected == "released") listener.onMessage(first, """{"type":"stopping"}""")
+                    }
+                    settle { connections.size == 2 }
+                    assertTrue(call.localClosed)
+                    val (next, receiver) = connections.last()
+                    val response = Response.Builder().request(next.request()).code(101)
+                        .protocol(Protocol.HTTP_1_1).message("connected").build()
+                    receiver.onOpen(next, response)
+                    val receipt = sent.last()
+                    assertEquals("finish", receipt.getString("action"))
+                    assertEquals("fixture-proof", receipt.getString("proof"))
+                    assertTrue(receipt.getBoolean("captureClosed") && receipt.getBoolean("playbackClosed"))
+                    assertFalse(receipt.has("ticket"))
+                    listener.onFailure(first, IllegalStateException("old"), null)
+                    receiver.onMessage(next, """{"type":"ended"}""")
+                    settle { call.phase == R.string.teams_speech_ended }
+                    assertEquals(2, connections.size)
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+            dispatcher.close()
+        }
+    }
+
     @Test fun isolatedRoom() {
         val port = System.getenv("LINGXI_ROOM_TEST_PORT")?.toIntOrNull()
         assumeTrue(port != null && port in 1024..65535)

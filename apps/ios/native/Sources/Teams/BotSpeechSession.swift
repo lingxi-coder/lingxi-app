@@ -25,6 +25,7 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
     @Published private(set) var direct = false
     @Published private(set) var unavailable = false
     private var live: BotLiveLink?
+    private var finishVoice: (() -> Void)?
     private var parts: SpeechParts?
     private var epoch = 0
     private var closed = false
@@ -168,6 +169,7 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
 
     func beginLive() {
         guard valid, phase == .idle, wave == nil, !busy, let port, !port.busy, let offer, let live else { return }
+        finishVoice = port.retainUntilStopped?()
         direct = true
         phase = .connecting
         live.start(offer) { [weak self] event in self?.accept(event) }
@@ -464,7 +466,11 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
         let version = epoch
         let deadline = Task {
             do { try await Task.sleep(for: .milliseconds(6500)) } catch { return }
-            if version == epoch && phase == .stopping { phase = .unconfirmed }
+            if version == epoch && phase == .stopping {
+                finishVoice?()
+                finishVoice = nil
+                phase = .unconfirmed
+            }
         }
         Task {
             var released = await device.stop()
@@ -475,6 +481,8 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
             }
             deadline.cancel()
             guard version == epoch else { return }
+            finishVoice?()
+            finishVoice = nil
             phase = released ? .ended : .unconfirmed
         }
     }

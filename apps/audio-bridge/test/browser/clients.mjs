@@ -1,3 +1,4 @@
+import { voiceHosting } from '../../hosting.mjs';
 import { DesktopRoomMedia } from '../../../electron/src/main/teams/roomMedia.ts';
 import { createRequire } from 'node:module';
 const { WebSocket: NodeSocket } = createRequire(
@@ -29,12 +30,18 @@ export async function clientHarness(port = 0, packaged) {
   }).outputFiles;
   const files = new Map(assets.map((item) => ['/' + item.path.split('/').at(-1), item.contents]));
   files.set('/direct-voice-worklet.js', source('packages/teams/direct-voice-worklet.js'));
+  const { policy } = voiceHosting(JSON.parse(source('firebase.json')), 'wss://test.invalid/voice');
   const server = createServer((req, res) => {
     if (req.url?.endsWith('?Alice'))
       res.setHeader(
         'Content-Security-Policy',
         "default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'",
       );
+    else {
+      // The Web fixture rewrites the participant socket to this loopback
+      // listener only. Retain all other Hosting response restrictions.
+      res.setHeader('Content-Security-Policy', policy.replace('wss://test.invalid', 'ws://127.0.0.1:' + server.address().port));
+    }
     const path = req.url?.split('?')[0];
     if (path === '/')
       return res.end(

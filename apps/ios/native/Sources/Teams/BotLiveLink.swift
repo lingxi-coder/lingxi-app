@@ -14,8 +14,9 @@ final class BotLiveLink {
     private var epoch = 0, seq = 0, out = 0
     private var stopped = false
     private var block = Data()
+    private var packetBytes = 2560
     private var listener, sender, heartbeat, deadline: Task<Void, Never>?
-    private let commands = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingOldest(8))
+    private let commands = AsyncStream<(String, Bool)>.makeStream(bufferingPolicy: .bufferingOldest(8))
     private var receive: ((Event) -> Void)?
 
     init(wire: @escaping (String) async throws -> String, current: @escaping () -> Bool) {
@@ -47,14 +48,20 @@ final class BotLiveLink {
         guard listener == nil, !stopped else { return }
         self.receive = receive
         deadline = Task {
-            do { try await Task.sleep(for: .seconds(24)) } catch { return }
+            do { try await Task.sleep(for: .seconds(offer.from == nil ? 60 : 24)) } catch { return }
             if epoch == 0 && !stopped { receive(.failed) }
         }
         sender = Task {
             do {
-                for await command in commands.stream {
+                for await (command, isAudio) in commands.stream {
                     try Task.checkCancellation()
+                    let sent = ContinuousClock.now
                     guard try await send(command)["ok"] as? Bool == true else { throw CancellationError() }
+                    if isAudio {
+                        // Match a slower input round trip without reordering RPCs.
+                        let frames = sent.duration(to: .now) / Duration.milliseconds(20)
+                        packetBytes = 640 * min(10, max(4, Int(frames) + 2))
+                    }
                 }
             } catch { if !stopped { receive(.failed) } }
         }
@@ -110,7 +117,7 @@ final class BotLiveLink {
         guard !stopped, epoch > 0 else { return }
         var body = fields
         body["epoch"] = epoch
-        guard let text = try? encode(action, body), case .enqueued = commands.continuation.yield(text) else {
+        guard let text = try? encode(action, body), case .enqueued = commands.continuation.yield((text, action == "input")) else {
             receive?(.failed)
             return
         }
@@ -119,10 +126,10 @@ final class BotLiveLink {
     func feed(_ bytes: Data) {
         guard !stopped, epoch > 0 else { return }
         block.append(bytes)
-        while block.count >= 2560 && !stopped {
-            enqueue("input", ["seq": seq, "pcm": block.prefix(2560).base64EncodedString()])
+        while block.count >= packetBytes && !stopped {
+            enqueue("input", ["seq": seq, "pcm": block.prefix(packetBytes).base64EncodedString()])
             seq += 1
-            if !stopped { block.removeFirst(2560) }
+            if !stopped { block.removeFirst(packetBytes) }
         }
     }
 

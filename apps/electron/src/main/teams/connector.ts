@@ -551,7 +551,14 @@ export class TeamConnector implements LocalTeamHost {
   private resting = false; private releaseServing?: () => void;
   constructor(private readonly options: TeamConnectorOptions) {
     this.beginSession();
-    this.stops = [options.service.onChanged(() => this.wake()), options.service.onMessagesChanged(signal => {
+    this.stops = [options.service.onChanged(event => {
+      // Retry a disabled endpoint only on an authority refresh. Ordinary
+      // presence renewals must not become periodic registration requests.
+      if (event?.invalidated) {
+        for (const [key, link] of this.voiceLinks) if (link.disabled) this.stopVoiceLink(key);
+      }
+      this.wake();
+    }), options.service.onMessagesChanged(signal => {
       if (!signal?.botTeam) this.wake();
     })];
     if (options.service.onHostWake) this.stops.push(options.service.onHostWake((teamId, generation, ids) => {
@@ -946,7 +953,7 @@ export class TeamConnector implements LocalTeamHost {
     this.activated.delete(scopeKey(candidate));
     return true;
   }
-  private readonly voiceLinks=new Map<string,{stamp:string;close:()=>void}>();
+  private readonly voiceLinks=new Map<string,{stamp:string;close:()=>void;disabled?:boolean}>();
   private stopVoiceLink(key:string){
     this.voiceLinks.get(key)?.close();
     this.voiceLinks.delete(key);
@@ -967,6 +974,10 @@ export class TeamConnector implements LocalTeamHost {
     const request={action:'hostRoom',teamId:b.teamId,sharedBotId:b.sharedBotId,...this.hostFields(b),hostSession:session};
     const close=maintainVoiceHost({...b,hostId:request.hostId,hostSession:session},{
       register:()=>register(c.uid,request),
+      disabled:()=>{
+        const entry=this.voiceLinks.get(key);
+        if(entry?.close===close)entry.disabled=true;
+      },
       current:()=>{
         this.assert(c);
         return !this.retired&&!this.resting&&this.hostSession===session&&this.activated.get(key)===activation(b,c)

@@ -461,7 +461,9 @@ export class NativeAudioManager {
   private readonly seenAudioIdentities = new Set<string>();
   private readonly audioIdentityHistory: string[] = [];
   private readonly activeRecordingOrigins = new Map<string, ActiveRecordingOrigin>();
-  private readonly uiGenerationByInstance = new Map<string, number>();
+  // Monotonic across UI owners, including one-shot synthesis IDs. Avoid
+  // retaining an entry for every temporary owner after it is gone.
+  private uiGeneration = 0;
   private readonly uiListenOperations = new Map<string, UiListenOperation[]>();
   private readonly uiOperationsByInstance = new Map<string, Set<UiOperationCancellation>>();
   private readonly uiConfigurationPins = new Map<string, { revision: number; configuration: AudioConfigurationV4 }>();
@@ -1616,10 +1618,8 @@ export class NativeAudioManager {
         }
       }
 
-      const previous = this.uiGenerationByInstance.get(instanceId) ?? 0;
-      if (previous >= Number.MAX_SAFE_INTEGER) throw new Error('desktop UI audio operation sequence is exhausted');
-      const generation = previous + 1;
-      this.uiGenerationByInstance.set(instanceId, generation);
+      if (this.uiGeneration >= Number.MAX_SAFE_INTEGER) throw new Error('desktop UI audio operation sequence is exhausted');
+      const generation = ++this.uiGeneration;
       const capabilities = this.getCapabilities();
       const identity: AudioOperationIdDto = {
         id: randomUUID(),

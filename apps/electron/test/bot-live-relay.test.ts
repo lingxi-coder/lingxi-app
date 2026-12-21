@@ -162,6 +162,22 @@ test('binds the route, validates PCM, rejects replay and requires the owner to c
   await b.rpc('input',{...data,epoch:2});
   await b.rpc('end',stopped);
 });
+test('a timed out applicant can acknowledge teardown and try again while the owner keeps talking',async(t)=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const f=fixture(), a=f.device('owner'), b=f.device('next');
+  await a.rpc('start',{stamp:(await a.rpc('probe')).stamp}); f.ready();
+  await b.rpc('take',{stamp:(await b.rpc('probe')).stamp});
+  f.advance(11000); await a.rpc('beat'); f.advance(9500);
+  t.mock.timers.tick(1000);
+  assert.equal(b.events.at(-1)?.type,'closed');
+  await assert.rejects(b.rpc('end',{...stopped,ticket:randomUUID()}));
+  await assert.rejects(b.rpc('end',{...stopped,playbackClosed:false}));
+  assert.deepEqual(await b.rpc('end',stopped),{closed:true});
+  assert.equal((await a.rpc('beat')).ok,true);
+  assert.ok((await b.rpc('probe')).from);
+  await a.rpc('end',stopped);
+});
+
 test('lease expiry freezes the seat until explicit close and ignores late packets',async()=>{
   const f=fixture(), a=f.device('a'), b=f.device('b');
   await a.rpc('start',{stamp:(await a.rpc('probe')).stamp}); f.ready(); f.advance(15001);

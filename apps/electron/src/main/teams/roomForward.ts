@@ -30,6 +30,7 @@ export function maintainVoiceHost(
     current: () => boolean;
     provider: (conversation: string) => TeamVoiceProvider;
     connect?: typeof openTeamMedia;
+    disabled?(): void;
   },
 ) {
   let disposed = false,
@@ -64,7 +65,11 @@ export function maintainVoiceHost(
     if (!live()) return;
     try {
       const registration = await options.register();
-      if (!live() || 'disabled' in registration) return;
+      if (!live()) return;
+      if ('disabled' in registration) {
+        options.disabled?.();
+        return;
+      }
       const socket = (connection = (options.connect ?? openTeamMedia)(registration.url));
       let ready = false;
       const watchdog = setTimeout(() => socket.terminate(), 12000);

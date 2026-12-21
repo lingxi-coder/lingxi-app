@@ -48,11 +48,15 @@
 
 停止时向 Node 进程发送 SIGTERM 或 SIGINT。服务停止接收新连接，取消识别、宿主提案和转接，停止混音，再给现有连接最多 8.5 秒补交收音和播放关闭回执。已确认的席位完成事务释放后才关闭数据库。没有完整回执时保持占用。替换实例前应先排空通话。多 Bot 回复中，被拒绝、额度失败或合成失败只影响对应提案。成员撤回、退出或房间失效会停止整轮。
 
+## Web 托管
+
+启用独立房间域名时，从 App 根目录运行 `LINGXI_TEAM_VOICE_URL=wss://room.example.org/voice node apps/audio-bridge/hosting.mjs > firebase.voice.json`，将示例替换为与 Teams 配置相同的参会者地址。在现有 Hosting 发布流程中用 `--config firebase.voice.json` 选择生成的配置，发布后删除临时文件。工具只将该参会者来源加入聊天页的 `connect-src`，保留原有约束。默认 `firebase.json` 仍禁止未配置的跨域房间。宿主专用地址不对浏览器开放。
+
 ## 服务接入边界
 
-1. 先在隔离环境构建 Runtime 的 `packages/webrtc/room` 包和 `lingxi-room-pcm`。运行时使用可信绝对路径。当前 App 锁定的 Runtime 依赖不包含这次未发布的独立程序。
+1. 先在隔离环境构建 Runtime 的 `packages/webrtc/room` 包和 `lingxi-room-pcm`。运行时使用可信绝对路径。混音器源码与 App 依赖锁定在同一个 Runtime 提交。独立程序需要单独构建并随房间服务提供。
 2. 受信服务通过 [installForwardedTeamBridge](src/firebaseBridge.ts) 连接两个独立的 HTTP 监听器。由受信的 TLS 代理分别提供参会者与宿主的 WSS 入口。传入房间路径 `path`、宿主监听器 `hostServer` 及路径 `hostPath`、Firestore 管理端 `db`、绝对路径 `mixer` 和房间专用本地识别器 `recognizer`。将 `origins` 限制为受信 Web 来源和原生标识 `https://desktop.lingxi.invalid`、`https://ios.lingxi.invalid`、`https://android.lingxi.invalid`。来源检查之外还要兑换票据。停服时等待安装函数返回的关闭函数完成，再释放数据库和监听器。
-3. 同一团队的房间、宿主和断线回执应路由到同一个服务进程。当前没有跨分片复制或进程故障转移。Teams 的 `LINGXI_TEAM_VOICE_URL` 指向参会者入口，缺失时多人入口隐藏。`LINGXI_TEAM_VOICE_HOST_URL` 指向独立的宿主入口，缺失时不注册远程 Bot。不得把 Firestore 管理凭据发给任何客户端。投产前仍需部署服务、Teams 接口与规则，并为 `voiceTickets` 和 `voiceHostTickets` 的 `expiresAt` 设置清理策略。
+3. 同一团队的房间、宿主和断线回执应路由到同一个服务进程。当前没有跨分片复制或进程故障转移。Teams 的 `LINGXI_TEAM_VOICE_URL` 指向参会者入口，缺失时多人入口隐藏。`LINGXI_TEAM_VOICE_HOST_URL` 指向独立的宿主入口，缺失时不注册远程 Bot。服务启用后，宿主在下一次账号权限刷新或重新启动时重新注册，普通心跳不会重复请求注册。不得把 Firestore 管理凭据发给任何客户端。投产前仍需部署服务、Teams 接口与规则，并为 `voiceTickets` 和 `voiceHostTickets` 的 `expiresAt` 设置清理策略。
 4. [TeamConnector](../electron/src/main/teams/connector.ts) 为当前发布的 Bot 主动建立出站连接。[宿主票据](../firebase/src/voice-host.mjs) 有效 30 秒，只能使用一次，与入会票据分开。签发与兑换都复核维护者、团队、部署、发布版本、成员代次、宿主会话和在线租约。每个团队的每个 Bot 只绑定一个当前连接。
 5. [转发服务](src/hostRelay.ts) 只把已获准的临时文字、发言者和决策所需上下文交给对应的[发布宿主](../electron/src/main/teams/roomForward.ts)。宿主按原设置参与发言选择。服务完成排序与额度检查后，选中的宿主才能对同一轮发言执行一次审批和合成。转发链路不提供原声、工具或通用指令接口。独立保活每 8 秒发送一次，客户端看门狗超时为 12 秒。断线取消待审回复，指数退避重连，旧授权和旧音频不重放。重新邀请后须再次取得全体同意。
 
@@ -158,7 +162,7 @@ python3 apps/audio-bridge/test/native/run-four.py
 | 多人房间 | 三名模拟参会者、共享 Bot、Firestore Emulator、WebSocket 与实际 Rust 进程。验证不同成员混音、加入时取消、重复票据、审批、撤权、迟到转写、变更成员代次、断线补交和聊天消息数为零。 |
 | 交互 | 三个 Chromium 页面分别运行桌面和 Web 传输，桌面启用禁止直连的 CSP。验证转接前无新音轨、旧音轨关闭、接听和断线补交回执。 |
 | 原生多人 | iOS StoreDebug 和 Android PlayDebug 的测试整包通过专用入口展示真实通话面板。两端操作加入、静音、解除静音、同意并收到非静音混音。Android 撤权、挂断，iOS 确认转接。 |
-| 四端同场 | 最终授权加固后连续两轮使用 Electron 测试整包、Web 与两个原生模拟器整包同场。两端每轮均收到新的非静音混音。iOS 向 Web 转接，四个账号均已释放。宿主下行暂停 1.8 秒，两轮从发言至开始合成耗时 1.959 和 1.983 秒，含审批操作。 |
+| 四端同场 | 正式依赖更新前，授权加固后连续两轮使用 Electron 测试整包、Web 与两个原生模拟器整包同场。两端每轮均收到新的非静音混音。iOS 向 Web 转接，四个账号均已释放。宿主下行暂停 1.8 秒，两轮从发言至开始合成耗时 1.959 和 1.983 秒，含审批操作。 |
 | 真实审批 | 四次原生审批中拒绝一次、允许一次、Android 撤权取消一次、断线取消一次。只合成一次，重连无重放，确认关闭后无重复关闭错误。 |
 | 已发布 Bot | 模拟团队、宿主模型及人员审批，真实 TeamConnector、配额事务、语音预设、音频格式转换和混音。拒绝和撤权没有音频，批准后只有一次回复，没有写入会话消息。 |
 | 授权变更时序 | 在事务开始时分别改变频道主动回复版本、宿主账号代次和另一位参会者的成员代次。三种情况下均拒绝旧请求，额度未变。 |

@@ -75,7 +75,7 @@ export class LiveBotCall {
       this.clock=setInterval(() => {
         if (this.ending) return;
         if (!this.epoch) {
-          if (performance.now()-this.began > 24000) void this.stop('disconnected');
+          if (performance.now()-this.began > (offer.from ? 24000 : 60000)) void this.stop('disconnected');
           return;
         }
         if (performance.now()-this.lastAck>12000) { void this.stop('disconnected'); return; }

@@ -210,6 +210,10 @@ fake.execute = async command => {
 };
 
 const desktopTeams = {
+  async teamVoice(_uid: string, request: { action: string }) {
+    if (request.action !== 'capabilities') throw Error('Room admission is disabled in this fixture');
+    return { rooms: false };
+  },
   inviteProjectId: 'demo-team-loading',
   localBots: async () => teamBotUi ? [{ instanceId: 'local-trip', name: 'Trip planner', description: '', model: 'Test model' }] : [],
   selectSharedFiles: async () => [],

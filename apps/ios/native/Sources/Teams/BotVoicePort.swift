@@ -22,6 +22,7 @@ struct BotVoicePort {
     var audio: (TeamMessage, TeamMessageAttachment) async throws -> Data = { _, _ in throw CancellationError() }
 
     var raw: ((String) async throws -> String)? = nil
+    var retainUntilStopped: (() -> () -> Void)? = nil
 
     static func team(_ model: TeamMessagingModel, id: String, bot: String, busy: Bool) -> Self {
         let owner = model.cache?.uid, generation = model.cache?.generation, team = model.cache?.teamId

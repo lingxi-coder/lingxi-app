@@ -202,7 +202,8 @@ export class SessionController {
         this.requireConversation();
         if (!this.active || !this.foreground) throw new Error('VOICE_INACTIVE');
       } else if (!this.connected()) throw new Error('VOICE_DISCONNECTED');
-      return this.io.request('bot.voice', {session_id: this.sessionId, command});
+      return this.io.request('bot.voice', {session_id: this.sessionId, command},
+        command.action === 'start' ? { timeoutMs: 45000 } : undefined);
     },
     listen: (listener: (packet: unknown) => void, disconnected?: () => void) => {
       this.voiceListeners.add(listener);

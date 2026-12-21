@@ -122,10 +122,7 @@ internal class TeamRoomCall(
                             media?.writeAudio(event.toByteArray())
                             if (++outputFrames == 20) { media?.flushAudio(); outputFrames = 0 }
                         }
-                        else -> {
-                            socket = null
-                            if (!stopping) stop(true) else if (localClosed) phase = R.string.teams_speech_unconfirmed
-                        }
+                        else -> lost(ws)
                     }
                 } catch (_: Exception) { stop(true) }
             }
@@ -150,16 +147,31 @@ internal class TeamRoomCall(
         }
     }
 
+    private var recovering = false
+
+    private fun lost(ws: WebSocket) {
+        if (socket !== ws) return
+        socket = null
+        ws.cancel()
+        if (!stopping) stop(true)
+        else if (localClosed) {
+            if (recovering || proof == null) phase = R.string.teams_speech_unconfirmed
+            else receipt()
+        }
+    }
+
     private fun open(first: JSONObject) {
         socket = sockets.newWebSocket(checkNotNull(request), object : WebSocketListener() {
             private fun event(ws: WebSocket, data: Any) {
                 if (events.trySend(ws to data).isFailure) {
                     ws.cancel()
-                    scope.launch { if (socket === ws) stop(true) }
+                    // onFailure may also overflow. Fence this transport outside
+                    // the saturated queue before attempting the close receipt.
+                    scope.launch { lost(ws) }
                 }
             }
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!webSocket.send(first.toString())) webSocket.cancel()
+                if (!webSocket.send(first.toString())) scope.launch { lost(webSocket) }
             }
             override fun onMessage(webSocket: WebSocket, text: String) = event(webSocket,text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = event(webSocket,bytes)
@@ -173,7 +185,8 @@ internal class TeamRoomCall(
 
     fun send(action: String, params: JSONObject = JSONObject()) {
         if (stopping) return
-        if (socket?.send(params.put("action",action).toString()) != true) stop(true)
+        val current = socket ?: return stop(true)
+        if (!current.send(params.put("action",action).toString())) lost(current)
     }
 
     private suspend fun receive(e: JSONObject) {
@@ -284,7 +297,7 @@ internal class TeamRoomCall(
         permission = null
         phase = R.string.teams_speech_stopping
         heart?.cancel(); deadline?.cancel()
-        if (!asked) socket?.send("""{"action":"stop"}""")
+        if (!asked) socket?.let { if (!it.send("""{"action":"stop"}""")) lost(it) }
         deadline = scope.launch {
             delay(6500)
             if (phase == R.string.teams_speech_stopping) phase = R.string.teams_speech_unconfirmed
@@ -305,9 +318,12 @@ internal class TeamRoomCall(
     private fun receipt() {
         if (proof == null && !asked) { finish(); return }
         val data = JSONObject().put("captureClosed",true).put("playbackClosed",true)
-        if (socket == null && proof != null) open(data.put("action","finish").put("proof",proof))
-        else if (asked && socket?.send(data.put("action","released").toString()) != true)
-            phase = R.string.teams_speech_unconfirmed
+        val current = socket
+        if (current == null) {
+            if (proof == null) { phase = R.string.teams_speech_unconfirmed; return }
+            recovering = true
+            open(data.put("action","finish").put("proof",proof))
+        } else if (asked && !current.send(data.put("action","released").toString())) lost(current)
     }
     private fun finish() {
         phase = R.string.teams_speech_ended

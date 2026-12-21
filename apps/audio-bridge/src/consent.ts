@@ -132,6 +132,10 @@ export class CallConsent {
     const grant = this.bots.get(bot);
     if (grant && this.allowed(bot, grant)) return grant.abort.signal;
   }
+  rawDeadline(bot: string) {
+    const grant = this.bots.get(bot);
+    if (grant?.raw.size) return Math.min(...grant.raw.values());
+  }
   status(bot: string) {
     const grant = this.bots.get(bot);
     if (!grant || !this.valid(bot, grant)) return;

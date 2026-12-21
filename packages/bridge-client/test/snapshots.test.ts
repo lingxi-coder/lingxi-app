@@ -813,6 +813,9 @@ function validateCommand(name: string, v: unknown): void {
     case 'provider_accounts':
       assert.ok(isNumber(o['operation_id']) && isString(o['action']) && isString(o['request_json']));
       break;
+    case 'set_plan_mode':
+      assert.ok(isBool(o['enabled']));
+      break;
     case 'set_permission_mode':
       validatePermissionMode(o['mode']);
       break;

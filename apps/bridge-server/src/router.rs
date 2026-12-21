@@ -1113,27 +1113,15 @@ impl EngineCommandRouter {
         }
         let resume_plan_mode = replayed.state.plan_mode;
         let previous_session_id = self.handle.current_session_id().await;
-        let previous_permission_mode = self
-            .handle
-            .permission_mode()
-            .await
-            .unwrap_or_else(|| "default".to_string());
         let previous_plan_mode = self.handle.plan_mode().await;
         let mut runtime_snapshot = replayed.handle_runtime_snapshot();
         runtime_snapshot.transcript_source = Some(source);
         let restored_usage = runtime_snapshot.current_usage;
-        if resume_plan_mode {
+        if resume_plan_mode != previous_plan_mode {
             self.handle
-                .set_permission_mode("plan")
+                .set_plan_mode(resume_plan_mode)
                 .await
-                .map_err(|error| format!("resume plan permission mode failed: {error}"))?;
-            if let Err(error) = self.handle.set_plan_mode(true).await {
-                let _ = self
-                    .handle
-                    .set_permission_mode(&previous_permission_mode)
-                    .await;
-                return Err(format!("resume plan mode failed: {error}"));
-            }
+                .map_err(|error| format!("resume plan mode failed: {error}"))?;
         }
         let resume_result = self
             .handle
@@ -1159,12 +1147,8 @@ impl EngineCommandRouter {
                 "Session restored, but follow-up restoration failed: {error}"
             )),
             Err(error) => {
-                if resume_plan_mode {
+                if resume_plan_mode != previous_plan_mode {
                     let _ = self.handle.set_plan_mode(previous_plan_mode).await;
-                    let _ = self
-                        .handle
-                        .set_permission_mode(&previous_permission_mode)
-                        .await;
                 }
                 return Err(format!("resume_session failed: {error}"));
             }
@@ -1496,30 +1480,9 @@ impl EngineCommandRouter {
         &self,
         args: &Utf16JsonProjection,
     ) -> lingxi_core::host::SlashDispatchResult {
-        let previous_permission = self
-            .handle
-            .permission_mode()
-            .await
-            .unwrap_or_else(|| "default".to_string());
         let was_plan_mode = self.handle.plan_mode().await;
-
-        if previous_permission != "plan" {
-            if let Err(error) = self.handle.set_permission_mode("plan").await {
-                return lingxi_core::host::SlashDispatchResult::Handled {
-                    display: format!("Could not enable plan mode: {error}").into(),
-                };
-            }
-            lingxi_core::host::live_sessions::set_process_permission_mode("plan", false);
-        }
         if !was_plan_mode {
             if let Err(error) = self.handle.set_plan_mode(true).await {
-                if previous_permission != "plan" {
-                    let _ = self.handle.set_permission_mode(&previous_permission).await;
-                    lingxi_core::host::live_sessions::set_process_permission_mode(
-                        &previous_permission,
-                        previous_permission == "bypassPermissions",
-                    );
-                }
                 return lingxi_core::host::SlashDispatchResult::Handled {
                     display: format!("Could not enable plan mode: {error}").into(),
                 };
@@ -3241,10 +3204,20 @@ impl CommandRouter for EngineCommandRouter {
                     }
                 }
             }
+            ClientCommand::SetPlanMode { enabled } => {
+                if let Err(error) = self.handle.set_plan_mode(enabled).await {
+                    sink.emit(ClientEvent::Error {
+                        kind: ErrorKindDto::Rejected,
+                        message: format!("set_plan_mode failed: {error}").into(),
+                    })
+                    .await;
+                }
+                self.emit_controls_snapshot(&*sink).await;
+            }
             ClientCommand::SetPermissionMode { mode } => {
-                match self.handle.set_permission_mode(&mode).await {
+                match self.handle.set_chat_permission_mode(&mode).await {
                     Ok(()) => {
-                        let active = self.handle.permission_mode().await.unwrap_or(mode);
+                        let active = self.handle.chat_permission_mode().await.unwrap_or(mode);
                         lingxi_core::host::live_sessions::set_process_permission_mode(
                             &active,
                             active == "bypassPermissions",

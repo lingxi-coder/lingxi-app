@@ -128,6 +128,7 @@ function SideComposer({ controller, side, bridge, onOpenSettingsPage, onOpenProv
     },
     refreshModelPicker: refresh,
     setModel: async model => { await submit(side, { type: 'set_model', model }); },
+    setPlanMode: async enabled => { await submit(side, { type: 'set_plan_mode', enabled }); },
     setPermissionMode: async mode => { await submit(side, { type: 'set_permission_mode', mode }); },
     setReasoningSelection: async selection => { await submit(side, { type: 'set_reasoning_selection', selection }); },
   };

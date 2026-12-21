@@ -65,6 +65,9 @@ export function useSideChats(hostId?: string) {
     const commands = [{ type: 'list_models' }, { type: 'get_conversation_controls' }, { type: 'refresh_listings', which: [{ type: 'slash_commands' }] }];
     await Promise.all(commands.map((command) => request(sessionId, { type: 'side_chat_submit', side_id: sideId, command_json: JSON.stringify(command) }, sideId)));
   }, [request]);
+  const refreshControls = useCallback((sessionId: string, id: string) =>
+    request(sessionId, { type: 'side_chat_submit', side_id: id,
+      command_json: JSON.stringify({ type: 'get_conversation_controls' }) }, id), [request]);
   const reportHydration = useCallback((sessionId: string, sideId: string) => {
     void hydrate(sessionId, sideId).catch((error) => setSides((current) => current[sideId] ? { ...current, [sideId]: { ...current[sideId], error: String(error) } } : current));
   }, [hydrate]);
@@ -119,6 +122,9 @@ export function useSideChats(hostId?: string) {
       } else if (event.type === 'side_chat_event' && id) {
         try {
           const inner = JSON.parse(event.event_json ?? '{}') as ClientEvent;
+          if (inner.type === 'tool_use_result' && !inner.is_error && (inner.tool === 'EnterPlanMode' || inner.tool === 'ExitPlanMode')) {
+            void refreshControls(sessionId, id).catch(() => undefined);
+          }
           const turnId = inner.type === 'slash_command_result' || inner.type === 'turn_started' ? inner.turn_id : undefined;
           const key = turnId === undefined ? undefined : `${sessionId}:${id}:${turnId}`;
           const slash = key ? pendingSlash.current.get(key) : undefined;
@@ -206,7 +212,7 @@ export function useSideChats(hostId?: string) {
       }
       if (request && event.request_id && ['side_chat_created', 'side_chat_submitted', 'side_chat_error'].includes(event.type)) pending.current.delete(event.request_id);
     });
-  }, [sync, reportHydration]);
+  }, [sync, reportHydration, refreshControls]);
   useEffect(() => {
     const host = window.lingxi;
     if (!host) return;
@@ -251,7 +257,7 @@ export function useSideChats(hostId?: string) {
     const isPrompt = text !== undefined;
     // Keep permission changes (including native confirmation) and prompt
     // admission mutually exclusive. Cancellation and approvals must stay live.
-    const exclusive = !!queued || isPrompt || ('type' in command && command.type === 'set_permission_mode');
+    const exclusive = !!queued || isPrompt || ('type' in command && (command.type === 'set_permission_mode' || command.type === 'set_plan_mode'));
     if (exclusive) {
       if (submitting.current.has(side.id)) throw new Error('Side Chat is processing another request.');
       submitting.current.add(side.id);
@@ -263,7 +269,7 @@ export function useSideChats(hostId?: string) {
       const plan = text === undefined ? undefined : sidePlanPrompt(text);
       if (plan) {
         await request(side.hostId, { type: 'side_chat_submit', side_id: side.id,
-          command_json: JSON.stringify({ type: 'set_permission_mode', mode: 'plan' }) }, side.id);
+          command_json: JSON.stringify({ type: 'set_plan_mode', enabled: true }) }, side.id);
       }
       const submittedCommand = turnId === undefined ? command : { ...command, turn_id: turnId };
       const slash: SideSlashSubmissionSnapshot | undefined = turnId === undefined || text === undefined
@@ -360,7 +366,7 @@ export function useSideChats(hostId?: string) {
       const images = side.images.map(({ media_type, base64 }): ImageRefDto => ({ media_type, base64 }));
       const plan = sidePlanPrompt(side.draft);
       if (plan !== undefined) {
-        const command = plan ? { type: 'send_prompt', text: plan, images } : { type: 'set_permission_mode', mode: 'plan' };
+        const command = plan ? { type: 'send_prompt', text: plan, images } : { type: 'set_plan_mode', enabled: true };
         return submit(side, command, side.draft, plan ? side.images : []);
       }
       const command = sideCommandInput(side.draft, images);

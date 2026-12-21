@@ -43,6 +43,8 @@ pub(crate) struct WorkspaceCommands {
 struct RuntimeControls {
     session_id: uuid::Uuid,
     permission_mode: String,
+    #[serde(default)]
+    plan_active: bool,
     reasoning: lingxi_core::host::ReasoningSelection,
     fast_mode: bool,
     proactivity: orchestrator::NativeProactivityRemountState,
@@ -934,10 +936,8 @@ impl WorkspaceCommands {
             .ok_or("conversation controls unavailable")?;
         let runtime_controls = serde_json::to_string(&RuntimeControls {
             session_id: runtime.orchestrator.current_session_id().await.as_uuid(),
-            permission_mode: runtime
-                .orchestrator
-                .permission_mode()
-                .unwrap_or_else(|| "default".into()),
+            permission_mode: controls.permission.effective,
+            plan_active: controls.plan_active,
             reasoning: controls.requested_reasoning_selection,
             fast_mode: runtime.orchestrator.fast_mode().await,
             proactivity: runtime.orchestrator.native_proactivity_remount_state(),
@@ -994,10 +994,28 @@ impl WorkspaceCommands {
         if runtime.orchestrator.current_session_id().await.as_uuid() != controls.session_id {
             return Err("runtime controls belong to another session".into());
         }
-        runtime
-            .orchestrator
-            .set_permission_mode(&controls.permission_mode)
-            .await?;
+        let planning = controls.plan_active || controls.permission_mode == "plan";
+        if planning {
+            runtime
+                .orchestrator
+                .set_plan_mode(true)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        if controls.permission_mode != "plan" {
+            runtime
+                .orchestrator
+                .set_chat_permission_mode(&controls.permission_mode)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        if !planning {
+            runtime
+                .orchestrator
+                .set_plan_mode(false)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         runtime
             .orchestrator
             .set_reasoning_selection(controls.reasoning)

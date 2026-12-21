@@ -164,13 +164,13 @@ test('Bot model choices distinguish subscription and API billing without changin
 
 test('new Bots explicitly ask for approval, while an unset mode is shown as the app default', () => {
   const html = render(React.createElement(BotPermissionField, { draft: emptyBotDraft(), onChange: noop }));
-  for (const label of ['Ask for approval', 'Accept edits', 'Plan mode', 'Approve for me', 'Full access']) assert.match(html, new RegExp(`>${label}</option>`), label);
-  assert.match(html, /Don(&#x27;|')t ask<\/option>/);
+  for (const label of ['Ask for approval', 'Approve for me', 'Full access']) assert.match(html, new RegExp(`>${label}</option>`), label);
+  assert.doesNotMatch(html, /Accept edits|Plan mode|Don(&#x27;|')t ask<\/option>/);
   assert.match(html, /<option value="default" selected="">Ask for approval<\/option>/);
   assert.match(html, /never changes your own preference/);
 
   const plan = render(React.createElement(BotPermissionField, { draft: { ...emptyBotDraft(), permissionMode: 'plan' }, onChange: noop }));
-  assert.match(plan, /<option value="plan" selected="">Plan mode<\/option>/);
+  assert.match(plan, /<option hidden="" disabled="" value="plan" selected="">Existing configuration<\/option>/);
   const unset = render(React.createElement(BotPermissionField, { draft: { ...emptyBotDraft(), permissionMode: '' }, onChange: noop }));
   assert.match(unset, /<option value="" selected="">App default<\/option>/);
   assert.match(unset, /configured mode/);

@@ -763,6 +763,7 @@
   "desktop_chat_stop_task": "タスクを停止",
   "desktop_chat_no_output": "（出力はまだありません）",
   "desktop_chat_output_truncated": "…出力を省略（全%1$d行）",
+  "desktop_chat_permission_existing": "既存の設定",
   "desktop_chat_permission_ask": "承認を求める",
   "desktop_chat_permission_ask_short": "確認",
   "desktop_chat_permission_ask_description": "編集、コマンド、外部操作の前に確認",

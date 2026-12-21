@@ -180,7 +180,7 @@ impl EngineCommandRouter {
                 .model_source
                 .as_ref()
                 .and_then(|source| ClientTextDto::from_projection(source).ok()),
-            permission_mode: self.handle.permission_mode().await,
+            permission_mode: self.handle.chat_permission_mode().await,
             catalog: self.slash_command_catalog().await,
         }
     }

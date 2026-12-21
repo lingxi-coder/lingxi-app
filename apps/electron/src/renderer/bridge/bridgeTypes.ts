@@ -367,6 +367,7 @@ export interface UseBridge {
   setModel(model: string): Promise<void>;
   setReasoningSelection(selection: ReasoningSelectionDto): Promise<void>;
   setFastMode(enabled: boolean): Promise<void>;
+  setPlanMode(enabled: boolean): Promise<void>;
   setPermissionMode(mode: PermissionModeId): Promise<void>;
   initializeProactivity(proactivity: boolean, reinitialize?: boolean): Promise<void>;
   setProactivityLevel(level: NativeProactivityLevelDto, offerBypass?: boolean): Promise<void>;

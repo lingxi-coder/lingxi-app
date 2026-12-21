@@ -160,13 +160,14 @@ export function BotPermissionField({ draft, disabled = false, onChange }: Pick<F
   const options = permissionModeOptions(locale);
   const current = options.find((option) => option.id === draft.permissionMode);
   return <div className="bots-fields bots-permission-mode">
-    <Field label={tr('bots_permission_title')} hint={current?.description ?? tr('bots_permission_app_default_hint')}>
+    <Field label={tr('bots_permission_title')} hint={current?.description ?? tr(draft.permissionMode ? 'desktop_chat_permission_existing' : 'bots_permission_app_default_hint')}>
       {(control) => <select {...control} value={draft.permissionMode} disabled={disabled}
         onChange={(event) => {
           const mode = event.target.value as PermissionModeId | '';
           if (permissionModeNeedsConfirmation(mode)) setConfirming(true);
           else onChange({ permissionMode: mode });
         }}>
+        {draft.permissionMode && !current && <option hidden disabled value={draft.permissionMode}>{tr('desktop_chat_permission_existing')}</option>}
         <option value="">{tr('bots_permission_app_default')}</option>
         {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
       </select>}

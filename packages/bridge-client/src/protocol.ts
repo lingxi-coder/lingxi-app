@@ -1115,6 +1115,7 @@ export interface NativeProactivityControlStateDto {
 
 /** Full conversation-controls snapshot authored by the engine. */
 export interface ConversationControlsDto {
+  plan_active?: boolean;
   qualified_model: string;
   permission: PermissionControlStateDto;
   reasoning: ReasoningControlStateDto;

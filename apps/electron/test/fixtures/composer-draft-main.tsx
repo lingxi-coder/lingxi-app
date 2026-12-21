@@ -152,7 +152,7 @@ if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown } }).lingxi
   },
 };
 
-function bridgeFixture(sessionId: string | null, running: boolean, backgroundStatus: string | undefined, isCancelling: boolean, models: string[], connected: boolean, sessionLoading: boolean) {
+function bridgeFixture(sessionId: string | null, running: boolean, backgroundStatus: string | undefined, isCancelling: boolean, models: string[], connected: boolean, sessionLoading: boolean, planActive: boolean, setPlanActive: (active: boolean) => void) {
   const activeSession = sessionId ? { projectPath, sessionId, mode: 'code' as const, projectId: projectPath } : null;
   return {
     // Whether anything is up to take a command — all the model control is
@@ -211,6 +211,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
       conversationControls: null,
       fastMode: false,
       permissionMode: 'default',
+      planActive,
       slashCommands: slashHintsFixture ? [
         { name: 'code-review', description: 'Review code', source: 'builtin', argument_hint: '[low|medium|high|xhigh|max|ultra] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]' },
         { name: 'deploy', description: 'Deploy', source: 'project', aliases: ['ship'], argument_hint: '[environment] [version] [region]', argument_names: ['environment', 'version', 'region'] },
@@ -244,6 +245,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
     setModel: async (reference: string) => { (window as any).__selectedModel = reference; },
     setReasoningSelection: async () => undefined,
     setFastMode: async () => undefined,
+    setPlanMode: async (active: boolean) => setPlanActive(active),
     setPermissionMode: async (mode: string) => { permissionChanges.push(mode); },
     emitCommandOutput: () => undefined,
     beginLocalCommand: async () => undefined,
@@ -263,6 +265,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
 
 function Fixture() {
   const [sessionId, setSessionId] = useState<string | null>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  const [planActive, setPlanActive] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [historyItems, setHistoryItems] = useState<import('../../src/renderer/model/runItem').RunItem[]>([]);
@@ -328,7 +331,7 @@ function Fixture() {
         <aside data-testid="fixture-sidebar" style={{ width: sidebarWidth, flexShrink: 0, background: '#101014' }} />
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
           <BetaComposer
-            bridge={{ ...bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading),
+            bridge={{ ...bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive),
               fusionCatalogEvent: { type: 'fusion_catalog', catalog_json: JSON.stringify({
                 scopes: (['user', 'project', 'local'] as const).map((scope) => ({ scope, admitted: fusionAdmission[scope], path: `/fixture/${scope}/settings.json`, revision: 'r1',
                   strategies: [{ id: 'shared', name: '代码审查', config: {} }], default_strategy_id: null, globals: {}, diagnostic: null })),

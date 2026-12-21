@@ -33,6 +33,7 @@ export interface DesktopState {
   readonly currentModelSource: string | null;
   readonly conversationControls: ConversationControlsDto | null;
   readonly fastMode: boolean;
+  readonly planActive: boolean;
   readonly permissionMode: PermissionModeId;
   readonly slashCommands: SlashCommandDto[];
   readonly tasks: Readonly<Record<string, TaskRowDto>>;
@@ -70,7 +71,8 @@ export function emptyDesktopState(): DesktopState {
     currentModelSource: null,
     conversationControls: null,
     fastMode: false,
-    permissionMode: 'auto',
+    planActive: false,
+    permissionMode: 'default',
     slashCommands: [],
     tasks: {},
     taskOutput: {},
@@ -119,7 +121,7 @@ function startSession(
         // the first turn creates the durable JSONL transcript.
         path: '',
       }, ...state.sessions];
-  return { ...state, sessions, activeSessionId: sessionId,
+  return { ...state, sessions, planActive: false, activeSessionId: sessionId,
     sessionMode: { sessionId, active: mode },
     conversationControls: null, currentModelSource: null };
 }
@@ -131,11 +133,11 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
     case 'session_started':
       return startSession({ ...state, lastCost: null, status: null, apiRetry: null, storagePaused: false }, event.session_id, event.mode);
     case 'session_resumed':
-      return { ...state, activeSessionId: event.session_id,
+      return { ...state, planActive: false, activeSessionId: event.session_id,
         sessionMode: { sessionId: event.session_id, active: event.mode },
         conversationControls: null, lastCost: null, status: null, currentModelSource: null, apiRetry: null, storagePaused: false };
     case 'session_ended':
-      return { ...state, activeSessionId: null, sessionMode: null, conversationControls: null, lastCost: null, status: null, currentModelSource: null, apiRetry: null, storagePaused: false };
+      return { ...state, planActive: false, activeSessionId: null, sessionMode: null, conversationControls: null, lastCost: null, status: null, currentModelSource: null, apiRetry: null, storagePaused: false };
     case 'session_storage_state':
       return { ...state, storagePaused: event.disk_full };
     case 'model_list':
@@ -148,7 +150,9 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
       return {
         ...state,
         conversationControls: event.controls,
-        permissionMode: isPermissionModeId(event.controls.permission.effective)
+        planActive: event.controls.plan_active ?? (isPermissionModeId(event.controls.permission.effective)
+          ? event.controls.permission.effective === 'plan' : state.planActive),
+        permissionMode: event.controls.permission.effective !== 'plan' && isPermissionModeId(event.controls.permission.effective)
           ? event.controls.permission.effective : state.permissionMode,
       };
     case 'permission_request_resolved':
@@ -156,6 +160,7 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
     case 'fast_mode_changed':
       return { ...state, fastMode: event.enabled };
     case 'permission_mode_changed':
+      if (event.mode === 'plan') return { ...state, planActive: true };
       return isPermissionModeId(event.mode) ? { ...state, permissionMode: event.mode } : state;
     case 'turn_ended':
       // Both events carry authoritative session totals, never per-turn deltas.

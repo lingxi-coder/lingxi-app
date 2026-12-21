@@ -6,11 +6,12 @@
  * The reconciliation test (`test/slash-registry-reconciliation.test.ts`) is
  * what keeps this table honest against the engine's registry.
  */
+import { isPermissionModeId } from '../../shared/permission';
 import { FUSION_AVAILABLE } from '../../shared/fusionAvailability';
 import { parseRemoteToggleArg } from './remoteControl';
 import type { DesktopCommand, DesktopCommandContext } from './slashDispatch';
 
-const PERMISSION_MODE_IDS = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'] as const;
+const PERMISSION_MODE_IDS = ['default', 'auto', 'bypassPermissions'] as const;
 
 export const DESKTOP_COMMANDS: readonly DesktopCommand[] = [
   {
@@ -107,9 +108,9 @@ export const DESKTOP_COMMANDS: readonly DesktopCommand[] = [
     args: 'optional',
     async run(args, ctx) {
       if (!args) return ctx.openPermissionPicker();
-      const mode = PERMISSION_MODE_IDS.find((id) => id === args);
-      if (!mode) return ctx.emit(`Unknown permission mode: ${args}. Valid modes: ${PERMISSION_MODE_IDS.join(', ')}`, true);
-      await ctx.setPermissionMode(mode);
+      // Accept legacy scripts without advertising hidden modes in the picker.
+      if (!isPermissionModeId(args)) return ctx.emit(`Unknown permission mode: ${args}. Valid modes: ${PERMISSION_MODE_IDS.join(', ')}`, true);
+      await ctx.setPermissionMode(args);
     },
   },
   {

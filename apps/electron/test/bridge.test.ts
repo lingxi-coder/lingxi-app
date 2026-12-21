@@ -1470,7 +1470,7 @@ test('computer access requests broadcast to renderers and are tracked as pending
   assert.equal((manager as any).pendingComputerAccessIds.size, 0);
 });
 
-test('successful ExitPlanMode refreshes authoritative session permissions', () => {
+test('successful EnterPlanMode and ExitPlanMode refresh authoritative controls', () => {
   const runtime = new SessionRuntime({ launchConfig: () => ({ workspace: '/workspace', trusted: true }) });
   const commands: unknown[] = [];
   const client = audioContextEventClient();
@@ -1483,8 +1483,9 @@ test('successful ExitPlanMode refreshes authoritative session permissions', () =
   client.emit('event', { ...result, is_error: true });
   assert.deepEqual(commands, []);
 
+  client.emit('event', { ...result, tool: 'EnterPlanMode' });
   client.emit('event', result);
-  assert.deepEqual(commands, [{ type: 'get_conversation_controls' }]);
+  assert.deepEqual(commands, [{ type: 'get_conversation_controls' }, { type: 'get_conversation_controls' }]);
 });
 
 test('AskUserQuestion events are tracked and cleared across disconnect', async () => {

@@ -160,12 +160,13 @@ test('task refresh replaces stale rows and outputs instead of merging forever', 
   assert.equal(refreshed.taskOutput['stale'], undefined);
 });
 
-test('new desktop sessions start in Auto and honor authoritative permission changes', () => {
+test('desktop waits for the authoritative policy and decodes old Plan events', () => {
   const initial = emptyDesktopState();
-  assert.equal(initial.permissionMode, 'auto');
+  assert.equal(initial.permissionMode, 'default');
   for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'] as const) {
     const state = reduceDesktopEvent(initial, { type: 'permission_mode_changed', mode });
-    assert.equal(state.permissionMode, mode);
+    assert.equal(state.permissionMode, mode === 'plan' ? initial.permissionMode : mode);
+    assert.equal(state.planActive, mode === 'plan');
   }
 });
 
@@ -246,13 +247,14 @@ test('authoritative controls restore the displayed permission after runtime stat
       proactivity: { opted_in: true, selector_gate: true, selector_gate_ever_on: true,
         attachments_enabled: true, opt_in_available: true, level: 'default' as const } };
     const restored = reduceDesktopEvent(emptyDesktopState(), { type: 'conversation_controls_changed', controls });
-    assert.equal(restored.permissionMode, effective);
+    assert.equal(restored.permissionMode, effective === 'plan' ? 'default' : effective);
+    assert.equal(restored.planActive, effective === 'plan');
     assert.equal(restored.conversationControls, controls);
   }
 });
 
 test('session mode follows the started or resumed owner', () => {
-  const original = { ...emptyDesktopState(), currentModel: 'provider/model', permissionMode: 'plan' as const };
+  const original = { ...emptyDesktopState(), currentModel: 'provider/model', permissionMode: 'auto' as const, planActive: true };
   const resumed = reduceDesktopEvent(original, { type: 'session_resumed', session_id: 's1', mode: 'code', messages: [] });
   assert.deepEqual(resumed.sessionMode, { sessionId: 's1', active: 'code' });
   assert.equal(resumed.currentModel, original.currentModel);
@@ -275,6 +277,7 @@ test('an unknown effective mode in a controls snapshot does not replace the disp
     },
   }));
   const next = reduceDesktopEvent(current, event);
-  assert.equal(next.permissionMode, 'plan');
+  assert.equal(next.permissionMode, current.permissionMode);
+  assert.equal(next.planActive, true);
   assert.equal(next.conversationControls?.qualified_model, 'test/model');
 });

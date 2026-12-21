@@ -797,6 +797,7 @@
   "desktop_chat_stop_task": "停止任务",
   "desktop_chat_no_output": "（尚无输出）",
   "desktop_chat_output_truncated": "…输出已截断（共 %1$d 行）",
+  "desktop_chat_permission_existing": "已有配置",
   "desktop_chat_permission_ask": "请求批准",
   "desktop_chat_permission_ask_short": "询问",
   "desktop_chat_permission_ask_description": "编辑、命令和外部操作前询问",

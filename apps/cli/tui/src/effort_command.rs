@@ -169,6 +169,7 @@ mod tests {
             ..StatusSnapshot::default()
         });
         handle.set_conversation_controls(ConversationControls {
+            plan_active: false,
             model_reference: model.into(),
             permission: PermissionControlState {
                 requested: "default".into(),

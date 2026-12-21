@@ -82,7 +82,7 @@ export function mentionMenuEntries(input: {
     { id: 'files', name: 'Files and folders', description: 'Search this workspace', group: 'Add', icon: 'folder', action: 'files' },
     { id: 'attach', name: 'Attach files', description: 'Add files or images from your computer', group: 'Add', icon: 'image', action: 'attach' },
     ...(input.goalAvailable ? [{ id: 'goal', name: 'Goal', description: input.running ? 'Available after the current turn' : input.goalHasAttachments ? 'Remove attachments to set a goal' : 'Set a goal to keep pursuing', group: 'Add' as const, icon: 'goal', action: 'goal' as const, disabled: input.running || input.goalHasAttachments }] : []),
-    { id: 'plan', name: 'Plan mode', description: input.planActive ? 'Plan mode is on' : 'Turn plan mode on', group: 'Add', icon: 'bulb', action: 'plan', disabled: input.running || input.planActive },
+    { id: 'plan', name: 'Plan mode', description: input.planActive ? 'Plan mode is on' : 'Turn plan mode on', group: 'Add', icon: 'plan', action: 'plan', disabled: input.running || input.planActive },
   ];
   const matches = (entry: MentionMenuEntry) => !query || `${entry.name} ${entry.description}`.toLocaleLowerCase().includes(query);
   const context = input.filesOnly ? [] : [...actions, ...input.catalog].filter(matches);

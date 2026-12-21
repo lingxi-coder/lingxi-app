@@ -28,6 +28,7 @@ export const CLIENT_COMMAND_DISPOSITIONS = {
   pause_turn: 'not_applicable',
   approve_permission: 'host_private',
   deny_permission: 'host_private',
+  set_plan_mode: 'exposed',
   set_permission_mode: 'exposed',
   initialize_proactivity: 'exposed',
   set_proactivity_level: 'exposed',
@@ -280,6 +281,7 @@ export const ALLOWED_CLIENT_COMMAND_TYPES = [
   'task_message',
   'list_session_agents',
   'load_session_agent_transcript',
+  'set_plan_mode',
   'set_permission_mode',
   'initialize_proactivity',
   'set_proactivity_level',
@@ -517,6 +519,7 @@ export const CLIENT_COMMAND_REMOTE_DISPOSITIONS = {
   deny_permission: 'remote',
   // Never to bypassPermissions; the gateway refuses that with `forbidden`.
   set_permission_mode: 'remote',
+  set_plan_mode: 'host_only',
   initialize_proactivity: 'host_only',
   set_proactivity_level: 'host_only',
   set_typescript_lsp_mode: 'host_only',

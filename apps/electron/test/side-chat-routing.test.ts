@@ -10,6 +10,11 @@ const submit = (command: unknown) => ({ type: 'side_chat_submit', side_id: 'side
 test('side commands retain admission correlation and work during a parent turn', () => {
   const create = validateClientCommand({ type: 'side_chat_create', request_id: 'create-1', initial_input: 'hello' });
   assert.doesNotThrow(() => assertCommandAllowedDuringTurn(create, true));
+  for (const enabled of [true, false]) {
+    const plan = submit({ type: 'set_plan_mode', enabled });
+    assert.deepEqual(validateClientCommand(plan), plan);
+    assert.throws(() => validateClientCommand(submit({ type: 'set_plan_mode', enabled, mode: 'bypassPermissions' })));
+  }
   assert.deepEqual(validateClientCommand(submit({ type: 'cancel' })), submit({ type: 'cancel' }));
   assert.deepEqual(validateClientCommand(submit({ type: 'approve_permission', request_id: 7, response: { type: 'allow_once' } })), submit({ type: 'approve_permission', request_id: 7, response: { type: 'allow_once' } }));
 });

@@ -66,7 +66,7 @@ import type {
 import type { DesktopTurnToken, UseBridge } from '../bridge/bridgeTypes.js';
 import { requiresMainChat } from '../../shared/sideTask';
 import type { SideChatsController } from '../bridge/useSideChats';
-import { PERMISSION_MODE_OPTIONS } from '../model/permissionModes';
+import { isPermissionModeId } from '../../shared/permission';
 import { sideCreationInput } from '../bridge/sideChatState';
 import { isSideQuestionCommand } from '../bridge/sideQuestion';
 import type { ContextSummarySnapshot } from '../bridge/conversation';
@@ -1987,16 +1987,16 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
   }), [bridge.skillsEvent, bridge.skillCatalogEvent, bridge.pluginCatalogEvent, bridge.settingsSnapshotEvent]);
   const mentionEntries = useMemo(() => mentionMenuEntries({
     query: filePicker?.query ?? '', filesOnly: filePicker?.view === 'files', files: fileResults,
-    catalog: contextCatalog, running: bridge.running, planActive: bridge.desktop.permissionMode === 'plan',
+    catalog: contextCatalog, running: bridge.running, planActive: bridge.desktop.planActive,
     goalAvailable: !sideChat && bridge.desktop.slashCommands.some((entry) => entry.name === 'goal' && !entry.hidden),
     goalHasAttachments: selectedFiles.length > 0 || imageAttachments.length > 0,
-  }), [filePicker?.query, filePicker?.view, fileResults, contextCatalog, bridge.running, bridge.desktop.permissionMode, bridge.desktop.slashCommands, selectedFiles.length, imageAttachments.length]);
+  }), [filePicker?.query, filePicker?.view, fileResults, contextCatalog, bridge.running, bridge.desktop.planActive, bridge.desktop.slashCommands, selectedFiles.length, imageAttachments.length]);
   const currentModelDetail = bridge.desktop.modelDetails.find(detail => detail.reference === bridge.desktop.currentModel);
 
   const commandContext: DesktopCommandContext = useMemo(() => ({
     setModel: (model) => bridge.setModel(model),
     knownModel: (model) => bridge.desktop.models.includes(model),
-    setPermissionMode: (mode) => bridge.setPermissionMode(mode),
+    setPermissionMode: (mode) => mode === 'plan' ? bridge.setPlanMode(true) : bridge.setPermissionMode(mode),
     setReasoningLevel: (id) => bridge.setReasoningSelection({ type: 'level', id }),
     setReasoningAutomatic: () => bridge.setReasoningSelection({ type: 'automatic' }),
     setFastMode: (enabled) => bridge.setFastMode(enabled),
@@ -2969,11 +2969,12 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
           controller.draft(side.id, '');
           return;
         }
-        const mode = PERMISSION_MODE_OPTIONS.find(option => option.id === arg);
+        const mode = isPermissionModeId(arg) ? arg : null;
         const selection = ['auto', 'unset'].includes(arg) ? { type: 'automatic' } : { type: 'level', id: arg };
         const command = name === 'model' ? { type: 'set_model', model: arg }
           : name === 'effort' ? { type: 'set_reasoning_selection', selection }
-          : mode ? { type: 'set_permission_mode', mode: mode.id } : null;
+          : mode === 'plan' ? { type: 'set_plan_mode', enabled: true }
+          : mode ? { type: 'set_permission_mode', mode } : null;
         if (!command) { setPermissionOpen(true); return; }
         await controller.submit(side, command, side.draft);
       } catch (error) { notifySendFailure(error instanceof Error ? error.message : String(error)); }
@@ -3347,7 +3348,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       caret.collapse(false);
       slashDismissed.current = true;
     } else if (entry.action === 'plan') {
-      void bridge.setPermissionMode('plan').catch(() => setImageNotice(tr('desktop_chat_plan_enable_failed')));
+      void bridge.setPlanMode(true).catch(() => setImageNotice(tr('desktop_chat_plan_enable_failed')));
     } else if (entry.action === 'attach') {
       imageFileInput.current?.click();
     }
@@ -3995,11 +3996,17 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
         <ComposerToolbar>
           <input ref={imageFileInput} type="file" multiple onChange={(event) => { void addFiles(event.target.files ? [...event.target.files] : []); event.currentTarget.value = ''; }} style={{ display: 'none' }} />
           <button ref={fileButton} type="button" disabled={!ready} className="composer-icon-action" aria-label={tr('desktop_add_context')} aria-expanded={fileMenuOpen} title={tr('desktop_add_context_shortcut')} onMouseDown={savePromptSelection} onClick={openFileMenu} style={{ ...composerIconStyle(t), width: 40, height: 40 }}><Icon name="plus" size={21} color={t.text2} stroke={1.7} /></button>
+          {bridge.desktop.planActive && <button type="button" disabled={!ready || bridge.running}
+            aria-label={tr('common_close') + ' ' + tr('desktop_chat_permission_plan')}
+            onClick={() => void bridge.setPlanMode(false).catch(error => notifySendFailure(String(error)))}
+            style={{ ...composerPillStyle(t, true), color: t.accent, background: t.accentBg }}>
+            <Icon name="plan" size={18} /><span>{tr('desktop_chat_permission_plan_short')}</span><Icon name="x" size={13} />
+          </button>}
           <ComposerPickers bridge={bridge} ready={ready} modelControlReady={modelControlReady} menus={menus}
             onOpenProviderSettings={onOpenProviderSettings}
             onTrigger={() => { setSlashQuery(null); activeSlashRange.current = null; }}
             permissionExtras={
-              proactivity && (proactivity.opt_in_available || proactivity.opted_in) && (
+              !bridge.desktop.planActive && proactivity && (proactivity.opt_in_available || proactivity.opted_in) && (
                 <div role="group" aria-label={tr('desktop_chat_proactivity')} style={{ marginTop: 7, paddingTop: 8, borderTop: `1px solid ${t.border}` }}>
                   <div style={{ padding: '2px 9px 6px', display: 'flex', alignItems: 'baseline', gap: 9 }}>
                     <strong style={{ color: t.text, fontSize: 12.5, fontWeight: 650 }}>{tr('desktop_chat_proactivity')}</strong>
@@ -4299,7 +4306,9 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
   const selectedReasoning = reasoningControls?.effective ?? reasoningControls?.requested;
   const providerAccountSnapshot = bridge.bootstrap?.providerAccountSnapshot;
   const permissionModes = permissionModeOptions();
-  const permissionMode = permissionModes.find((mode) => mode.id === bridge.desktop.permissionMode) ?? permissionModes[0]!;
+  const permissionMode = permissionModes.find((mode) => mode.id === bridge.desktop.permissionMode) ?? {
+    label: tr('desktop_chat_permission_existing'), shortLabel: tr('desktop_chat_permission_existing'), icon: 'lock', danger: false,
+  };
   useEffect(() => {
     if (modelControlReady) return;
     setModelOpen(false);

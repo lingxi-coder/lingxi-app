@@ -987,6 +987,11 @@ export function useBridge(): UseBridge {
         engineTurnActiveRefs.current.set(sessionId, false);
       }
       let startedPrompt: DesktopTurnToken | undefined;
+      // /plan can be display-only or start a turn with its argument.
+      if (host && (event.type === 'slash_command_result' || event.type === 'turn_started')
+          && shouldReleaseSlashTurn(slashPendingRefs.current, sessionId)) {
+        void host.command(sessionId, { type: 'get_conversation_controls' }).catch(() => undefined);
+      }
       if (event.type === 'turn_started') {
         if (activeTrackedTurns.current.has(sessionId)) completeTrackedSpeech(sessionId, 'stale');
         startedPrompt = bindTrackedTurn(pendingTrackedTurns.current, activeTrackedTurns.current, sessionId, event)?.token;
@@ -2704,6 +2709,7 @@ export function useBridge(): UseBridge {
   const setModel = useCallback((model: string) => command({ type: 'set_model', model }), [command]);
   const setReasoningSelection = useCallback((selection: ReasoningSelectionDto) => command({ type: 'set_reasoning_selection', selection }), [command]);
   const setFastMode = useCallback((enabled: boolean) => command({ type: 'set_fast_mode', enabled }), [command]);
+  const setPlanMode = useCallback((enabled: boolean) => command({ type: 'set_plan_mode', enabled }), [command]);
   const setPermissionMode = useCallback((mode: PermissionModeId) => command({ type: 'set_permission_mode', mode }), [command]);
   const initializeProactivity = useCallback(
     (proactivity: boolean, reinitialize?: boolean) => command({ type: 'initialize_proactivity', proactivity, reinitialize }),
@@ -3282,6 +3288,7 @@ export function useBridge(): UseBridge {
     setModel,
     setReasoningSelection,
     setFastMode,
+    setPlanMode,
     setPermissionMode,
     initializeProactivity,
     setProactivityLevel,

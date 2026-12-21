@@ -2,7 +2,7 @@
 // Do not edit. Run scripts/checks/generate-client-protocol.py after updating the pin.
 // Nested DTOs and semantic validation remain in protocol.ts and validation.ts.
 
-// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=a01a30b88764ad4b event_source=d95cf14732b3b6a4
+// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=489871c7b208148f event_source=d95cf14732b3b6a4
 
 import type {
   AccountUsageRowDto,
@@ -195,6 +195,7 @@ export type ClientCommand =
   | { type: 'side_chat_restore'; side_id: string; checkpoint_json: string; events_json: Array<string> }
   | { type: 'data_response'; request_id: string; result_json: string }
   | { type: 'send_audio_prompt'; session_id: string; profile_id: string; model: string; turn_id: number; text: string; wav_base64: string }
+  | { type: 'set_plan_mode'; enabled: boolean }
 ;
 
 export type ClientEvent =
@@ -963,6 +964,7 @@ export const ALL_CLIENT_COMMAND_TYPES: Record<ClientCommand['type'], true> = {
   side_chat_restore: true,
   data_response: true,
   send_audio_prompt: true,
+  set_plan_mode: true,
 };
 
 export const ALL_CLIENT_EVENT_TYPES: Record<ClientEvent['type'], true> = {

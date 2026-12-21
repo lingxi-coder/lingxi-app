@@ -109,11 +109,11 @@ test('fresh connection restores saved permission before publishing connected', a
       return { server_name: 'test', protocol_version: '1', capabilities: { client_protocol_version: '1' } } as any;
     };
     BridgeClient.prototype.sendCommand = function (command) {
-      if (command.type === 'set_permission_mode') {
+      if (command.type === 'set_plan_mode') {
         modeRequested = true;
-        assert.equal(command.mode, 'plan');
+        assert.equal(command.enabled, true);
         assert.equal(instance.connectionState.status, 'connecting');
-        confirm = () => this.emit('event', { type: 'permission_mode_changed', mode: 'plan' });
+        confirm = () => this.emit('event', { type: 'conversation_controls_changed', controls: { plan_active: true } });
       }
     };
     (instance as any).refreshProviderCredentials = async () => [];
@@ -129,4 +129,23 @@ test('fresh connection restores saved permission before publishing connected', a
     BridgeClient.prototype.sendCommand = send;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Plan switches never write Chat preferences or request Full access', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-plan-selection-'));
+  try {
+    for (const mode of ['default', 'auto', 'dontAsk', 'acceptEdits'] as const) {
+      const store = new SettingsStore(dir);
+      store.setLastPermissionMode(mode);
+      const { instance, commands, client } = runtime(store);
+      for (const enabled of [true, true, false]) {
+        const pending = instance.dispatchCommand({ type: 'set_plan_mode', enabled });
+        assert.throws(() => instance.sendPrompt('test'), /Plan change/);
+        client.emit('event', { type: 'conversation_controls_changed', controls: { plan_active: enabled } });
+        await pending;
+        assert.deepEqual(commands.at(-1), { type: 'set_plan_mode', enabled });
+        assert.equal(new SettingsStore(dir).getLastPermissionMode(), mode);
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

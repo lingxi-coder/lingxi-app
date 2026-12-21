@@ -797,6 +797,7 @@
   "desktop_chat_stop_task": "Stop task",
   "desktop_chat_no_output": "(No output yet)",
   "desktop_chat_output_truncated": "…output truncated (%1$d total lines)",
+  "desktop_chat_permission_existing": "Existing configuration",
   "desktop_chat_permission_ask": "Ask for approval",
   "desktop_chat_permission_ask_short": "Ask",
   "desktop_chat_permission_ask_description": "Ask before edits, commands, and external actions",

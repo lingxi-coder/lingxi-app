@@ -383,6 +383,26 @@ export class SessionRuntime {
   private pendingModelSwitch: { model: string; sent: boolean; slash: boolean; turnId?: number; promise: Promise<void>; updateConfirmationTimeout(): void; complete(selected?: string): void; confirmAlias(): void; fail(error: Error): void } | undefined;
   private pendingCompaction: { done: Promise<void>; finish(): void } | undefined;
 
+  private pendingPlanSwitch?: { enabled: boolean; finish(error?: Error): void };
+
+  private applyPlanMode(enabled: boolean): Promise<void> {
+    if (this.pendingPlanSwitch) return Promise.reject(new Error('A Plan change is already in progress.'));
+    const client = this.requireClient();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => finish(new Error('Plan change timed out.')), 10_000);
+      timer.unref();
+      const finish = (error?: Error) => {
+        if (this.pendingPlanSwitch?.finish !== finish) return;
+        this.pendingPlanSwitch = undefined;
+        clearTimeout(timer);
+        if (error) reject(error); else resolve();
+      };
+      this.pendingPlanSwitch = { enabled, finish };
+      try { client.sendCommand({ type: 'set_plan_mode', enabled }); }
+      catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    });
+  }
+
   private pendingPermissionSwitch: {
     mode: PermissionModeId;
     complete(): void;
@@ -402,6 +422,7 @@ export class SessionRuntime {
   } | undefined;
 
   private applyPermissionMode(mode: PermissionModeId, persist: boolean): Promise<void> {
+    if (mode === 'plan') return this.applyPlanMode(true); // Legacy saved preference.
     if (this.pendingPermissionSwitch) return Promise.reject(new Error('A permission mode change is already in progress.'));
     const client = this.requireClient();
     return new Promise<void>((resolve, reject) => {
@@ -3384,6 +3405,13 @@ export class SessionRuntime {
         this.sessionMode = event.mode;
         this.requestAudioSessionContext(client, generation);
       }
+      if (event.type === 'conversation_controls_changed' && this.pendingPlanSwitch
+        && (event.controls.plan_active ?? false) === this.pendingPlanSwitch.enabled) {
+        this.pendingPlanSwitch.finish();
+      }
+      if (event.type === 'error' && event.message.startsWith('set_plan_mode failed:')) {
+        this.pendingPlanSwitch?.finish(new Error(sanitizeDiagnostic(event.message)));
+      }
       if (event.type === 'permission_mode_changed' && event.mode === this.pendingPermissionSwitch?.mode) {
         this.pendingPermissionSwitch.complete();
       }
@@ -3517,8 +3545,8 @@ export class SessionRuntime {
         this.resolvedPermissionIds.add(event.request_id);
         this.clearPendingPermission(event.request_id);
       }
-      // ExitPlanMode restores the session's previous permission mode in the engine.
-      if (event.type === 'tool_use_result' && event.tool === 'ExitPlanMode' && !event.is_error) {
+      // Plan tools can change the session overlay independently of the composer.
+      if (event.type === 'tool_use_result' && (event.tool === 'EnterPlanMode' || event.tool === 'ExitPlanMode') && !event.is_error) {
         try { client.sendCommand({ type: 'get_conversation_controls' }); }
         catch (error) { this.diagnostics.add('warn', 'bridge', `failed to refresh permissions after Plan: ${sanitizeDiagnostic(error)}`); }
       }
@@ -3921,6 +3949,7 @@ export class SessionRuntime {
   }
 
   sendPrompt(text: unknown, images: unknown = [], turnId?: unknown, visualizationContext?: unknown, source?: PromptSource, admission?: PromptAdmission): void | Promise<void> {
+    if (this.pendingPlanSwitch) throw new Error('Wait for the Plan change to finish.');
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
@@ -4435,6 +4464,13 @@ export class SessionRuntime {
     }
     if ((validated.type === 'set_model' || validated.type === 'run_slash_command') && this.pendingModelSwitch) throw new Error('A model switch is already in progress.');
     assertCommandAllowedDuringTurn(validated, this.turnActive);
+    if (validated.type === 'set_plan_mode') {
+      authorize?.();
+      return this.applyPlanMode(validated.enabled);
+    }
+    if (this.pendingPlanSwitch && (validated.type === 'run_slash_command' || validated.type === 'send_audio_prompt')) {
+      throw new Error('Wait for the Plan change to finish.');
+    }
     let fusion: ReturnType<typeof fusionInvocation> = null;
     if (FUSION_AVAILABLE && validated.type === 'run_slash_command') {
       try { fusion = fusionInvocation(validated.raw); }
@@ -4947,6 +4983,7 @@ export class SessionRuntime {
       this.telemetry?.interrupt(next.status === 'error' ? 'error' : 'interrupted');
       this.disconnectedForegroundPending ||= this.activeTurn || this.pendingSlashCommands.size > 0 || this.pendingInteractions > 0 || this.pendingPromptHydrations.size > 0;
       this.pendingDraftModeSnapshot?.fail(new Error('Draft mode restoration was interrupted.'));
+      this.pendingPlanSwitch?.finish(new Error('Plan change was interrupted.'));
       this.pendingPermissionSwitch?.fail(new Error('Permission mode change was interrupted.'));
       this.pendingFastModeSwitch?.fail(new Error('Fast mode change was interrupted.'));
       this.pendingModelSwitch?.fail(new Error('Model switch was interrupted.'));
@@ -5001,6 +5038,7 @@ export class SessionRuntime {
     this.pendingRunBindings.clear();
     this.rejectPendingSessionResume(new Error('session resume was interrupted'));
     this.pendingDraftModeSnapshot?.fail(new Error('Draft mode restoration was interrupted.'));
+    this.pendingPlanSwitch?.finish(new Error('Plan change was interrupted.'));
     this.pendingPermissionSwitch?.fail(new Error('Permission mode change was interrupted.'));
     this.pendingFastModeSwitch?.fail(new Error('Fast mode change was interrupted.'));
     this.pendingModelSwitch?.fail(new Error('Model switch was interrupted.'));

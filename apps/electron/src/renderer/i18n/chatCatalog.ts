@@ -981,6 +981,13 @@ export const chatCatalog: Record<string, Record<string, string>> = {
     "ja": "…出力を省略（全%1$d行）",
     "ko": "…출력 생략됨 (총 %1$d줄)"
   },
+  "desktop_chat_permission_existing": {
+    "zh-Hans": "已有配置",
+    "zh-Hant": "現有設定",
+    "en": "Existing configuration",
+    "ja": "既存の設定",
+    "ko": "기존 설정"
+  },
   "desktop_chat_permission_ask": {
     "zh-Hans": "请求批准",
     "zh-Hant": "要求批准",

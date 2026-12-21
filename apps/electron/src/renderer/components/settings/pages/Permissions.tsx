@@ -98,22 +98,12 @@ export function bypassRowProvenance(): Provenance {
   return 'device';
 }
 
-/**
- * `persist_permission_mode` (`permission/src/persist.rs`) accepts exactly
- * `"default" | "acceptEdits" | "plan" | "dontAsk" | "auto"` and always
- * refuses `"bypassPermissions"` (`Ok(false)`, a deliberate security
- * property — see `bypassRefused` below). `auto` was missing from this list
- * in the first cut of this page (Task 18 fix round 1, Minor) — a user with
- * `auto` already in their file saw a blank `<select>`, and had no way to
- * pick it from here either.
- */
-const DEFAULT_MODE_OPTIONS: { id: string; label: string; danger?: boolean }[] = [
-  { id: 'default', label: "desktop_settings_07f8a52190" },
-  { id: 'plan', label: "desktop_settings_79505cb43f" },
-  { id: 'acceptEdits', label: "settings_permission_mode_accept_edits" },
-  { id: 'dontAsk', label: "desktop_settings_91c1cf103a" },
-  { id: 'auto', label: "desktop_settings_ebd1340f07" },
-  { id: 'bypassPermissions', label: "desktop_settings_ec6040b0a6", danger: true },
+// Keep legacy values intact until an explicit selection. The host still
+// refuses to persist bypassPermissions as a startup default.
+const DEFAULT_MODE_OPTIONS = [
+  { id: 'default', label: 'desktop_chat_permission_ask' },
+  { id: 'auto', label: 'desktop_chat_permission_auto' },
+  { id: 'bypassPermissions', label: 'desktop_chat_permission_full' },
 ];
 
 const BEHAVIOR_SECTIONS: { key: 'allow' | 'deny' | 'ask'; title: string; desc: string }[] = [
@@ -281,6 +271,8 @@ export function Permissions({ bridge, snapshot, editingLayer, onJumpToLayer }: P
             aria-label={tr('settings_parity_default_permission')}
             style={inputStyle(t)}
           >
+            {draft.defaultMode && !DEFAULT_MODE_OPTIONS.some(opt => opt.id === draft.defaultMode) &&
+              <option hidden disabled value={draft.defaultMode}>{tr('desktop_chat_permission_existing')}</option>}
             {DEFAULT_MODE_OPTIONS.map((opt) => <option key={opt.id} value={opt.id}>{tr(opt.label)}</option>)}
           </select>
         </Row>

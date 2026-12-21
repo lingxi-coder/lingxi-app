@@ -763,6 +763,7 @@
   "desktop_chat_stop_task": "작업 중지",
   "desktop_chat_no_output": "(아직 출력 없음)",
   "desktop_chat_output_truncated": "…출력 생략됨 (총 %1$d줄)",
+  "desktop_chat_permission_existing": "기존 설정",
   "desktop_chat_permission_ask": "승인 요청",
   "desktop_chat_permission_ask_short": "확인",
   "desktop_chat_permission_ask_description": "편집, 명령 및 외부 작업 전에 확인",

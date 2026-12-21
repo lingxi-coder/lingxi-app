@@ -920,6 +920,7 @@ async fn set_reasoning_selection_persists_the_desktop_default() {
     let root = tempfile::tempdir().expect("tempdir");
     let handle = Arc::new(MockOrchestratorHandle::new());
     handle.set_conversation_controls(ConversationControls {
+        plan_active: false,
         model_reference: "claude-opus-4-8".into(),
         permission: PermissionControlState {
             requested: "default".into(),
@@ -1100,6 +1101,7 @@ async fn control_commands_synchronize_snapshots_while_a_turn_is_active() {
     for (command, model, permission, reasoning, fast) in cases {
         let handle = Arc::new(MockOrchestratorHandle::new());
         handle.set_conversation_controls(ConversationControls {
+            plan_active: false,
             model_reference: "claude-opus-4-8".into(),
             permission: PermissionControlState {
                 requested: "default".into(),
@@ -1686,6 +1688,7 @@ async fn refresh_slash_commands_applies_mod_descriptions_to_live_catalog() {
 #[tokio::test]
 async fn desktop_plan_enables_plan_state_and_runs_the_argument_as_a_turn() {
     let handle = Arc::new(ResumingHandle::new());
+    handle.set_current_permission_mode("auto").await;
     let router = EngineCommandRouter::new(
         handle.clone() as Arc<dyn OrchestratorHandle>,
         Arc::new(MockTaskRegistry { rows: vec![] }) as Arc<dyn TaskRegistryHandle>,
@@ -1709,13 +1712,10 @@ async fn desktop_plan_enables_plan_state_and_runs_the_argument_as_a_turn() {
     );
     assert_eq!(
         handle.current_permission_mode().await.as_deref(),
-        Some("plan")
+        Some("auto")
     );
     assert!(handle.current_plan_mode().await);
-    assert_eq!(
-        handle.operation_log().await,
-        vec!["set_permission_mode:plan", "set_plan_mode:true"]
-    );
+    assert_eq!(handle.operation_log().await, vec!["set_plan_mode:true"]);
 }
 
 #[tokio::test]
@@ -2840,18 +2840,17 @@ async fn resume_session_sets_plan_state_before_replay() {
     assert_eq!(
         handle.operation_log().await,
         vec![
-            "set_permission_mode:plan".to_string(),
             "set_plan_mode:true".to_string(),
             "resume_session".to_string(),
         ]
     );
     assert_eq!(
         *handle.resume_context.lock().await,
-        Some((Some("plan".to_string()), true))
+        Some((Some("acceptEdits".to_string()), true))
     );
     assert_eq!(
         handle.current_permission_mode().await.as_deref(),
-        Some("plan")
+        Some("acceptEdits")
     );
     assert!(handle.current_plan_mode().await);
     assert!(matches!(
@@ -2898,11 +2897,7 @@ async fn resume_session_rolls_back_plan_preset_when_plan_mode_enable_fails() {
 
     assert_eq!(
         handle.operation_log().await,
-        vec![
-            "set_permission_mode:plan".to_string(),
-            "set_plan_mode:true".to_string(),
-            "set_permission_mode:acceptEdits".to_string(),
-        ]
+        vec!["set_plan_mode:true".to_string(),]
     );
     assert!(handle.resume_context.lock().await.is_none());
     assert_eq!(
@@ -2917,7 +2912,7 @@ async fn resume_session_rolls_back_plan_preset_when_plan_mode_enable_fails() {
 }
 
 #[tokio::test]
-async fn resume_session_does_not_adopt_when_plan_permission_preset_fails() {
+async fn resume_session_does_not_reselect_permissions_while_already_planning() {
     let root = tempfile::tempdir().unwrap();
     let session_id = seed_plan_replay_session(root.path());
     let handle = Arc::new(ResumingHandle::new());
@@ -2949,21 +2944,17 @@ async fn resume_session_does_not_adopt_when_plan_permission_preset_fails() {
         )
         .await;
 
-    assert_eq!(
-        handle.operation_log().await,
-        vec!["set_permission_mode:plan".to_string()]
-    );
-    assert!(handle.resume_context.lock().await.is_none());
+    assert!(handle
+        .operation_log()
+        .await
+        .iter()
+        .all(|op| !op.starts_with("set_permission_mode:")));
+    assert!(handle.resume_context.lock().await.is_some());
     assert_eq!(
         handle.current_permission_mode().await.as_deref(),
         Some("acceptEdits")
     );
     assert!(handle.current_plan_mode().await);
-    assert!(matches!(
-        sink.events().await.as_slice(),
-        [ClientEvent::Error { message, .. }]
-            if message.display().contains("resume plan permission mode failed")
-    ));
 }
 
 #[tokio::test]
@@ -3002,16 +2993,14 @@ async fn resume_session_rolls_back_plan_state_when_replay_fails() {
     assert_eq!(
         handle.operation_log().await,
         vec![
-            "set_permission_mode:plan".to_string(),
             "set_plan_mode:true".to_string(),
             "resume_session".to_string(),
             "set_plan_mode:false".to_string(),
-            "set_permission_mode:acceptEdits".to_string(),
         ]
     );
     assert_eq!(
         *handle.resume_context.lock().await,
-        Some((Some("plan".to_string()), true))
+        Some((Some("acceptEdits".to_string()), true))
     );
     assert_eq!(
         handle.current_permission_mode().await.as_deref(),

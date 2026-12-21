@@ -313,6 +313,7 @@ export function validateClientCommand(value: unknown, workspace?: string, sideCo
       const child = object(JSON.parse(command_json));
       const childType = child['type'];
       if (typeof childType !== 'string' || !SIDE_CHAT_COMMAND_TYPES.has(childType)) throw new Error('command is not allowed in Side Chat');
+      if (childType === 'set_plan_mode') validateClientCommand(child);
       if (childType === 'refresh_listings') {
         const listing = validateClientCommand(child);
         if (listing.type !== 'refresh_listings' || listing.which.some((entry) => entry.type !== 'slash_commands')) {
@@ -396,6 +397,10 @@ export function validateClientCommand(value: unknown, workspace?: string, sideCo
     case 'set_model':
       exactKeys(input, ['type', 'model']);
       return { type, model: string(input['model'], 'model', 256) };
+    case 'set_plan_mode':
+      exactKeys(input, ['type', 'enabled']);
+      if (typeof input['enabled'] !== 'boolean') throw new Error('invalid plan mode enabled flag');
+      return { type, enabled: input['enabled'] };
     case 'set_permission_mode': {
       exactKeys(input, ['type', 'mode']);
       // Type-check BEFORE the allow-list: String(mode) coercion would let a
@@ -656,7 +661,8 @@ export function assertCommandAllowedDuringTurn(command: ClientCommand, turnActiv
   if (
     turnActive
     && (
-      command.type === 'set_fast_mode'
+      command.type === 'set_plan_mode'
+      || command.type === 'set_fast_mode'
       || (command.type === 'run_slash_command' && !/^\/btw(?:\s|$)/.test(command.raw) && !isGoalClearCommand(command.raw))
       || command.type === 'force_compact'
       || command.type === 'new_session'
@@ -723,4 +729,4 @@ export function isAllowedIpcSender(
   }
 }
 
-const SIDE_CHAT_COMMAND_TYPES = new Set(['send_prompt', 'cancel', 'approve_permission', 'deny_permission', 'answer_ask_user_question', 'cancel_ask_user_question', 'set_model', 'list_models', 'get_conversation_controls', 'refresh_listings', 'set_reasoning_selection', 'set_fast_mode', 'set_permission_mode', 'run_slash_command', 'force_compact']);
+const SIDE_CHAT_COMMAND_TYPES = new Set(['send_prompt', 'cancel', 'approve_permission', 'deny_permission', 'answer_ask_user_question', 'cancel_ask_user_question', 'set_model', 'list_models', 'get_conversation_controls', 'refresh_listings', 'set_reasoning_selection', 'set_fast_mode', 'set_plan_mode', 'set_permission_mode', 'run_slash_command', 'force_compact']);

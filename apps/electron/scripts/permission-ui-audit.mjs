@@ -219,7 +219,7 @@ try {
     };
   })()`);
 
-  await selectMode('Accept edits');
+  await selectMode('Approve for me');
   await selectMode('Full access');
   const fullAccessLabel = await evaluate(page, `document.querySelector('button[aria-label^="Permission mode:"]')?.getAttribute('aria-label')`);
   await selectMode('Ask for approval');

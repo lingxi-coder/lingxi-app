@@ -30,9 +30,14 @@ const render = (element: React.ReactElement) => renderToStaticMarkup(React.creat
 
 test('compaction labels use the selected language without exposing internal metrics', () => {
   for (const locale of DESKTOP_LOCALES) inLocale(locale, () => {
-    for (const phase of ['queued', 'preparing', 'summarizing', 'restoring']) {
+    for (const [phase, key] of Object.entries({
+      queued: 'chat_compaction_waiting',
+      preparing: 'chat_compaction_preparing',
+      summarizing: 'chat_compaction_summarizing',
+      restoring: 'chat_compaction_restoring',
+    })) {
       const html = render(React.createElement(CompactionStatus, { item: { type: 'compaction', id: 'running', status: 'running', phase } }));
-      assert.ok(html.includes(textHTML(translate('chat_compacting_context', locale))), `${locale}: ${phase}`);
+      assert.ok(html.includes(textHTML(translate(key, locale))), `${locale}: ${phase}`);
       assert.doesNotMatch(html, /desktop_ui_|chat_compaction_/);
     }
     for (const phase of ['future-phase', 'constructor']) {

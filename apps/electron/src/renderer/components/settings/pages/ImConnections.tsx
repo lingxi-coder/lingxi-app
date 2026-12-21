@@ -41,7 +41,7 @@ const ids: Record<string, string> = {
 export function ImConnections() {
   const t = useT();
   const zh = currentLocale().startsWith('zh');
-  const tr = (cn: string, en: string) => (zh ? cn : en);
+  const pickText = (chinese: string, english: string) => (zh ? chinese : english);
   const labels: Record<ImStatus, string> = zh
     ? {
         stopped: '已停止',
@@ -136,18 +136,18 @@ export function ImConnections() {
     return (
       <p role="status">
         {error || disconnected || !api
-          ? tr('桌面连接服务不可用', 'Desktop service unavailable')
-          : tr('读取配置中…', 'Loading…')}
+          ? pickText('桌面连接服务不可用', 'Desktop service unavailable')
+          : pickText('读取配置中…', 'Loading…')}
       </p>
     );
   const active = !['stopped', 'failed'].includes(row.status);
   const local = selected === 'fakechat';
   const canOpen = local && row.status === 'running' && !disconnected;
   const statusLabel = (status: ImStatus, isLocal: boolean) => {
-    if (disconnected) return tr('状态不可用', 'Status unavailable');
+    if (disconnected) return pickText('状态不可用', 'Status unavailable');
     if (isLocal && status === 'failed')
-      return tr('无法监听，请检查端口或重新启动', 'Unavailable. Check the port or restart.');
-    if (isLocal && status === 'retrying') return tr('正在重新检查端口', 'Rechecking port');
+      return pickText('无法监听，请检查端口或重新启动', 'Unavailable. Check the port or restart.');
+    if (isLocal && status === 'retrying') return pickText('正在重新检查端口', 'Rechecking port');
     return labels[status];
   };
   const dirty = Object.keys(draft).length > 0;
@@ -176,7 +176,7 @@ export function ImConnections() {
       <div className="im-settings" style={{ display: 'grid', gap: 14 }}>
         <div style={flex}>
           <select
-            aria-label={tr('渠道', 'Channel')}
+            aria-label={pickText('渠道', 'Channel')}
             style={{ ...input, flex: 1 }}
             value={selected}
             disabled={busy}
@@ -193,7 +193,7 @@ export function ImConnections() {
                   {c.label} ·{' '}
                   {item?.revision
                     ? statusLabel(item.status, c.id === 'fakechat')
-                    : tr('未配置', 'Not configured')}
+                    : pickText('未配置', 'Not configured')}
                 </option>
               );
             })}
@@ -207,25 +207,25 @@ export function ImConnections() {
         </div>
         <div style={{ color: t.text2 }}>
           {selected === 'fakechat'
-            ? tr(
+            ? pickText(
                 '本机模拟回声，不调用模型或外部账号。启动后点击「打开本地聊天」。',
                 'Local echo only. Start Fakechat and choose Open local chat. No model or external account.',
               )
-            : tr(
+            : pickText(
                 '只接收白名单内的文字消息。消息会发送至当前模型，回复发回原会话。多个 ID 用英文逗号分隔。',
                 'Only listed senders can use the selected model. Replies return to the original chat. Separate IDs with commas.',
               )}
           {['matrix', 'slack'].includes(selected) &&
-            tr(' 共享空间内的回复对其他成员可见。', ' Shared room replies are public to members.')}
+            pickText(' 共享空间内的回复对其他成员可见。', ' Shared room replies are public to members.')}
           {selected === 'imessage' &&
-            tr(
+            pickText(
               ' 仅限 macOS，需要信息 App、完全磁盘访问和自动化授权。',
               ' Requires Messages, Full Disk Access and Automation on macOS.',
             )}
           {selected === 'weixin' &&
-            tr(' 使用已绑定的 iLink 机器人，仅支持私聊。', ' Requires a bound iLink bot. DMs only.')}
+            pickText(' 使用已绑定的 iLink 机器人，仅支持私聊。', ' Requires a bound iLink bot. DMs only.')}
           {channel.kind === 'hook' &&
-            tr(' 平台回调需通过 HTTPS 转发到下方地址。', ' Forward HTTPS callbacks to the address below.')}
+            pickText(' 平台回调需通过 HTTPS 转发到下方地址。', ' Forward HTTPS callbacks to the address below.')}
         </div>
         <form
           autoComplete="off"
@@ -248,7 +248,7 @@ export function ImConnections() {
                 readOnly={active || busy}
                 placeholder={
                   row.saved.includes(k)
-                    ? tr('已加密保存，留空保留', 'Saved securely. Leave blank to keep')
+                    ? pickText('已加密保存，留空保留', 'Saved securely. Leave blank to keep')
                     : k === 'ALLOW'
                       ? ids[selected]
                       : k === 'SERVER'
@@ -274,7 +274,7 @@ export function ImConnections() {
                 style={dirty || !row.revision ? primary : button}
                 disabled={busy || active || disconnected || (!dirty && !!row.revision)}
               >
-                {tr('保存配置', 'Save')}
+                {pickText('保存配置', 'Save')}
               </button>
             )}
             {local ? (
@@ -285,7 +285,7 @@ export function ImConnections() {
                   disabled={busy || disconnected || active || !row.revision || dirty}
                   onClick={() => void act('start')}
                 >
-                  {tr('启动', 'Start')}
+                  {pickText('启动', 'Start')}
                 </button>
                 <button
                   type="button"
@@ -293,7 +293,7 @@ export function ImConnections() {
                   disabled={busy || disconnected || !active || row.status === 'stopping'}
                   onClick={() => void act('stop')}
                 >
-                  {tr('停止', 'Stop')}
+                  {pickText('停止', 'Stop')}
                 </button>
                 <button
                   type="button"
@@ -301,7 +301,7 @@ export function ImConnections() {
                   disabled={busy || !canOpen}
                   onClick={() => void act('open')}
                 >
-                  {tr('打开本地聊天', 'Open local chat')}
+                  {pickText('打开本地聊天', 'Open local chat')}
                 </button>
               </>
             ) : (
@@ -311,7 +311,7 @@ export function ImConnections() {
                 disabled={busy || row.status === 'stopping' || (!active && (!row.revision || dirty))}
                 onClick={() => void act(active ? 'stop' : 'start')}
               >
-                {active ? tr('停止', 'Stop') : tr('启动', 'Start')}
+                {active ? pickText('停止', 'Stop') : pickText('启动', 'Start')}
               </button>
             )}
             {!active && row.revision && (
@@ -321,19 +321,19 @@ export function ImConnections() {
                 disabled={busy}
                 onClick={() => (confirm ? void act('remove') : setConfirm(true))}
               >
-                {confirm ? tr('确认移除配置', 'Confirm removal') : tr('移除', 'Remove')}
+                {confirm ? pickText('确认移除配置', 'Confirm removal') : pickText('移除', 'Remove')}
               </button>
             )}
             {confirm && (
               <button type="button" style={button} onClick={() => setConfirm(false)}>
-                {tr('取消', 'Cancel')}
+                {pickText('取消', 'Cancel')}
               </button>
             )}
           </div>
         </form>
         {error && (
           <div role="alert" style={{ color: t.danger }}>
-            {tr(
+            {pickText(
               '操作失败，请检查必填项、端口、安全存储和渠道状态。',
               'Action failed. Check required fields, port, secure storage and channel status.',
             )}
@@ -341,10 +341,10 @@ export function ImConnections() {
         )}
         <div style={{ borderTop: '1px solid ' + t.border, paddingTop: 15 }}>
           <strong>
-            {tr('当前会话', 'Active sessions')} · {row.sessions.length}
+            {pickText('当前会话', 'Active sessions')} · {row.sessions.length}
           </strong>
           <p style={{ color: t.text3, margin: '6px 0' }}>
-            {tr(
+            {pickText(
               '重启后保留会话和暂停状态。重置会解除绑定，下次消息会新建会话，历史记录仍保留。',
               'Bindings and pauses survive restarts. Reset starts a new conversation on the next message and keeps prior transcripts.',
             )}
@@ -356,7 +356,7 @@ export function ImConnections() {
                 <div style={{ flex: 1, minWidth: 120, overflowWrap: 'anywhere' }}>
                   {s.sender} · {s.room}
                   <div style={{ color: t.text3 }}>
-                    {s.count} {tr('次回复', 'replies')} · {new Date(s.updated).toLocaleTimeString()}
+                    {s.count} {pickText('次回复', 'replies')} · {new Date(s.updated).toLocaleTimeString()}
                   </div>
                 </div>
                 <button
@@ -364,10 +364,10 @@ export function ImConnections() {
                   disabled={busy}
                   onClick={() => void act(s.paused ? 'resume' : 'pause', s.key)}
                 >
-                  {s.paused ? tr('恢复', 'Resume') : tr('暂停', 'Pause')}
+                  {s.paused ? pickText('恢复', 'Resume') : pickText('暂停', 'Pause')}
                 </button>
                 <button style={button} disabled={busy} onClick={() => void act('reset', s.key)}>
-                  {tr('重置', 'Reset')}
+                  {pickText('重置', 'Reset')}
                 </button>
               </div>
             ))}

@@ -340,8 +340,11 @@ export class BotsUi {
         if (!skillAdditions) return present(await service.update(owner, expected, changes));
         const batch = await content.prepareSkills(owner, skillAdditions, changes.workspaces, true);
         try {
-          const profile = changes.skillProfile;
+          // Older editors omit an unchanged selection. Rebase it onto final
+          // import names under the same revision check as the staged files.
+          const profile = changes.skillProfile ?? structuredClone(service.get(owner).skillProfile);
           if (profile?.mode === 'custom') {
+            changes.skillProfile = profile;
             const manual = new Set(batch.skills.filter(s => s.manualOnly).map(s => 'user/' + s.name));
             const names = new Map(batch.skills.map((item, i) => ['user/' + skillAdditions[i]!.name, 'user/' + item.name]));
             profile.enabled = [...new Set(profile.enabled.map(id => names.get(id) ?? id).filter(id => !manual.has(id)))];

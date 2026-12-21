@@ -89,7 +89,7 @@ fn previous_workflow_id(command: &SlashCommand, name: &str) -> Option<String> {
 }
 
 impl Profile {
-    fn allows(&self, command: &SlashCommand) -> bool {
+    pub(crate) fn allows(&self, command: &SlashCommand) -> bool {
         if !catalog_skill(command) || command.disable_model_invocation {
             return false;
         }
@@ -114,8 +114,7 @@ impl Profile {
 
     pub(crate) fn apply(self, registry: &mut CommandRegistry) {
         registry.set_session_skill_filter(move |command| self.allows(command));
-        // Replace the temporary deny-all used during Bot assembly. The
-        // native allowlist's alias/suffix expansion is not a Bot selection.
+        // Use exact Bot selections without native allowlist suffix expansion.
         registry.set_session_skill_allowlist(None);
     }
 }
@@ -133,17 +132,7 @@ pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Re
         incomplete |= !imports::preview_plugins(&mut sources).await;
         // The Runtime resolves collisions before exposing its registry. Keep
         // that ordering and flag a newly bound project with a hidden namesake.
-        let mut project_names = HashSet::new();
-        if !sources.managed_only {
-            let project = root.join(branding::DOT_DIR).join("skills");
-            if let Ok(mut dirs) = tokio::fs::read_dir(project).await {
-                while let Some(item) = dirs.next_entry().await? {
-                    if item.file_type().await?.is_dir() && item.path().join("SKILL.md").is_file() {
-                        project_names.insert(item.file_name().to_string_lossy().into_owned());
-                    }
-                }
-            }
-        }
+        let project_names = sources.project_names;
         for row in rows(&sources.registry, false) {
             let current = skills
                 .entry(row["id"].as_str().unwrap().to_owned())

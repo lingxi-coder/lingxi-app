@@ -4,7 +4,7 @@ import test from 'node:test';
 import { BOT_CONFLICT_MESSAGE, type BotMemoryEntryUi, type BotSkillUi, type BotUi, type BotsApi, type BotsAvailability } from '../src/shared/bots';
 import { BotEditorController, botEditorDirty } from '../src/renderer/bridge/botEditor';
 import { BOT_MEMORY_MAX_BYTES, BotMemoryController, botMemoryProblem } from '../src/renderer/bridge/botMemory';
-import { BotSkillsController, customSkills, importCandidates, selectedSkills } from '../src/renderer/bridge/botSkills';
+import { BotSkillsController, importCandidates } from '../src/renderer/bridge/botSkills';
 import { BotsController, sandboxOf } from '../src/renderer/bridge/botsStore';
 
 function bot(overrides: Partial<BotUi> = {}): BotUi {
@@ -456,20 +456,6 @@ test('only the skills a Bot does not have yet are offered for import', () => {
   assert.deepEqual(importCandidates(OWNER_SKILLS, [{ name: 'review' }]).map((skill) => skill.name), ['commit', 'translate']);
   assert.deepEqual(importCandidates(OWNER_SKILLS, OWNER_SKILLS), []);
   assert.deepEqual(importCandidates([], [{ name: 'review' }]), []);
-});
-
-test('switching one skill snapshots the entire template and retains unavailable custom selections', () => {
-  const rows = [
-    { id: 'bundled/local-app', name: 'local-app', source: 'bundled', chat: false, code: true, loaded: 1 },
-    { id: 'user/brief', name: 'brief', source: 'user', chat: true, code: true, loaded: 0 },
-  ];
-  const chat = selectedSkills({ mode: 'chat' }, rows);
-  assert.deepEqual([...chat], ['user/brief']);
-  assert.deepEqual([...selectedSkills({ mode: 'code' }, rows)], ['bundled/local-app', 'user/brief']);
-  assert.deepEqual(customSkills(chat, 'bundled/local-app'), { mode: 'custom', enabled: ['bundled/local-app', 'user/brief'] });
-  assert.deepEqual(customSkills(chat, 'user/brief'), { mode: 'custom', enabled: [] });
-  const saved = selectedSkills({ mode: 'custom', enabled: ['brief', 'pending'] }, rows);
-  assert.deepEqual(customSkills(saved, 'user/brief'), { mode: 'custom', enabled: ['pending'] });
 });
 
 test('importing lists the owner\'s skills the Bot lacks, copies the chosen one once, and shows it among the Bot\'s own', async () => {

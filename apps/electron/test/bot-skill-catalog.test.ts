@@ -13,8 +13,8 @@ const entry = (name: string, loaded: boolean | null) => ({
 });
 const read = (...rows: unknown[]) => async () => JSON.stringify({ botSkills: rows });
 
-test('colliding workspace skills retain stable individual switches in either session order', async () => {
-  const first = { ...entry('notes', true), source: 'project', id: 'project/first/notes', workspace: 'A', description: 'First' };
+test('same-name workspace switches survive session reordering, offline edits and legacy migration', async () => {
+  const first = { ...entry('notes', true), source: 'project', id: 'project/first/notes', previousId: 'project/notes', workspace: 'A', description: 'First' };
   const second = { ...first, id: 'project/second/notes', workspace: 'B', description: 'Second', loaded: false };
   const collect = (reverse: boolean) => collectBotSkills(read(first, second), reverse
     ? [read(second), read(first)] : [read(first), read(second)]);
@@ -23,7 +23,13 @@ test('colliding workspace skills retain stable individual switches in either ses
   assert.deepEqual(entries.map(row => [row.workspace, row.description, row.loaded]), [['A', 'First', 1], ['B', 'Second', 0]]);
   const base = selectedSkills({ mode: 'code' }, entries);
   assert.deepEqual(customSkills(base, first.id), { mode: 'custom', enabled: [second.id] });
-  assert.deepEqual(selectedSkills({ mode: 'custom', enabled: ['notes'] }, entries), base);
+  for (const enabled of [['project/notes'], ['notes']]) {
+    const profile = { mode: 'custom' as const, enabled };
+    assert.deepEqual(selectedSkills(profile, entries), base);
+    const partial = selectedSkills(profile, [entries[0]!], true);
+    const changed = customSkills(partial, 'bundled/simplify');
+    assert.deepEqual(selectedSkills(changed, entries), new Set([...base, 'bundled/simplify']));
+  }
 });
 
 test('settings observe completion from their Bot only and unsubscribe when closed', async () => {
@@ -45,17 +51,21 @@ test('settings observe completion from their Bot only and unsubscribe when close
   assert.equal(publish, undefined);
 });
 
-test('only explicitly chosen account prompts and no manual commands are selected by the editor', async () => {
-  const ordinary = { ...entry('daily', false), loaded: 0, chat: true };
+test('template edits keep unavailable selections and exclude account and manual prompts until explicitly chosen', () => {
+  const ordinary = { ...entry('daily', false), id: 'user/daily', source: 'user', loaded: 0, chat: true };
+  const codeOnly = { ...entry('local-app', true), loaded: 1 };
   const account = { ...ordinary, id: 'account/a/lingxi-skills:daily', name: 'lingxi-skills:daily', source: 'account' };
   const manual = { ...ordinary, id: 'bundled/debug', name: 'debug', manualOnly: true };
-  const rows = [ordinary, account, manual];
-  assert.deepEqual([...selectedSkills({ mode: 'custom', enabled: [manual.id, 'debug', 'offline'] }, rows)], ['offline']);
-  for (const mode of ['chat', 'code'] as const) {
-    const selected = selectedSkills({ mode }, rows);
-    assert.deepEqual([...selected], [ordinary.id]);
-    assert.deepEqual(customSkills(selected, account.id), { mode: 'custom', enabled: [account.id, ordinary.id] });
-  }
+  const rows = [ordinary, codeOnly, account, manual];
+  const chat = selectedSkills({ mode: 'chat' }, rows);
+  const code = selectedSkills({ mode: 'code' }, rows);
+  assert.deepEqual(chat, new Set([ordinary.id]));
+  assert.deepEqual(code, new Set([ordinary.id, codeOnly.id]));
+  assert.deepEqual(customSkills(chat, codeOnly.id), { mode: 'custom', enabled: [codeOnly.id, ordinary.id] });
+  assert.deepEqual(customSkills(chat, account.id), { mode: 'custom', enabled: [account.id, ordinary.id] });
+  assert.deepEqual(customSkills(chat, ordinary.id), { mode: 'custom', enabled: [] });
+  const saved = selectedSkills({ mode: 'custom', enabled: [manual.id, 'debug', 'daily', 'offline'] }, rows);
+  assert.deepEqual(customSkills(saved, ordinary.id), { mode: 'custom', enabled: ['offline'] });
 });
 
 test('live skill status counts each responding session once, including runtime-only and disabled entries', async () => {

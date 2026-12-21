@@ -1159,20 +1159,30 @@ export class SessionRuntime {
 
   private readonly modelCatalogWaiters = new Set<(event: Extract<ClientEvent, { type: 'model_list' }>) => void>();
 
-  private pendingBotSkills?: { id: string; applying: boolean; generation: number; promise: Promise<string>; finish(json?: string): void };
+  private pendingBotSkills?: { id: string; applying: boolean; generation: number; promise: Promise<string>; renew(): void; finish(json?: string): void };
 
   /** A detached Bot engine has no verified launch configuration in this host. */
   get needsBotReconciliation(): boolean {
     return !!this.adoptedPid && this.connectedBotLaunchKey === null && this.state.status === 'connected';
   }
 
+  get externallyOwnedBotProcess(): boolean {
+    return !!this.adoptedPid && !this.adoptedProcessOwned;
+  }
+
   get canUpdateSideChatSkills(): boolean {
-    return this.liveSideChats.size > 0 && !this.turnActive && !this.isStarting && !this.hasWorkBeyondSideChats;
+    return (this.liveSideChats.size > 0 || this.externallyOwnedBotProcess)
+      && this.state.status === 'connected' && !this.turnActive && !this.isStarting && !this.hasWorkBeyondSideChats
+      && !this.pendingBotSkills?.applying && !this.pendingSideWork.size && !this.runningSides.size
+      && !this.compactingSides.size && !this.sideInteractions.size;
   }
 
   async applySideChatSkills(profile: import('../shared/bots.js').BotSkillProfile, key: string, reload: boolean): Promise<void> {
     if (!this.canUpdateSideChatSkills) throw new Error('Side Chat settings are busy');
     const generation = this.generation;
+    // A timed-out write may already have taken effect. Keep the launch key
+    // unknown until this exact generation acknowledges the requested state.
+    this.connectedBotLaunchKey = null;
     await this.readBotSkills(profile, reload);
     if (generation !== this.generation) throw new Error('The Bot session changed while saving');
     this.connectedBotLaunchKey = key;
@@ -1196,7 +1206,7 @@ export class SessionRuntime {
     const client = this.requireClient();
     const id = randomUUID();
     // A reload or a profile update supersedes the response, not the readers.
-    // Share the same deadline. Earlier replies cannot complete the new read.
+    // A mutation owns a fresh deadline. Late response IDs cannot satisfy it.
     const send = () => client.sendCommand({ type: 'skill_admin', command: profile
       ? { action: 'apply_bot_skill_profile', payload_json: JSON.stringify({ id, profile, reload }) }
       : { action: 'get_bot_skills', payload_json: id } });
@@ -1204,7 +1214,11 @@ export class SessionRuntime {
     if (pending?.generation === this.generation) {
       // A commands_changed notification emitted by the reload itself
       // must never replace the acknowledgement of a pending update.
-      if (pending.applying && !profile) return pending.promise;
+      if (pending.applying) {
+        if (profile) return Promise.reject(new Error('Bot skills are already updating'));
+        return pending.promise;
+      }
+      if (profile) pending.renew();
       pending.applying = !!profile;
       pending.id = id;
       try { send(); } catch { pending.finish(); }
@@ -1212,6 +1226,7 @@ export class SessionRuntime {
     }
     pending?.finish();
     let finish!: (json?: string) => void;
+    let renew!: () => void;
     const promise = new Promise<string>((resolve, reject) => {
       finish = (json?: string) => {
         clearTimeout(timer);
@@ -1219,9 +1234,10 @@ export class SessionRuntime {
         if (json !== undefined) resolve(json);
         else reject(new Error('Bot skill catalog unavailable'));
       };
-      const timer = setTimeout(finish, 5000);
+      let timer = setTimeout(finish, 5000);
+      renew = () => { clearTimeout(timer); timer = setTimeout(finish, 5000); };
     });
-    this.pendingBotSkills = { id, applying: !!profile, generation: this.generation, promise, finish };
+    this.pendingBotSkills = { id, applying: !!profile, generation: this.generation, promise, renew, finish };
     try { send(); } catch { finish(); }
     return promise;
   }
@@ -2452,6 +2468,48 @@ export class SessionRuntime {
   }
   private readonly sideCommands = new Map<string, Set<string>>();
   private readonly liveSideChats = new Set<string>();
+  private readonly pendingSideWork = new Map<string, { side: string; turn?: number }>();
+  private readonly runningSides = new Set<string>();
+  private readonly compactingSides = new Set<string>();
+  private readonly sideInteractions = new Map<string, Set<number>>();
+
+  private clearSideWork(id: string): void {
+    this.runningSides.delete(id);
+    this.compactingSides.delete(id);
+    this.sideInteractions.delete(id);
+    for (const [request, work] of this.pendingSideWork) if (work.side === id) this.pendingSideWork.delete(request);
+  }
+
+  private observeSideWork(id: string, event: ClientEvent, replay = false): void {
+    if (event.type === 'side_chat_permission' || event.type === 'ask_user_question') {
+      const requests = this.sideInteractions.get(id) ?? new Set<number>();
+      requests.add(event.request.request_id);
+      this.sideInteractions.set(id, requests);
+    } else if (event.type === 'permission_request_resolved' || event.type === 'ask_user_question_resolved') {
+      const requests = this.sideInteractions.get(id);
+      requests?.delete(event.request_id);
+      if (!requests?.size) this.sideInteractions.delete(id);
+    } else if (event.type === 'turn_started' || event.type === 'slash_command_result') {
+      if (!replay) {
+        for (const [request, work] of this.pendingSideWork) {
+          if (work.side === id && (work.turn === undefined || event.turn_id === undefined || work.turn === event.turn_id)) {
+            this.pendingSideWork.delete(request);
+            break;
+          }
+        }
+      }
+      if (event.type === 'turn_started') this.runningSides.add(id);
+    } else if (event.type === 'turn_ended' || event.type === 'session_ended') {
+      this.runningSides.delete(id);
+      this.compactingSides.delete(id);
+      this.sideInteractions.delete(id);
+    } else if (event.type === 'compaction_status' && event.phase === 'preparing') {
+      this.compactingSides.add(id);
+    } else if (event.type === 'compaction_completed'
+        || (event.type === 'compaction_status' && ['complete', 'error', 'cancelled', 'skipped'].includes(event.phase))) {
+      this.compactingSides.delete(id);
+    }
+  }
   private readonly pendingSideCreates = new Set<string>();
 
   private assertNoLiveSideChats(): void {
@@ -2593,6 +2651,7 @@ export class SessionRuntime {
           throw new Error('The new durable draft UUID is already owned.');
         }
         this.launchDir = reusable.launchDir;
+        this.connectedBotLaunchKey = null;
         this.adoptedPid = reusable.pid;
         this.adoptedProcessOwned = reusable.ownedProcess;
         this.activeWorkspace = this.projectPath;
@@ -3193,11 +3252,23 @@ export class SessionRuntime {
       if (event.type === 'side_chat_created') { this.pendingSideCreates.delete(event.request_id); this.liveSideChats.add(event.side_id); }
       if (event.type === 'side_chat_error' && event.request_id) this.pendingSideCreates.delete(event.request_id);
       if (event.type === 'side_chat_list') { this.pendingSideCreates.clear(); this.liveSideChats.clear(); for (const id of event.side_ids) this.liveSideChats.add(id); }
-      if (event.type === 'side_chat_snapshot') this.liveSideChats.add(event.side_id);
+      if (event.type === 'side_chat_error' && event.request_id) this.pendingSideWork.delete(event.request_id);
+      if (event.type === 'side_chat_permission') this.observeSideWork(event.side_id, event);
+      if (event.type === 'side_chat_snapshot') {
+        this.liveSideChats.add(event.side_id);
+        try {
+          const events = event.events_json.map(json => JSON.parse(json) as ClientEvent);
+          this.runningSides.delete(event.side_id);
+          this.compactingSides.delete(event.side_id);
+          this.sideInteractions.delete(event.side_id);
+          for (const inner of events) this.observeSideWork(event.side_id, inner, true);
+        } catch { /* Retain the last known activity for a malformed snapshot. */ }
+      }
       if (event.type === 'side_chat_event' && this.liveSideChats.has(event.side_id)) {
         // Only the child runtime can advertise additional commands. Never use the parent's catalog.
         try {
           const inner = JSON.parse(event.event_json) as ClientEvent;
+          this.observeSideWork(event.side_id, inner);
           if (inner.type === 'slash_command_catalog' || inner.type === 'commands_changed') {
             this.sideCommands.set(event.side_id, new Set(inner.commands.flatMap(entry => [entry.name, ...(entry.aliases ?? [])])));
           }
@@ -3205,9 +3276,13 @@ export class SessionRuntime {
       }
       if (event.type === 'side_chat_list') {
         for (const id of this.sideCommands.keys()) if (!this.liveSideChats.has(id)) this.sideCommands.delete(id);
+        for (const id of [...this.runningSides, ...this.compactingSides, ...this.sideInteractions.keys(), ...Array.from(this.pendingSideWork.values(), work => work.side)]) {
+          if (!this.liveSideChats.has(id)) this.clearSideWork(id);
+        }
       }
       if (event.type === 'side_chat_ended') {
         this.liveSideChats.delete(event.side_id);
+        this.clearSideWork(event.side_id);
         this.sideCommands.delete(event.side_id);
       }
       if (event.type.startsWith('side_chat_')) {
@@ -4512,9 +4587,16 @@ export class SessionRuntime {
       const client = this.requireClient();
       if (validated.type === 'side_chat_end') this.sideChatRecovery.requestEnd(validated.side_id);
       if (validated.type === 'side_chat_create') this.pendingSideCreates.add(validated.request_id);
+      if (validated.type === 'side_chat_submit') {
+        const child = JSON.parse(validated.command_json);
+        if (child.type === 'send_prompt' || child.type === 'run_slash_command') {
+          this.pendingSideWork.set(validated.request_id, { side: validated.side_id, turn: child.turn_id });
+        }
+      }
       try { client.sendCommand(validated); } catch (error) {
         if (validated.type === 'side_chat_end') this.sideChatRecovery.cancelEnd(validated.side_id);
         if (validated.type === 'side_chat_create') this.pendingSideCreates.delete(validated.request_id);
+        if (validated.type === 'side_chat_submit') this.pendingSideWork.delete(validated.request_id);
         throw error;
       }
       this.notifyActivityChanged();
@@ -5153,6 +5235,10 @@ export class SessionRuntime {
     }
     this.sideChatRecovery.interrupt();
     this.liveSideChats.clear();
+    this.pendingSideWork.clear();
+    this.runningSides.clear();
+    this.compactingSides.clear();
+    this.sideInteractions.clear();
     this.sideCommands.clear();
     this.pendingSideCreates.clear();
     this.connectionLockfilePath = null;

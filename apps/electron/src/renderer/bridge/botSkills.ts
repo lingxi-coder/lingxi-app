@@ -164,13 +164,16 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
 }
 
 /** A custom profile is a snapshot, including selections missing from the current workspace. */
-export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[]): Set<string> {
+export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[], incomplete = false): Set<string> {
   if (profile.mode !== 'custom') {
     return new Set(entries.filter(entry => !entry.manualOnly && entry.source !== 'account' && entry[profile.mode]).map(entry => entry.id));
   }
   // Upgrade a legacy exact-name selection to the matching source identities
   // when editing. Keep missing selections so an offline session loses nothing.
   const selected = new Set(profile.enabled);
+  // An offline workspace may share a legacy ID with any visible row.
+  // Retain the original selection for edits until every source can be resolved.
+  if (incomplete) return selected;
   const original = new Set(profile.enabled);
   for (const entry of entries) {
     if (entry.previousId && original.has(entry.previousId)) {

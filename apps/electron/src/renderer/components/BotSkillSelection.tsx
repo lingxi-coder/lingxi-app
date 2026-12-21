@@ -45,6 +45,10 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
     id: 'user/' + skill.name, source: 'user', loaded: 0, chat: skill.chat ?? true, code: skill.code ?? true,
   })), ...catalog.entries.filter(row => !queued.has(row.id) && !moving.has(row.id))];
   const selected = selectedSkills(profile, entries);
+  const stored = catalog.incomplete ? selectedSkills(profile, entries, true) : selected;
+  const grouped = (entry: BotSkillEntry) => catalog.incomplete && profile.mode === 'custom'
+    && (!!entry.previousId && stored.has(entry.previousId)
+      || entry.source !== 'account' && !entry.name.includes('/') && stored.has(entry.name));
   const known = new Set(entries.map(entry => entry.id));
   const managed = (entry: BotSkillEntry) => catalog.managedOnly && ['user', 'account', 'local', 'project'].includes(entry.source);
   const selectable = entries.filter(entry => !entry.manualOnly && !managed(entry));
@@ -75,7 +79,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
       <div className="bots-skills-modes" role="group" aria-label={tr('bots_skills_mode')}>
         {(['chat', 'code', 'custom'] as const).map(mode =>
           <button key={mode} type="button" data-variant="quiet" aria-pressed={profile.mode === mode} disabled={mode === 'custom' ? lockSelection : disabled}
-            onClick={() => onChange(mode === 'custom' ? customSkills(selected) : { mode })}>
+            onClick={() => onChange(mode === 'custom' ? customSkills(stored) : { mode })}>
             {mode === 'chat' ? 'Chat' : mode === 'code' ? 'Code' : tr('bots_skills_custom')}
           </button>)}
       </div>
@@ -150,8 +154,8 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
             aria-label={`${tr('bots_skills_add')} ${entry.originalName ?? entry.name}`} onClick={() => onAdd?.(entry)}>
             {tr('bots_skills_add')}
           </button> : !entry.manualOnly ?
-            <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection || (managed(entry) && !selected.has(entry.id))}
-              onChange={() => onChange(customSkills(selected, entry.id))} /> : null}
+            <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection || grouped(entry) || (managed(entry) && !selected.has(entry.id))}
+              onChange={() => onChange(customSkills(stored, entry.id))} /> : null}
         </li>)}
       </ul>}
   </section>;

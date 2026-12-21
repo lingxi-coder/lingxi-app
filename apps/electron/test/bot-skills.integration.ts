@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BotService } from '../src/main/bots/service.js';
+import { BotTasks } from '../src/main/bots/taskService.js';
 import { BotContent } from '../src/main/bots/content.js';
 import { BotsUi } from '../src/main/bots/rendererIpc.js';
 import { ProjectSessionCatalog } from '../src/main/session-catalog.js';
@@ -971,6 +972,116 @@ test('Skill Search uses the active Bot before truncation and excludes disabled p
   assert.deepEqual(results, [['document-authoring', 'project-recap', target], []]);
 });
 
+test('Side Chat finds an enabled account short name using the full pre-budget catalog', { timeout: 100_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Child discovery', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  const enabled = ['account/owner-one/lingxi-skills:reports'];
+  f.library.skills = [
+    { name: 'reports', description: 'Quarterly sales digest', body: 'Report instructions', enabled: true },
+    { name: 'omitted', description: 'Hidden account skill', body: 'Never load', enabled: true },
+  ];
+  for (let i = 0; i < 150; i++) {
+    writeSkill(home, 'example-' + i, 'Page templates for printed forms. '.repeat(16));
+    enabled.push('user/example-' + i);
+  }
+  const { requests } = await localModel(t, f, home, undefined, false, 'reports', true);
+  await f.save(id, { mode: 'custom', enabled });
+  await f.service.settled();
+  const ref = await f.service.openSession(id);
+  const engine = f.manager.get(ref.sessionId)!;
+  let side: string | undefined;
+  const errors: unknown[] = [];
+  t.after(engine.observeRemote(o => {
+    if (o.type !== 'event') return;
+    const e = o.envelope.event;
+    if (e.type === 'side_chat_created') side = e.side_id;
+    if (e.type === 'side_chat_error') errors.push(e);
+  }));
+  await engine.dispatchCommand({ type: 'side_chat_create', request_id: 'search-create' });
+  await until(() => !!side || !!errors.length, 'Side session missing');
+  assert.deepEqual(errors, []);
+  await engine.dispatchCommand({ type: 'side_chat_submit', request_id: 'find', side_id: side!,
+    command_json: JSON.stringify({ type: 'send_prompt', text: 'Show the directory then use reports and omitted.', images: [] }) });
+  await until(() => requests.length >= 2 || !!errors.length, 'No follow-up child request');
+  assert.deepEqual(errors, []);
+  const initial = modelSkills(requests[0]!);
+  assert.ok(initial.includes('lingxi-skills:reports'));
+  assert.ok(!initial.includes('lingxi-skills:omitted'));
+  assert.deepEqual(searchResults(requests[1]!), ['lingxi-skills:reports']);
+  await engine.dispatchCommand({ type: 'side_chat_end', side_id: side! });
+});
+
+test('a fresh delegation receives the target Bot profile and creation mode', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const caller = f.service.create({ name: 'Author', sandbox });
+  const receiver = f.service.create({ name: 'Reviewer', sandbox, model });
+  const home = f.store.homeDir(receiver.bot_id);
+  writeSkill(home, name, 'Team notes');
+  writeSkill(home, 'unselected', 'Other notes');
+  const { requests } = await localModel(t, f, home);
+  f.store.update(receiver.bot_id, receiver.revision, {
+    acceptFrom: [caller.bot_id], skillProfile: { mode: 'custom', enabled: ['user/' + name] },
+  });
+  const tasks = new BotTasks({
+    store: f.store, available: () => true, isDeleting: () => false,
+    warn: message => t.diagnostic(message), changed: () => {}, promptSent: () => {},
+    runtimes: { withSession: (ref, empty, model, run) => {
+      assert.equal(ref.mode, 'code');
+      assert.equal(ref.expectedBotId, receiver.bot_id);
+      return f.manager.withBackgroundSession(ref, empty, model, run);
+    } },
+  });
+  const task = await tasks.delegate({ botId: caller.bot_id, sessionId: 'bdef7361-e23a-4360-88b3-418af992fea3' },
+    { bot: receiver.bot_id, goal: 'Summarize these notes', inputs: [] });
+  const current = () => tasks.list().find(row => row.task_id === task.task_id)!;
+  await until(() => ['failed', 'completed', 'cancelled', 'rejected'].includes(current().state), 'No delegation outcome');
+  assert.equal(current().state, 'completed', current().reason);
+  assert.deepEqual(modelSkills(requests[0]!), [name]);
+});
+
+test('an active side turn finishes with its original skill before applying a new profile', { timeout: 100_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Busy child', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  writeSkill(home, name, 'Review notes');
+  const { requests, firstRequest, reply } = await localModel(t, f, home, 'Skill', true);
+  await f.save(id, { mode: 'custom', enabled: ['user/' + name] });
+  await f.service.settled();
+  const ref = await f.service.openSession(id);
+  const engine = f.manager.get(ref.sessionId)!;
+  let side: string | undefined;
+  const errors: unknown[] = [];
+  t.after(engine.observeRemote(o => {
+    if (o.type !== 'event') return;
+    const e = o.envelope.event;
+    if (e.type === 'side_chat_created') side = e.side_id;
+    if (e.type === 'side_chat_error') errors.push(e);
+  }));
+  await engine.dispatchCommand({ type: 'side_chat_create', request_id: 'busy-create' });
+  await until(() => !!side || !!errors.length, 'Side session missing');
+  assert.deepEqual(errors, []);
+  await engine.dispatchCommand({ type: 'side_chat_submit', request_id: 'busy-query', side_id: side!,
+    command_json: JSON.stringify({ type: 'send_prompt', text: 'Review notes', images: [] }) });
+  try {
+    await firstRequest.promise;
+    assert.equal(engine.canUpdateSideChatSkills, false);
+    await f.save(id, { mode: 'custom', enabled: [] });
+    await f.service.settled();
+    const view = await f.service.skillCatalog(id);
+    assert.equal(view.pending, 'waiting');
+    assert.equal(view.entries.find(row => row.name === name)?.loaded, 1);
+  } finally { reply.resolve(); }
+  await until(() => requests.length > 1 || !!errors.length, 'Missing child tool result');
+  assert.deepEqual(errors, []);
+  assert.ok(requests[1]!.includes('PRIVATE-NOTES-MARKER'));
+  await until(async () => {
+    const view = await f.service.skillCatalog(id);
+    return !view.pending && view.sessions === 1 && !view.entries.some(row => row.loaded);
+  }, 'Idle child did not apply the saved selection');
+  await engine.dispatchCommand({ type: 'side_chat_end', side_id: side! });
+});
+
 test('a Bot with an idle side session applies a profile-only edit to both listings', { timeout: 100_000 }, async t => {
   const f = isolatedBots(t);
   const id = f.service.create({ name: 'Live profile', model, sandbox }).bot_id;
@@ -1041,13 +1152,13 @@ test('Bot-owned plugins survive conversion and resolution-only aliases are reser
   const f = isolatedBots(t);
   const id = f.service.create({ name: 'Plugin test', model, sandbox }).bot_id;
   const home = f.store.homeDir(id);
-  installPlugin(home, 'labtools', { 'skills/weekly/SKILL.md': '---\nname: weekly\ndescription: Weekly\n---\nWeekly.' }, true);
+  installPlugin(home, 'labtools', { 'skills/weekly/SKILL.md': '---\ndescription: Weekly\n---\nWeekly.' }, true);
   const view = await f.service.skillCatalog(id);
   assert.equal(view.incomplete, false);
   const plugin = view.entries.find(e => e.name === 'labtools:weekly')!;
   assert.ok(plugin && plugin.chat && plugin.code);
   const inventory = await f.content.importOptions();
-  for (const reserved of ['settings', 'continue', 'allowed-tools']) assert.ok(inventory.reserved?.includes(reserved), reserved);
+  for (const reserved of ['settings', 'continue', 'allowed-tools', 'list-agents', 'peers', 'side']) assert.ok(inventory.reserved?.includes(reserved), reserved);
   const selected = selectedSkills({ mode: 'code' }, view.entries);
   selected.delete('bundled/simplify');
   await f.save(id, customSkills(selected));

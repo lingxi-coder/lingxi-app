@@ -58,7 +58,7 @@ test('the hooks give the owner\'s sessions the owner\'s choices and a Bot\'s ses
   assert.deepEqual(calls, [['mode', 'auto'], ['fast', false]], 'only the owner\'s sessions write');
 });
 
-test('a session of the owner starts in the owner\'s last mode and Fast mode', async (t) => {
+test('the same manager restores permission and Fast preferences only for the owner', async (t) => {
   const f = fixture(t);
   const owner = sessionOf(f.manager, OWNER_REF);
   const mode = (owner.instance as any).restorePermissionMode();
@@ -67,17 +67,14 @@ test('a session of the owner starts in the owner\'s last mode and Fast mode', as
   acknowledge(owner.client, 'acceptEdits');
   owner.client.emit('event', { type: 'fast_mode_changed', enabled: true });
   await Promise.all([mode, fast]);
-});
 
-test('a session of a Bot starts in neither: the Bot\'s own mode, which the engine reads from its settings, applies', async (t) => {
-  const f = fixture(t);
   const bot = sessionOf(f.manager, BOT_REF);
   await (bot.instance as any).restorePermissionMode();
   await (bot.instance as any).restoreFastMode();
   assert.deepEqual(bot.commands, [], 'no mode or Fast mode is imposed on the Bot');
 });
 
-test('a mode chosen in a session of the owner is remembered, and one chosen in a Bot\'s session lasts for that session only', async (t) => {
+test('Bot changes stay local and owner Plan changes preserve the saved permission mode', async (t) => {
   const f = fixture(t);
   const bot = sessionOf(f.manager, BOT_REF);
   const botPending = bot.instance.dispatchCommand({ type: 'set_permission_mode', mode: 'dontAsk' });
@@ -92,22 +89,19 @@ test('a mode chosen in a session of the owner is remembered, and one chosen in a
   assert.equal(new SettingsStore(f.dir).getLastPermissionMode(), 'acceptEdits', 'on disk too');
 
   const owner = sessionOf(f.manager, OWNER_REF);
-  const ownerPending = owner.instance.dispatchCommand({ type: 'set_permission_mode', mode: 'plan' });
-  acknowledge(owner.client, 'plan');
+  const ownerPending = owner.instance.dispatchCommand({ type: 'set_permission_mode', mode: 'dontAsk' });
+  acknowledge(owner.client, 'dontAsk');
   await ownerPending;
+  assert.equal(f.settings.getLastPermissionMode(), 'dontAsk');
+  const plan = owner.instance.dispatchCommand({ type: 'set_plan_mode', enabled: true });
+  assert.deepEqual(owner.commands.at(-1), { type: 'set_plan_mode', enabled: true });
+  owner.client.emit('event', { type: 'conversation_controls_changed', controls: {
+    plan_active: true, permission: { effective: 'dontAsk', requested: 'dontAsk', options: [] },
+  } });
+  await plan;
   const ownerFast = owner.instance.dispatchCommand({ type: 'set_fast_mode', enabled: false });
   owner.client.emit('event', { type: 'fast_mode_changed', enabled: false });
   await ownerFast;
-  assert.equal(f.settings.getLastPermissionMode(), 'plan');
+  assert.equal(f.settings.getLastPermissionMode(), 'dontAsk', 'Plan preserves the saved permission mode');
   assert.equal(f.settings.getLastFastMode(), false);
-});
-
-test('the manager asks about the session it is building the runtime for', (t) => {
-  const f = fixture(t);
-  const bot = (f.manager as any).runtimeOptions(BOT_REF);
-  const owner = (f.manager as any).runtimeOptions(OWNER_REF);
-  assert.equal(bot.getSavedPermissionMode(), undefined);
-  assert.equal(owner.getSavedPermissionMode(), 'acceptEdits');
-  assert.equal(bot.getSavedFastMode(), undefined);
-  assert.equal(owner.getSavedFastMode(), true);
 });

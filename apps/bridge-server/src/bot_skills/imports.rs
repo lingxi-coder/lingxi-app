@@ -185,6 +185,7 @@ struct PluginPrompt {
 }
 
 async fn plugin_prompt(
+    plugin_name: &str,
     root: &Path,
     entry: &plugin::ComponentPath,
     command: bool,
@@ -217,11 +218,7 @@ async fn plugin_prompt(
         )
         .ok()?;
         let folder = path.parent()?;
-        let name = if parsed.name.trim().is_empty() {
-            folder.file_name()?.to_str()?.to_owned()
-        } else {
-            parsed.name
-        };
+        let name = plugin::manager::plugin_skill_name(&parsed.name, &path, root, plugin_name)?;
         let file = command_api::parse_skill_command_markdown(
             &raw,
             path.clone(),
@@ -248,7 +245,7 @@ async fn read_prompts(manifest: &plugin::PluginManifest, root: &Path) -> (Vec<Pl
     let parts = &manifest.components;
     for (entries, command) in [(&parts.commands, true), (&parts.skills, false)] {
         for entry in entries {
-            if let Some(prompt) = plugin_prompt(root, entry, command).await {
+            if let Some(prompt) = plugin_prompt(&manifest.name, root, entry, command).await {
                 prompts.push(prompt);
             } else {
                 complete = false;

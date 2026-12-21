@@ -2194,9 +2194,10 @@ pub async fn assemble_with_account_credentials(
     provider_account_backend: Option<String>,
     bot_skill_profile: Option<crate::bot_skills::Profile>,
 ) -> Result<BoundServer, String> {
-    if bot_skill_profile.is_some() {
-        // Resolve templates against registered commands before serving requests.
-        cfg.session_skill_allowlist = Some(Vec::new());
+    let is_bot = bot_skill_profile.is_some();
+    if let Some(profile) = bot_skill_profile {
+        cfg.session_skill_filter =
+            Some(std::sync::Arc::new(move |command| profile.allows(command)));
         cfg.session_skill_search = true;
     }
     let cold_start =
@@ -2571,10 +2572,6 @@ pub async fn assemble_with_account_credentials(
         result
     };
     let runtime = assembly.await?;
-    let is_bot = bot_skill_profile.is_some();
-    if let Some(profile) = bot_skill_profile {
-        profile.apply(&mut *runtime.shared_command_registry.write().await);
-    }
     if cold_resume.is_some() {
         tracing::info!(
             duration_ms = assembly_started_at.elapsed().as_millis(),

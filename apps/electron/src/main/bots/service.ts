@@ -233,6 +233,7 @@ export class BotService {
   private lastSkillPreview?: { key: string; value: Promise<string> };
   private readonly catalogTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly accountRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly syncing = new Map<string, Promise<void>>();
 
   constructor(private readonly options: BotServiceOptions) {
@@ -322,12 +323,35 @@ export class BotService {
    * revokes previously synced instructions on sign-out or account change. */
   accountSkillPayload(botId: string): string {
     const library = this.options.accountLibrary?.();
-    const profile = this.get(botId).skillProfile;
-    if (!library || profile?.mode !== 'custom') return '[]';
+    if (!library) return '[]';
+    let profile: BotRecord['skillProfile'];
+    try {
+      profile = this.get(botId).skillProfile;
+    } catch {
+      // Revoke immediately on an unreadable selection. Retry from the current
+      // library and record, never from an earlier account's payload.
+      this.retryAccountSkills(botId);
+      return '[]';
+    }
+    if (profile?.mode !== 'custom') return '[]';
     const selected = new Set(profile.enabled);
     return JSON.stringify(library.skills
       .filter(skill => selected.has(`account/${library.scope}/lingxi-skills:${skill.name}`))
       .map(({ name, description, body }) => ({ name, description, body })));
+  }
+
+  private retryAccountSkills(botId: string): void {
+    if (this.accountRetries.has(botId)) return;
+    const timer = setTimeout(() => {
+      this.accountRetries.delete(botId);
+      for (const [id, owner] of this.claims) {
+        if (owner !== botId) continue;
+        try { this.options.runtimes.get?.(id)?.refreshAccountSkills(); }
+        catch { this.retryAccountSkills(botId); }
+      }
+    }, this.options.retryMs ?? DEFAULT_RETRY_MS);
+    timer.unref?.();
+    this.accountRetries.set(botId, timer);
   }
 
   async skillCatalog(botId: string, addedFolders?: readonly BotWorkspaceInput[], accountOnly = false, retry = true): Promise<BotSkillCatalog> {
@@ -431,12 +455,13 @@ export class BotService {
   async update(botId: string, expectedRevision: number, patch: BotPatch, publishSkills?: () => () => void): Promise<BotRecord> {
     this.assertAvailable();
     this.assertNotDeleting(botId);
-    this.options.teamRevoking?.(botId);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
     const before = this.store.get(botId);
-    if (Number.isSafeInteger(expectedRevision) && expectedRevision >= 1 && before.revision !== expectedRevision) throw new BotConflictError();
+    if (before.revision !== expectedRevision) throw new BotConflictError();
     const nextFolders = patch.workspaces === undefined ? undefined : this.workspaceModes(patch.workspaces);
     const removed = nextFolders ? before.workspaces.filter(folder => !nextFolders.has(folder.path)) : [];
     const revoked = removed.length > 0 || before.workspaces.some(folder => folder.mode === 'write' && nextFolders?.get(folder.path) === 'read');
+    this.options.teamRevoking?.(botId);
     const record = await this.changeWorkspaceAccess(botId, revoked, removed, () => this.store.update(botId, expectedRevision, patch, (draft) => {
       // Only turning the sandbox on asks the computer for one: a Bot that has it on and cannot run can still be given up, or made free.
       if (!before.sandbox.enabled) this.assertSandboxPossible(draft);
@@ -613,6 +638,8 @@ export class BotService {
 
   /** Nothing is remembered of the Bot's sessions. */
   private forget(botId: string): void {
+    clearTimeout(this.accountRetries.get(botId));
+    this.accountRetries.delete(botId);
     clearTimeout(this.catalogTimers.get(botId));
     this.catalogTimers.delete(botId);
     this.fileVersions.delete(botId);
@@ -712,16 +739,20 @@ export class BotService {
         // Keep open side sessions when only the profile or skill files
         // changed. New sandbox or folder grants require a fresh process.
         const base = this.preparedBase.get(id);
-        if (runtime.canUpdateSideChatSkills && prepared === launched && !!launched
-          && base?.grants === launchKeyOf({ ...record, skillProfile: { mode: 'code' } })) {
+        const grants = launchKeyOf({ ...record, skillProfile: { mode: 'code' } });
+        const external = runtime.externallyOwnedBotProcess;
+        // An externally owned engine cannot be replaced by disconnecting it.
+        // Reconcile the profile in place. Do not acknowledge new directory grants.
+        const compatible = base ? base.grants === grants : external;
+        if (runtime.canUpdateSideChatSkills && compatible && (external || prepared === launched || launched === null)) {
           const files = this.fileVersions.get(botId) ?? 0;
-          await runtime.applySideChatSkills(runtimeProfile(record), current, files !== base.files);
-          base.files = files;
+          await runtime.applySideChatSkills(runtimeProfile(record), current, launched === null || files !== base?.files);
+          this.preparedBase.set(id, { grants, files });
           this.prepared.set(id, current);
           restarted = true;
           continue;
         }
-        if (runtime.hasActiveWork) { behind = true; continue; }
+        if (external || runtime.hasActiveWork) { behind = true; continue; }
         // A first turn can finish before asynchronous transcript capture does.
         // Verify its source while the original engine is still connected.
         if (runtime.needsTranscriptSelection) await this.captureSessionSource(chat, runtime);

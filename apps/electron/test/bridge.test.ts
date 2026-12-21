@@ -381,6 +381,72 @@ test('child Skill messages and rejected child rows leave the foreground session 
   assert.equal(emitted.at(-1)?.type, 'compaction_completed');
 });
 
+function botSkillSession() {
+  const sessionId = '12121212-3434-4567-8899-aaaaaaaaaaaa';
+  const runtime = new SessionRuntime({
+    sessionId, projectPath: '/workspace',
+    launchConfig: () => ({ workspace: '/workspace', sessionId, trusted: true }),
+  });
+  const client = new EventEmitter() as EventEmitter & { sendCommand(command: unknown): void };
+  const sent: any[] = [];
+  client.sendCommand = command => { sent.push(command); };
+  const internal = runtime as any;
+  internal.client = client;
+  internal.state = { status: 'connected' };
+  internal.activeWorkspace = '/workspace';
+  internal.connectedBotLaunchKey = 'before';
+  internal.wireClient(client, internal.generation);
+  client.emit('event', { type: 'side_chat_created', request_id: 'create', side_id: 'child' });
+  return { runtime, client, sent };
+}
+
+test('a Bot profile update owns a fresh deadline and stale replies cannot acknowledge it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { runtime, client, sent } = botSkillSession();
+  const read = runtime.botSkillCatalog();
+  const reply = (requestId: string) => client.emit('event', { type: 'skill_catalog',
+    catalog_json: JSON.stringify({ botSkills: [], requestId }) });
+  const old = sent.at(-1).command.payload_json;
+  t.mock.timers.tick(4800);
+  const apply = runtime.applySideChatSkills({ mode: 'custom', enabled: [] }, 'after', true);
+  const update = JSON.parse(sent.at(-1).command.payload_json);
+  reply(old);
+  t.mock.timers.tick(300);
+  assert.equal(runtime.appliedBotLaunchKey, null);
+  reply(update.id);
+  await apply;
+  assert.equal(JSON.parse(await read).requestId, update.id);
+  assert.equal(runtime.appliedBotLaunchKey, 'after');
+  const missing = runtime.applySideChatSkills({ mode: 'code' }, 'unconfirmed', false);
+  t.mock.timers.tick(5001);
+  await assert.rejects(missing, /catalog unavailable/);
+  assert.equal(runtime.appliedBotLaunchKey, null);
+  assert.equal(runtime.canUpdateSideChatSkills, true);
+});
+
+test('side work blocks Bot changes from submission through the final child event', async () => {
+  const { runtime, client } = botSkillSession();
+  const child = (event: unknown) => client.emit('event', { type: 'side_chat_event', side_id: 'child', event_json: JSON.stringify(event) });
+  assert.equal(runtime.canUpdateSideChatSkills, true);
+  await runtime.dispatchCommand({ type: 'side_chat_submit', request_id: 'prompt', side_id: 'child',
+    command_json: JSON.stringify({ type: 'send_prompt', text: 'Hello', images: [] }) });
+  assert.equal(runtime.canUpdateSideChatSkills, false);
+  client.emit('event', { type: 'side_chat_error', request_id: 'prompt', side_id: 'child', message: 'Not accepted' });
+  assert.equal(runtime.canUpdateSideChatSkills, true);
+  client.emit('event', { type: 'side_chat_snapshot', side_id: 'child', events_json: ['{"type":"turn_started"}'] });
+  assert.equal(runtime.canUpdateSideChatSkills, false);
+  child({ type: 'turn_ended', outcome: { type: 'cancelled' } });
+  assert.equal(runtime.canUpdateSideChatSkills, true);
+  child({ type: 'compaction_status', phase: 'preparing' });
+  assert.equal(runtime.canUpdateSideChatSkills, false);
+  child({ type: 'compaction_status', phase: 'complete' });
+  assert.equal(runtime.canUpdateSideChatSkills, true);
+  client.emit('event', { type: 'side_chat_permission', side_id: 'child', request: { request_id: 9 } });
+  assert.equal(runtime.canUpdateSideChatSkills, false);
+  child({ type: 'permission_request_resolved', request_id: 9 });
+  assert.equal(runtime.canUpdateSideChatSkills, true);
+});
+
 test('SideChat events reach renderer without entering the parent transcript replay', () => {
   const sessionId = '12121212-3434-4567-8899-aaaaaaaaaaaa';
   const client = new EventEmitter() as EventEmitter & { sendCommand(command: unknown): void };

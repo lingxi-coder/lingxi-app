@@ -364,7 +364,8 @@ export function botChanges(bot: BotUi, persona: string, draft: BotDraft, peers?:
   if (draft.remote !== (bot.remote === true)) patch.remote = draft.remote;
   if (!sameSandbox(draft.sandbox, bot.sandbox)) patch.sandbox = sandboxInput(draft.sandbox);
   if (!sameScope(draft.scope, bot.scope)) patch.scope = scopeInput(draft.scope);
-  if (draft.skillProfile && JSON.stringify(draft.skillProfile) !== JSON.stringify(bot.skillProfile ?? { mode: 'code' })) {
+  if (draft.skillProfile && ((draft.skillProfile.mode === 'custom' && draft.pendingSkills?.length)
+      || JSON.stringify(draft.skillProfile) !== JSON.stringify(bot.skillProfile ?? { mode: 'code' }))) {
     patch.skillProfile = draft.skillProfile;
   }
   if (draft.pendingSkills?.length) patch.skillAdditions = draft.pendingSkills.map(item => item.request);

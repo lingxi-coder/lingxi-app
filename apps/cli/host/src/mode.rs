@@ -8347,6 +8347,7 @@ mod tests {
                 body: "Expanded Skill body".into(),
                 hook_messages: Vec::new(),
                 skill: Some(lingxi_core::host::SlashSkillIdentity {
+                    definition_sha256: None,
                     name: "demo".into(),
                     path: "/skills/demo".into(),
                 }),
@@ -8394,6 +8395,7 @@ mod tests {
             "Expanded Skill body".into(),
             Vec::new(),
             Some(lingxi_core::host::SlashSkillIdentity {
+                definition_sha256: None,
                 name: "demo".into(),
                 path: "/skills/demo".into(),
             }),
@@ -8761,6 +8763,7 @@ mod tests {
             "Expanded Skill body".into(),
             Vec::new(),
             Some(lingxi_core::host::SlashSkillIdentity {
+                definition_sha256: None,
                 name: "demo".into(),
                 path: "/skills/demo".into(),
             }),
@@ -8922,6 +8925,7 @@ mod tests {
                 body: "Base directory: /skills/demo\n\nExpanded".into(),
                 hook_messages: vec![hook_row.clone()],
                 skill: Some(lingxi_core::host::SlashSkillIdentity {
+                    definition_sha256: None,
                     name: "demo".into(),
                     path: "/skills/demo".into(),
                 }),

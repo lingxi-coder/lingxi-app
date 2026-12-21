@@ -199,7 +199,11 @@ test('a follow-up goes to the same session after the task is over, and the task 
   assert.equal(view.result, undefined, 'the old result is not offered as the new one');
   assert.equal(view.deadline, new Date(clock.time + 30 * 60_000).toISOString(), 'half an hour more');
   assert.equal(s.runtimes.opened.length, 2);
-  assert.deepEqual(s.runtimes.opened[1]!.ref, s.runtimes.opened[0]!.ref, 'the same session of the Bot');
+  const { mode, ...identity } = s.runtimes.opened[0]!.ref;
+  assert.equal(mode, 'code');
+  assert.equal(identity.expectedBotId, s.Bob.bot_id);
+  assert.equal(identity.projectId, null);
+  assert.deepEqual(s.runtimes.opened[1]!.ref, identity, 'resume the same Bot using its saved mode');
   assert.equal(s.runtimes.opened[1]!.empty, false, 'which is resumed, not made');
   assert.equal(s.session().turns.length, 2);
   const prompt = s.session().last.prompt;

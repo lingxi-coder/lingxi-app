@@ -147,7 +147,11 @@ test('changing a Bot rewrites its settings, and a stale revision is a conflict',
   const settings = s.settingsOf(bot.bot_id);
   assert.ok(settings.permissions.deny.includes(pathRule('Edit', one)));
   assert.equal(settings.model, 'a/b');
-  await assert.rejects(s.service.update(bot.bot_id, 1, { name: 'Stale' }), BotConflictError);
+  const revoked: string[] = [];
+  const other = new BotService({ store: s.store, runtimes: NO_RUNTIMES, catalogFor: NO_CATALOGS,
+    teamRevoking: id => revoked.push(id) });
+  await assert.rejects(other.update(bot.bot_id, 1, { name: 'Stale' }), BotConflictError);
+  assert.deepEqual(revoked, []);
   assert.equal(s.service.get(bot.bot_id).name, 'Changing');
   await assert.rejects(s.service.update('Bot0000000000000000999', 1, { name: 'Nobody' }), BotNotFoundError);
 });

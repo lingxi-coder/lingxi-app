@@ -343,6 +343,13 @@ export class BotContent {
           moves.set(from, { name, renameFrom: from, manualOnly: row.manualOnly });
           occupied.add(name);
         }
+        // Explicit names have priority over automatic names from imports.
+        for (const item of additions) {
+          if ('renameFrom' in item || 'importKey' in item) continue;
+          const name = skillName(item.name);
+          if (occupied.has(name)) throw new Error('This name is already used by a command or skill.');
+          occupied.add(name);
+        }
         inventory.choices = assignSkillNames(inventory.choices, occupied);
         for (const name of names) inventory.reserved.add(name);
       }

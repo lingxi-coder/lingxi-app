@@ -1,6 +1,6 @@
 //! A Bot copy is a standalone prompt, never a plugin installation. Only static
 //! resource references can travel with it. Dynamic plugin context stays on Desktop.
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{self, OpenOptions},
@@ -170,7 +170,15 @@ fn resources_in(
     // examples or instructions referring to a future project, so only copy
     // an actual adjacent file. Do not infer a dependency from a prefix.
     for tail in text.split("](").skip(1) {
-        let link = file_token(tail);
+        let tail = tail.trim_start();
+        let link = if let Some(quoted) = tail.strip_prefix('<') {
+            let (destination, _) = quoted
+                .split_once('>')
+                .context("Unclosed Markdown link destination")?;
+            destination.split(['?', '#']).next().unwrap_or_default()
+        } else {
+            file_token(tail)
+        };
         if !link.is_empty() && !link.contains(':') && !link.starts_with(['/', '$']) {
             let relative = local_path(directory, link)?;
             plan.add(base, relative.to_str().unwrap(), plugin_root)?;
@@ -324,6 +332,26 @@ mod tests {
         )
         .unwrap();
         assert!(plan(root, &root.join("SKILL.md"), raw, "demo", [].into_iter()).is_err());
+    }
+
+    #[test]
+    fn markdown_angle_destinations_keep_adjacent_files_and_validate_missing_links() {
+        let plugin = tempfile::tempdir().unwrap();
+        let root = plugin.path();
+        fs::create_dir(root.join("references")).unwrap();
+        fs::write(root.join("references/user guide.md"), "Help").unwrap();
+        let file = root.join("SKILL.md");
+        let md = "Read [guide](<references/user guide.md#section>)";
+        assert_eq!(
+            plan(root, &file, md, "demo", [].into_iter())
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
+        for md in ["[x](<references/missing.md>)", "[x](<../outside.md>)"] {
+            assert!(plan(root, &file, md, "demo", [].into_iter()).is_err());
+        }
     }
 
     #[test]

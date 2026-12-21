@@ -585,7 +585,10 @@ export class BotTasks implements DelegationBackend {
         this.settle(task, 'rejected', refused.message);
         return;
       }
-      const ref: SessionRef = { projectPath: this.options.store.workspaceDir(task.receiver.bot_id), sessionId: task.receiver.session_id };
+      const ref: SessionRef = {
+        projectPath: this.options.store.workspaceDir(task.receiver.bot_id), sessionId: task.receiver.session_id,
+        expectedBotId: task.receiver.bot_id, projectId: null, ...(fresh ? { mode: 'code' as const } : {}),
+      };
       const result = await this.options.runtimes.withSession(ref, fresh, target?.model, async (runtime) => {
         if (controller.signal.aborted || !isActive(task.state)) return undefined;
         const authorize = (): void => {

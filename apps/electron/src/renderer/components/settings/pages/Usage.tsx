@@ -176,7 +176,6 @@ export function Usage({ bridge }: PageContentProps) {
         source="desktop"
         locale={locale}
         load={load}
-        query={bridge.providerAccounts?.queryUsage}
         sync={uid && sync ? () => sync(uid) : undefined}
       />
     </div>

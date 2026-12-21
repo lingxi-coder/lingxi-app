@@ -455,21 +455,6 @@
   gap: 1rem;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.usage-official {
-  margin-top: 1.5rem;
-  border-top: 1px solid var(--u-rule);
-}
-.usage-official > summary {
-  padding-block: 1rem;
-  cursor: pointer;
-  font-weight: 550;
-  font-size: 0.92rem;
-}
-.usage-official .usage-section-head {
-  min-height: 0;
-  border: 0;
-  padding: 0;
-}
 .usage-loading {
   padding-block: 1rem;
 }

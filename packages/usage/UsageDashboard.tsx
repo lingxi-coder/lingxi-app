@@ -115,7 +115,7 @@ export function UsageLoading({ label }: { label: string }) {
 export function UsageDashboard({ locale, source, load, query, sync, sessionKeys }: Props) {
   const id = useId();
   const [tab, setTab] = useState(0);
-  const desktop = source === 'desktop' && !!sessionKeys;
+  const desktop = source === 'desktop';
   const t = usageCopy(locale);
   const labels = providerCopy(locale);
   const [report, setReport] = useState<UsageReport>();
@@ -171,8 +171,8 @@ export function UsageDashboard({ locale, source, load, query, sync, sessionKeys 
   const selected = names.has(filter) ? filter : '';
   const now = Date.now();
   const visible = useMemo(
-    () => report?.providers.filter((p) => !selected || p.id === selected) ?? [],
-    [report, selected],
+    () => desktop ? [] : report?.providers.filter((p) => !selected || p.id === selected) ?? [],
+    [desktop, report, selected],
   );
   const histories = useMemo(
     () => visible.flatMap((p) => (p.history?.state === 'available' ? [p.history] : [])),
@@ -318,46 +318,38 @@ export function UsageDashboard({ locale, source, load, query, sync, sessionKeys 
         ))}
     </>
   );
-  const reports = (
+  const reports = !desktop && (
     <>
       <div className="usage-section-head">
         <div>
-          {!desktop && <h2>{t.api}</h2>}
+          <h2>{t.api}</h2>
           <p className="usage-note">{t.official}</p>
         </div>
-        {source === 'web' && data.details.length > 0 && (
+        {data.details.length > 0 && (
           <button type="button" className="usage-text-action" onClick={() => exportRows(data.details)}>
             {t.csv}
           </button>
         )}
       </div>
-      {desktop && status}
-      {desktop && failed && (
-        <button type="button" onClick={refresh}>
-          {t.retry}
-        </button>
-      )}
-      {(report || !desktop) && (
-        <div className="usage-toolbar">
-          <div className="usage-segments" role="group" aria-label={t.period}>
-            {([7, 30] as const).map((n) => (
-              <button key={n} type="button" aria-pressed={period === n} onClick={() => setPeriod(n)}>
-                {n === 7 ? t.seven : t.thirty}
-              </button>
-            ))}
-          </div>
-          <select aria-label={t.provider} value={selected} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">{t.all}</option>
-            {[...names.entries()]
-              .sort((a, b) => a[1].localeCompare(b[1], locale))
-              .map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-          </select>
+      <div className="usage-toolbar">
+        <div className="usage-segments" role="group" aria-label={t.period}>
+          {([7, 30] as const).map((n) => (
+            <button key={n} type="button" aria-pressed={period === n} onClick={() => setPeriod(n)}>
+              {n === 7 ? t.seven : t.thirty}
+            </button>
+          ))}
         </div>
-      )}
+        <select aria-label={t.provider} value={selected} onChange={(e) => setFilter(e.target.value)}>
+          <option value="">{t.all}</option>
+          {[...names.entries()]
+            .sort((a, b) => a[1].localeCompare(b[1], locale))
+            .map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+        </select>
+      </div>
       {visible.length > 0 &&
         (available && !selected ? (
           <details className="usage-report-list">
@@ -535,10 +527,6 @@ export function UsageDashboard({ locale, source, load, query, sync, sessionKeys 
       </section>
       <section role="tabpanel" id={id + '-panel-1'} aria-labelledby={id + '-tab-1'} hidden={tab !== 1}>
         {sessionKeys}
-        <details className="usage-official">
-          <summary>{labels.reports}</summary>
-          {reports}
-        </details>
       </section>
     </div>
   );

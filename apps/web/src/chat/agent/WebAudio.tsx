@@ -1,0 +1,251 @@
+import { useEffect, useRef, useState } from 'react';
+import { audioGlyphs } from '../../../../../packages/chat-ui/audioGlyphs';
+import type { VaultProvider } from '../../../../../packages/llm-vault/contracts';
+import { startBrowserTeamVoice, VOICE_SECONDS } from '../../../../../packages/teams/voice-capture';
+import { resolveAudioRoute, type AudioProviderKind } from '../../../../electron/src/shared/generatedAudioConfiguration';
+import type { LlmClient } from './client';
+
+type Choices = Record<AudioProviderKind, string>;
+const defaults: Choices = { recognition: 'automatic', speech: 'automatic' };
+type BrowserRecognition = {
+  lang: string;
+  onresult(event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }): void;
+  onerror(event: { error: string }): void;
+  onend(): void;
+  start(): void;
+  stop(): void;
+  abort(): void;
+};
+type Recognizer = new () => BrowserRecognition;
+
+function browserRecognizer() {
+  const browser = globalThis as typeof globalThis & { SpeechRecognition?: Recognizer; webkitSpeechRecognition?: Recognizer };
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}
+
+function readChoices(key?: string): Choices {
+  if (!key) return defaults;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (typeof saved?.recognition === 'string' && typeof saved?.speech === 'string') return saved;
+  } catch { /* Settings may be unavailable in a private browser. */ }
+  return defaults;
+}
+
+export function webAudioRoute(kind: AudioProviderKind, choice: string, providers: VaultProvider[], active: string | undefined,
+  system: boolean, providerAvailable: boolean) {
+  const explicit = choice.startsWith('provider:');
+  const profileId = explicit ? choice.slice('provider:'.length) : null;
+  const route = resolveAudioRoute({
+    kind, preference: { source: explicit ? 'provider' : choice, offlineModelId: null,
+      cloud: { binding: 'explicit_profile', profileId, modelId: null } },
+    language: globalThis.navigator?.language || 'en-US', systemStatus: system ? 'available' : 'unavailable',
+    offlineModels: [], sessionContext: active ? { profileId: active } : undefined,
+    providerCapabilities: providers.flatMap(provider => {
+      const model = provider.audio?.[kind];
+      return providerAvailable && provider.webUsable && model ? [{
+        kind, profileId: provider.id, providerId: provider.presetId ?? provider.id, supported: true,
+        readiness: 'ready' as const, defaultModelId: model, modelIds: [model],
+      }] : [];
+    }),
+  });
+  return route.effective;
+}
+
+type Props = {
+  locale: string;
+  scope: string;
+  uid?: string;
+  client?: LlmClient;
+  providers?: VaultProvider[];
+  active?: string;
+  disabled?: boolean;
+  refresh?(): void;
+  configure?(): void;
+  insert(text: string): void;
+};
+
+type Operation = { controller: AbortController; finish?: () => void; timer?: ReturnType<typeof setTimeout> };
+
+function glyph(name: keyof typeof audioGlyphs) {
+  return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={audioGlyphs[name]} /></svg>;
+}
+
+function wavBase64(bytes: Uint8Array) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  return btoa(binary);
+}
+
+export function useWebAudio({ locale, uid, scope, client, providers = [], active, insert, refresh, configure, disabled }: Props) {
+  const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
+  const key = uid ? 'lingxi.agent.audio.' + uid : undefined;
+  const [choices, setChoices] = useState(() => readChoices(key));
+  const [panel, setPanel] = useState<'audio' | 'realtime' | 'failed'>();
+  const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'playing'>();
+  const [playing, setPlaying] = useState<string>();
+  const current = useRef<Operation>();
+  const Recognition = browserRecognizer();
+  const canRecord = typeof AudioContext !== 'undefined' && typeof AudioWorkletNode !== 'undefined' && !!globalThis.navigator?.mediaDevices?.getUserMedia;
+  const route = (kind: AudioProviderKind) => webAudioRoute(kind, choices[kind], providers, active,
+    kind === 'recognition' ? !!Recognition : !!globalThis.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined',
+    !!client?.audio && (kind === 'recognition' ? canRecord : typeof Audio !== 'undefined'));
+  const providerFor = (kind: AudioProviderKind) => providers.find(provider => provider.id === route(kind)?.profileId);
+  const binding = JSON.stringify([scope, key, disabled, active, ...(['recognition', 'speech'] as const).map(kind => {
+    const p = providerFor(kind);
+    return [choices[kind], p?.id, p?.revision, p?.generationId];
+  })]);
+  const stop = () => {
+    const operation = current.current;
+    current.current = undefined;
+    clearTimeout(operation?.timer);
+    operation?.controller.abort();
+    setPhase(undefined);
+    setPlaying(undefined);
+  };
+  useEffect(() => {
+    const hide = () => { if (document.hidden) stop(); };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', hide);
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', hide);
+      stop();
+    };
+  }, [binding]);
+  useEffect(() => { setChoices(readChoices(key)); setPanel(undefined); }, [key, scope]);
+  const setup = (kind: 'audio' | 'realtime' | 'failed') => { setPanel(kind); refresh?.(); };
+  const begin = (): Operation => {
+    stop(); setPanel(undefined);
+    const operation = { controller: new AbortController() };
+    current.current = operation;
+    return operation;
+  };
+  const fail = (op: Operation) => { if (current.current === op) { stop(); setup('failed'); } };
+  const pin = (p: VaultProvider) => ({ providerId: p.id, revision: p.revision, generationId: p.generationId ?? null });
+  const dictate = async () => {
+    if (current.current) {
+      if (phase === 'recording') current.current.finish?.();
+      else stop();
+      return;
+    }
+    if (disabled || !route('recognition')) { setup('audio'); return; }
+    const op = begin();
+    const { signal } = op.controller;
+    const complete = (text?: string) => {
+      if (current.current !== op) return;
+      if (!text?.trim()) { fail(op); return; }
+      insert(text.trim());
+      stop();
+    };
+    setPhase('starting');
+    try {
+      const provider = providerFor('recognition');
+      const seconds = provider?.audio?.recognition === 'glm-asr-2512' ? 30 : VOICE_SECONDS;
+      if (provider && client?.audio) {
+        const capture = await startBrowserTeamVoice(signal, seconds);
+        if (signal.aborted) { capture.cancel(); return; }
+        const transcribe = client.audio;
+        op.finish = async () => {
+          if (signal.aborted || !op.finish) return;
+          op.finish = undefined; clearTimeout(op.timer); setPhase('sending');
+          try {
+            const wav = await (await capture.stop()).arrayBuffer();
+            signal.throwIfAborted();
+            const result = await transcribe({ ...pin(provider), kind: 'recognition', wav: wavBase64(new Uint8Array(wav)) }, signal);
+            complete(result.text);
+          } catch { fail(op); }
+        };
+      } else if (Recognition && route('recognition')?.source === 'system') {
+        const recognition = new Recognition();
+        recognition.lang = navigator.language;
+        let transcript = '';
+        recognition.onresult = event => { transcript = Array.from(event.results, result => result[0]?.transcript ?? '').join(' '); };
+        recognition.onerror = () => fail(op);
+        recognition.onend = () => complete(transcript);
+        signal.addEventListener('abort', () => recognition.abort(), { once: true });
+        op.finish = () => { op.finish = undefined; setPhase('sending'); recognition.stop(); };
+        recognition.start();
+      } else { fail(op); return; }
+      if (signal.aborted) return;
+      setPhase('recording');
+      op.timer = setTimeout(() => op.finish?.(), seconds * 1000);
+    } catch { fail(op); }
+  };
+
+  const speak = async (id: string, text: string) => {
+    if (playing === id) { stop(); return; }
+    const output = route('speech');
+    if (!output) { setup('audio'); return; }
+    const op = begin();
+    const { signal } = op.controller;
+    const done = () => { if (current.current === op) stop(); };
+    setPlaying(id); setPhase('playing');
+    try {
+      const provider = providerFor('speech');
+      if (provider && client?.audio) {
+        const result = await client.audio({ ...pin(provider), kind: 'speech', text }, signal);
+        signal.throwIfAborted();
+        if (!result.mp3) { fail(op); return; }
+        const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(result.mp3), c => c.charCodeAt(0))], { type: 'audio/mpeg' }));
+        const audio = new Audio(url);
+        signal.addEventListener('abort', () => { audio.pause(); URL.revokeObjectURL(url); }, { once: true });
+        audio.onended = done; audio.onerror = () => fail(op);
+        await audio.play();
+      } else if (output.source === 'system') {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.onend = done; utterance.onerror = () => fail(op);
+        signal.addEventListener('abort', () => speechSynthesis.cancel(), { once: true });
+        speechSynthesis.speak(utterance);
+      } else fail(op);
+    } catch { fail(op); }
+  };
+
+  const label = phase === 'recording' ? t('Finish dictation', '结束听写') : phase ? t('Cancel audio', '取消语音') : t('Dictate', '听写');
+  const input = providerFor('recognition');
+  const controls = <>
+    <button type="button" className="web-voice-action" aria-label={label} title={input ? label + ' · ' + input.label : label}
+      disabled={disabled} aria-pressed={!!phase} onClick={() => void dictate()}>{glyph(phase ? 'stop' : 'mic')}</button>
+    <button type="button" className="web-voice-action" aria-label={t('Realtime voice and settings', '实时语音与设置')}
+      title={t('Realtime voice and settings', '实时语音与设置')} aria-expanded={!!panel} disabled={!!phase || disabled}
+      onClick={() => panel ? setPanel(undefined) : setup('realtime')}>{glyph('waveform')}</button>
+  </>;
+  const notice = panel ? <div className="web-voice-panel">
+    <span role="status">{panel === 'realtime' ? t('Live voice is unavailable on this Web host. Check the configuration or use dictation.', '当前网页暂不支持实时语音。请检查配置或使用听写。')
+      : panel === 'failed' ? t('Voice failed. Check permissions and the selected source.', '语音处理失败，请检查权限和所选来源。')
+      : t('Voice unavailable. Refresh settings or choose another source.', '语音不可用，请刷新配置或更换语音来源。')}</span>
+    {key && (['recognition', 'speech'] as const).map(kind => {
+      const choicesForKind = providers.filter(p => p.webUsable && p.audio?.[kind]);
+      const label = kind === 'recognition' ? t('Dictation', '听写') : t('Read aloud', '朗读');
+      const selected = choices[kind];
+      return <label key={kind}>{label} <select aria-label={label} value={selected} onChange={event => {
+        const next = { ...choices, [kind]: event.currentTarget.value };
+        setChoices(next);
+        try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Session-only choice. */ }
+      }}>
+        <option value="automatic">{t('Current provider, then system', '当前服务商优先，其次系统')}</option>
+        <option value="system">{t('System', '系统')}</option>
+        {choicesForKind.map(p => <option key={p.id} value={'provider:' + p.id}>{p.label} · {p.audio?.[kind]}</option>)}
+        {selected.startsWith('provider:') && !choicesForKind.some(p => selected === 'provider:' + p.id) &&
+          <option value={selected}>{t('Unavailable', '不可用')} · {selected.slice(9)}</option>}
+      </select></label>;
+    })}
+    <small>{key ? t('Providers receive audio or text and may charge for it.', '服务商会收到录音或文本，可能产生费用。')
+      : t('Refresh voice settings on the connected device. This page uses browser dictation and needs microphone access.', '请在连接的设备上刷新语音配置。此页面使用浏览器听写，需要麦克风权限。')}</small>
+    {refresh && <button type="button" onClick={refresh}>{t('Refresh settings', '刷新配置')}</button>}
+    {configure && <button type="button" onClick={configure}>{t('Model services', '模型服务')}</button>}
+    <button type="button" onClick={() => setPanel(undefined)}>{t('Close', '关闭')}</button>
+  </div> : phase && phase !== 'playing' ? <div className="web-voice-panel" role="status">
+    <span>{phase === 'recording' ? t('Listening', '正在听写') : phase === 'sending' ? t('Transcribing', '正在转写') : t('Starting microphone', '正在启动麦克风')}
+      {' · '}{input?.label ?? t('System', '系统')}</span>
+    <button type="button" onClick={stop}>{t('Cancel', '取消')}</button>
+  </div> : null;
+  const readButton = (id: string, text: string) => {
+    const title = playing === id ? t('Stop reading', '停止朗读') : t('Read aloud', '朗读');
+    return <button type="button" className="chat-icon-button" aria-label={title} title={[title, providerFor('speech')?.label].filter(Boolean).join(' · ')}
+      disabled={!!phase && phase !== 'playing'} onClick={() => void speak(id, text)}>
+      {playing === id ? glyph('stop') : <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a9 9 0 0 1 0 14" /></svg>}
+    </button>;
+  };
+  return { controls, notice, readButton, stop };
+}

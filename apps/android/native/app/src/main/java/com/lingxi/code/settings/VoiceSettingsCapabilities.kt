@@ -22,6 +22,9 @@ import com.lingxi.code.voice.audio.AudioSource
 import com.lingxi.code.voice.audio.AudioSpeechPreference
 import com.lingxi.code.voice.audio.AudioVoiceSelection
 import com.lingxi.code.voice.audio.ProviderAudioCapability
+import com.lingxi.code.voice.audio.AudioProviderCapability
+import com.lingxi.code.voice.audio.AudioProviderContext
+import com.lingxi.code.voice.audio.forProviderProbe
 import com.lingxi.code.voice.audio.ProviderAudioProfileOption
 import com.lingxi.code.voice.audio.AudioCloudBinding
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
@@ -119,7 +122,14 @@ data class VoicePlatformSnapshot(
 )
 
 object VoiceSettingsCapabilityResolver {
-    fun resolve(preferences: AudioConfigurationV4, platform: VoicePlatformSnapshot): VoiceCapabilitySnapshot {
+    private fun ProviderAudioCapability.asRoute(kind: AudioProviderKind) = AudioProviderCapability(
+        profileId.orEmpty(), providerId.orEmpty(), kind, supported, readiness, modelId, modelIds,
+    )
+
+    fun resolve(
+        preferences: AudioConfigurationV4, platform: VoicePlatformSnapshot,
+        input: ProviderAudioCapability? = null, output: ProviderAudioCapability? = null,
+    ): VoiceCapabilitySnapshot {
         val language = resolveAudioLanguage(preferences.language, platform.localeTag)
         val offlineModels = GeneratedVoiceModelCatalog.all.map { model ->
             AudioOfflineModelAvailability(
@@ -143,6 +153,8 @@ object VoiceSettingsCapabilityResolver {
         val recognitionRoute = resolveAudioRoute(
             AudioRouteRequest(
                 kind = AudioProviderKind.RECOGNITION,
+                sessionContext = input?.profileId?.let(::AudioProviderContext),
+                providerCapabilities = listOfNotNull(input?.asRoute(AudioProviderKind.RECOGNITION)),
                 preference = preferences.recognition,
                 language = language,
                 systemStatus = systemReadiness,
@@ -152,6 +164,8 @@ object VoiceSettingsCapabilityResolver {
         val speechRoute = resolveAudioRoute(
             AudioRouteRequest(
                 kind = AudioProviderKind.SPEECH,
+                sessionContext = output?.profileId?.let(::AudioProviderContext),
+                providerCapabilities = listOfNotNull(output?.asRoute(AudioProviderKind.SPEECH)),
                 preference = preferences.speech,
                 language = language,
                 systemStatus = speechSystemReadiness,
@@ -183,13 +197,13 @@ object VoiceSettingsCapabilityResolver {
                 val selectedId = route.voiceId ?: platform.defaultSystemVoiceId
                 platform.systemVoices.firstOrNull { it.selection?.id == selectedId }
                     ?: platform.systemVoices.firstOrNull { it.isDefault }
-            } else {
+            } else if (route.source == AudioSource.OFFLINE) {
                 voices.firstOrNull {
                     it.selection?.source == AudioSource.OFFLINE &&
                         it.selection.modelId == route.modelId &&
                         (route.voiceId == null || it.selection.id == route.voiceId)
                 }
-            }
+            } else null
         }
 
         val matchingLanguage = languageBase(language)
@@ -220,11 +234,12 @@ object VoiceSettingsCapabilityResolver {
             }
             if (speechRoute.effective == null) add(VoiceBlockingIssue.PlaybackVoiceUnavailable)
         }
-        val recognitionReadiness = when {
-            platform.microphonePermission != VoicePermissionStatus.Granted -> AudioReadiness.PERMISSION_REQUIRED
-            recognitionRoute.status == AudioRouteStatus.READY -> AudioReadiness.AVAILABLE
-            recognitionRoute.status == AudioRouteStatus.PERMISSION_REQUIRED -> AudioReadiness.PERMISSION_REQUIRED
-            else -> AudioReadiness.UNAVAILABLE
+        val recognitionReadiness = when (recognitionRoute.status) {
+            AudioRouteStatus.UNAVAILABLE, AudioRouteStatus.INVALID_REQUEST -> AudioReadiness.UNAVAILABLE
+            AudioRouteStatus.PERMISSION_REQUIRED -> AudioReadiness.PERMISSION_REQUIRED
+            AudioRouteStatus.READY -> if (platform.microphonePermission == VoicePermissionStatus.Granted) {
+                AudioReadiness.AVAILABLE
+            } else AudioReadiness.PERMISSION_REQUIRED
         }
         val speechReadiness = when (speechRoute.status) {
             AudioRouteStatus.READY -> AudioReadiness.AVAILABLE
@@ -262,6 +277,8 @@ suspend fun probeVoiceCapabilitySnapshot(
     modelStates: Map<String, ModelState> = VoiceModelDownloader.states.value,
 ): VoiceCapabilitySnapshot {
     val (systemVoices, defaultSystemVoiceId) = readSystemTtsSnapshot(context)
+    val input = AndroidAudioServiceProvider.probeProvider(context, preferences.forProviderProbe("recognition"), "recognition")
+    val output = AndroidAudioServiceProvider.probeProvider(context, preferences.forProviderProbe("speech"), "speech")
     val local = VoiceSettingsCapabilityResolver.resolve(
         preferences,
         VoicePlatformSnapshot(
@@ -272,9 +289,8 @@ suspend fun probeVoiceCapabilitySnapshot(
             defaultSystemVoiceId = defaultSystemVoiceId,
             modelStates = modelStates,
         ),
+        input, output,
     )
-    val input = AndroidAudioServiceProvider.probeProvider(context, preferences, "recognition")
-    val output = AndroidAudioServiceProvider.probeProvider(context, preferences, "speech")
     val realtime = AndroidAudioServiceProvider.probeProvider(context, preferences, "realtime")
     AndroidAudioServiceProvider.get(context).rememberProviderCapability(preferences, "recognition", input)
     AndroidAudioServiceProvider.get(context).rememberProviderCapability(preferences, "speech", output)
@@ -313,22 +329,9 @@ suspend fun probeVoiceCapabilitySnapshot(
         providerRealtimeProfiles = realtimeProfiles,
         recognitionSupported = if (preferences.recognition.source == AudioSource.PROVIDER) input.supported else local.recognitionSupported,
         speechSupported = if (preferences.speech.source == AudioSource.PROVIDER) output.supported else local.speechSupported,
-        recognitionReadiness = if (preferences.recognition.source == AudioSource.PROVIDER) {
-            if (local.microphonePermission != VoicePermissionStatus.Granted) AudioReadiness.PERMISSION_REQUIRED
-            else if (input.readiness == "ready") AudioReadiness.AVAILABLE else AudioReadiness.UNAVAILABLE
-        } else local.recognitionReadiness,
-        speechReadiness = if (preferences.speech.source == AudioSource.PROVIDER) {
-            if (output.readiness == "ready") AudioReadiness.AVAILABLE else AudioReadiness.UNAVAILABLE
-        } else local.speechReadiness,
         effectiveRecognitionBackend = if (preferences.recognition.source == AudioSource.PROVIDER) input.providerId ?: "unavailable" else local.effectiveRecognitionBackend,
         recognitionReason = if (preferences.recognition.source == AudioSource.PROVIDER) input.reason else local.recognitionReason,
         speechReason = if (preferences.speech.source == AudioSource.PROVIDER) output.reason else local.speechReason,
-        speechRoute = if (preferences.speech.source == AudioSource.PROVIDER) com.lingxi.code.voice.audio.AudioRouteResolution(
-            com.lingxi.code.voice.audio.RequestedAudioRoute(AudioSource.PROVIDER, null, preferences.speech.voice),
-            if (output.readiness == "ready") com.lingxi.code.voice.audio.EffectiveAudioRoute(AudioSource.PROVIDER, output.modelId,
-                preferences.speech.voice?.id, output.profileId, output.providerId) else null,
-            if (output.readiness == "ready") AudioRouteStatus.READY else AudioRouteStatus.UNAVAILABLE, output.reason ?: output.readiness,
-        ) else local.speechRoute,
         blockingIssues = local.blockingIssues.filterNot {
             (preferences.speech.source == AudioSource.PROVIDER && output.readiness == "ready" && it in listOf(VoiceBlockingIssue.PlaybackVoiceUnavailable, VoiceBlockingIssue.RequestedVoiceUnavailable)) ||
                 (preferences.recognition.source == AudioSource.PROVIDER && input.readiness == "ready" && it == VoiceBlockingIssue.AutomaticRecognizerUnavailable)

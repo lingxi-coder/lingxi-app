@@ -168,7 +168,7 @@ fun VoicePage(
                     onProviderSettings,
                 ) { cloud -> onChange { it.copy(recognition = it.recognition.copy(cloud = cloud)) } }
             }
-            AudioTrialRow(trial, true, voice.recognition.source, saving || saveError != null)
+            AudioTrialRow(trial, true, capability.recognitionRoute?.effective?.source ?: voice.recognition.source, saving || saveError != null)
             SettingsRow(
                 label = stringResource(R.string.audio_send_chat),
                 sub = stringResource(R.string.audio_chat_guide),
@@ -287,7 +287,7 @@ fun VoicePage(
                     onChange { current -> current.copy(rate = rate.toDouble()) }
                 }
             }
-            AudioTrialRow(trial, false, voice.speech.source, saving || saveError != null)
+            AudioTrialRow(trial, false, capability.speechRoute?.effective?.source ?: voice.speech.source, saving || saveError != null)
             SettingsRow(label = stringResource(R.string.voice_auto_play), chevron = false, isLast = true) {
                 LXToggle(
                     checked = voice.autoPlayReplies,

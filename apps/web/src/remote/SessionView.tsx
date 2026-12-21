@@ -256,6 +256,7 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
           {!approval ? (
             <>
               <Composer
+                sessionId={sessionId}
                 locale={locale}
                 running={running}
                 disabled={!live}

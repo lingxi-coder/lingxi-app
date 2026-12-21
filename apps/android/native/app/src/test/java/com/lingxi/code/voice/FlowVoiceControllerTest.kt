@@ -6,6 +6,7 @@ import com.lingxi.code.voice.audio.AudioOwnerKey
 import com.lingxi.code.voice.audio.DeviceAudioErrorKind
 import com.lingxi.code.voice.audio.DeviceAudioOperation
 import com.lingxi.code.voice.audio.DeviceAudioResult
+import com.lingxi.code.voice.audio.DeviceAudioRoutePolicy
 import com.lingxi.code.voice.audio.RealtimeSpeechCallbacks
 import com.lingxi.code.voice.audio.RealtimeSpeechSession
 import com.lingxi.code.voice.audio.NavigationDrainingRealtimeSession
@@ -341,6 +342,31 @@ class FlowVoiceControllerTest {
     }
 
     @Test
+    fun localReplyCannotTurnIntoPaidSegmentsWhenProviderBecomesAvailable() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), revision = 1L))
+        val controller = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler))
+        controller.listen({}) {}
+        runCurrent()
+        controller.updateReply("第一句已经结束。接下来", streaming = true)
+        runCurrent()
+        assertEquals(1, service.speechPolicies.size)
+        service.providerReady = true
+        controller.updateReply("第一句已经结束。接下来说第二句。", streaming = false)
+        runCurrent()
+        assertEquals(List(2) { DeviceAudioRoutePolicy.HOST_CONFIGURED_LOCAL_ONLY }, service.speechPolicies)
+        controller.listen({}) {}
+        runCurrent()
+        controller.updateReply("同一条回复。接下来", streaming = true)
+        runCurrent()
+        assertEquals(2, service.speechPolicies.size)
+        controller.updateReply("同一条回复。接下来说第二句。", streaming = false)
+        runCurrent()
+        assertEquals(3, service.speechPolicies.size)
+        assertEquals(DeviceAudioRoutePolicy.DEFAULT, service.speechPolicies.last())
+        controller.dispose()
+    }
+
+    @Test
     fun interactionPinsListenConfigurationThroughReplyAndRefreshesNextListen() = runTest {
         val first = VersionedAudioConfiguration(
             configuration = AudioConfigurationV4(language = "en-US", rate = 0.8, autoPlayReplies = false),
@@ -538,6 +564,9 @@ class FlowVoiceControllerTest {
     }
 
     private class FakeFlowAudioService(var snapshot: VersionedAudioConfiguration) : FlowVoiceAudioService {
+        var providerReady = false
+        val speechPolicies = mutableListOf<DeviceAudioRoutePolicy>()
+        override suspend fun usesSessionSpeech(owner: AudioOwnerKey, snapshot: VersionedAudioConfiguration) = providerReady
         val operations = mutableListOf<DeviceAudioOperation>()
         val owners = mutableListOf<AudioOwnerKey>()
         val listenOperations = mutableListOf<DeviceAudioOperation.Listen>()
@@ -564,9 +593,10 @@ class FlowVoiceControllerTest {
 
         override fun configurationSnapshot() = snapshot
 
-        override suspend fun perform(owner: AudioOwnerKey, operation: DeviceAudioOperation): DeviceAudioResult {
+        override suspend fun perform(owner: AudioOwnerKey, operation: DeviceAudioOperation, routePolicy: DeviceAudioRoutePolicy): DeviceAudioResult {
             owners += owner
             operations += operation
+            if (operation is DeviceAudioOperation.Speak) speechPolicies += routePolicy
             return when (operation) {
                 is DeviceAudioOperation.Speak -> DeviceAudioResult.PlaybackCompleted(100L)
                 DeviceAudioOperation.EndOwner -> DeviceAudioResult.OwnerEnded

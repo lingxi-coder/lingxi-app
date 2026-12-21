@@ -19,13 +19,14 @@ import './HomeViews.css';
 import { ImagePreview } from './ImagePreview';
 import { localAppAuthoringPrompt, localAppDraftDisposition, type LocalAppDraft } from '../bridge/localAppChat';
 import { NeedsInputBadge, sessionNeedsInput } from './NeedsInputBadge';
-import { audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { blockedAudioGuidance, audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
 import { RecordedTurnButton } from './RecordedTurnButton';
 import { chatRecordingDestination, recordingDestination, type RecordedTurn } from '../../shared/realtimeAudio';
 import { DictationRecorderBar } from './DictationRecorderBar';
 export { DictationRecorderBar } from './DictationRecorderBar';
 import { AudioSetupGuide } from './AudioSetupGuide';
 import { ComposerSlashArgumentHint } from './ComposerSlashArgumentHint';
+import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute';
 import { defaultNativeAudioSnapshot } from '../../shared/nativeAudio';
 import { SESSION_PICKER_EVENT, type SessionMetadataSelection, type SessionOpenSelection } from '../../shared/sessionWorkspace';
 import { composerGoalState } from './goalPresentation';
@@ -1955,8 +1956,12 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
   const recordingTarget = recordingDestination(bridge.audioSnapshot, voicePrefs, activeSessionId, bridge.bootstrap?.settings.voiceRevision ?? 0);
   const [recordedTurn, setRecordedTurn] = useState(false);
   const conversationAudioGate = audioConversationGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot());
-  const voicePrefsRef = useRef({ configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 });
-  voicePrefsRef.current = { configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 };
+  const flowPreferences = {
+    configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0,
+    providerSpeech: !!bridge.audioSnapshot && resolveNativeAudioRoute(voicePrefs, bridge.audioSnapshot, 'speech').effective?.source === 'provider',
+  };
+  const voicePrefsRef = useRef(flowPreferences);
+  voicePrefsRef.current = flowPreferences;
   useEffect(() => { setAudioGuidance(null); }, [bridge.bootstrap?.settings.voiceRevision, activeSessionId]);
   useEffect(() => {
     if (!canDictate) return;
@@ -2495,7 +2500,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
 
   const startStandardListening = async () => {
     if (!canDictate) {
-      setAudioGuidance(audioSetupGuidance('unavailable', inputAudioGate.reasonCode ?? inputAudioGate.reason));
+      setAudioGuidance(blockedAudioGuidance(inputAudioGate, () => bridge.audioRequest({ type: 'get_snapshot' })));
       return;
     }
     if (!audio || typeof bridge.audioExecute !== 'function') {
@@ -2668,9 +2673,10 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       ? { sessionId: flowOwnerSessionId.current, leaseId: flowLeaseId.current } : undefined;
     const controller = new VoiceFlowController({
       audio: {
-        execute: (operation, revision) => {
+        execute: (operation, revision, localSpeechOnly) => {
           const owner = flowLease();
-          return owner ? bridge.audioExecute(operation, revision, undefined, owner) : Promise.reject(new Error('The audio flow owner is unavailable.'));
+          if (!owner) return Promise.reject(new Error('The audio flow owner is unavailable.'));
+          return bridge.audioExecute(operation, revision, undefined, localSpeechOnly ? { ...owner, localSpeechOnly: true } : owner);
         },
         cancel: async () => { const owner = flowLease(); if (owner) await bridge.audioCancel(owner); },
         finishListen: async () => { const owner = flowLease(); if (owner) await bridge.audioFinishListen(owner); },
@@ -2776,7 +2782,7 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       return;
     }
     if (!canStartAudio(conversationAudioGate)) {
-      setAudioGuidance(audioSetupGuidance('unavailable', conversationAudioGate.reasonCode ?? conversationAudioGate.reason));
+      setAudioGuidance(blockedAudioGuidance(conversationAudioGate, () => bridge.audioRequest({ type: 'get_snapshot' })));
       return;
     }
     setAudioGuidance(null);
@@ -4060,8 +4066,8 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
               usage={bridge.sessionLoading ? null : bridge.usage}
               capacity={currentModelDetail?.context_budget?.effective_input_budget ?? undefined} />
           </ComposerPickers>
-          {!sideChat && (inputAudioGate.visible || (voicePrefs.recognition.source === 'provider' && bridge.audioSnapshot?.capabilities?.supported_operations.includes('record'))) && (
-          <button type="button" disabled={!ready || flowMode} className="composer-icon-action" aria-label={voiceState === 'listening' && !flowMode ? tr('desktop_chat_stop_recording') : tr('desktop_chat_start_recording')} title={voiceState === 'unsupported' ? tr('desktop_chat_voice_unavailable') : voiceState === 'denied' ? tr('desktop_chat_microphone_denied') : tr('composer_record')} onClick={toggleStandardVoice} style={{ ...composerPrimaryActionStyle(t, ready && !flowMode), color: voiceState === 'listening' && !flowMode ? t.accent : voiceState === 'denied' ? t.danger : t.text }}><Icon name="mic" size={18} color="currentColor" stroke={voiceState === 'listening' && !flowMode ? 2.1 : 1.8} /></button>
+          {!sideChat && inputAudioGate.visible && (
+          <button type="button" disabled={(!ready && canDictate) || flowMode} className="composer-icon-action" aria-label={voiceState === 'listening' && !flowMode ? tr('desktop_chat_stop_recording') : tr('desktop_chat_start_recording')} title={voiceState === 'unsupported' ? tr('desktop_chat_voice_unavailable') : voiceState === 'denied' ? tr('desktop_chat_microphone_denied') : tr('composer_record')} onClick={toggleStandardVoice} style={{ ...composerPrimaryActionStyle(t, (ready || !canDictate) && !flowMode), color: voiceState === 'listening' && !flowMode ? t.accent : voiceState === 'denied' ? t.danger : t.text }}><Icon name="mic" size={18} color="currentColor" stroke={voiceState === 'listening' && !flowMode ? 2.1 : 1.8} /></button>
           )}
           {audio && chatTarget && ready && !flowMode && !canStop && !hasPrompt && voiceState !== 'listening' &&
             <RecordedTurnButton audio={audio} chat key={JSON.stringify([chatTarget, recordingTarget])} target={chatTarget}
@@ -4076,15 +4082,15 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
           {audio && recordingTarget && !(chatTarget && recordingTarget.isolated) && ready && !flowMode && !canStop && !hasPrompt && voiceState !== 'listening' &&
             <RecordedTurnButton audio={audio} key={JSON.stringify(recordingTarget)}
               target={recordingTarget} onSend={turn => void startFlowMode(turn)} />}
-          {!sideChat && (conversationAudioGate.visible || bridge.audioSnapshot?.capabilities?.supported_operations.includes('record')) && !canStop && !hasPrompt && <button
+          {!sideChat && conversationAudioGate.visible && !canStop && !hasPrompt && <button
             type="button"
-            disabled={!ready}
+            disabled={!ready && canStartAudio(conversationAudioGate) && !flowMode}
             className="composer-icon-action"
             aria-label={flowMode ? tr('voice_close_flow_mode_a11y') : tr('composer_flow_mode')}
             aria-pressed={flowMode}
             title={flowMode ? tr('voice_close_flow_mode_a11y') : tr('composer_flow_mode')}
             onClick={toggleFlowMode}
-            style={{ ...composerPrimaryActionStyle(t, ready), color: flowMode ? t.accent : t.text }}
+            style={{ ...composerPrimaryActionStyle(t, ready || !canStartAudio(conversationAudioGate) || flowMode), color: flowMode ? t.accent : t.text }}
           >
             <Icon name="waveform" size={18} color="currentColor" stroke={2.15} />
           </button>}

@@ -1,3 +1,4 @@
+import { useWebAudio } from './WebAudio';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatEvent, VaultProvider } from '../../../../../packages/llm-vault/contracts';
 import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
@@ -170,6 +171,12 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     return provider ? { provider, model: modelOf(provider, provider.id === wanted?.providerId ? wanted.model : undefined) } : undefined;
   }, [usable, chat?.providerId, chat?.model, choice]);
 
+  const voice = useWebAudio({
+    uid, locale, client, scope: JSON.stringify([chatId, selected?.model]),
+    providers: providers.state === 'ready' ? providers.list : [], active: selected?.provider.id,
+    refresh: onRetryProviders, configure: onSetup,
+    insert: text => { setDraft(current => current ? current + ' ' + text : text); editor.current?.focus(); },
+  });
   const persist = async (next: AgentChat) => {
     if (removed.current.has(next.id)) return;
     try { await history.put(next); onSaved(); } catch { /* kept in memory for this page */ }
@@ -320,6 +327,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
   };
 
   const composer = <ComposerSurface className="agent-composer">
+    {voice.notice}
     <ComposerEditor>
       <textarea ref={editor} className="composer-editor-control" value={draft} rows={2} aria-label={t('Message', '消息')}
         placeholder={selected ? t('Ask anything', '给灵犀发送消息') : t('Connect a model service to start', '连接模型服务后即可开始')}
@@ -345,6 +353,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
         onClick={() => setAttachment(undefined)}>
         <span>{attachment.dataset}</span> ×
       </button>}
+      {voice.controls}
       {streaming
         ? <button type="button" className="agent-send agent-stop" aria-label={t('Stop', '停止')} onClick={() => streaming.abort()}><IconStop width={16} height={16} /></button>
         : <button type="button" className="agent-send" aria-label={t('Send', '发送')} disabled={!draft.trim() || !!pendingData || providers.state !== 'ready'} onClick={send}><IconArrowUp width={18} height={18} /></button>}
@@ -403,6 +412,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
             {message.stopped ? <p className="agent-stopped">{t('Stopped', '已停止')}</p> : null}
             {!(streaming && message === last) ? <div className="agent-answer-tools">
               {message.content ? <button type="button" className="chat-icon-button" aria-label={t('Copy', '复制')} onClick={() => void navigator.clipboard?.writeText(message.content).catch(() => undefined)}><IconCopy width={15} height={15} /></button> : null}
+              {message.content && voice.readButton(message.id, message.content)}
               {message === last && !pendingData ? <button type="button" className="chat-icon-button" aria-label={t('Retry', '重新回答')} onClick={retry} disabled={!selected}><IconRefresh width={15} height={15} /></button> : null}
               {message.model ? <span className="agent-answer-model">{message.model}</span> : null}
             </div> : null}

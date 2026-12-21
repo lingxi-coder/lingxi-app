@@ -3951,31 +3951,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "检查识别语言和语音来源。中文请选择中文；当前来源不支持时，安装对应模型或选择可用的来源。"
+            "value": "当前没有可用的语音服务。打开语音设置，刷新配置或选择其他语音来源。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "檢查識別語言和語音來源。中文請選擇中文；目前來源不支援時，安裝對應模型或選擇可用的來源。"
+            "value": "目前沒有可用的語音服務。開啟語音設定，重新載入設定或選擇其他語音來源。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check the recognition language and audio source. Select Chinese for Chinese speech; install a matching model or choose an available source when unsupported."
+            "value": "No voice service is available. Open voice settings to refresh the configuration or choose another source."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "認識言語と音声ソースを確認してください。中国語には中国語を選択し、未対応の場合は対応するモデルをインストールするか、利用可能なソースを選択してください。"
+            "value": "利用可能な音声サービスがありません。音声設定を開いて設定を再読み込みするか、別の音声ソースを選択してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "인식 언어와 음성 소스를 확인하세요. 중국어는 중국어를 선택하고, 지원되지 않으면 해당 모델을 설치하거나 사용 가능한 소스를 선택하세요."
+            "value": "사용 가능한 음성 서비스가 없습니다. 음성 설정을 열어 구성을 새로고침하거나 다른 음성 소스를 선택하세요."
           }
         }
       }
@@ -5379,31 +5379,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前会话暂不支持实时语音，可选择另一个提供商配置或普通 Agent 对话。"
+            "value": "当前会话没有可用的实时语音服务。打开语音设置，刷新配置或切换到普通对话。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "目前工作階段暫不支援即時語音，可選擇另一個提供商設定或一般 Agent 對話。"
+            "value": "目前對話沒有可用的即時語音服務。開啟語音設定，重新載入設定或切換至一般對話。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Realtime audio is unavailable in this session. Choose another provider profile or use Agent conversation."
+            "value": "Realtime voice is unavailable for this session. Open voice settings to refresh the configuration or switch to regular conversation."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このセッションではリアルタイム音声を利用できません。別のプロファイルか Agent 会話を選択してください。"
+            "value": "このセッションではリアルタイム音声を利用できません。音声設定を開いて設定を再読み込みするか、通常の会話に切り替えてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 세션에서는 실시간 음성을 사용할 수 없습니다. 다른 제공업체 프로필 또는 Agent 대화를 선택하세요."
+            "value": "현재 세션에서 실시간 음성을 사용할 수 없습니다. 음성 설정을 열어 구성을 새로고침하거나 일반 대화로 전환하세요."
           }
         }
       }
@@ -30066,6 +30066,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 기기에 해당 워크스페이스 또는 프로젝트가 없습니다."
+          }
+        }
+      }
+    },
+    "desktop_audio_duration": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单次语音输入上限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "單次語音輸入上限"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice input limit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声入力の制限時間"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 입력 제한 시간"
+          }
+        }
+      }
+    },
+    "desktop_audio_duration_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次录音生效。系统和离线识别检测到停顿时可能提前结束。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次錄音生效。系統和離線辨識偵測到停頓時可能提前結束。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies to the next recording. System and offline recognition may stop earlier after a pause."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次の録音から適用されます。システム認識とオフライン認識では、無音が続くと早く終了する場合があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음 녹음부터 적용됩니다. 시스템 및 오프라인 인식은 말이 끊기면 일찍 종료될 수 있습니다."
           }
         }
       }
@@ -104093,31 +104161,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "优先使用系统识别；音频可能由网络服务处理。仅在系统识别不可用时回退到已校验的 Sherpa 模型。"
+            "value": "优先使用当前会话服务商的语音功能，可能发送录音或文本并产生费用。不可用时依次尝试系统和已安装的离线模型。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "優先使用系統辨識；音訊可能由網路服務處理。僅在系統辨識不可用時回退到已驗證的 Sherpa 模型。"
+            "value": "優先使用目前對話服務商的語音功能，可能傳送錄音或文字並產生費用。無法使用時依序嘗試系統和已安裝的離線模型。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Uses the system recognizer first; audio may be processed by a network service. Falls back to a verified Sherpa model only when the system recognizer is unavailable."
+            "value": "Try the current session’s provider first. Recordings or text may be sent and charges may apply. Then try system audio and installed offline models."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "システム認識を優先します。音声がネットワークサービスで処理される場合があります。システム認識が利用できない場合のみ、検証済み Sherpa モデルへ切り替えます。"
+            "value": "現在のセッションのプロバイダーを優先します。録音やテキストが送信され、料金が発生する場合があります。利用できない場合はシステム、インストール済みのオフラインモデルの順に試します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "시스템 인식을 우선 사용하며 오디오가 네트워크 서비스에서 처리될 수 있습니다. 시스템 인식을 사용할 수 없을 때만 검증된 Sherpa 모델로 전환합니다."
+            "value": "현재 세션의 제공업체를 먼저 사용합니다. 녹음이나 텍스트가 전송되고 요금이 발생할 수 있습니다. 사용할 수 없으면 시스템, 설치된 오프라인 모델 순으로 시도합니다."
           }
         }
       }
@@ -138117,31 +138185,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许系统根据设备、语言和网络选择识别方式。"
+            "value": "优先使用当前会话服务商的语音功能，可能发送录音或文本并产生费用。不可用时依次尝试系统和已安装的离线模型。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "允許系統根據裝置、語言和網路選擇識別方式。"
+            "value": "優先使用目前對話服務商的語音功能，可能傳送錄音或文字並產生費用。無法使用時依序嘗試系統和已安裝的離線模型。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lets the system choose the recognition method based on device, language, and network."
+            "value": "Try the current session’s provider first. Recordings or text may be sent and charges may apply. Then try system audio and installed offline models."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デバイス、言語、ネットワークの状況に応じて、システムが認識方式を自動的に選択します。"
+            "value": "現在のセッションのプロバイダーを優先します。録音やテキストが送信され、料金が発生する場合があります。利用できない場合はシステム、インストール済みのオフラインモデルの順に試します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "기기, 언어, 네트워크 상황에 따라 시스템이 인식 방식을 선택하도록 합니다."
+            "value": "현재 세션의 제공업체를 먼저 사용합니다. 녹음이나 텍스트가 전송되고 요금이 발생할 수 있습니다. 사용할 수 없으면 시스템, 설치된 오프라인 모델 순으로 시도합니다."
           }
         }
       }

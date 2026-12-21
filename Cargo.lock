@@ -1144,6 +1144,8 @@ dependencies = [
  "agent",
  "assert_cmd",
  "async-trait",
+ "audio-provider",
+ "base64 0.22.1",
  "branding",
  "clap",
  "client",

@@ -122,10 +122,14 @@ test('UI audio releases its runtime after ordinary completion and before-admissi
   } finally { await ui.close(); await f.close(); }
 });
 
+const readyRecognition = async () => ({
+  capability: { kind: 'recognition', profileId: 'a', providerId: 'speech', supported: true, readiness: 'ready', defaultModelId: 'asr', modelIds: ['asr'] },
+});
+
 test('provider UI listening keeps the owner until every admitted child capture closes', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async () => { throw new Error('failed capture cannot reach provider'); } } });
+    providerAudio: { probeOperation: readyRecognition, execute: async () => { throw new Error('failed capture cannot reach provider'); } } });
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
@@ -151,7 +155,7 @@ test('provider UI listening keeps the owner until every admitted child capture c
 test('provider UI listening releases its owner on normal child and provider completion', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async () => ({ type: 'transcript', text: 'provider result', language: 'en-US' }) } });
+    providerAudio: { probeOperation: readyRecognition, execute: async () => ({ type: 'transcript', text: 'provider result', language: 'en-US' }) } });
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
@@ -171,7 +175,7 @@ test('provider UI stop during capture releases the owner after the child close i
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   let providerCalls = 0;
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async () => { providerCalls++; return { type: 'transcript', text: 'late' }; } } });
+    providerAudio: { probeOperation: readyRecognition, execute: async () => { providerCalls++; return { type: 'transcript', text: 'late' }; } } });
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
@@ -194,7 +198,7 @@ test('provider UI cancellation keeps its owner when a dispatched provider task i
   let admitProvider!: () => void;
   const providerStarted = new Promise<void>(resolve => { admitProvider = resolve; });
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async (_kind: unknown, _configuration: unknown, _payload: unknown, _session: unknown, signal: AbortSignal) => {
+    providerAudio: { probeOperation: readyRecognition, execute: async (_kind: unknown, _configuration: unknown, _payload: unknown, _session: unknown, signal: AbortSignal) => {
       admitProvider(); await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       return { type: 'failed', error: { kind: 'cancelled', message: 'provider cancelled' } };
     } } });
@@ -1028,4 +1032,116 @@ test('hosted capture owner teardown does not report proof for a mismatched nativ
     await assert.rejects(ending, /could not be ended/); await capturing;
     assert.equal(closeProofs, 0); assert.ok((f.manager as any).uncertainAudioRequests.size > 0);
   } finally { await f.close(); }
+});
+
+test('automatic dictation pins session audio before capture and uploads only to the original profile', async () => {
+  let session = { sessionId: 's', profileId: 'a', accountScope: 'user' };
+  const configuration = audioConfigurationDefaults();
+  configuration.recognition.cloud = { binding: 'explicit_profile', profileId: 'disabled', modelId: 'old' };
+  const f = await fixture({ getAudioConfiguration: () => configuration, getAudioSessionContext: () => session,
+    providerAudio: {
+      probeOperation: async () => ({ capability: { kind: 'recognition', profileId: 'a', providerId: 'speech', supported: true, readiness: 'ready', defaultModelId: 'asr', modelIds: ['asr'] } }),
+      execute: async (kind: string, frozen: typeof configuration, media: any, captured: typeof session) => {
+        assert.equal(kind, 'recognition');
+        assert.equal(captured.profileId, 'a');
+        assert.equal(media.audioBase64, 'AQI=');
+        assert.deepEqual(frozen.recognition.cloud, { binding: 'follow_session', profileId: null, modelId: 'asr' });
+        return { type: 'transcript', text: 'heard' };
+      },
+    } });
+  try {
+    const work = f.manager.executeUiAudioOperation({ type: 'listen' }, 'auto');
+    const start = await envelope(f.helper, 1);
+    assert.equal(start.request.operation.type, 'start_recording');
+    session = { ...session, profileId: 'b' };
+    f.helper.respond(start, started('auto-child')); await tick();
+    await f.manager.finishUiAudioListen('auto');
+    const stop = await envelope(f.helper, 2);
+    f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('auto-child'), handle: 'auto-child' } });
+    assert.deepEqual((await work).result, { type: 'transcript', text: 'heard' });
+    assert.equal(configuration.recognition.cloud.profileId, 'disabled');
+  } finally { await f.close(); }
+});
+
+test('automatic speech uses system only on preflight unavailability, with no retry after dispatch', async () => {
+  let ready = false, probes = 0, sent = 0;
+  const f = await fixture({ getAudioSessionContext: () => ({ sessionId: 's', profileId: 'a', accountScope: 'user' }),
+    providerAudio: {
+      probeOperation: async () => { probes++; return { capability: { kind: 'speech', profileId: 'a', providerId: 'audio', supported: true, readiness: ready ? 'ready' : 'unreachable', defaultModelId: null, modelIds: [null] } }; },
+      execute: async () => { sent++; return { type: 'failed', error: { kind: 'unavailable', message: 'failed after admission' } }; },
+    } });
+  try {
+    const speak = (voice?: string) => f.manager.executeUiAudioOperation({ type: 'synthesize', text: 'hello', ...(voice ? { voice } : {}) }, 'auto');
+    for (const [index, voice] of [undefined, 'system:local'].entries()) {
+      const work = speak(voice);
+      const command = await envelope(f.helper, index + 1);
+      assert.equal(command.request.operation.type, 'synthesize');
+      f.helper.respond(command, { type: 'synthesized', pcm_base64: 'AQI=', sample_rate_hz: 16_000 });
+      assert.equal((await work).result.type, 'synthesized');
+      ready = true;
+    }
+    assert.equal((await speak()).result.type, 'failed');
+    assert.equal(probes, 2);
+    assert.equal(sent, 1);
+    assert.equal(f.helper.writes.length, 3);
+  } finally { await f.close(); }
+});
+
+test('cancelling an automatic provider check does not start a local capture', async () => {
+  let probed = false;
+  const f = await fixture({ getAudioSessionContext: () => ({ sessionId: 's', profileId: 'a', accountScope: 'user' }),
+    providerAudio: {
+      probeOperation: (_kind: string, _config: unknown, _session: unknown, signal: AbortSignal) => {
+        probed = true;
+        return new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+      },
+    } });
+  try {
+    const identity = { id: '00000000-0000-4000-8000-000000000197', generation: 1, service_epoch: 9 };
+    const work = f.manager.executeAudioRequest({ identity, owner, max_payload_bytes: 1024, operation: { type: 'listen' } });
+    assert.ok(probed);
+    assert.equal(await f.manager.cancelAudioRequest(identity), 'verified');
+    const result = await work;
+    assert.equal(result.type, 'failed_without_resource');
+    if (result.type === 'failed_without_resource') assert.equal(result.error.kind, 'cancelled');
+    assert.equal(f.helper.writes.length, 1);
+  } finally { await f.close(); }
+});
+
+test('a local Flow segment cannot switch to a provider that becomes ready during playback', async () => {
+  let probes = 0;
+  const f = await fixture({ providerAudio: { probeOperation: async () => { probes++; } } });
+  try {
+    const work = f.manager.executeUiAudioOperation({ type: 'speak', text: 'local reply' }, 'flow', undefined, undefined,
+      { session: { sessionId: 's', profileId: 'a' }, localSpeechOnly: true });
+    const command = await envelope(f.helper, 1);
+    assert.equal(command.request.operation.type, 'speak');
+    f.helper.respond(command, { type: 'playback_completed', duration_ms: 50 });
+    assert.equal((await work).result.type, 'playback_completed');
+    assert.equal(probes, 0);
+  } finally { await f.close(); }
+});
+
+test('provider dictation automatically finishes before the model duration limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const session = { sessionId: 's', profileId: 'a' };
+  const f = await fixture({ getAudioSessionContext: () => session, providerAudio: {
+    probeOperation: async () => ({ ...await readyRecognition(), maxDurationSeconds: 30 }),
+    execute: async () => ({ type: 'transcript', text: 'bounded' }),
+  } });
+  try {
+    const work = f.manager.executeUiAudioOperation({ type: 'listen' }, 'bounded');
+    const start = await envelope(f.helper, 1);
+    f.helper.respond(start, started('bounded-recording'));
+    await tick();
+    t.mock.timers.tick(29_000);
+    assert.equal(f.helper.writes.length, 2);
+    t.mock.timers.tick(1_000);
+    const stop = await envelope(f.helper, 2);
+    assert.equal(stop.request.operation.type, 'stop_recording');
+    f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('bounded-recording'), handle: 'bounded-recording' } });
+    assert.equal((await work).result.type, 'transcript');
+  } finally { t.mock.timers.reset(); await f.close(); }
 });

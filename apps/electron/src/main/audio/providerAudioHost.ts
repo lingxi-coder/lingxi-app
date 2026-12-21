@@ -18,6 +18,7 @@ interface ProviderAudioCapabilityResponse {
   providerId?: string;
   credentialId?: string;
   modelId?: string | null;
+  maxDurationSeconds?: number | null;
   models: Array<{ id: string | null; label?: string; voices: Array<{ id: string; label?: string }> }>;
   streaming: boolean;
   realtime: boolean;
@@ -31,7 +32,7 @@ export interface ProviderAudioHostOptions {
   cwd(): string;
   session(): ProviderAudioSession | undefined;
   realtimeSupported?(): boolean;
-  resolveProviderAccounts: () => Promise<ProviderAccountLaunch | undefined>;
+  resolveProviderAccounts: (signal?: AbortSignal) => Promise<ProviderAccountLaunch | undefined>;
   spawnProcess?: typeof spawn;
 }
 
@@ -47,6 +48,9 @@ function parseCapability(value: unknown): ProviderAudioCapabilityResponse {
   if (typeof item.supported !== 'boolean' || !['ready', 'needs_configuration', 'unavailable', 'unsupported'].includes(item.readiness)
     || !Array.isArray(item.models) || item.models.length > 512 || item.models.some((model) => (model.id !== null && (typeof model.id !== 'string' || model.id.length > 256)) || !Array.isArray(model.voices) || model.voices.length > 512 || model.voices.some((voice) => !voice || typeof voice.id !== 'string' || voice.id.length > 512))
     || (item.profileId !== undefined && typeof item.profileId !== 'string') || (item.providerId !== undefined && typeof item.providerId !== 'string')) throw new Error('Invalid provider audio capabilities');
+  if (item.maxDurationSeconds != null && (!Number.isSafeInteger(item.maxDurationSeconds) || item.maxDurationSeconds < 1)) {
+    throw new Error('Invalid provider audio duration');
+  }
   return item;
 }
 
@@ -54,10 +58,23 @@ function parseCapability(value: unknown): ProviderAudioCapabilityResponse {
 export class ProviderAudioHost {
   constructor(private readonly options: ProviderAudioHostOptions) {}
 
+  private async loadAccounts(signal?: AbortSignal): Promise<ProviderAccountLaunch | undefined> {
+    if (!signal) return this.options.resolveProviderAccounts();
+    // The OS credential prompt can outlive a cancellation. Ignore a late account result.
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new Error('Audio operation cancelled'));
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    try { return await Promise.race([this.options.resolveProviderAccounts(signal), cancelled]); }
+    finally { signal.removeEventListener('abort', abort); }
+  }
+
   private async run(kind: string, request: Record<string, unknown>, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) return Promise.reject(new Error('Audio operation cancelled'));
     const media = { ...(payload['text'] === undefined ? {} : { text: payload['text'] }), ...(payload['audioBase64'] === undefined ? {} : { audioBase64: payload['audioBase64'] }), ...(payload['mimeType'] === undefined ? {} : { mimeType: payload['mimeType'] }) };
-    const accounts = await this.options.resolveProviderAccounts();
+    const accounts = await this.loadAccounts(signal);
+    if (signal?.aborted) throw new Error('Audio operation cancelled');
     if (!accounts) throw new Error('Provider account storage is unavailable.');
     const input = JSON.stringify({ profilesJson: null, kind, request, ...media, credentials: JSON.parse(buildCredentialEnvelope(accounts)) });
     if (Buffer.byteLength(input) > 2 * MAX_AUDIO_PAYLOAD_BYTES) return Promise.reject(new Error('Audio request exceeds the host payload limit'));
@@ -100,21 +117,33 @@ export class ProviderAudioHost {
     return { operationId: randomUUID(), kind, cloud, ...(session ? { session } : {}), timeoutMs: 120_000, maxPayloadBytes: MAX_AUDIO_PAYLOAD_BYTES };
   }
 
+  async probeOperation(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, session: ProviderAudioSession | undefined, signal?: AbortSignal) {
+    const preference = configuration[kind];
+    const cloud = preference.source === 'automatic'
+      ? { binding: 'follow_session', profileId: null, modelId: null } : preference.cloud;
+    if (cloud.binding === 'follow_session' && !session?.profileId) return undefined;
+    const request = { ...this.request(kind, cloud, session), language: configuration.language, ...(kind === 'speech' ? { rate: configuration.rate } : {}) };
+    const result = parseCapability(await this.run('capabilities', request, {}, signal));
+    const profileId = result.profileId ?? (cloud.binding === 'explicit_profile' ? cloud.profileId : session?.profileId);
+    if (!profileId) return undefined;
+    const capability: AudioProviderCapability = {
+      profileId, providerId: result.providerId ?? profileId, kind, supported: result.supported,
+      readiness: result.readiness === 'ready' ? 'ready' : result.readiness === 'unavailable' ? 'unreachable' : result.readiness === 'unsupported' ? 'unsupported' : 'configurationRequired',
+      defaultModelId: result.modelId ?? null, modelIds: result.models.map((entry) => entry.id),
+    };
+    return { capability, models: result.models, maxDurationSeconds: result.maxDurationSeconds ?? undefined, reason: result.reason };
+  }
+
   async capabilities(configuration: AudioConfigurationV4, session = this.options.session()): Promise<Pick<NativeAudioSnapshot, 'providerCapabilities' | 'providerCatalog' | 'sessionContext' | 'realtimeReadiness'>> {
-    const preferences = [configuration.recognition, configuration.speech];
     const providerCapabilities: AudioProviderCapability[] = [];
     const providerCatalog: NonNullable<NativeAudioSnapshot['providerCatalog']> = [];
-    for (const [index, preference] of preferences.entries()) {
-      const kind = index === 0 ? 'recognition' : 'speech';
+    for (const kind of ['recognition', 'speech'] as const) {
       try {
-        let result = parseCapability(await this.run('capabilities', { ...this.request(kind, preference.cloud, session), language: configuration.language, ...(kind === 'speech' ? { rate: configuration.rate } : {}) }));
-        const profileId = result.profileId ?? (preference.cloud.binding === 'explicit_profile' ? preference.cloud.profileId : session?.profileId);
-        if (!profileId) continue;
-        providerCatalog.push({ profileId, kind, models: result.models });
-        providerCapabilities.push({ profileId, providerId: result.providerId ?? profileId, kind,
-          supported: result.supported, readiness: result.readiness === 'ready' ? 'ready' : result.readiness === 'unavailable' ? 'unreachable' : result.readiness === 'unsupported' ? 'unsupported' : 'configurationRequired',
-          defaultModelId: result.modelId ?? null, modelIds: result.models.map((entry) => entry.id) });
-      } catch { /* A failed host preflight yields an unavailable route, never a local fallback. */ }
+        const probe = await this.probeOperation(kind, configuration, session);
+        if (!probe) continue;
+        providerCatalog.push({ profileId: probe.capability.profileId, kind, models: probe.models });
+        providerCapabilities.push(probe.capability);
+      } catch { /* No usable provider for this operation. Explicit routes remain unavailable. */ }
     }
     let realtimeReadiness: NonNullable<NativeAudioSnapshot['realtimeReadiness']> = { supported: false, ready: false, reason: '实时会话需要当前 Agent 的已验证历史、工具与权限契约。' };
     if (session && this.options.realtimeSupported?.()) {
@@ -128,23 +157,13 @@ export class ProviderAudioHost {
     return { providerCapabilities, providerCatalog, ...(session ? { sessionContext: session } : {}), realtimeReadiness };
   }
 
-  async preflight(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, session: ProviderAudioSession | undefined, signal: AbortSignal): Promise<AudioOperationResultDto | null> {
-    try {
-      const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
-      const request = this.request(kind, preference.cloud, session);
-      let capability = parseCapability(await this.run('capabilities', request, {}, signal));
-      if (!capability.supported) return failed(capability.reason ?? 'The selected profile does not support this operation', 'unsupported');
-      if (!capability.profileId) return failed(capability.reason ?? 'Choose a session or explicit audio profile');
-      return capability.readiness === 'ready' ? null : failed(capability.reason ?? 'Configure a credential and supported audio model in settings');
-    } catch (error) { return failed(signal.aborted ? 'Audio operation cancelled' : error instanceof Error ? error.message : 'Provider audio unavailable', signal.aborted ? 'cancelled' : 'unavailable'); }
-  }
-
   async execute(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, payload: { text?: string; audioBase64?: string; mimeType?: string; language?: string; rate?: number; voice?: string; maxPayloadBytes?: number; timeoutMs?: number; onUsage?: (usage: unknown, route: { profileId: string; providerId: string; modelId: string | null; accountScope?: string }) => void; onResolvedRoute?: (route: { profileId: string; providerId: string; modelId: string | null; voiceId?: string }) => void }, session: ProviderAudioSession | undefined, signal: AbortSignal): Promise<AudioOperationResultDto> {
     try {
       const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
-      const request = { ...this.request(kind, preference.cloud, session), language: payload.language ?? configuration.language, rate: payload.rate ?? configuration.rate, ...(payload.maxPayloadBytes === undefined ? {} : { maxPayloadBytes: payload.maxPayloadBytes }), ...(payload.timeoutMs === undefined ? {} : { timeoutMs: payload.timeoutMs }) };
+      const request = { ...this.request(kind, preference.cloud, session), language: payload.language ?? configuration.language, ...(kind === 'speech' ? { rate: payload.rate ?? configuration.rate } : {}), ...(payload.maxPayloadBytes === undefined ? {} : { maxPayloadBytes: payload.maxPayloadBytes }), ...(payload.timeoutMs === undefined ? {} : { timeoutMs: payload.timeoutMs }) };
       const admission = parseCapability(await this.run('capabilities', request, {}, signal));
       if (!admission.supported) return failed(admission.reason ?? 'The selected profile does not support this audio operation', 'unsupported');
+      if (admission.readiness !== 'ready') return failed(admission.reason ?? 'The audio provider is unavailable');
       const profileId = admission.profileId;
       const modelId = preference.cloud.modelId ?? admission.modelId;
       if (!profileId) return failed(admission.reason ?? 'Choose a configured audio profile and model');

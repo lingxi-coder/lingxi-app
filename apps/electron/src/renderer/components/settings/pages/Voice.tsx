@@ -364,8 +364,8 @@ export function Voice({ bridge }: PageContentProps) {
     const request = voicePreviewRequest(displayDraft, snapshot.localeTag);
     void perform(request.operation, request.configuration);
   };
-  const cloudSpeech = displayDraft.speech.source === 'provider';
-  const cloudInput = displayDraft.recognition.source === 'provider';
+  const cloudSpeech = displayDraft.speech.source === 'provider' || model.speechRoute.effective?.source === 'provider';
+  const cloudInput = displayDraft.recognition.source === 'provider' || model.recognitionRoute.effective?.source === 'provider';
   const previewButton = <button type="button" disabled={trial === 'listen'} onClick={trial === 'speak' ? stopTrial : previewVoice}
     style={ghostButtonStyle(t)}>{trial === 'speak' ? tr('composer_stop') : cloudSpeech ? tr('audio_preview_cloud') : tr('voice_preview')}</button>;
   const requestPermissions = (permission: 'microphone' | 'speech') => {
@@ -465,7 +465,7 @@ export function Voice({ bridge }: PageContentProps) {
     if (route.status !== 'ready') return tr("desktop_voice_source_unavailable");
     if (route.effective?.source === 'system') return tr('desktop_voice_system_source', operation);
     if (route.effective?.source === 'offline') return tr('desktop_voice_offline_source', model.models.find((entry) => entry.modelId === route.effective?.modelId)?.displayName ?? tr("audio_settings_offline_models"));
-    return tr('desktop_voice_cloud_source', operation);
+    return [tr('desktop_voice_cloud_source', operation), route.effective?.profileId, route.effective?.modelId].filter(Boolean).join(' · ');
   };
 
   return (
@@ -486,6 +486,8 @@ export function Voice({ bridge }: PageContentProps) {
             </option>)}
           </select>
         </Row>
+        {(displayDraft.recognition.source === 'automatic' || displayDraft.speech.source === 'automatic') &&
+          <div style={{ color: t.text3, fontSize: 12.5, paddingBlock: 8 }}>{tr('settings_voice_mode_automatic_sub')}</div>}
         <Row title={tr("desktop_voice_recognition_source")} desc={sourceDescription(model.recognitionRoute, tr("desktop_voice_recognition"))} align="center">
           <select aria-label={tr("desktop_voice_recognition_source")} value={displayDraft.recognition.source} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, source: event.target.value } }))} style={inputStyle(t)}>
             {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}
@@ -529,7 +531,7 @@ export function Voice({ bridge }: PageContentProps) {
         )}
         {displayDraft.speech.source === 'provider' && cloudFields('speech', displayDraft.speech.cloud)}
         {displayDraft.speech.source !== 'provider' && (
-        <Row title={tr("desktop_voice_voice")} align="center">
+        <Row title={tr("desktop_voice_voice")} desc={cloudSpeech ? tr("audio_cloud_output_notice") : undefined} align="center">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <select aria-label={tr("desktop_voice_speech_voice")} value={speechVoiceValue} onChange={(event) => updateDraft((current) => {
               const voice = voiceSelectionFromValue(event.target.value, model.voiceOptions);

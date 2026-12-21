@@ -115,3 +115,45 @@ test('audio forwards the canonical account envelope and contains only account au
     assert.equal(request.credentials.provider_account_credentials[id].kind.key, 'account-only-secret');
   }
 });
+
+test('automatic audio preflight ignores the inactive manual profile and model, with no cross-session lookup', async () => {
+  const { service, requests } = host(() => capability);
+  const config = audioConfigurationDefaults();
+  config.speech.cloud = { binding: 'explicit_profile', modelId: 'old-model', profileId: 'old-profile', workspaceId: 'old-workspace' };
+  const probe = await service.probeOperation('speech', config, { sessionId: 's', profileId: 'named-profile', accountScope: 'owner' });
+  assert.equal(probe?.capability.defaultModelId, 'tts');
+  assert.deepEqual(requests[0].request.cloud, { binding: 'follow_session', profileId: null, modelId: null });
+  assert.equal(requests[0].request.session.accountScope, 'owner');
+  assert.equal(await service.probeOperation('speech', config, undefined), undefined);
+  assert.equal(requests.length, 1);
+});
+
+test('a non-default speech rate is never applied to a transcription', async () => {
+  const { service, requests } = host(input => input.kind === 'capabilities' ? capability : { text: 'dictation' });
+  const config = audioConfigurationDefaults();
+  config.rate = 1.5;
+  const session = { sessionId: 's', profileId: 'named-profile', accountScope: 'owner' };
+  const result = await service.execute('recognition', config, { audioBase64: 'AQI=', mimeType: 'audio/wav' }, session, new AbortController().signal);
+  assert.equal(result.type, 'transcript');
+  assert.ok(requests.every(item => !('rate' in item.request)));
+});
+
+test('aborting a provider probe releases the caller even if the account prompt is still pending', { timeout: 1500 }, async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  const service = new ProviderAudioHost({
+    resolveProviderAccounts: signal => { received = signal; return new Promise(() => {}); },
+    isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+    spawnProcess: (() => assert.fail('a cancelled probe cannot launch a helper')) as typeof spawn,
+  });
+  const probe = service.probeOperation('recognition', audioConfigurationDefaults(), { sessionId: 's', profileId: 'p' }, controller.signal);
+  controller.abort();
+  await assert.rejects(probe, /cancelled/);
+  assert.equal(received, controller.signal);
+});
+
+test('recognition passes the selected audio model duration to the native recorder', async () => {
+  const { service } = host(() => ({ ...capability, modelId: 'asr', models: [{ id: 'asr', voices: [] }], maxDurationSeconds: 30 }));
+  const probe = await service.probeOperation('recognition', audioConfigurationDefaults(), { sessionId: 's', profileId: 'named-profile' });
+  assert.equal(probe?.maxDurationSeconds, 30);
+});

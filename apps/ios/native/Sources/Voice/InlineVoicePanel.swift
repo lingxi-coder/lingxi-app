@@ -140,7 +140,7 @@ struct InlineVoicePanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button("settings_title_main", action: onConfigure)
+            Button("audio_guide_settings", action: onConfigure)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)

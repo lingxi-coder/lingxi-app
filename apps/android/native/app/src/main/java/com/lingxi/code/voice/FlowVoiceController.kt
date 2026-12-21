@@ -19,6 +19,7 @@ import com.lingxi.code.voice.audio.DeviceAudioError
 import com.lingxi.code.voice.audio.DeviceAudioErrorKind
 import com.lingxi.code.voice.audio.DeviceAudioOperation
 import com.lingxi.code.voice.audio.DeviceAudioResult
+import com.lingxi.code.voice.audio.DeviceAudioRoutePolicy
 import com.lingxi.code.voice.audio.RealtimeSpeechCallbacks
 import com.lingxi.code.voice.audio.RealtimeSpeechSession
 import com.lingxi.code.voice.audio.RealtimeAgentCallbacks
@@ -33,6 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import com.lingxi.code.voice.audio.AudioSource
+import com.lingxi.code.voice.audio.forProviderProbe
+import com.lingxi.code.voice.audio.readyForAutomatic
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +60,9 @@ internal interface FlowVoiceAudioService {
         callbacks: RealtimeAgentCallbacks): RealtimeSpeechSession =
         throw AudioOperationException(DeviceAudioErrorKind.Unsupported, "Realtime Agent conversation is unavailable")
     fun configurationSnapshot(): VersionedAudioConfiguration
-    suspend fun perform(owner: AudioOwnerKey, operation: DeviceAudioOperation): DeviceAudioResult
+    suspend fun usesSessionSpeech(owner: AudioOwnerKey, snapshot: VersionedAudioConfiguration): Boolean = false
+    suspend fun perform(owner: AudioOwnerKey, operation: DeviceAudioOperation,
+        routePolicy: DeviceAudioRoutePolicy = DeviceAudioRoutePolicy.DEFAULT): DeviceAudioResult
     suspend fun openRealtimeListen(
         owner: AudioOwnerKey,
         operation: DeviceAudioOperation.Listen,
@@ -71,8 +76,13 @@ private class AndroidFlowVoiceAudioService(private val context: Context) : FlowV
     override fun configurationSnapshot(): VersionedAudioConfiguration =
         AndroidAudioServiceProvider.get(context).configurationSnapshot()
 
-    override suspend fun perform(owner: AudioOwnerKey, operation: DeviceAudioOperation): DeviceAudioResult =
-        AndroidAudioServiceProvider.perform(context, owner, operation)
+    override suspend fun usesSessionSpeech(owner: AudioOwnerKey, snapshot: VersionedAudioConfiguration): Boolean =
+        AndroidAudioServiceProvider.probeProvider(
+            context, snapshot.configuration.forProviderProbe("speech"), "speech", owner,
+        ).readyForAutomatic
+
+    override suspend fun perform(owner: AudioOwnerKey, operation: DeviceAudioOperation, routePolicy: DeviceAudioRoutePolicy): DeviceAudioResult =
+        AndroidAudioServiceProvider.perform(context, owner, operation, routePolicy = routePolicy)
 
     override suspend fun openRealtimeListen(
         owner: AudioOwnerKey,
@@ -374,14 +384,20 @@ internal class FlowVoiceController(
     ) {
         var spoken = ""
         try {
+            val speech = pinned.configuration.speech
+            val cloud = speech.source == AudioSource.PROVIDER ||
+                (speech.source == AudioSource.AUTOMATIC && speech.voice == null && audioService.usesSessionSpeech(owner, pinned))
+            // A provider that becomes ready mid-reply must not receive individual local segments.
+            val routePolicy = if (cloud) DeviceAudioRoutePolicy.DEFAULT else DeviceAudioRoutePolicy.HOST_CONFIGURED_LOCAL_ONLY
             for (snapshot in stream) {
                 if (!isCurrent(token)) return
+                if (cloud && !snapshot.final) continue
                 // A terminal rewrite cannot safely be concatenated to an audible prefix.
                 if (!snapshot.text.startsWith(spoken)) break
                 val pending = snapshot.text.substring(spoken.length)
                 val segment = if (snapshot.final) pending else firstStableSentence(pending) ?: continue
                 if (segment.isBlank()) continue
-                val text = if (pinned.configuration.speech.source == AudioSource.PROVIDER) segment
+                val text = if (cloud) segment
                     else plainSpeechText(segment)
                 spoken += segment
                 if (text.isBlank()) continue
@@ -391,7 +407,7 @@ internal class FlowVoiceController(
                     return audioService.perform(owner, DeviceAudioOperation.Speak(
                         text = text, language = null, rate = null, voice = null,
                         configuration = pinned.configuration, configurationRevision = pinned.revision,
-                    ))
+                    ), routePolicy)
                 }
                 val result = if (audioAdmission == null) speak() else audioAdmission.withLock { speak() }
                 if (!isCurrent(token)) return

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Only recovery copy reaches the composer; raw provider errors can contain secrets.
 enum AudioSetupGuidance: Equatable {
-    case permission, quota, configuration, retry
+    case permission, quota, configuration, realtime, retry
 
     static func fromError(_ message: String) -> Self? {
         let error = message.lowercased()
@@ -19,7 +19,7 @@ enum AudioSetupGuidance: Equatable {
         switch self {
         case .permission: String(localized: "audio_guide_permission_title")
         case .quota: String(localized: "audio_guide_quota_title")
-        case .configuration: String(localized: "audio_guide_configuration_title")
+        case .configuration, .realtime: String(localized: "audio_guide_configuration_title")
         case .retry: String(localized: "audio_guide_retry_title")
         }
     }
@@ -29,13 +29,14 @@ enum AudioSetupGuidance: Equatable {
         case .permission: String(localized: "audio_guide_permission_detail")
         case .quota: String(localized: "audio_guide_quota_detail")
         case .configuration: String(localized: "audio_guide_configuration_detail")
+        case .realtime: String(localized: "audio_realtime_unavailable")
         case .retry: String(localized: "audio_guide_retry_detail")
         }
     }
 
-    static func forPhase(_ phase: VoiceInteractionPhase, message: String) -> Self? {
+    static func forPhase(_ phase: VoiceInteractionPhase, message: String, realtime: Bool = false) -> Self? {
         switch phase {
-        case .configurationRequired: fromError(message) == .permission ? .permission : .configuration
+        case .configurationRequired: fromError(message) == .permission ? .permission : (realtime ? .realtime : .configuration)
         case .failed: fromError(message)
         default: nil
         }

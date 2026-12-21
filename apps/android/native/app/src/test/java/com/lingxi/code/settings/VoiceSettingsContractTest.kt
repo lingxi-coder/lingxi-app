@@ -33,6 +33,20 @@ class VoiceSettingsContractTest {
     }
 
     @Test
+    fun automaticPreviewUsesEachSessionCapabilityIndependently() {
+        val provider = com.lingxi.code.voice.audio.ProviderAudioCapability(
+            true, "ready", null, "profile", "example", "asr", listOf("asr"),
+        )
+        val capability = VoiceSettingsCapabilityResolver.resolve(
+            AudioConfigurationV4(), platformSnapshot(recognizerAvailable = false),
+            input = provider, output = provider.copy(readiness = "needs_configuration"),
+        )
+        assertEquals(AudioSource.PROVIDER, capability.recognitionRoute?.effective?.source)
+        assertEquals(AudioSource.SYSTEM, capability.speechRoute?.effective?.source)
+        assertTrue(capability.blockingIssues.isEmpty())
+    }
+
+    @Test
     fun explicitOfflineRecognitionRequiresItsInstalledCompatibleModel() {
         val capability = VoiceSettingsCapabilityResolver.resolve(
             preferences = AudioConfigurationV4(
@@ -67,6 +81,21 @@ class VoiceSettingsContractTest {
         assertEquals(voice, capability.requestedVoice?.selection)
         assertEquals(null, capability.effectiveVoice)
         assertTrue(capability.blockingIssues.contains(VoiceBlockingIssue.RequestedVoiceUnavailable))
+    }
+
+    @Test
+    fun missingRecognitionShowsSetupBeforeRequestingMicrophonePermission() {
+        val platform = platformSnapshot(
+            microphonePermission = VoicePermissionStatus.Unknown,
+            recognizerAvailable = false,
+        )
+        val unavailable = VoiceSettingsCapabilityResolver.resolve(AudioConfigurationV4(), platform)
+        assertEquals(AudioReadiness.UNAVAILABLE, unavailable.recognitionReadiness)
+        val readyProvider = com.lingxi.code.voice.audio.ProviderAudioCapability(
+            true, "ready", null, "session", "example", "asr", listOf("asr"),
+        )
+        val available = VoiceSettingsCapabilityResolver.resolve(AudioConfigurationV4(), platform, input = readyProvider)
+        assertEquals(AudioReadiness.PERMISSION_REQUIRED, available.recognitionReadiness)
     }
 
     @Test

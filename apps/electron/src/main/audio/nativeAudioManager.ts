@@ -450,7 +450,7 @@ export class NativeAudioManager {
   private readonly pendingCloseAcks = new Map<string, { binding: AudioCloseBinding; timer?: NodeJS.Timeout }>();
   // Reservation begins before any asynchronous capability/permission work. A
   // duplicate cannot receive a no-resource result for another live request.
-  private readonly preparingAudioIdentities = new Map<string, { owner: AudioOwnerDto; done: Promise<void>; finish(): void }>();
+  private readonly preparingAudioIdentities = new Map<string, { owner: AudioOwnerDto; probe?: AbortController; done: Promise<void>; finish(): void }>();
   private readonly reservedAudioAdmissions = new Map<string, { token: object; owner: AudioOwnerDto; done: Promise<void>; finish(): void }>();
   // Keep the admitting runtime's token for the entire native/hosted flight.
   // A duplicate identity from another runtime cannot cancel that flight.
@@ -543,7 +543,7 @@ export class NativeAudioManager {
     return sessionKey === JSON.stringify(this.opts.getAudioSessionContext?.()) ? snapshot : {};
   }
 
-  private async executeHostedRequest(request: AudioOperationRequestDto, configuration: AudioConfigurationV4, revision: number, onAdmission?: () => void | Promise<void>, shouldContinue?: () => boolean, onExactClose?: () => void, capturedSession?: { session?: ProviderAudioSession }, uiIdentities?: Set<string>): Promise<AudioOperationResultDto> {
+  private async executeHostedRequest(request: AudioOperationRequestDto, configuration: AudioConfigurationV4, revision: number, onAdmission?: () => void | Promise<void>, shouldContinue?: () => boolean, onExactClose?: () => void, capturedSession?: { session?: ProviderAudioSession }, uiIdentities?: Set<string>, maxCaptureSeconds?: number): Promise<AudioOperationResultDto> {
     const key = audioIdentityKey(request.identity);
     this.rememberAudioIdentity(key);
     const controller = new AbortController();
@@ -580,10 +580,16 @@ export class NativeAudioManager {
     };
     const execute = async (): Promise<AudioOperationResultDto> => {
       const operation = request.operation;
-      if (operation.type === 'listen') {
+      if (operation.type === 'listen' && frozen.recognition.source === 'provider') {
         if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
-        const admissionFailure = await this.opts.providerAudio.preflight('recognition', frozen, session, controller.signal);
-        if (admissionFailure) return admissionFailure;
+        const probe = await this.opts.providerAudio.probeOperation('recognition', frozen, session, controller.signal)
+          .catch(() => undefined);
+        if (!probe?.capability.supported || probe.capability.readiness !== 'ready') {
+          return failedAudio(probe && !probe.capability.supported ? 'unsupported' : 'unavailable',
+            probe?.reason ?? 'Choose an available audio profile and model');
+        }
+        frozen.recognition.cloud.modelId = probe.capability.defaultModelId;
+        maxCaptureSeconds = probe.maxDurationSeconds;
       }
       if (shouldContinue && !shouldContinue()) return failedAudio('unavailable', 'previous audio cleanup for this owner remains unconfirmed');
       if (operation.type === 'capture' || operation.type === 'listen') {
@@ -598,8 +604,10 @@ export class NativeAudioManager {
         const stopped = new Promise<void>((resolve) => { finish = resolve; });
         if (this.captureFinishes.has(ownerKey)) { await device({ type: 'stop_recording', handle: started.handle }); return failedAudio('busy', 'another capture is active for this audio owner'); }
         this.captureFinishes.set(ownerKey, finish);
-        // UI dictation has its own admission timer. Keep external capture requests bounded separately.
-        if (!uiParent) durationTimer = setTimeout(finish, 15_000);
+        // Leave time for the helper to flush its last PCM buffer before a provider deadline.
+        const modelLimitMs = maxCaptureSeconds ? Math.max(1, maxCaptureSeconds * 1000 - 250) : Infinity;
+        const captureLimitMs = Math.min(modelLimitMs, uiParent ? Infinity : 15_000);
+        if (Number.isFinite(captureLimitMs)) durationTimer = setTimeout(finish, captureLimitMs);
         controller.signal.addEventListener('abort', finish, { once: true });
         if (controller.signal.aborted) finish();
         try { await onAdmission?.(); await stopped; }
@@ -1070,16 +1078,57 @@ export class NativeAudioManager {
         return failedWithoutResource('invalid_request', 'the native audio snapshot selects a provider route for a host-local operation');
       }
     }
-    const hosted = request.operation.type === 'capture'
-      || (request.operation.type === 'listen' && earlyConfiguration?.recognition.source === 'provider')
-      || ((request.operation.type === 'speak' || request.operation.type === 'synthesize') && earlyConfiguration?.speech.source === 'provider');
+    const operation = request.operation;
+    const audioKind = operation.type === 'listen' ? 'recognition'
+      : operation.type === 'speak' || operation.type === 'synthesize' ? 'speech' : undefined;
+    const preference = audioKind && earlyConfiguration?.[audioKind];
+    const revision = configurationSnapshot?.revision ?? (earlyConfiguration ? this.opts.getAudioConfigurationRevision?.() : undefined) ?? 0;
+    let hosted = operation.type === 'capture' || preference?.source === 'provider';
+    let maxCaptureSeconds: number | undefined;
+    // Probe only the exact owner and operation before acquiring the microphone or sending text.
+    // A saved cloud profile from a previous manual selection is inactive in automatic mode.
+    if (audioKind && earlyConfiguration && preference?.source === 'automatic' &&
+        request.route_policy !== 'host_configured_local_only' && this.opts.providerAudio) {
+      const voice = operation.type === 'speak' || operation.type === 'synthesize' ? operation.voice : undefined;
+      const fixedVoice = audioKind === 'speech' && (voice == null ? earlyConfiguration.speech.voice : !['auto', 'default'].includes(voice.trim().toLowerCase()));
+      const session = capturedSession ? capturedSession.session : this.opts.getAudioSessionContext?.(request.owner);
+      if (session?.profileId && !fixedVoice) {
+        capturedSession = { session: { ...session } };
+        const controller = new AbortController();
+        const preparing = this.preparingAudioIdentities.get(identityKey);
+        if (preparing) preparing.probe = controller;
+        const timer = setTimeout(() => controller.abort(), Math.min(remainingBudget() ?? REQUEST_TIMEOUT_MS, 120_000));
+        const probeConfiguration = { ...earlyConfiguration,
+          ...('language' in operation && operation.language ? { language: operation.language } : {}),
+          ...('rate' in operation && operation.rate != null ? { rate: operation.rate } : {}) };
+        const probe = await this.opts.providerAudio.probeOperation(audioKind, probeConfiguration, capturedSession.session, controller.signal)
+          .catch(() => undefined).finally(() => { clearTimeout(timer); if (preparing) preparing.probe = undefined; });
+        if (this.seenAudioIdentities.has(identityKey) || this.suspensionRevision !== suspensionRevision ||
+            this.audioSuspending || shouldContinue?.() === false || ownerCleanupUncertain()) {
+          return failedWithoutResource('cancelled', 'audio was cancelled before provider admission');
+        }
+        if (controller.signal.aborted || remainingBudget() === 0) return timeoutResult();
+        if (probe) {
+          if (audioKind === 'speech') earlyConfiguration.speech.voice = null;
+          const route = resolveNativeAudioRoute(earlyConfiguration, {
+            ...this.snapshot, sessionContext: capturedSession.session, providerCapabilities: [probe.capability],
+          }, audioKind);
+          if (route.effective?.source === 'provider') {
+            earlyConfiguration[audioKind].cloud = { binding: 'follow_session', profileId: null, modelId: route.effective.modelId };
+            maxCaptureSeconds = probe.maxDurationSeconds;
+            hosted = true;
+          }
+        }
+      }
+    }
     if (hosted) {
       if (this.uncertainAudioRequests.size + this.pendingCloseAcks.size + this.activeRecordingOrigins.size + this.pendingAudioRequests.size + this.hostedOperations.size >= AUDIO_ORDINARY_OPERATION_CAPACITY) {
         return failedWithoutResource('unavailable', 'native audio cleanup capacity is exhausted');
       }
       if (request.identity.service_epoch !== this.getCapabilities().service_epoch) return failedWithoutResource('cancelled', 'the audio service changed before this request started');
-      const work = this.executeHostedRequest(request, earlyConfiguration ?? audioConfigurationDefaults(), configurationSnapshot?.revision ?? this.opts.getAudioConfigurationRevision?.() ?? 0, onNativeAdmission,
-        () => !ownerCleanupUncertain() && (!shouldContinue || shouldContinue()), onExactClose, capturedSession, uiIdentities);
+      const hostedRequest = deadlineAt === null ? request : { ...request, timeout_budget_ms: Math.ceil(remainingBudget()!) };
+      const work = this.executeHostedRequest(hostedRequest, earlyConfiguration ?? audioConfigurationDefaults(), revision, onNativeAdmission,
+        () => !ownerCleanupUncertain() && (!shouldContinue || shouldContinue()), onExactClose, capturedSession, uiIdentities, maxCaptureSeconds);
       const operation = this.hostedOperations.get(identityKey);
       if (operation) {
         const settled = () => {
@@ -1151,7 +1200,7 @@ export class NativeAudioManager {
     } else {
       try {
         operationConfiguration = earlyConfiguration ?? structuredClone(configurationSnapshot?.configuration ?? this.opts.getAudioConfiguration?.() ?? audioConfigurationDefaults());
-        operationConfigurationRevision = configurationSnapshot?.revision ?? this.opts.getAudioConfigurationRevision?.() ?? 0;
+        operationConfigurationRevision = earlyConfiguration ? revision : configurationSnapshot?.revision ?? this.opts.getAudioConfigurationRevision?.() ?? 0;
       } catch (error) {
         return failedWithoutResource('unavailable', error instanceof Error ? error.message : 'the saved audio configuration is unavailable');
       }
@@ -1429,7 +1478,7 @@ export class NativeAudioManager {
     instanceId: string,
     requestedConfigurationRevision?: number,
     configurationOverride?: unknown,
-    capturedSession?: { session?: ProviderAudioSession },
+    capturedSession?: { session?: ProviderAudioSession; localSpeechOnly?: boolean },
     releaseOwner?: () => void,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const identities = new Set<string>();
@@ -1448,7 +1497,7 @@ export class NativeAudioManager {
     instanceId: string,
     requestedConfigurationRevision: number | undefined,
     configurationOverride: unknown,
-    capturedSession: { session?: ProviderAudioSession } | undefined,
+    capturedSession: { session?: ProviderAudioSession; localSpeechOnly?: boolean } | undefined,
     identities: Set<string>,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const operation: AudioOperationDto = validateNativeAudioOperation(value);
@@ -1494,7 +1543,8 @@ export class NativeAudioManager {
         return { snapshot: this.getSnapshot(), result: failedAudio('cancelled', 'a newer UI listen operation superseded this request') };
       }
       const requestedKind = operationKind(operation);
-      if (requestedKind && !this.getCapabilities().supported_operations.includes(requestedKind)) {
+      if (requestedKind && !['listen', 'speak', 'synthesize'].includes(operation.type) &&
+          !this.getCapabilities().supported_operations.includes(requestedKind)) {
         return {
           snapshot: this.getSnapshot(),
           result: failedAudio('unsupported', 'this device does not support the requested audio operation'),
@@ -1554,6 +1604,7 @@ export class NativeAudioManager {
         identity,
         owner: { type: 'ui', instance_id: instanceId },
         max_payload_bytes: capabilities.max_payload_bytes,
+        ...(operation.type === 'speak' && capturedSession?.localSpeechOnly ? { route_policy: 'host_configured_local_only' as const } : {}),
         operation,
       }, configurationSnapshot, listenOperation ? () => {
         const duration = this.opts.getAudioDurationSeconds?.() ?? defaultAudioDurationSeconds;
@@ -1698,6 +1749,7 @@ export class NativeAudioManager {
     if (hosted) { hosted.controller.abort(); throw new Error('hosted audio cancellation remains unconfirmed'); }
     const inFlight = this.pendingAudioRequests.get(key);
     if (!inFlight || !sameIdentity(inFlight.request.identity, identity)) {
+      this.preparingAudioIdentities.get(key)?.probe?.abort();
       const preparingBeforeDispatch = this.preparingAudioIdentities.has(key) && !this.seenAudioIdentities.has(key)
         && !this.audioCloseBindings.has(key) && !this.activeRecordingOrigins.has(key) && !this.uncertainAudioRequests.has(key);
       this.rememberAudioIdentity(key);
@@ -1838,7 +1890,7 @@ export class NativeAudioManager {
     // Closing increments the owner epoch before waiting, so a request still
     // preparing cannot cross native admission while this owner is retired.
     const preparing = [...this.preparingAudioIdentities.entries()].filter(([key, item]) => audioOwnerKey(item.owner) === ownerKey
-      && !this.pendingAudioRequests.has(key) && !this.hostedOperations.has(key)).map(([, item]) => item.done);
+      && !this.pendingAudioRequests.has(key) && !this.hostedOperations.has(key)).map(([, item]) => { item.probe?.abort(); return item.done; });
     const reserved = [...this.reservedAudioAdmissions.values()].filter(item => audioOwnerKey(item.owner) === ownerKey).map(item => item.done);
     await Promise.all([...preparing, ...reserved]);
     const hasWork = [...this.pendingAudioRequests.values()].some(item => audioOwnerKey(item.request.owner) === ownerKey)
@@ -1919,6 +1971,7 @@ export class NativeAudioManager {
 
   suspend(reason: string): Promise<void> {
     if (this.suspensionTask) return this.suspensionTask;
+    for (const preparing of this.preparingAudioIdentities.values()) preparing.probe?.abort();
     for (const operation of this.hostedOperations.values()) operation.controller.abort();
     this.audioSuspending = true;
     this.suspensionRevision += 1;

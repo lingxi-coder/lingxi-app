@@ -1,3 +1,4 @@
+import { webAudioModels } from './llm-audio.mjs';
 import { z } from 'zod';
 import { CLIENTS, VaultError, exportInput, removeInput, upsertInput } from './llm-vault.mjs';
 
@@ -6,6 +7,7 @@ import { CLIENTS, VaultError, exportInput, removeInput, upsertInput } from './ll
  *
  *   GET  /providers          the caller's providers, without keys
  *   POST /providers          {action:'upsert'|'delete'|'test', …}
+ *   POST /audio              transcribe a WAV or synthesize speech for one pinned account
  *   POST /chat               one streamed model turn through the stored key (`llm-chat.mjs`)
  *   POST /providers/export   native apps only: plaintext keys, after a sign-in in the last five minutes
  *
@@ -16,7 +18,8 @@ export const EXPORT_FRESHNESS_SECONDS = 300;
 export const EXPORTS_PER_DAY = 10;
 const uid = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 
-export function createLlmHandler({ vault, verifyToken, origins = [], clock = Date.now, observe = () => undefined, chat, test, datasetTurn, usage }) {
+export function createLlmHandler({ vault, verifyToken, origins = [], clock = Date.now, observe = () => undefined, chat, test, datasetTurn, usage, audio }) {
+  const describe = provider => audio ? { ...provider, audio: webAudioModels(provider) } : provider;
   return async (request, signal = request.signal) => {
     const started = clock();
     const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
@@ -36,7 +39,7 @@ export function createLlmHandler({ vault, verifyToken, origins = [], clock = Dat
       }
       const path = new URL(request.url).pathname.replace(/^\/(llmApi|v1\/llm)(?=\/|$)/u, '') || '/';
       route = `${request.method} ${path}`;
-      const known = [...(usage ? ['GET /usage', 'POST /usage/desktop', 'POST /usage/query'] : []), 'GET /providers', 'POST /providers', 'POST /providers/export', ...(chat ? ['POST /chat'] : []), ...(datasetTurn ? ['POST /dataset-turn'] : [])];
+      const known = [...(usage ? ['GET /usage', 'POST /usage/desktop', 'POST /usage/query'] : []), 'GET /providers', 'POST /providers', 'POST /providers/export', ...(chat ? ['POST /chat'] : []), ...(audio ? ['POST /audio'] : []), ...(datasetTurn ? ['POST /dataset-turn'] : [])];
       if (!known.includes(route)) throw new VaultError(404, 'NOT_FOUND');
 
       const bearer = /^Bearer (\S+)$/u.exec(request.headers.get('Authorization') ?? '');
@@ -48,7 +51,7 @@ export function createLlmHandler({ vault, verifyToken, origins = [], clock = Dat
       // A browser always sends Origin on these requests, so a page (even one running injected script) cannot export.
       const client = request.headers.get('X-LingXi-Client');
       const source = origin ? 'web' : CLIENTS.includes(client) ? client : 'unknown';
-      if (route === 'GET /providers') return finish(reply({ providers: await vault.list(user.uid) }));
+      if (route === 'GET /providers') return finish(reply({ providers: (await vault.list(user.uid)).map(describe) }));
 
       if (route === 'GET /usage') return finish(reply(await usage.read(user.uid, await vault.list(user.uid))));
       if (route === 'POST /usage/query') {
@@ -60,6 +63,7 @@ export function createLlmHandler({ vault, verifyToken, origins = [], clock = Dat
         await vault.take(user.uid, 'usageSync', { perMinute: 10, perDay: 300 });
         return finish(reply(await usage.sync(user.uid, await readJson(request, 192_000))));
       }
+      if (route === 'POST /audio') return finish(reply(await audio(user.uid, await readJson(request, 2_600_000), signal)));
       const body = await readJson(request, ['POST /chat', 'POST /dataset-turn'].includes(route) ? 1_200_000 : 65_536);
       if (route === 'POST /chat') return finish(await chat({ user, body, headers, signal }));
       if (route === 'POST /dataset-turn') return finish(reply(await datasetTurn(user.uid, bearer[1], body, signal)));
@@ -72,7 +76,7 @@ export function createLlmHandler({ vault, verifyToken, origins = [], clock = Dat
         await vault.take(user.uid, 'export', { perDay: EXPORTS_PER_DAY });
         return finish(reply({ providers: await vault.exportKeys(user.uid, input.ids, client) }));
       }
-      if (body?.action === 'upsert') return finish(reply({ provider: await vault.upsert(user.uid, parse(upsertInput, body), source) }));
+      if (body?.action === 'upsert') return finish(reply({ provider: describe(await vault.upsert(user.uid, parse(upsertInput, body), source)) }));
       if (body?.action === 'delete') return finish(reply(await vault.remove(user.uid, parse(removeInput, body), source)));
       if (body?.action === 'test' && test) return finish(reply(await test(user.uid, body, signal)));
       throw new VaultError(400, 'INVALID_INPUT');

@@ -4461,6 +4461,10 @@ impl ChatWidget {
         }
     }
 
+    pub(crate) fn cmd_audio(&mut self, args: &str) -> ChatOutcome {
+        self.dispatch_registry_slash(format!("/audio {args}").into())
+    }
+
     /// LingXi's project-specific `/worktree` UI entry. Execution stays off the
     /// render loop: the desktop command registry owns the handler and reuses
     /// the existing EnterWorktree/ExitWorktree tools.

@@ -248,6 +248,8 @@ export function resolveAudioRoute(request) {
     const selectedModel = voice?.source === "offline" ? voice.modelId ?? null : offlineModelId;
     return resolveOfflineRoute(requested, normalizedRequest, selectedModel, voice);
   }
+  const provider = resolveProviderAudioRoute(normalizedRequest, requested, null);
+  if (provider.status === "ready") return provider;
   const systemResult = resolveSystemRoute(requested, normalizedRequest, null);
   if (systemResult.status === "ready" || systemResult.status === "permissionRequired") return systemResult;
   const offlineResult = resolveOfflineRoute(requested, normalizedRequest, offlineModelId, null);
@@ -259,7 +261,8 @@ export function isAudioFallbackAllowed(failure, operationStarted) {
 }
 
 export function resolveProviderAudioRoute(request, requested, voice) {
-  const cloud = normalizeCloudBinding(request.preference.cloud);
+  // A previous manual selection can remain saved while the source is automatic.
+  const cloud = normalizeCloudBinding(requested.source === "automatic" ? undefined : request.preference.cloud);
   if (cloud.binding !== "follow_session" && cloud.binding !== "explicit_profile") return unavailable(requested, "providerBindingInvalid", "invalidRequest");
   const profileId = cloud.binding === "follow_session" ? request.sessionContext?.profileId : cloud.profileId;
   if (!profileId) return unavailable(requested, cloud.binding === "follow_session" ? "sessionProfileRequired" : "providerProfileRequired");

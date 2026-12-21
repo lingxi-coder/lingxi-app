@@ -2060,7 +2060,10 @@ export class HostController {
         preview ? `settings-${event.sender.id}` : String(event.sender.id),
         configurationRevision as number | undefined,
         configurationOverride,
-        { session: session ? { ...session } : undefined },
+        {
+          session: session ? { ...session } : undefined,
+          ...(owner && (flow as { localSpeechOnly?: unknown }).localSpeechOnly === true ? { localSpeechOnly: true } : {}),
+        },
         owner ? release : undefined,
       );
     });

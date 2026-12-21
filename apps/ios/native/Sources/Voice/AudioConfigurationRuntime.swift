@@ -60,7 +60,8 @@ enum AudioConfigurationRuntime {
         snapshot: AudioConfigurationSnapshot,
         languageOverride: String? = nil,
         voiceOverride: String? = nil,
-        speechInventory: SystemSpeechInventory? = nil
+        speechInventory: SystemSpeechInventory? = nil,
+        includeProvider: Bool = true
     ) -> AudioRouteResolution {
         let language = resolveAudioLanguageForNativeDevice(
             configured: languageOverride ?? snapshot.configuration.language,
@@ -109,8 +110,8 @@ enum AudioConfigurationRuntime {
                 language: language,
                 systemStatus: readiness,
                 offlineModels: offlineModels,
-                sessionContext: IOSAudioProviderService.shared.routeContext,
-                providerCapabilities: IOSAudioProviderService.shared.routeCapabilities
+                sessionContext: includeProvider ? IOSAudioProviderService.shared.routeContext : nil,
+                providerCapabilities: includeProvider ? IOSAudioProviderService.shared.routeCapabilities : []
             ))
         case .speech:
             let voices = speechInventory ?? SystemSpeechInventory.discover(language: language)
@@ -125,8 +126,8 @@ enum AudioConfigurationRuntime {
                 offlineModels: offlineModels,
                 systemVoiceIds: voices.identifiers,
                 voiceOverride: parseVoiceOverride(voiceOverride, preference: snapshot.configuration.speech),
-                sessionContext: IOSAudioProviderService.shared.routeContext,
-                providerCapabilities: IOSAudioProviderService.shared.routeCapabilities
+                sessionContext: includeProvider ? IOSAudioProviderService.shared.routeContext : nil,
+                providerCapabilities: includeProvider ? IOSAudioProviderService.shared.routeCapabilities : []
             ))
         }
     }

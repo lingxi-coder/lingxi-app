@@ -28,7 +28,7 @@ test('chat recording checks the destination after hydration and journals only th
     send();
     assert.deepEqual(commands, [{ type: 'send_audio_prompt', session_id: ref.sessionId,
       profile_id: 'p', model: 'glm-4-voice', turn_id: 17, text: 'what?', wav_base64: 'AQID' }]);
-    assert.deepEqual(journal, [['audio · what?', [], 17, undefined]]);
+    assert.deepEqual(journal, [['audio · what?', [], 17, undefined, undefined]]);
     assert.throws(() => send(), /turn is running/);
     assert.equal(commands.length, 1);
     runtime.activeTurn = false;

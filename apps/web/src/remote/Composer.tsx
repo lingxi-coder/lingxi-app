@@ -1,3 +1,4 @@
+import { useWebAudio } from '../chat/agent/WebAudio';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { ComposerActionIcon, ComposerEditor, ComposerImageThumbnail, ComposerSurface, ComposerToolbar } from '../../../../packages/chat-ui/ComposerSurface';
 import type { ImageRefDto } from '@lingxi/bridge-client';
@@ -9,6 +10,7 @@ import { t, type StringKey } from './strings';
 
 interface ComposerProps {
   locale: Locale;
+  sessionId?: string;
   /** A turn is running: text only, and the stop button shows. */
   running: boolean;
   disabled: boolean;
@@ -59,8 +61,11 @@ function ImageAttachment({ image, locale, onRemove }: { image: ImageRefDto; loca
   );
 }
 
-export function Composer({ locale, running, disabled, files, onRemoveFile, fileActions, controls, onSend, onStop }: ComposerProps) {
+export function Composer({ locale, sessionId, running, disabled, files, onRemoveFile, fileActions, controls, onSend, onStop }: ComposerProps) {
   const [text, setText] = useState('');
+  // Remote sessions do not expose provider credentials or a browser audio binding.
+  const voice = useWebAudio({ locale, scope: sessionId ?? 'remote', disabled,
+    insert: value => setText(previous => previous ? previous + ' ' + value : value) });
   const [images, setImages] = useState<DraftImage[]>([]);
   const nextImageId = useRef(0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -120,6 +125,7 @@ export function Composer({ locale, running, disabled, files, onRemoveFile, fileA
       }}
     >
       <ComposerSurface>
+        {voice.notice}
         {hasFiles ? (
           <ul className="rc-file-attachments">
             {files?.map((file) => <li key={file.ref}>
@@ -190,6 +196,7 @@ export function Composer({ locale, running, disabled, files, onRemoveFile, fileA
             }} />
           </div>
           {controls}
+          {voice.controls}
           <div className="rc-composer-actions">
             {running && !canSend ? (
               <button type="button" className="rc-chat-action rc-composer-stop" aria-label={t(locale, 'stop')} title={t(locale, 'stop')} disabled={disabled} onClick={onStop}>

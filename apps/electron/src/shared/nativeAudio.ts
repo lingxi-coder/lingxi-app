@@ -42,7 +42,7 @@ export const CH_NATIVE_AUDIO_FINISH_LISTEN = 'lingxi:audio:finish-listen';
 export const CH_NATIVE_AUDIO_FLOW_LEASE = 'lingxi:audio:flow-lease';
 
 /** Proves which conversation owns a window's active voice Flow. */
-export interface NativeAudioFlowLease { sessionId: string; leaseId: string }
+export interface NativeAudioFlowLease { sessionId: string; leaseId: string; localSpeechOnly?: true }
 
 export type SpeechPermissionStatus =
   | 'authorized'

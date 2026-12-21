@@ -53,7 +53,8 @@ internal class AndroidWavCapture(private val context: Context) {
                         throw AudioOperationException(DeviceAudioErrorKind.NativeFailure, "PCM microphone read failed ($size).")
                     }
                     if (size == 0) continue
-                    val aligned = size - size % 2
+                    // The last native read can straddle the provider's 30-second limit.
+                    val aligned = minOf(size - size % 2, SAMPLE_RATE * 2 * MAX_CAPTURE_SECONDS - output.size())
                     if (output.size().toLong() + aligned + WAV_HEADER_SIZE > maxPayloadBytes) {
                         throw AudioOperationException(DeviceAudioErrorKind.MediaTooLarge, "Microphone recording exceeds the payload limit.")
                     }

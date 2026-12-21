@@ -537,7 +537,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   };
   let providerAccounts: DesktopProviderAccounts | undefined;
   const providerAudio = new ProviderAudioHost({
-    resolveProviderAccounts: () => providerAccounts?.launch() ?? Promise.resolve(undefined),
+    resolveProviderAccounts: signal => providerAccounts?.launch(signal) ?? Promise.resolve(undefined),
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
     cwd: () => settings.getPublic().activeSession?.projectPath ?? settings.getWorkspace() ?? app.getPath('home'),

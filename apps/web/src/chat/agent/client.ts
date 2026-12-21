@@ -33,7 +33,11 @@ export type DatasetTurn = { id: string; answer: string } & (
   | { state: 'failed'; code: string }
 );
 
+export type WebAudioRequest = { providerId: string; revision: number; generationId: string | null } &
+  ({ kind: 'recognition'; wav: string } | { kind: 'speech'; text: string });
+
 export interface LlmClient {
+  audio?(input: WebAudioRequest, signal: AbortSignal): Promise<{ text?: string; mp3?: string }>;
   datasetTurn?(request: DatasetTurnRequest, signal?: AbortSignal): Promise<DatasetTurn>;
   listProviders(): Promise<VaultProvider[]>;
   upsertProvider(input: VaultUpsert): Promise<VaultProvider>;
@@ -62,6 +66,9 @@ export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL
         return (await call('/dataset-turn', { method: 'POST', body: JSON.stringify(request), signal })).json() as Promise<DatasetTurn>;
       },
     } : {}),
+    async audio(input, signal) {
+      return (await call('/audio', { method: 'POST', body: JSON.stringify(input), signal })).json();
+    },
     async listProviders() { return ((await (await call('/providers')).json()) as { providers: VaultProvider[] }).providers; },
     async upsertProvider(input) { return (await post<{ provider: VaultProvider }>('/providers', input)).provider; },
     async deleteProvider(id, expectedRevision) { await post('/providers', { action: 'delete', id, ...(expectedRevision === undefined ? {} : { expectedRevision }) }); },

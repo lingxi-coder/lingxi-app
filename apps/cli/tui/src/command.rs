@@ -181,6 +181,16 @@ pub const BUILTIN: &[SlashCommand] = &[
         run: ChatWidget::cmd_cd,
     },
     SlashCommand {
+        name: "/audio",
+        aliases: &["/voice"],
+        description: "Check audio settings, transcribe a recording or speak text",
+        dynamic_description: None,
+        hint: "[--profile NAME | --system] [--model ID] [status|transcribe FILE|speak TEXT|realtime]",
+        args: ArgSpec::Optional,
+        advertised: true,
+        run: ChatWidget::cmd_audio,
+    },
+    SlashCommand {
         // LingXi project-specific convenience command. It routes through the
         // desktop CommandRegistry to the existing EnterWorktree/ExitWorktree
         // tools and is intentionally absent from command-api's byte-locked
@@ -1182,6 +1192,17 @@ mod tests {
         assert_eq!(resolve("/tasks").expect("registered").0.name, "/tasks");
         assert_eq!(resolve("/bashes").expect("alias").0.name, "/tasks");
         assert!(BUILTIN.iter().any(|c| c.name == "/tasks"));
+    }
+
+    #[test]
+    fn audio_and_voice_dispatch_the_same_interactive_command() {
+        for name in ["/audio", "/voice"] {
+            let line = format!("{name} --system speak hello");
+            let (command, args) = resolve(&line).expect("audio command");
+            assert_eq!(command.name, "/audio");
+            assert!(command.advertised);
+            assert_eq!(args, "--system speak hello");
+        }
     }
 
     #[test]

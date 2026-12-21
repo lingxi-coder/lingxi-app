@@ -215,21 +215,22 @@ private fun audioOfflineRoute(request: AudioRouteRequest, modelId: String?, voic
     return AudioRouteResolution(request.requested(), EffectiveAudioRoute(AudioSource.OFFLINE, model.id, voice?.takeIf { it.source == AudioSource.OFFLINE }?.id), AudioRouteStatus.READY, "ready")
 }
 
+private fun audioProviderRoute(request: AudioRouteRequest, cloud: AudioCloudBinding, voice: AudioVoiceSelection?): AudioRouteResolution {
+    if (cloud.binding != "follow_session" && cloud.binding != "explicit_profile") return audioUnavailable(request, "providerBindingInvalid", AudioRouteStatus.INVALID_REQUEST)
+    val profileId = (if (cloud.binding == "follow_session") request.sessionContext?.profileId else cloud.profileId)?.takeIf { it.isNotBlank() } ?: return audioUnavailable(request, if (cloud.binding == "follow_session") "sessionProfileRequired" else "providerProfileRequired")
+    val capability = request.providerCapabilities.firstOrNull { it.profileId == profileId && it.kind == request.kind }?.takeIf { it.supported } ?: return audioUnavailable(request, "providerOperationUnsupported")
+    if (capability.readiness != "ready") return audioUnavailable(request, if (capability.readiness == "unreachable") "providerUnreachable" else "providerConfigurationRequired")
+    val modelId = cloud.modelId ?: capability.defaultModelId
+    if (modelId !in capability.modelIds) return audioUnavailable(request, "providerModelUnsupported")
+    if (voice != null && (voice.source != AudioSource.PROVIDER || voice.profileId != profileId || voice.modelId != modelId)) return audioUnavailable(request, "providerVoiceScopeMismatch", AudioRouteStatus.INVALID_REQUEST)
+    return AudioRouteResolution(request.requested(), EffectiveAudioRoute(AudioSource.PROVIDER, modelId, voice?.id, profileId, capability.providerId), AudioRouteStatus.READY, "ready")
+}
+
 fun resolveAudioRoute(request: AudioRouteRequest): AudioRouteResolution {
     if (request.language.isBlank() || request.language.equals(AUDIO_LANGUAGE_AUTO, true)) return audioUnavailable(request, "languageUnresolved", AudioRouteStatus.INVALID_REQUEST)
     val source = request.source
     val voice = request.voice.takeIf { request.kind == AudioProviderKind.SPEECH }
-    if (source == AudioSource.PROVIDER) {
-        val cloud = request.cloud
-        if (cloud.binding != "follow_session" && cloud.binding != "explicit_profile") return audioUnavailable(request, "providerBindingInvalid", AudioRouteStatus.INVALID_REQUEST)
-        val profileId = (if (cloud.binding == "follow_session") request.sessionContext?.profileId else cloud.profileId) ?: return audioUnavailable(request, if (cloud.binding == "follow_session") "sessionProfileRequired" else "providerProfileRequired")
-        val capability = request.providerCapabilities.firstOrNull { it.profileId == profileId && it.kind == request.kind }?.takeIf { it.supported } ?: return audioUnavailable(request, "providerOperationUnsupported")
-        if (capability.readiness != "ready") return audioUnavailable(request, if (capability.readiness == "unreachable") "providerUnreachable" else "providerConfigurationRequired")
-        val modelId = cloud.modelId ?: capability.defaultModelId
-        if (modelId !in capability.modelIds) return audioUnavailable(request, "providerModelUnsupported")
-        if (voice != null && (voice.source != AudioSource.PROVIDER || voice.profileId != profileId || voice.modelId != modelId)) return audioUnavailable(request, "providerVoiceScopeMismatch", AudioRouteStatus.INVALID_REQUEST)
-        return AudioRouteResolution(request.requested(), EffectiveAudioRoute(AudioSource.PROVIDER, modelId, voice?.id, profileId, capability.providerId), AudioRouteStatus.READY, "ready")
-    }
+    if (source == AudioSource.PROVIDER) return audioProviderRoute(request, request.cloud, voice)
     if (source != AudioSource.AUTOMATIC && source != AudioSource.SYSTEM && source != AudioSource.OFFLINE) return audioUnavailable(request, "unsupportedSource")
     if (voice != null && voice.source != AudioSource.SYSTEM && voice.source != AudioSource.OFFLINE) return audioUnavailable(request, "unsupportedVoiceSource", AudioRouteStatus.INVALID_REQUEST)
     if (voice != null && source != AudioSource.AUTOMATIC && voice.source != source) return audioUnavailable(request, "voiceSourceMismatch", AudioRouteStatus.INVALID_REQUEST)
@@ -238,6 +239,8 @@ fun resolveAudioRoute(request: AudioRouteRequest): AudioRouteResolution {
     if (source == AudioSource.OFFLINE || (source == AudioSource.AUTOMATIC && voice?.source == AudioSource.OFFLINE)) {
         return audioOfflineRoute(request, voice?.takeIf { it.source == AudioSource.OFFLINE }?.modelId ?: request.offlineModelId, voice)
     }
+    val provider = audioProviderRoute(request, AudioCloudBinding(), null)
+    if (provider.status == AudioRouteStatus.READY) return provider
     val system = audioSystemRoute(request, null)
     if (system.status == AudioRouteStatus.READY || system.status == AudioRouteStatus.PERMISSION_REQUIRED) return system
     return audioOfflineRoute(request, request.offlineModelId, null).copy(fallbackReason = system.reason)

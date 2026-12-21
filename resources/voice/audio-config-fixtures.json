@@ -498,7 +498,7 @@
   ],
   "routes": [
     {
-      "name": "automatic is system first",
+      "name": "automatic prefers system over offline without a session",
       "input": {
         "kind": "recognition",
         "preference": {
@@ -528,6 +528,376 @@
           "source": "system",
           "modelId": null,
           "voiceId": null
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "automatic recognition prefers current session audio before system permission",
+      "input": {
+        "kind": "recognition",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null
+        },
+        "language": "en-US",
+        "systemStatus": "permissionRequired",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "recognition",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": "asr",
+            "modelIds": [
+              "asr"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "provider",
+          "modelId": "asr",
+          "voiceId": null,
+          "profileId": "session-profile",
+          "providerId": "example"
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "automatic speech uses a model-less session endpoint and ignores inactive custom settings",
+      "input": {
+        "kind": "speech",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null,
+          "cloud": {
+            "binding": "explicit_profile",
+            "profileId": "other",
+            "modelId": "old-tts"
+          }
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "speech",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": null,
+            "modelIds": [
+              null
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "provider",
+          "modelId": null,
+          "voiceId": null,
+          "profileId": "session-profile",
+          "providerId": "example"
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "automatic uses system when only another session profile is ready",
+      "input": {
+        "kind": "recognition",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "other",
+            "providerId": "example",
+            "kind": "recognition",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": "asr",
+            "modelIds": [
+              "asr"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "system",
+          "modelId": null,
+          "voiceId": null
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "automatic speech does not reuse a recognition capability",
+      "input": {
+        "kind": "speech",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "recognition",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": "asr",
+            "modelIds": [
+              "asr"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "system",
+          "modelId": null,
+          "voiceId": null
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "automatic uses system when session credentials are missing",
+      "input": {
+        "kind": "recognition",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "recognition",
+            "supported": true,
+            "readiness": "configurationRequired",
+            "defaultModelId": "asr",
+            "modelIds": [
+              "asr"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "system",
+          "modelId": null,
+          "voiceId": null
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "automatic uses system when the session audio default is not in the catalog",
+      "input": {
+        "kind": "recognition",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "recognition",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": "asr",
+            "modelIds": [
+              "other"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "system",
+          "modelId": null,
+          "voiceId": null
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "explicit system recognition wins over a ready session",
+      "input": {
+        "kind": "recognition",
+        "preference": {
+          "source": "system",
+          "offlineModelId": null
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "recognition",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": "asr",
+            "modelIds": [
+              "asr"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "system",
+          "offlineModelId": null,
+          "voice": null
+        },
+        "effective": {
+          "source": "system",
+          "modelId": null,
+          "voiceId": null
+        },
+        "status": "ready",
+        "reason": "ready",
+        "fallbackReason": null
+      }
+    },
+    {
+      "name": "fixed local voice wins over a ready session",
+      "input": {
+        "kind": "speech",
+        "preference": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": {
+            "source": "system",
+            "id": "local"
+          }
+        },
+        "language": "en-US",
+        "systemStatus": "available",
+        "offlineModels": [],
+        "sessionContext": {
+          "profileId": "session-profile"
+        },
+        "providerCapabilities": [
+          {
+            "profileId": "session-profile",
+            "providerId": "example",
+            "kind": "speech",
+            "supported": true,
+            "readiness": "ready",
+            "defaultModelId": "tts",
+            "modelIds": [
+              "tts"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "requested": {
+          "source": "automatic",
+          "offlineModelId": null,
+          "voice": {
+            "source": "system",
+            "id": "local"
+          }
+        },
+        "effective": {
+          "source": "system",
+          "modelId": null,
+          "voiceId": "local"
         },
         "status": "ready",
         "reason": "ready",

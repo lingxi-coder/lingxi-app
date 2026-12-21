@@ -1,0 +1,101 @@
+import './support/remoteSharedUi';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { VaultProvider } from '../../../packages/llm-vault/contracts';
+import { createRequire } from 'node:module';
+import { createElement, Fragment } from 'react';
+import { createLlmClient } from '../src/chat/agent/client';
+import { useWebAudio, webAudioRoute } from '../src/chat/agent/WebAudio';
+
+const providers = [
+  { id: 'other', webUsable: true, audio: { speech: 'tts', recognition: 'asr' } },
+  { id: 'session', webUsable: true, audio: { recognition: 'voice' } },
+] as VaultProvider[];
+
+test('web audio keeps the exact manual choice, then the active provider, then the browser', () => {
+  const resolve = (kind: 'speech' | 'recognition', choice: string) => webAudioRoute(kind, choice, providers, 'session', true, true);
+  assert.equal(resolve('recognition', 'automatic')?.modelId, 'voice');
+  assert.equal(resolve('speech', 'automatic')?.source, 'system');
+  assert.equal(resolve('recognition', 'provider:other')?.profileId, 'other');
+  assert.equal(resolve('recognition', 'system')?.source, 'system');
+  assert.equal(resolve('speech', 'provider:gone'), null);
+  assert.equal(webAudioRoute('speech', 'automatic', providers, 'session', false, true), null);
+  assert.equal(webAudioRoute('recognition', 'automatic', providers, undefined, true, true)?.source, 'system');
+});
+
+test('an unavailable microphone or realtime action refreshes configuration and offers settings without starting capture', async () => {
+  const { create, act } = createRequire(import.meta.url)('react-test-renderer');
+  let refreshes = 0, settings = 0;
+  function Controls() {
+    const audio = useWebAudio({ locale: 'en', uid: 'user', scope: 'a', active: 'session', providers,
+      insert: () => assert.fail('unexpected transcription'), refresh: () => { refreshes++; }, configure: () => { settings++; } });
+    return createElement(Fragment, null, audio.notice, audio.controls);
+  }
+  let tree: any;
+  await act(async () => { tree = create(createElement(Controls)); });
+  for (const label of ['Dictate', 'Realtime voice and settings']) {
+    await act(async () => { tree.root.findByProps({ 'aria-label': label }).props.onClick(); });
+    assert.equal(tree.root.findByProps({ role: 'status' }).children[0].includes('unavailable'), true);
+    const buttons = tree.root.findAllByType('button');
+    buttons.find((item: any) => item.children[0] === 'Model services').props.onClick();
+    await act(async () => { buttons.find((item: any) => item.children[0] === 'Close').props.onClick(); });
+  }
+  assert.equal(settings, 2);
+  assert.equal(refreshes, 2);
+  act(() => tree.unmount());
+});
+
+test('provider dictation caps GLM capture at the sample boundary and cancels when the session changes', async t => {
+  const { create, act } = createRequire(import.meta.url)('react-test-renderer');
+  function browser(name: string, value: unknown) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { if (original) Object.defineProperty(globalThis, name, original); else Reflect.deleteProperty(globalThis, name); });
+  }
+  let released = 0, frames = 0;
+  browser('navigator', { language: 'zh-CN', mediaDevices: {
+    async getUserMedia() { return { getTracks: () => [{ stop() { released++; } }] }; },
+  } });
+  browser('AudioContext', class {
+    sampleRate = 16_000;
+    audioWorklet = { async addModule() {} };
+    createMediaStreamSource() { return { connect: (node: unknown) => node, disconnect() {} }; }
+    async resume() {}
+    async close() {}
+  });
+  browser('AudioWorkletNode', class {
+    constructor(_context: unknown, _name: string, options: AudioWorkletNodeOptions) { frames = options.processorOptions!.maxFrames; }
+    port = { onmessage(_event: unknown) {}, close() {}, postMessage() { this.onmessage({ data: new Float32Array(frames) }); } };
+    connect() {}
+    disconnect() {}
+  });
+  const sent: Record<string, string>[] = [];
+  const drafts: string[] = [];
+  const client = createLlmClient(async () => 'test', 'https://example.test', async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ text: 'hello' });
+  });
+  const glm = { ...providers[1], revision: 4, generationId: 'v1', audio: { recognition: 'glm-asr-2512' } };
+  function Controls({ scope }: { scope: string }) {
+    const audio = useWebAudio({ client, locale: 'en', uid: 'user', scope, active: glm.id, providers: [glm],
+      insert: text => drafts.push(text) });
+    return createElement(Fragment, null, audio.controls);
+  }
+  let tree: any;
+  const click = (label: string) => act(async () => { tree.root.findByProps({ 'aria-label': label }).props.onClick(); });
+  await act(async () => { tree = create(createElement(Controls, { scope: 'one' })); });
+  t.after(() => { act(() => tree.unmount()); });
+  await click('Dictate');
+  assert.equal(frames, 30 * 16_000);
+  await act(async () => { tree.update(createElement(Controls, { scope: 'two' })); });
+  assert.equal(released, 1);
+  assert.equal(sent.length, 0);
+  await click('Dictate');
+  await click('Finish dictation');
+  assert.equal(released, 2);
+  assert.equal(sent.length, 1);
+  const { wav, ...pin } = sent[0];
+  assert.deepEqual(pin, { providerId: glm.id, revision: 4, generationId: 'v1', kind: 'recognition' });
+  assert.equal(Buffer.from(wav, 'base64').length, 44 + 30 * 32_000);
+  assert.deepEqual(drafts, ['hello']);
+});

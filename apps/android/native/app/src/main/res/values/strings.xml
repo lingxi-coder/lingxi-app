@@ -1455,7 +1455,7 @@
     <string name="settings_voice_listen_footer">聊天麦克风和 Computer Use 的 listen 动作共用此设置。麦克风权限只可由用户在前台授予。</string>
     <string name="settings_voice_listen_section">听 · 语音识别</string>
     <string name="settings_voice_mode_automatic">自动</string>
-    <string name="settings_voice_mode_automatic_sub">优先使用系统识别；音频可能由网络服务处理。仅在系统识别不可用时回退到已校验的 Sherpa 模型。</string>
+    <string name="settings_voice_mode_automatic_sub">优先使用当前会话服务商的语音功能，可能发送录音或文本并产生费用。不可用时依次尝试系统和已安装的离线模型。</string>
     <string name="settings_voice_mode_local_only">仅本地</string>
     <string name="settings_voice_mode_local_only_sub">始终使用本机已校验的 Sherpa 模型。缺少模型时会阻止录音，不会回退到系统服务。</string>
     <string name="settings_voice_model_footer">下载内容会校验 SHA-256，并且只保存在本机。</string>
@@ -1641,7 +1641,7 @@
     <string name="voice_mic_permission_required">需要麦克风权限</string>
     <string name="voice_mic_permission_unknown_detail">系统未返回明确的麦克风权限状态</string>
     <string name="voice_microphone">麦克风</string>
-    <string name="voice_mode_automatic_detail">允许系统根据设备、语言和网络选择识别方式。</string>
+    <string name="voice_mode_automatic_detail">优先使用当前会话服务商的语音功能，可能发送录音或文本并产生费用。不可用时依次尝试系统和已安装的离线模型。</string>
     <string name="voice_mode_automatic_title">系统自动</string>
     <string name="voice_mode_on_device_detail">始终使用已验证的 Sherpa 模型在本机识别；缺少模型时会阻止录音，不会回退到系统服务。</string>
     <string name="voice_mode_on_device_title">仅本地</string>
@@ -1768,7 +1768,7 @@
     <string name="audio_guide_quota_title">云端语音额度不足</string>
     <string name="audio_guide_quota_detail">检查语音账号额度，或在语音设置中选择系统语音或可用的账号。</string>
     <string name="audio_guide_configuration_title">需要配置语音</string>
-    <string name="audio_guide_configuration_detail">检查识别语言和语音来源。中文请选择中文；当前来源不支持时，安装对应模型或选择可用的来源。</string>
+    <string name="audio_guide_configuration_detail">当前没有可用的语音服务。打开语音设置，刷新配置或选择其他语音来源。</string>
     <string name="audio_guide_retry_title">语音暂时不可用</string>
     <string name="audio_guide_retry_detail">保持 app 在前台后重试。若持续失败，请检查语音设置中的语言、来源和权限。</string>
     <string name="audio_guide_settings">语音设置</string>
@@ -1837,7 +1837,7 @@
     <string name="audio_agent_conversation">当前 Agent 对话</string>
     <string name="audio_agent_conversation_detail">语音输入与回复共用当前会话、工具和权限。</string>
     <string name="audio_realtime_conversation">原生实时对话</string>
-    <string name="audio_realtime_unavailable">当前会话暂不支持实时语音，可选择另一个提供商配置或普通 Agent 对话。</string>
+    <string name="audio_realtime_unavailable">当前会话没有可用的实时语音服务。打开语音设置，刷新配置或切换到普通对话。</string>
     <string name="audio_provider_binding">云端路由</string>
     <string name="audio_follow_session">跟随当前会话</string>
     <string name="audio_explicit_profile">独立提供商配置</string>
@@ -1855,6 +1855,8 @@
     <string name="audio_realtime_interaction">对话方式</string>
     <string name="audio_realtime_turn_based">轮流对话</string>
     <string name="audio_qwen_workspace">Qwen 业务空间 ID</string>
+    <string name="desktop_audio_duration">单次语音输入上限</string>
+    <string name="desktop_audio_duration_hint">下次录音生效。系统和离线识别检测到停顿时可能提前结束。</string>
     <string name="audio_duplex_hint">独立对话。请佩戴耳机以避免回声误触发。</string>
     <string name="audio_realtime_interruptible">随时打断</string>
     <string name="audio_realtime_turn_based_detail">轮流对话会在回复播放期间暂停输入；随时打断要求提供商支持音频历史截断。</string>

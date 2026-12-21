@@ -1083,7 +1083,13 @@ internal fun RootScreen(
             }
         }
     }
-    LaunchedEffect(currentEngineSource, settingsState.voice, settingsState.llmProviders, state.session.id, state.model.id, appInForeground) {
+    var voiceProbeRevision by remember { mutableStateOf(0) }
+    fun showVoiceSetup(realtime: Boolean = false) {
+        audioGuidance = if (realtime) com.lingxi.code.voice.AudioSetupGuidance.Realtime
+            else com.lingxi.code.voice.AudioSetupGuidance.Configuration
+        voiceProbeRevision++
+    }
+    LaunchedEffect(currentEngineSource, settingsState.voice, settingsState.llmProviders, state.session.id, state.model.id, appInForeground, voiceProbeRevision) {
         val audioSource = currentEngineSource as? com.lingxi.code.conversation.EngineConversationSource
         if (audioSource != null) audioSource.activateAudioContext() else com.lingxi.code.voice.audio.AndroidAudioSessionContext.clear()
         resolvedSettingsStore.setVoiceCapability(com.lingxi.code.settings.probeVoiceCapabilitySnapshot(context, settingsState.voice))
@@ -3372,24 +3378,26 @@ internal fun RootScreen(
                     onMicClick = {
                         if (!voiceActive && (!settingsState.voiceCapability.recognitionSupported ||
                             settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE)) {
-                            audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.Configuration
+                            showVoiceSetup()
                             return@ChatScreen
                         }
-                        if (!voiceActive) voiceSpeechPlayer.stop()
+                        if (!voiceActive) { audioGuidance = null; voiceSpeechPlayer.stop() }
                         voiceActive = !voiceActive
                         if (voiceActive) onVoiceHoldStart() else onVoiceHoldRelease()
                     },
                     onMicHoldStart = {
                         if (!settingsState.voiceCapability.recognitionSupported ||
                             settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE) {
-                            audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.Configuration
+                            showVoiceSetup()
                             return@ChatScreen
                         }
+                        audioGuidance = null
                         voiceSpeechPlayer.stop()
                         voiceActive = true
                         onVoiceHoldStart()
                     },
                     onMicHoldRelease = {
+                        if (!voiceActive) return@ChatScreen
                         voiceActive = false
                         onVoiceHoldRelease()
                     },
@@ -3407,16 +3415,16 @@ internal fun RootScreen(
                         }
                     },
                     onFlowModeClick = {
-                        if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
-                            chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))
-                            return@ChatScreen
-                        }
                         val realtime = settingsState.voice.conversation.mode == "realtime"
-                        if (!flowActive && ((realtime && settingsState.voiceCapability.providerRealtime?.readiness != "ready") ||
+                        if (!flowActive && ((realtime && settingsState.voiceCapability.providerRealtime?.let { it.supported && it.readiness == "ready" } != true) ||
                             (!realtime && (settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
                             settingsState.voiceCapability.speechReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
                             !settingsState.voiceCapability.recognitionSupported || !settingsState.voiceCapability.speechSupported)))) {
-                            audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.Configuration
+                            showVoiceSetup(realtime)
+                            return@ChatScreen
+                        }
+                        if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
+                            chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))
                             return@ChatScreen
                         }
                         audioGuidance = null

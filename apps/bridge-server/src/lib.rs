@@ -54,6 +54,7 @@ pub mod app_agent;
 pub mod audio_bridge;
 pub mod audio_provider;
 pub mod boot;
+pub mod bot_skills;
 pub mod browser_native_host;
 pub mod local_app_service;
 pub mod media_bridge;

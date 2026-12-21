@@ -45,6 +45,7 @@ media-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", r
 lingxi-webrtc-media = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "46cd31a3d64b06ef2a62d944187a19b490144fba" }
 tool-ui = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "46cd31a3d64b06ef2a62d944187a19b490144fba" }
 tool-data = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "46cd31a3d64b06ef2a62d944187a19b490144fba" }
+tool-media = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "46cd31a3d64b06ef2a62d944187a19b490144fba" }
 lingxi-webrtc-core = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "46cd31a3d64b06ef2a62d944187a19b490144fba" }
 lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "79898f2483337cd1588f4370055de3dbd04c9001" }
 lingxi-exact-text = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "79898f2483337cd1588f4370055de3dbd04c9001" }

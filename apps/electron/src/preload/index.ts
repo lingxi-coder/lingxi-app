@@ -52,6 +52,7 @@ import {
   CH_BOTS_SESSIONS_LIST,
   CH_BOTS_SKILL_DELETE,
   CH_BOTS_SKILL_IMPORT,
+  CH_BOTS_SKILLS_CATALOG,
   CH_BOTS_SKILLS_IMPORTABLE,
   CH_BOTS_SKILLS_LIST,
   CH_BOTS_TASK_CANCEL,
@@ -706,6 +707,7 @@ const api: LingxiApi = {
     },
     skills: {
       list: botId => ipcRenderer.invoke(CH_BOTS_SKILLS_LIST, botId),
+      catalog: botId => ipcRenderer.invoke(CH_BOTS_SKILLS_CATALOG, botId),
       delete: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_DELETE, botId, name),
       importFromUser: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_IMPORT, botId, name),
       listImportable: () => ipcRenderer.invoke(CH_BOTS_SKILLS_IMPORTABLE),

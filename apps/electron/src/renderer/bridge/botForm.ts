@@ -24,6 +24,7 @@ import {
   type BotReplyApprovalUi,
   type BotSandboxUi,
   type BotScopeUi,
+  type BotSkillProfile,
   type BotUi,
   type BotUpdateRequest,
   type BotWorkspaceInputUi,
@@ -60,6 +61,7 @@ export interface BotDraft {
   sandbox: BotSandboxUi;
   /** The Local Apps and datasets of the owner's that the Bot may be given, at the most. A new Bot is made with none. */
   scope: BotScopeUi;
+  skillProfile?: BotSkillProfile;
   /** When the Bot answers on its own in the chats of the Teams it is published to. */
   autoReply: BotReplyDraft;
 }
@@ -143,6 +145,7 @@ export function draftFromBot(bot: BotUi, persona: string): BotDraft {
     remote: bot.remote === true,
     sandbox: { enabled: bot.sandbox.enabled, allowedDomains: [...bot.sandbox.allowedDomains] },
     scope: scopeInput(bot.scope),
+    ...(bot.skillProfile ? { skillProfile: structuredClone(bot.skillProfile) } : {}),
     autoReply: replyDraft(bot.autoReply),
   };
 }
@@ -355,6 +358,9 @@ export function botChanges(bot: BotUi, persona: string, draft: BotDraft, peers?:
   if (draft.remote !== (bot.remote === true)) patch.remote = draft.remote;
   if (!sameSandbox(draft.sandbox, bot.sandbox)) patch.sandbox = sandboxInput(draft.sandbox);
   if (!sameScope(draft.scope, bot.scope)) patch.scope = scopeInput(draft.scope);
+  if (draft.skillProfile && JSON.stringify(draft.skillProfile) !== JSON.stringify(bot.skillProfile ?? { mode: 'code' })) {
+    patch.skillProfile = draft.skillProfile;
+  }
   if (!sameReply(draft.autoReply, replyDraft(bot.autoReply))) patch.autoReply = replyInput(draft.autoReply);
   if (peers !== undefined) {
     const accepted = present(draft.acceptFrom, peers);

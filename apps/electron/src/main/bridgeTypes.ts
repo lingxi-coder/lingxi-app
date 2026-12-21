@@ -1,4 +1,5 @@
 import type { ProviderAccountSnapshot, ProviderAccountRouting } from '../shared/providerAccounts.js';
+import type { BotSkillProfile } from '../shared/bots.js';
 import type { TranscriptHistoryCursor } from '../shared/sessionHistory.js';
 import type { RuntimeProviderAccountCredential } from './provider-accounts.js';
 import type {
@@ -74,6 +75,7 @@ export interface BridgeLaunchConfig {
   globalConfigPath?: string;
   /** Load only the config home's user settings; the workspace's project and local settings never apply (Bot sessions). */
   userSettingsOnly?: boolean;
+  botSkillProfile?: BotSkillProfile;
   providerAccounts?: ProviderAccountSnapshot;
   providerAccountHome?: string;
   providerAccountBackend?: 'desktop-broker:development' | 'desktop-broker:production';
@@ -380,6 +382,7 @@ export interface WorkspaceLaunchSettings {
   globalConfigPath?: string;
   /** A Bot's own settings are the only file-backed settings its sessions read, whichever folder they run in. */
   userSettingsOnly?: boolean;
+  botSkillProfile?: BotSkillProfile;
   /** Directories granted to every session of this workspace unless the session carries grants of its own. */
   additionalDirectories?: readonly string[];
 }

@@ -1148,6 +1148,14 @@ impl EngineCommandRouter {
                 }
                 self.emit_listing(ListingKindDto::SlashCommands, sink).await;
             }
+            "get_bot_skills" => {
+                if let (Some(registry), Some(masks)) = (&self.slash_registry, &self.bot_skill_masks)
+                {
+                    let catalog_json =
+                        crate::bot_skills::catalog(&*registry.read().await, Some(masks));
+                    sink.emit(ClientEvent::SkillCatalog { catalog_json }).await;
+                }
+            }
             "get_catalog" => self.emit_skill_catalog(sink).await,
             "get_document" => {
                 let Some(skill_id) = command.target.as_ref() else {

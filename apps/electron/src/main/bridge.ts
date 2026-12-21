@@ -1135,6 +1135,28 @@ export class SessionRuntime {
 
   private readonly modelCatalogWaiters = new Set<(event: Extract<ClientEvent, { type: 'model_list' }>) => void>();
 
+  private pendingBotSkills?: { generation: number; promise: Promise<string>; finish(json?: string): void };
+
+  /** Query this live registry without opening, resuming or activating a chat. */
+  botSkillCatalog(): Promise<string> {
+    if (this.pendingBotSkills?.generation === this.generation) return this.pendingBotSkills.promise;
+    const client = this.requireClient();
+    let finish!: (json?: string) => void;
+    const promise = new Promise<string>((resolve, reject) => {
+      finish = (json?: string) => {
+        clearTimeout(timer);
+        if (this.pendingBotSkills?.promise === promise) this.pendingBotSkills = undefined;
+        if (json !== undefined) resolve(json);
+        else reject(new Error('Bot skill catalog unavailable'));
+      };
+      const timer = setTimeout(finish, 5000);
+    });
+    this.pendingBotSkills = { generation: this.generation, promise, finish };
+    try { client.sendCommand({ type: 'skill_admin', command: { action: 'get_bot_skills' } }); }
+    catch { finish(); }
+    return promise;
+  }
+
   scheduledModelCatalog(): Promise<Extract<ClientEvent, { type: 'model_list' }>> {
     return new Promise((resolve, reject) => {
       const done = (event: Extract<ClientEvent, { type: 'model_list' }>) => { clearTimeout(timer); this.modelCatalogWaiters.delete(done); resolve(event); };
@@ -3014,6 +3036,11 @@ export class SessionRuntime {
       // Attachment binding metadata is host-private and is not a renderer event.
       if (event.type === 'audio_session_context') {
         this.installAudioSessionContext(client, generation, event);
+        return;
+      }
+      // A Bot settings probe must never replace the general Settings skill catalog.
+      if (event.type === 'skill_catalog' && event.catalog_json.startsWith('{"botSkills":')) {
+        if (this.pendingBotSkills?.generation === generation) this.pendingBotSkills.finish(event.catalog_json);
         return;
       }
       if (event.type === 'session_started' || event.type === 'session_resumed' || event.type === 'session_ended') this.confirmedTranscript = undefined;
@@ -4934,6 +4961,7 @@ export class SessionRuntime {
     this.activeWorkspaceTrusted = false;
     this.credentialStorageEncrypted = false;
     this.gitActivity.reset();
+    this.pendingBotSkills?.finish();
     this.disconnectedForegroundPending = false;
     this.activeTurn = false;
     this.activeTurnGeneration = undefined;

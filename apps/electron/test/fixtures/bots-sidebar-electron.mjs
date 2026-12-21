@@ -192,7 +192,7 @@ try {
   assert.equal(await shown('.bots-page'), false, 'opening the popup does not switch to the Bots page');
   assert.equal(await run(`document.querySelector('${settings}').querySelector('h1').textContent`), 'Bot settings');
   assert.deepEqual(await marked(), ['Bots']);
-  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
+  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Controlled devices', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);
   // The sections are a tablist: one tab in the tab order, the selected one, which the panel is labelled by; the arrow keys, Home and End move to a tab and select it.
   const tabs = '.bots-tabs[role="tablist"] [role="tab"]';
@@ -379,6 +379,24 @@ try {
     document.querySelector('.bots-reply-approval select').dispatchEvent(new Event('change', { bubbles: true }));
     document.querySelector('.bots-settings-scroll').scrollTop = 9999;`);
   await snapshot('Auto-reply-log');
+  await selectSettingsTab('Skills');
+  const skillSwitch = name => `.bots-skill-selection [role="switch"][aria-label="${name}"]`;
+  const enabled = name => run(`document.querySelector('${skillSwitch(name)}').getAttribute('aria-checked') === 'true'`);
+  await wait(`document.querySelector('${skillSwitch('simplify')}')`);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-skill-state'), el => el.textContent)`),
+    ['Loaded', 'Loaded in 1 of 2', 'Not loaded']);
+  assert.equal(await enabled('simplify'), true);
+  await click('.bots-skills-modes button:first-child');
+  assert.equal(await enabled('simplify'), false);
+  assert.equal(await enabled('document-authoring'), true);
+  await inputValue('.bots-skill-selection input', 'summary');
+  assert.equal(await run(`document.querySelectorAll('.bots-skill-selection [role="switch"]').length`), 1);
+  await click(skillSwitch('weekly-notes'));
+  assert.equal(await run(`document.querySelector('.bots-skills-modes [aria-pressed=true]').textContent`), 'Custom');
+  await inputValue('.bots-skill-selection input', '');
+  assert.equal(await enabled('document-authoring'), true);
+  assert.equal(await enabled('weekly-notes'), false);
+  await snapshot('Skills-custom');
   await selectSettingsTab('Tasks');
   assert.equal((await calls()).filter(call => call[0] === 'updateBot').length, 0);
   await click('.bots-savebar button');
@@ -386,7 +404,8 @@ try {
   const updates = (await calls()).filter(call => call[0] === 'updateBot');
   assert.equal(updates.length, 1);
   const [, id, revision, patch] = updates[0];
-  assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope']]);
+  assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope', 'skillProfile']]);
+  assert.deepEqual(patch.skillProfile, { mode: 'custom', enabled: ['document-authoring'] });
   assert.deepEqual(patch.scope, { localApps: [], datasets: [{ dataset: 'briefs', write: true, reportReview: true }] });
   assert.deepEqual(patch.autoReply.keywords, ['billing']);
   assert.ok(patch.autoReply.quietHours);

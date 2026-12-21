@@ -894,11 +894,116 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "기억 삭제"
   },
   "bots_skills_hint": {
-    "zh-Hans": "这个 Bot 可以使用的技能。Bot 只拥有在这里提供给它的技能，不会共享你自己的技能。",
-    "zh-Hant": "這個 Bot 可以使用的技能。Bot 只擁有在這裡提供給它的技能，不會共用你自己的技能。",
-    "en": "Skills this Bot can use. It has only the skills given to it here; your own skills are not shared with it.",
-    "ja": "この Bot が使えるスキルです。Bot にはここで渡したスキルだけがあり、あなた自身のスキルは共有されません。",
-    "ko": "이 Bot이 사용할 수 있는 스킬입니다. Bot에는 여기서 준 스킬만 있으며, 내 스킬은 공유되지 않습니다."
+    "zh-Hans": "用 Chat 或 Code 作为模板，调整开关即可自定义。保存后，空闲会话会重新加载，工作中的会话将在结束后更新。",
+    "zh-Hant": "用 Chat 或 Code 作為範本，調整開關即可自訂。儲存後，閒置對話會重新載入，進行中的對話會在結束後更新。",
+    "en": "Start with Chat or Code and toggle skills to customize this Bot. Saving reloads idle sessions. Busy sessions update when they finish.",
+    "ja": "Chat または Code をベースに、スキルを個別に切り替えます。保存すると待機中のセッションは再読み込みされ、実行中のセッションには処理後に反映されます。",
+    "ko": "Chat 또는 Code를 바탕으로 스킬을 개별 설정하세요. 저장하면 대기 중인 세션은 다시 로드되고 작업 중인 세션은 작업이 끝나면 업데이트됩니다."
+  },
+  "bots_skills_mode": {
+    "zh-Hans": "技能模式",
+    "zh-Hant": "技能模式",
+    "en": "Skill mode",
+    "ja": "スキルモード",
+    "ko": "스킬 모드"
+  },
+  "bots_skills_custom": {
+    "zh-Hans": "自定义",
+    "zh-Hant": "自訂",
+    "en": "Custom",
+    "ja": "カスタム",
+    "ko": "사용자 지정"
+  },
+  "bots_skills_own": {
+    "zh-Hans": "Bot 技能文件",
+    "zh-Hant": "Bot 技能檔案",
+    "en": "Bot skill files",
+    "ja": "Bot のスキルファイル",
+    "ko": "Bot 스킬 파일"
+  },
+  "bots_skills_search": {
+    "zh-Hans": "搜索技能名称、描述或来源",
+    "zh-Hant": "搜尋技能名稱、描述或來源",
+    "en": "Search by name, description or source",
+    "ja": "名前、説明、提供元で検索",
+    "ko": "이름, 설명 또는 출처 검색"
+  },
+  "bots_skills_selected": {
+    "zh-Hans": "已选择 %1$d / %2$d",
+    "zh-Hant": "已選取 %1$d / %2$d",
+    "en": "%1$d of %2$d selected",
+    "ja": "%2$d 件中 %1$d 件を選択",
+    "ko": "%2$d개 중 %1$d개 선택"
+  },
+  "bots_skills_all": {
+    "zh-Hans": "全选",
+    "zh-Hant": "全選",
+    "en": "Select all",
+    "ja": "すべて選択",
+    "ko": "모두 선택"
+  },
+  "bots_skills_none": {
+    "zh-Hans": "全部关闭",
+    "zh-Hant": "全部關閉",
+    "en": "Turn all off",
+    "ja": "すべてオフ",
+    "ko": "모두 끄기"
+  },
+  "bots_skills_sessions": {
+    "zh-Hans": "加载状态来自 %1$d 个运行中的会话。已加载表示 Bot 可以调用该技能。",
+    "zh-Hant": "載入狀態來自 %1$d 個執行中的對話。已載入表示 Bot 可以呼叫該技能。",
+    "en": "Checking %1$d live sessions. Loaded skills are available for the Bot to call.",
+    "ja": "実行中の %1$d セッションを確認しました。読み込み済みのスキルは Bot が呼び出せます。",
+    "ko": "실행 중인 세션 %1$d개의 상태입니다. 로드된 스킬은 Bot이 호출할 수 있습니다."
+  },
+  "bots_skills_offline": {
+    "zh-Hans": "暂无运行中的会话。会话启动后可查看实际加载状态。",
+    "zh-Hant": "目前沒有執行中的對話。啟動對話後可查看實際載入狀態。",
+    "en": "No running sessions. Start a chat to see which skills load.",
+    "ja": "実行中のセッションがありません。チャットを開始すると読み込み状況が表示されます。",
+    "ko": "실행 중인 세션이 없습니다. 채팅을 시작하면 로드 상태를 확인할 수 있습니다."
+  },
+  "bots_skills_loaded": {
+    "zh-Hans": "已加载",
+    "zh-Hant": "已載入",
+    "en": "Loaded",
+    "ja": "読み込み済み",
+    "ko": "로드됨"
+  },
+  "bots_skills_not_loaded": {
+    "zh-Hans": "未加载",
+    "zh-Hant": "未載入",
+    "en": "Not loaded",
+    "ja": "未読み込み",
+    "ko": "로드 안 됨"
+  },
+  "bots_skills_partial": {
+    "zh-Hans": "已加载 %1$d / %2$d",
+    "zh-Hant": "已載入 %1$d / %2$d",
+    "en": "Loaded in %1$d of %2$d",
+    "ja": "%2$d 件中 %1$d 件で読み込み済み",
+    "ko": "%2$d개 중 %1$d개에서 로드됨"
+  },
+  "bots_skills_incomplete": {
+    "zh-Hans": "部分技能或会话暂时无法读取，请刷新重试。",
+    "zh-Hant": "部分技能或對話暫時無法讀取，請重新整理再試。",
+    "en": "Some skills or sessions could not be read. Refresh to retry.",
+    "ja": "一部のスキルまたはセッションを読み取れません。更新して再試行してください。",
+    "ko": "일부 스킬 또는 세션을 읽지 못했습니다. 새로 고침으로 다시 시도하세요."
+  },
+  "bots_skills_missing": {
+    "zh-Hans": "当前不可用",
+    "zh-Hant": "目前無法使用",
+    "en": "Unavailable",
+    "ja": "現在利用不可",
+    "ko": "현재 사용할 수 없음"
+  },
+  "bots_skills_no_results": {
+    "zh-Hans": "没有匹配的技能。",
+    "zh-Hant": "沒有符合的技能。",
+    "en": "No matching skills.",
+    "ja": "一致するスキルがありません。",
+    "ko": "일치하는 스킬이 없습니다."
   },
   "bots_skills_empty": {
     "zh-Hans": "还没有技能。",

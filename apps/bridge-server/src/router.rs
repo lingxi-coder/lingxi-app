@@ -777,6 +777,8 @@ pub struct EngineCommandRouter {
     /// present it lets the router emit `SlashCommandCatalog` pulls and
     /// `CommandsChanged` pushes from the same live registry snapshot.
     slash_registry: Option<Arc<RwLock<CommandRegistry>>>,
+    /// Names masked separately from the registry's suffix-matching grants.
+    bot_skill_masks: Option<std::collections::HashSet<String>>,
     /// Ready parent and isolated recipe for RAM-only child conversations.
     side_chat_runtime: Option<(
         Arc<orchestrator::ConversationOrchestrator>,
@@ -1560,6 +1562,7 @@ impl EngineCommandRouter {
             tasks,
             dispatcher,
             slash_registry,
+            bot_skill_masks: None,
             side_chat_runtime: None,
             side_chat_manager: tokio::sync::Mutex::new(None),
             session_store: None,
@@ -1598,6 +1601,14 @@ impl EngineCommandRouter {
         commands: Arc<crate::workspace_commands::WorkspaceCommands>,
     ) -> Self {
         self.workspace_commands = Some(commands);
+        self
+    }
+
+    pub(crate) fn with_bot_skill_masks(
+        mut self,
+        masks: Option<std::collections::HashSet<String>>,
+    ) -> Self {
+        self.bot_skill_masks = masks;
         self
     }
 
@@ -4102,7 +4113,7 @@ pub(crate) fn requires_idle_turn_for_slash(
             || source_text_eq_ascii(&command.name, "cd"))
 }
 
-fn command_source_string(source: CommandSource) -> &'static str {
+pub(crate) fn command_source_string(source: CommandSource) -> &'static str {
     match source {
         CommandSource::Builtin => "builtin",
         CommandSource::Settings(lingxi_core::types::SettingsScope::User) => "user",

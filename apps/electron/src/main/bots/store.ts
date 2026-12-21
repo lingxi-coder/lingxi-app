@@ -17,6 +17,7 @@ import { windowsPrivateStorage } from './windowsIsolation.js';
 
 import { createHash, randomBytes } from 'node:crypto';
 import type { BotMarketOrigin } from '../../shared/botMarket.js';
+import type { BotSkillProfile } from '../../shared/bots.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import type { PermissionModeId } from '@lingxi/bridge-client';
@@ -134,6 +135,7 @@ export interface BotRecord {
   /** Whether the owner's approved devices may reach this Bot's chats through Remote Control. Absent: they may not. */
   remote?: boolean;
   marketOrigin?: BotMarketOrigin;
+  skillProfile?: BotSkillProfile;
   /** The folders added to the Bot's own one, `<bot>/workspace`, which is not listed. */
   workspaces: BotWorkspace[];
   sandbox: BotSandbox;
@@ -169,6 +171,7 @@ export interface BotCreateInput {
 }
 
 export interface BotPatch {
+  skillProfile?: BotSkillProfile;
   name?: string;
   description?: string;
   /** `null` removes the Bot's own model. */
@@ -346,6 +349,23 @@ function parseStoredWorkspace(value: unknown): BotWorkspace {
   };
 }
 
+export function parseSkillProfile(value: unknown): BotSkillProfile {
+  const input = plainObject(value, 'skill profile');
+  const mode = input['mode'];
+  if (mode === 'chat' || mode === 'code') {
+    exactKeys(input, ['mode'], [], 'skill profile');
+    return { mode };
+  }
+  exactKeys(input, ['mode', 'enabled'], [], 'skill profile');
+  const names = input['enabled'];
+  if (mode !== 'custom' || !Array.isArray(names) || names.length > 1024
+    || !names.every(name => typeof name === 'string' && name.length > 0 && name.length <= 512
+      && name === name.trim() && !CONTROL.test(name)) || new Set(names).size !== names.length) {
+    throw new Error('invalid skill profile');
+  }
+  return { mode, enabled: [...names].sort() };
+}
+
 export function parseSandbox(value: unknown): BotSandbox {
   const input = plainObject(value, 'sandbox');
   exactKeys(input, ['enabled', 'allowedDomains'], [], 'sandbox');
@@ -452,11 +472,12 @@ function parseCommon(input: Record<string, unknown>, expectedId: string): Omit<B
     ...(acceptFrom.length > 0 ? { accept_from: acceptFrom } : {}),
     ...(remote ? { remote } : {}),
     ...(input['marketOrigin'] !== undefined ? { marketOrigin: parseMarketOrigin(input['marketOrigin']) } : {}),
+    ...(input['skillProfile'] !== undefined ? { skillProfile: parseSkillProfile(input['skillProfile']) } : {}),
   };
 }
 
 const COMMON_REQUIRED = ['v', 'bot_id', 'name', 'description', 'created_at', 'updated_at', 'revision', 'workspaces', 'audiences'] as const;
-const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'marketOrigin'] as const;
+const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'marketOrigin', 'skillProfile'] as const;
 
 /** Read `bot.json` strictly: the one version, the exact fields, nothing else. */
 export function parseRecord(text: string, expectedId: string): BotRecord {
@@ -493,7 +514,9 @@ function parseMarketOrigin(value: unknown): BotMarketOrigin {
 }
 
 function serialize(record: BotRecord): string {
-  return `${JSON.stringify(record, null, 2)}\n`;
+  const text = `${JSON.stringify(record, null, 2)}\n`;
+  if (Buffer.byteLength(text) > MAX_RECORD_BYTES) throw new Error('bot.json is too large');
+  return text;
 }
 
 function defaultPersona(name: string, description: string): string {
@@ -897,6 +920,7 @@ export class BotStore {
       ...(patch.sandbox !== undefined ? { sandbox: parseSandbox(patch.sandbox) } : {}),
       ...(patch.scope !== undefined ? { scope: parseScope(patch.scope) } : {}),
       ...(patch.autoReply !== undefined ? { autoReply: parseAutoReply(patch.autoReply) } : {}),
+      ...(patch.skillProfile !== undefined ? { skillProfile: parseSkillProfile(patch.skillProfile) } : {}),
     };
     if (patch.model === null) delete next.model;
     else if (patch.model !== undefined) next.model = botModel(patch.model);
@@ -913,12 +937,13 @@ export class BotStore {
     }
     const unchanged = (['name', 'description', 'model', 'permission_mode', 'remote'] as const).every((key) => next[key] === current[key])
       && sameBotIds(next.accept_from, current.accept_from)
-      && (['workspaces', 'sandbox', 'scope', 'autoReply'] as const).every((key) => JSON.stringify(next[key]) === JSON.stringify(current[key]));
+      && (['workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile'] as const).every((key) => JSON.stringify(next[key]) === JSON.stringify(current[key]));
     if (unchanged) return current;
     next.revision = current.revision + 1;
     next.updated_at = Math.max(this.now(), current.updated_at);
+    const text = serialize(next);
     prepare?.(next);
-    writeFileAtomic(this.recordPath(botId), serialize(next));
+    writeFileAtomic(this.recordPath(botId), text);
     return next;
   }
 

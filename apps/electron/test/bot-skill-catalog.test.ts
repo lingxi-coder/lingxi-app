@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { collectBotSkills } from '../src/main/bots/skillCatalog.js';
+import { BotSkillsController } from '../src/renderer/bridge/botSkills';
+import type { BotSkillCatalog } from '../src/shared/bots.js';
+
+const entry = (name: string, loaded: boolean | null) => ({
+  name, loaded, description: name, source: 'bundled', chat: false, code: true,
+});
+const read = (...rows: unknown[]) => async () => JSON.stringify({ botSkills: rows });
+
+test('live skill status counts each responding session once, including runtime-only and disabled entries', async () => {
+  const catalog = await collectBotSkills(
+    read(entry('simplify', null), entry('media', null)),
+    [read(entry('simplify', true), entry('simplify', true), entry('plugin:extra', true)), read(entry('simplify', false), entry('plugin:extra', true))],
+  );
+  assert.deepEqual(catalog, {
+    sessions: 2, incomplete: false,
+    entries: [entry('media', null), entry('plugin:extra', null), entry('simplify', null)].map((skill, index) =>
+      ({ ...skill, loaded: [0, 2, 1][index] })),
+  });
+});
+
+test('availability does not imply live loading and failed registries are not counted as unloaded', async () => {
+  const missing = async () => { throw new Error('offline'); };
+  const catalog = await collectBotSkills(read(entry('simplify', true)), [missing, read(entry('malformed', null))]);
+  assert.equal(catalog.incomplete, true);
+  assert.equal(catalog.sessions, 0);
+  assert.equal(catalog.entries[0]?.loaded, 0);
+  const liveOnly = await collectBotSkills(missing, [read(entry('extra', true))]);
+  assert.equal(liveOnly.incomplete, true);
+  assert.equal(liveOnly.entries[0]?.loaded, 1);
+  await assert.rejects(collectBotSkills(missing, [missing]), /offline/);
+});
+
+test('a stale catalog cannot overwrite refresh and a failed catalog leaves the Bot files manageable', async () => {
+  const old = Promise.withResolvers<BotSkillCatalog>();
+  let counter = 0;
+  const controller = new BotSkillsController({
+    list: async () => [{ name: 'file' }], listImportable: async () => [], delete: async () => {},
+    importFromUser: async (_, name) => ({ name }),
+    catalog: async () => {
+      if (++counter === 1) return old.promise;
+      if (counter === 2) return collectBotSkills(read(entry('new', null)), []);
+      throw new Error('catalog unavailable');
+    },
+  }, 'owner');
+  const first = controller.load();
+  await controller.load();
+  old.resolve(await collectBotSkills(read(entry('old', null)), []));
+  await first;
+  assert.equal(controller.getSnapshot().catalog?.entries[0]?.name, 'new');
+  await controller.load();
+  assert.equal(controller.getSnapshot().catalogError, 'catalog unavailable');
+  assert.deepEqual(controller.getSnapshot().skills, [{ name: 'file' }]);
+});

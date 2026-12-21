@@ -552,6 +552,12 @@ export class ProjectSessionCatalog {
     if (action === 'rename' || action === 'touch') this.invalidate(projectPath);
   }
 
+  /** Only the Bot service supplies these roots. No client command can choose a skill directory. */
+  async botSkillCatalog(projectPath: string, folders: string[]): Promise<string> {
+    if (!this.options.configHome) throw new Error('Missing Bot configuration home');
+    return boundedOutput(await this.runOutput(realpathSync.native(projectPath), ['--bot-skills-json', ...folders]));
+  }
+
   async projectSettings(projectPath: string, command: ProjectSettingsCommand, marketplaceSeedSignal?: AbortSignal) {
     const read = command.type === 'refresh_listings' || ('command' in command
       && /^(get_|preview_operation$|validate_document$)/.test(command.command.action));

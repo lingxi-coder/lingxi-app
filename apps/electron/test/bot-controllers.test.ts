@@ -4,7 +4,7 @@ import test from 'node:test';
 import { BOT_CONFLICT_MESSAGE, type BotMemoryEntryUi, type BotSkillUi, type BotUi, type BotsApi, type BotsAvailability } from '../src/shared/bots';
 import { BotEditorController, botEditorDirty } from '../src/renderer/bridge/botEditor';
 import { BOT_MEMORY_MAX_BYTES, BotMemoryController, botMemoryProblem } from '../src/renderer/bridge/botMemory';
-import { BotSkillsController, importCandidates } from '../src/renderer/bridge/botSkills';
+import { BotSkillsController, customSkills, importCandidates, selectedSkills } from '../src/renderer/bridge/botSkills';
 import { BotsController, sandboxOf } from '../src/renderer/bridge/botsStore';
 
 function bot(overrides: Partial<BotUi> = {}): BotUi {
@@ -410,6 +410,7 @@ const OWNER_SKILLS: BotSkillUi[] = [{ name: 'commit', description: 'Write a comm
 function skillsApi(present: BotSkillUi[], importable: BotSkillUi[], options: { importError?: Error; deleteError?: Error } = {}) {
   const calls = { imports: [] as string[], deletes: [] as string[] };
   const api: BotsApi['skills'] = {
+    async catalog() { return { entries: [], sessions: 0, incomplete: false }; },
     async list() { return present.map((skill) => ({ ...skill })); },
     async listImportable() { return importable.map((skill) => ({ ...skill })); },
     async importFromUser(_botId, name) {
@@ -432,6 +433,20 @@ test('only the skills a Bot does not have yet are offered for import', () => {
   assert.deepEqual(importCandidates(OWNER_SKILLS, [{ name: 'review' }]).map((skill) => skill.name), ['commit', 'translate']);
   assert.deepEqual(importCandidates(OWNER_SKILLS, OWNER_SKILLS), []);
   assert.deepEqual(importCandidates([], [{ name: 'review' }]), []);
+});
+
+test('switching one skill snapshots the entire template and retains unavailable custom selections', () => {
+  const rows = [
+    { name: 'simplify', source: 'bundled', chat: false, code: true, loaded: 1 },
+    { name: 'brief', source: 'user', chat: true, code: false, loaded: 0 },
+  ];
+  const chat = selectedSkills({ mode: 'chat' }, rows);
+  assert.deepEqual([...chat], ['brief']);
+  assert.deepEqual([...selectedSkills({ mode: 'code' }, rows)], ['simplify']);
+  assert.deepEqual(customSkills(chat, 'simplify'), { mode: 'custom', enabled: ['brief', 'simplify'] });
+  assert.deepEqual(customSkills(chat, 'brief'), { mode: 'custom', enabled: [] });
+  const saved = selectedSkills({ mode: 'custom', enabled: ['brief', 'pending'] }, rows);
+  assert.deepEqual(customSkills(saved, 'brief'), { mode: 'custom', enabled: ['pending'] });
 });
 
 test('importing lists the owner\'s skills the Bot lacks, copies the chosen one once, and shows it among the Bot\'s own', async () => {

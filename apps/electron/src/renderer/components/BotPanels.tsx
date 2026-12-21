@@ -1,4 +1,5 @@
-import type { BotUi } from '../../shared/bots';
+import type { BotSkillProfile, BotUi } from '../../shared/bots';
+import { BotSkillSelection } from './BotSkillSelection';
 import { tr } from '../i18n/locale';
 import { botMemoryProblem, type BotMemoryController } from '../bridge/botMemory';
 import { routineRow, type BotRoutinesController } from '../bridge/botRoutines';
@@ -86,26 +87,36 @@ export function BotMemoryPanel({ controller }: { controller: BotMemoryController
   </div>;
 }
 
-export function BotSkillsPanel({ controller }: { controller: BotSkillsController }) {
+export function BotSkillsPanel({ controller, profile = { mode: 'code' }, disabled = false, onChange }: {
+  controller: BotSkillsController;
+  profile?: BotSkillProfile;
+  disabled?: boolean;
+  onChange(profile: BotSkillProfile): void;
+}) {
   const state = useObservable(controller);
   const { importing, deleting } = state;
+  const importButton = <button type="button" disabled={disabled || state.loading} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>;
   return <div className="bots-panel">
-    <p className="bots-hint">{tr('bots_skills_hint')}</p>
-    <div><button type="button" onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button></div>
+    {state.catalog ? <BotSkillSelection catalog={state.catalog} profile={profile} disabled={disabled || state.loading}
+      onChange={onChange} refresh={() => void controller.load()} importButton={importButton} /> : null}
+    {state.catalogError !== undefined ? <p role="alert" className="bots-problem">{tr('bots_skills_failed', state.catalogError)} <button type="button" onClick={() => void controller.load()}>{tr('common_retry')}</button></p> : null}
+    {!state.catalog && !state.loading ? <div>{importButton}</div> : null}
     {state.error !== undefined ? <p role="alert" className="bots-problem">{tr('bots_skills_failed', state.error)} <button type="button" onClick={() => void controller.load()}>{tr('common_retry')}</button></p> : null}
     {state.skills === undefined && state.error === undefined ? <p role="status" className="bots-muted">{tr('bots_skills_loading')}</p> : null}
-    {state.skills?.length === 0 ? <p className="bots-empty-line">{tr('bots_skills_empty')}</p> : null}
-    {state.skills && state.skills.length > 0 ? <ul className="bots-rows" aria-label={tr('bots_tab_skills')}>
+    {state.skills && state.skills.length > 0 ? <details className="bots-skill-files">
+      <summary className="bots-label">{tr('bots_skills_own')} · {state.skills.length}</summary>
+      <ul className="bots-rows" aria-label={tr('bots_skills_own')}>
       {state.skills.map((skill) => <li key={skill.name} className="bots-row">
         <div className="bots-row-main">
           <span className="bots-row-title">{skill.name}</span>
           {skill.description ? <span className="bots-row-text">{skill.description}</span> : null}
         </div>
         <div className="bots-row-actions">
-          <button type="button" data-variant="danger" aria-label={`${tr('common_delete')}: ${skill.name}`} onClick={() => controller.askDelete(skill.name)}>{tr('common_delete')}</button>
+          <button type="button" data-variant="danger" disabled={disabled} aria-label={`${tr('common_delete')}: ${skill.name}`} onClick={() => controller.askDelete(skill.name)}>{tr('common_delete')}</button>
         </div>
       </li>)}
-    </ul> : null}
+      </ul>
+    </details> : null}
     {importing ? <BotDialog title={tr('bots_skills_import_title')} icon="puzzle" busy={importing.busy !== undefined} onClose={() => controller.closeImport()}
       footer={<DesktopDialogActions><DesktopDialogButton variant="cancel" data-autofocus disabled={importing.busy !== undefined} onClick={() => controller.closeImport()}>{tr('common_close')}</DesktopDialogButton></DesktopDialogActions>}>
       <div className="bots-dialog-body">

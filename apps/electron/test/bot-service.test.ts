@@ -162,6 +162,7 @@ test('a session of a Bot is launched in its workspace, with its home, its folder
     configHome: home,
     globalConfigPath: join(home, '.lingxi.json'),
     userSettingsOnly: true,
+    botSkillProfile: { mode: 'code' },
     additionalDirectories: [one, two],
   });
   assert.deepEqual(s.calls.filter((call) => call[0] === 'workspaceSettings'), [['workspaceSettings', home, workspace]], 'the settings are read from the Bot\'s home');
@@ -957,6 +958,40 @@ async function launchedChat(s: ReturnType<typeof setup>, mode: 'read' | 'write' 
   s.calls.length = 0;
   return { ...bound, runtime };
 }
+
+test('skill changes restart only the owning Bot and preserve the transcript mode', async t => {
+  const s = setup(t);
+  const { bot, own } = await launchedChat(s);
+  const other = s.service.create({ name: 'Other' });
+  const another = s.store.workspaceDir(other.bot_id);
+  s.open(OTHER_SESSION, another, { botSkillCatalog: async () => { throw new Error('wrong Bot'); } });
+  const profile = { mode: 'custom' as const, enabled: ['simplify'] };
+  await s.service.update(bot.bot_id, bot.revision, { skillProfile: profile });
+  await s.service.settled();
+  assert.deepEqual(s.asked('restart'), [['restart', { projectPath: own, sessionId: SESSION, mode: 'code' }]]);
+  assert.deepEqual((await s.service.launchSettings(own, SESSION)).botSkillProfile, profile);
+  assert.deepEqual((await s.service.launchSettings(another, OTHER_SESSION)).botSkillProfile, { mode: 'code' });
+  s.liveRuntimes.get(SESSION).botSkillCatalog = async () => JSON.stringify({ botSkills: [
+    { name: 'simplify', chat: false, code: true, source: 'bundled', loaded: true },
+  ] });
+  const catalog = await s.service.skillCatalog(bot.bot_id);
+  assert.equal(catalog.sessions, 1);
+  assert.equal(catalog.entries[0]?.loaded, 1);
+});
+
+test('a busy Bot stays on its running profile until idle, then takes the latest selection', async t => {
+  const s = setup(t, { retryMs: 5 });
+  const { bot, own, runtime } = await launchedChat(s);
+  runtime.hasActiveWork = true;
+  const changed = await s.service.update(bot.bot_id, bot.revision, { skillProfile: { mode: 'chat' } });
+  const custom = { mode: 'custom' as const, enabled: [] };
+  await s.service.update(bot.bot_id, changed.revision, { skillProfile: custom });
+  await s.service.settled();
+  assert.deepEqual(s.asked('restart'), []);
+  runtime.hasActiveWork = false;
+  await until(() => s.asked('restart').length === 1);
+  assert.deepEqual((await s.service.launchSettings(own, SESSION)).botSkillProfile, custom);
+});
 
 test('a folder that is added is given to the open chats, which are started again for the engine to read it', async (t) => {
   const s = setup(t);

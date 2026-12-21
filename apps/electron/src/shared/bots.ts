@@ -63,6 +63,8 @@ export const CH_BOTS_MEMORY_WRITE = 'lingxi:bots:memory:write';
 export const CH_BOTS_MEMORY_DELETE = 'lingxi:bots:memory:delete';
 /** Invoke(`botId: string`) → `BotSkillUi[]`. */
 export const CH_BOTS_SKILLS_LIST = 'lingxi:bots:skills:list';
+/** Invoke(botId) → BotSkillCatalog. Includes runtime prompts and live admission, never skill bodies. */
+export const CH_BOTS_SKILLS_CATALOG = 'lingxi:bots:skills:catalog';
 /** Invoke(`botId: string, name: string`) → `void`. */
 export const CH_BOTS_SKILL_DELETE = 'lingxi:bots:skills:delete';
 /** Invoke(`botId: string, name: string`) → `BotSkillUi`. Copies `~/.lingxi/skills/<name>` into the Bot once; the copy is not kept in step. */
@@ -222,6 +224,7 @@ export interface BotAutoReplyUi {
 }
 
 export interface BotUi {
+  skillProfile?: BotSkillProfile;
   marketOrigin?: BotMarketOrigin;
   botId: string;
   name: string;
@@ -263,6 +266,7 @@ export interface BotCreateRequest {
 }
 
 export interface BotUpdateRequest {
+  skillProfile?: BotSkillProfile;
   name?: string;
   description?: string;
   /** `null` goes back to the default model. */
@@ -334,6 +338,24 @@ export interface BotSkillUi {
   name: string;
   /** From the `SKILL.md` front matter. */
   description?: string;
+}
+
+/** Chat and Code are skill templates only. The conversation keeps its own fixed mode. */
+export type BotSkillProfile = { mode: 'chat' | 'code' } | { mode: 'custom'; enabled: string[] };
+
+export interface BotSkillEntry extends BotSkillUi {
+  source: string;
+  chat: boolean;
+  code: boolean;
+  /** Number of this Bot's responding sessions that admit this skill. */
+  loaded: number;
+}
+
+export interface BotSkillCatalog {
+  entries: BotSkillEntry[];
+  sessions: number;
+  /** A live registry or the detached catalog could not be read. */
+  incomplete: boolean;
 }
 
 /** The states of a task between Bots, those of the A2A protocol. */
@@ -420,6 +442,7 @@ export interface BotsApi {
   };
   skills: {
     list(botId: string): Promise<BotSkillUi[]>;
+    catalog(botId: string): Promise<BotSkillCatalog>;
     delete(botId: string, name: string): Promise<void>;
     importFromUser(botId: string, name: string): Promise<BotSkillUi>;
     /** What `importFromUser` can copy: the skills of the owner's configuration, whatever the Bot has. */

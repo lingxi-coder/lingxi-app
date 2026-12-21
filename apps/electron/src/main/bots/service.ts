@@ -36,6 +36,7 @@ import type { SessionRuntime } from '../bridge.js';
 import type { RemoteBot, RemoteBotLookup, BotChat } from '../remoteControl/remoteBots.js';
 import type { RoutineBot, RoutineCatalog, RoutineFolder } from '../scheduled.js';
 import type { ProjectSessionCatalogRow } from '../session-catalog.js';
+import { collectBotSkills } from './skillCatalog.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { ENGINE_SANDBOX_REFUSAL } from '../host-utils.js';
 import { writeAllBotSettings, writeBotSettings } from './botSettings.js';
@@ -88,6 +89,7 @@ export interface BotCatalog {
   find(projectPath: string, sessionId: string): Promise<ProjectSessionCatalogRow | undefined>;
   select(projectPath: string, sessionId: string, selection: { scope: 'current'; transcriptPath: string }): Promise<ProjectSessionCatalogRow | undefined>;
   workspaceSettings(projectPath: string): Promise<WorkspaceLaunchSettings>;
+  botSkillCatalog?(projectPath: string, folders: string[]): Promise<string>;
   /** Forget what was listed, so that the next listing reads the home again. */
   invalidate(): void;
 }
@@ -190,7 +192,8 @@ export type BotSessionRow = SessionRowDto & {
  * they are is no part of it: a session that has the way in is told when they change.
  */
 function launchKeyOf(record: BotRecord): string {
-  return JSON.stringify([record.workspaces.map((workspace) => [workspace.path, workspace.mode]), record.sandbox, record.scope.localApps.length > 0]);
+  return JSON.stringify([record.workspaces.map((workspace) => [workspace.path, workspace.mode]), record.sandbox,
+    record.scope.localApps.length > 0, record.skillProfile ?? { mode: 'code' }]);
 }
 
 /** Whether two lists name the same applications, whatever the order. */
@@ -277,6 +280,28 @@ export class BotService {
   get(botId: string): BotRecord {
     this.assertAvailable();
     return this.store.get(botId);
+  }
+
+  async skillCatalog(botId: string) {
+    const record = this.get(botId);
+    const catalog = this.catalog(botId);
+    const preview = async () => {
+      if (!catalog.botSkillCatalog) throw new Error('Bot skill catalog unavailable');
+      const folders = record.workspaces.filter(folder => stillBound(this.store, folder)).map(folder => folder.path);
+      return catalog.botSkillCatalog(this.store.workspaceDir(botId), folders);
+    };
+    const live = this.openChatsOf(botId).flatMap(chat => {
+      const runtime = this.options.runtimes.get?.(chat.sessionId);
+      if (runtime?.connectionState.status !== 'connected') return [];
+      return [async () => {
+        const result = await runtime.botSkillCatalog();
+        if (this.options.runtimes.get?.(chat.sessionId) !== runtime || this.botIdForSession(chat) !== botId) {
+          throw new Error('Bot session changed');
+        }
+        return result;
+      }];
+    });
+    return collectBotSkills(preview, live);
   }
 
   create(input: BotCreateInput): BotRecord {
@@ -1019,6 +1044,7 @@ export class BotService {
       // A bound folder is someone's project: its own settings, hooks and permission rules must not
       // loosen the Bot's sandbox or isolation, so only the Bot's settings apply.
       userSettingsOnly: true,
+      botSkillProfile: record.skillProfile ?? { mode: 'code' },
       additionalDirectories: grants,
     };
   }

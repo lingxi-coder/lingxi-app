@@ -43,7 +43,7 @@ const TAB_ICONS: Record<BotTab, string> = {
   skills: 'bulb', devices: 'topbar-inspector-closed', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', market: 'archive',
 };
 /** The tabs whose fields are one draft, saved together. */
-const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply']);
+const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', 'skills', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply']);
 
 function tabLabel(tab: BotTab): string {
   switch (tab) {
@@ -178,7 +178,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => { if (devices) setTab('devices'); }, [devices]);
   useEffect(() => { if (sandboxRequest !== undefined) setTab('sandbox'); }, [sandboxRequest]);
   useEffect(() => { if (tab === 'memory') void memory.load(); }, [tab, memory]);
-  useEffect(() => { if (tab === 'skills') void skills.load(); }, [tab, skills]);
+  useEffect(() => { if (tab === 'skills' && state.bot) void skills.load(); }, [tab, skills, state.bot]);
   // The tasks are read when their tab is shown, or the question whether to delete the Bot is asked, and then follow the host's word that they changed.
   const watchingTasks = tab === 'tasks' || deleting !== undefined;
   useEffect(() => {
@@ -279,7 +279,8 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'devices' && state.bot ? <BotDesktop key={botId} bot={botId} api={api} /> : null}
               {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
               {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
-              {tab === 'skills' ? <BotSkillsPanel controller={skills} /> : null}
+              {tab === 'skills' && showDraft ? <BotSkillsPanel controller={skills} profile={state.draft.skillProfile}
+                disabled={state.save.kind === 'saving'} onChange={skillProfile => editor.setDraft({ skillProfile })} /> : null}
               {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
               {showDraft ? <>
                 {tab === 'general' ? <BotGeneralFields draft={state.draft} problems={problems} models={models} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}

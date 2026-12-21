@@ -787,6 +787,7 @@ dependencies = [
  "tool-computer-use",
  "tool-cron",
  "tool-data",
+ "tool-media",
  "tool-ui",
  "tracing",
  "tracing-subscriber",

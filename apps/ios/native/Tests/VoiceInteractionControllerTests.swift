@@ -635,6 +635,32 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(session.transcribeCalls, 0)
     }
 
+    func testMissingAudioSourceShowsSetupBeforeRequestingMicrophonePermission() async {
+        for missing in [VoiceConfigurationComponent.speech, .tts] {
+            let session = ControllerVoiceSession(transcript: "must not run")
+            let readiness = VoiceConfigurationReadiness(
+                speechConfigured: true, ttsConfigured: true, speechReady: false, ttsReady: missing != .tts,
+                issues: [
+                    .init(component: .microphone, kind: .permissionUndetermined, message: "microphone"),
+                    .init(component: missing, kind: .unavailable, message: "unavailable"),
+                ]
+            )
+            let controller = makeController(
+                sessions: [session], readiness: readiness,
+                permissionRequester: { XCTFail("No usable route for this operation") }
+            )
+            if missing == .speech {
+                controller.startDictation { _ in XCTFail("Dictation must not start") }
+            } else {
+                controller.startFlow(source: ControllerConversationSource())
+            }
+            await settle()
+            XCTAssertEqual(controller.phase, .configurationRequired)
+            XCTAssertEqual(session.transcribeCalls, 0)
+            controller.close()
+        }
+    }
+
     func testUndeterminedPermissionsAreRequestedBeforeDictationStarts() async {
         let session = ControllerVoiceSession(transcript: "permission granted")
         let readiness = MutableVoiceReadiness(.permissionUndetermined)
@@ -789,6 +815,15 @@ final class VoiceInteractionControllerTests: XCTestCase {
         await settle(30)
         XCTAssertTrue(source.sentTexts.isEmpty)
         XCTAssertFalse(controller.isPresented)
+    }
+
+    func testReleasingDictationWhileWaitingToStartCannotOpenMicrophoneLater() async {
+        let session = ControllerVoiceSession(transcript: "must not run")
+        let controller = makeController(sessions: [session])
+        controller.startDictation { _ in XCTFail("A released hold must not deliver text") }
+        controller.finishListening()
+        await settle()
+        XCTAssertEqual(session.transcribeCalls, 0)
     }
 
     func testExplicitStopDuringPermissionCannotStartCaptureLater() async {

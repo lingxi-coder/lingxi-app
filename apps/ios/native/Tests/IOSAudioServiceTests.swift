@@ -20,6 +20,26 @@ final class IOSAudioServiceTests: XCTestCase {
         XCTAssertNil(operation)
     }
 
+    func testDictationReleasedDuringRouteSelectionNeverStartsRecording() async throws {
+        let service = IOSAudioService(serviceEpoch: 78, onInvalidation: { _ in })
+        var checks = 0
+        let text = try await service.transcribeFromUI(
+            language: "en-US", automaticEndpointAfterSilence: nil,
+            configurationSnapshot: .init(configuration: AudioConfigurationV4(
+                recognition: .init(source: .automatic), speech: .init(source: .automatic)
+            ), revision: 1),
+            audioOwner: nil, isFinished: { checks += 1; return checks > 1 }
+        )
+        XCTAssertEqual(text, "")
+        XCTAssertEqual(checks, 2)
+    }
+
+    func testProviderRecognitionParsesRecordingDurationLimit() throws {
+        let response = #"{"profileId":"work","supported":true,"readiness":"ready","modelId":"asr","models":[{"id":"asr"}],"maxDurationSeconds":30}"#
+        let capability = try IOSAudioProviderService.parseCapability(response, kind: .recognition, profileID: "work")
+        XCTAssertEqual(capability.maxDurationSeconds, 30)
+    }
+
     func testSpeechInventoryRequiresDiscoveryAndScopesTheDefaultToItsLanguage() {
         XCTAssertEqual(SystemSpeechInventory.pending.readiness(for: "en-US"), .unavailable)
         let onlyDefault = SystemSpeechInventory(identifiers: [], defaultLanguage: "en-US")
@@ -574,10 +594,10 @@ final class IOSAudioServiceTests: XCTestCase {
                 operationID: UUID().uuidString,
                 ownerID: "ui:test",
                 sampleRateHz: 16_000,
-                format: "audio/wav",
+                format: "audio/flac",
                 maximumBytes: 4096
             )
-            XCTFail("the native recorder only returns the M4A container it can actually produce")
+            XCTFail("the native recorder does not support FLAC")
         } catch let failure as AudioServiceFailure {
             XCTAssertEqual(failure.localizedDescription, AudioServiceFailure.unsupported.localizedDescription)
         } catch {
@@ -588,8 +608,8 @@ final class IOSAudioServiceTests: XCTestCase {
         XCTAssertFalse(permissionWasRequested)
     }
 
-    func testRecorderAcceptsBothNativeM4AAliasesBeforePermissionResult() async {
-        for format in ["m4a", "audio/m4a"] {
+    func testRecorderAcceptsNativeM4AAndWAVAliasesBeforePermissionResult() async {
+        for format in ["m4a", "audio/m4a", "wav", "audio/wav"] {
             let recorder = VoiceImpl(microphoneAuthorization: { false })
             do {
                 _ = try await recorder.startRecordingOwned(

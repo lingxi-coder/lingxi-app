@@ -2065,11 +2065,19 @@ internal class AndroidAudioServiceCore(
     private fun openProviderCapture(
         state: OperationState, lease: AudioLease, configuration: AudioConfigurationV4, callbacks: RealtimeSpeechCallbacks,
     ): RealtimeSpeechSession {
+        // The UI may release its hold while the driver is still registering this lease.
+        val released = AtomicBoolean(false)
         val captureJob = serviceOperationScope.launch {
             try {
+                if (released.get()) return@launch
+                var releasedBeforeReady = false
                 val capture = driver.captureWav(lease, payloadLimitInt(state.request.maxPayloadBytes), untilSilence = false) {
-                    if (state.isLive()) callbacks.onReady()
+                    if (released.get()) {
+                        releasedBeforeReady = true
+                        driver.finishWavCapture(lease)
+                    } else if (state.isLive()) callbacks.onReady()
                 }
+                if (releasedBeforeReady) return@launch
                 requireLive(state)
                 when (val result = checkNotNull(provider).transcribe(state.request, configuration, capture)) {
                     is SttResult.Ok -> if (result.text.isBlank()) callbacks.onError("no_speech", "No speech was recognized.", false)
@@ -2080,13 +2088,15 @@ internal class AndroidAudioServiceCore(
                 throw cancelled
             } catch (error: Throwable) {
                 if (state.isLive()) callbacks.onError("provider_audio_failed", error.message ?: "Provider transcription failed.", true)
-            } finally {
-                callbacks.onClosed()
             }
         }
+        captureJob.invokeOnCompletion { callbacks.onClosed() }
         return object : RealtimeSpeechSession {
-            override fun stop() = driver.finishWavCapture(lease)
-            override fun cancel() { driver.finishWavCapture(lease); captureJob.cancel() }
+            override fun stop() {
+                released.set(true)
+                driver.finishWavCapture(lease)
+            }
+            override fun cancel() { stop(); captureJob.cancel() }
             override fun close() = cancel()
         }
     }

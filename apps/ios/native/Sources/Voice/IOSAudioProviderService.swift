@@ -148,6 +148,7 @@ struct IOSRealtimeCapability {
 }
 
 struct IOSAudioCloudCapability {
+    let maxDurationSeconds: UInt32?
     let route: AudioProviderCapability
     let voices: [String]
     let reason: String?
@@ -165,7 +166,13 @@ final class IOSAudioProviderService {
         let requestJSON: String
         let profileID: String
         let modelID: String?
+        var maxDurationSeconds: UInt32? = nil
         var owner: IOSAudioOwner? = nil
+
+        func captureBudgetMs(_ requested: UInt64?) -> UInt64? {
+            guard let seconds = maxDurationSeconds, seconds > 0 else { return requested }
+            return min(requested ?? UInt64.max, UInt64(seconds) * 1_000)
+        }
     }
 
     @MainActor
@@ -538,7 +545,7 @@ final class IOSAudioProviderService {
         cloud["modelId"] = model as Any? ?? NSNull()
         pinnedRequest["cloud"] = cloud
         let pinnedJSON = String(decoding: try JSONSerialization.data(withJSONObject: pinnedRequest, options: .sortedKeys), as: UTF8.self)
-        return PinnedOperation(id: id, host: host, requestJSON: pinnedJSON, profileID: profile, modelID: model, owner: owner)
+        return PinnedOperation(id: id, host: host, requestJSON: pinnedJSON, profileID: profile, modelID: model, maxDurationSeconds: capability.maxDurationSeconds, owner: owner)
     }
 
     func transcribe(
@@ -833,6 +840,7 @@ final class IOSAudioProviderService {
             return (model["voices"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
         }
         return IOSAudioCloudCapability(
+            maxDurationSeconds: object["maxDurationSeconds"] as? UInt32,
             route: AudioProviderCapability(
                 profileId: object["profileId"] as? String ?? profileID ?? "",
                 providerId: object["providerId"] as? String ?? "",

@@ -234,11 +234,12 @@ object VoiceSettingsCapabilityResolver {
             }
             if (speechRoute.effective == null) add(VoiceBlockingIssue.PlaybackVoiceUnavailable)
         }
-        val recognitionReadiness = when {
-            platform.microphonePermission != VoicePermissionStatus.Granted -> AudioReadiness.PERMISSION_REQUIRED
-            recognitionRoute.status == AudioRouteStatus.READY -> AudioReadiness.AVAILABLE
-            recognitionRoute.status == AudioRouteStatus.PERMISSION_REQUIRED -> AudioReadiness.PERMISSION_REQUIRED
-            else -> AudioReadiness.UNAVAILABLE
+        val recognitionReadiness = when (recognitionRoute.status) {
+            AudioRouteStatus.UNAVAILABLE, AudioRouteStatus.INVALID_REQUEST -> AudioReadiness.UNAVAILABLE
+            AudioRouteStatus.PERMISSION_REQUIRED -> AudioReadiness.PERMISSION_REQUIRED
+            AudioRouteStatus.READY -> if (platform.microphonePermission == VoicePermissionStatus.Granted) {
+                AudioReadiness.AVAILABLE
+            } else AudioReadiness.PERMISSION_REQUIRED
         }
         val speechReadiness = when (speechRoute.status) {
             AudioRouteStatus.READY -> AudioReadiness.AVAILABLE

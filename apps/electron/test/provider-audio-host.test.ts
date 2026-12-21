@@ -137,3 +137,23 @@ test('a non-default speech rate is never applied to a transcription', async () =
   assert.equal(result.type, 'transcript');
   assert.ok(requests.every(item => !('rate' in item.request)));
 });
+
+test('aborting a provider probe releases the caller even if the account prompt is still pending', { timeout: 1500 }, async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  const service = new ProviderAudioHost({
+    resolveProviderAccounts: signal => { received = signal; return new Promise(() => {}); },
+    isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+    spawnProcess: (() => assert.fail('a cancelled probe cannot launch a helper')) as typeof spawn,
+  });
+  const probe = service.probeOperation('recognition', audioConfigurationDefaults(), { sessionId: 's', profileId: 'p' }, controller.signal);
+  controller.abort();
+  await assert.rejects(probe, /cancelled/);
+  assert.equal(received, controller.signal);
+});
+
+test('recognition passes the selected audio model duration to the native recorder', async () => {
+  const { service } = host(() => ({ ...capability, modelId: 'asr', models: [{ id: 'asr', voices: [] }], maxDurationSeconds: 30 }));
+  const probe = await service.probeOperation('recognition', audioConfigurationDefaults(), { sessionId: 's', profileId: 'named-profile' });
+  assert.equal(probe?.maxDurationSeconds, 30);
+});

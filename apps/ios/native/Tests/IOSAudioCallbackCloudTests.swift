@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class IOSAudioCallbackCloudTests: XCTestCase {
     func testUICloudRecognitionPinsCapturedOwnerEvenAfterAnotherSelection() async throws {
-        for navigate in [false, true] {
+        for (source, navigate) in [(AudioSource.provider, false), (.provider, true), (.automatic, false), (.automatic, true)] {
             let host = CallbackCloudHost()
             let fixture = try makeFixture(host: host, followsSession: true)
             let first = CallbackTestEngine()
@@ -25,11 +25,12 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
                 XCTAssertTrue(fixture.provider.setSessionContext(sessionID: "session-b", profileID: "other", accountScope: "account-b",
                     ownerID: "b", engineAttachmentIdentity: attachmentB, engine: second))
             }
-            let configuration = AudioConfigurationV4(recognition: .init(source: .provider), speech: .init(source: .system))
+            let configuration = AudioConfigurationV4(recognition: .init(source: source), speech: .init(source: .system))
             let text = try await fixture.service.transcribeFromUI(language: "en-US", automaticEndpointAfterSilence: nil,
                 configurationSnapshot: .init(configuration: configuration, revision: 1), audioOwner: ownerA)
             XCTAssertEqual(text, "recognized")
             XCTAssertTrue(pinnedFirst)
+            XCTAssertEqual(fixture.recorder.startedFormat, "wav")
             let session = try XCTUnwrap(host.lastTranscriptionRequest?["session"] as? [String: Any])
             XCTAssertEqual(session["sessionId"] as? String, "session-a")
             XCTAssertEqual(session["accountScope"] as? String, "account-a")
@@ -171,8 +172,13 @@ private final class CallbackRecordingDriver: AudioRecordingDriving, @unchecked S
     private let lock = NSLock()
     private var starts = 0
     var startCount: Int { lock.withLock { starts } }
-    func startRecordingOwned(operationID: String, ownerID: String, sampleRateHz: UInt32, format: String, maximumBytes: UInt64) async throws -> String { lock.withLock { starts += 1 }; return "finished" }
-    func stopRecordingOwned(handle: String, ownerID: String, maximumBytes: UInt64) async throws -> IOSAudioRecording { IOSAudioRecording(audioBytes: Data([1, 2, 3]), mimeType: "audio/m4a") }
+    private var format: String?
+    var startedFormat: String? { lock.withLock { format } }
+    func startRecordingOwned(operationID: String, ownerID: String, sampleRateHz: UInt32, format: String, maximumBytes: UInt64) async throws -> String {
+        lock.withLock { starts += 1; self.format = format }
+        return "finished"
+    }
+    func stopRecordingOwned(handle: String, ownerID: String, maximumBytes: UInt64) async throws -> IOSAudioRecording { IOSAudioRecording(audioBytes: Data([1, 2, 3]), mimeType: "audio/wav") }
     func isRecordingOwned(handle: String?, ownerID: String) -> Bool { false }
     func cancel(startOperationID: String) async {}
     func end(ownerID: String) async {}

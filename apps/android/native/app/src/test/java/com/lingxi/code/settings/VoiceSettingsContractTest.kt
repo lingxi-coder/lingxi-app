@@ -84,6 +84,21 @@ class VoiceSettingsContractTest {
     }
 
     @Test
+    fun missingRecognitionShowsSetupBeforeRequestingMicrophonePermission() {
+        val platform = platformSnapshot(
+            microphonePermission = VoicePermissionStatus.Unknown,
+            recognizerAvailable = false,
+        )
+        val unavailable = VoiceSettingsCapabilityResolver.resolve(AudioConfigurationV4(), platform)
+        assertEquals(AudioReadiness.UNAVAILABLE, unavailable.recognitionReadiness)
+        val readyProvider = com.lingxi.code.voice.audio.ProviderAudioCapability(
+            true, "ready", null, "session", "example", "asr", listOf("asr"),
+        )
+        val available = VoiceSettingsCapabilityResolver.resolve(AudioConfigurationV4(), platform, input = readyProvider)
+        assertEquals(AudioReadiness.PERMISSION_REQUIRED, available.recognitionReadiness)
+    }
+
+    @Test
     fun microphoneDenialDoesNotHidePlaybackVoiceSupport() {
         val capability = VoiceSettingsCapabilityResolver.resolve(
             preferences = AudioConfigurationV4(language = "en-US"),

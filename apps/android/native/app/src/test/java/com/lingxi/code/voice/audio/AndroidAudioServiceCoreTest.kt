@@ -941,6 +941,32 @@ class AndroidAudioServiceCoreTest {
     }
 
     @Test
+    fun earlyReleaseDuringProviderRecorderStartupNeverUploadsALateRecording() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        val driver = FakeDriver().apply { wavReadyGate = ready }
+        val provider = FakeProvider()
+        val service = AndroidAudioServiceCore(FakeRuntime(), driver, 64, epoch, provider)
+        val closed = CompletableDeferred<Unit>()
+        var started = false
+        val session = service.openRealtimeListen(
+            request("early-release", DeviceAudioOperation.Listen(null)), object : RealtimeSpeechCallbacks {
+                override fun onReady() { started = true }
+                override fun onPartial(text: String) {}
+                override fun onFinal(text: String) {}
+                override fun onError(code: String, message: String, retriable: Boolean) {}
+                override fun onClosed() { closed.complete(Unit) }
+            },
+        )
+        withContext(Dispatchers.Default) { withTimeout(5_000) { driver.wavStarting.await() } }
+        session.stop()
+        ready.complete(Unit)
+        withContext(Dispatchers.Default) { withTimeout(5_000) { closed.await() } }
+        assertFalse(started)
+        assertEquals(0, provider.transcriptions)
+        assertTrue(driver.stoppedOnReady)
+    }
+
+    @Test
     fun realtimeListenReleaseStopsItsRegisteredSessionAndSettlesCaptureLease() = runTest {
         val trace = mutableListOf<String>()
         val runtime = FakeRuntime(trace)
@@ -1384,9 +1410,21 @@ class AndroidAudioServiceCoreTest {
 
     private class FakeDriver(val events: MutableList<String> = mutableListOf()) : AndroidAudioDeviceDriver {
         var wavCaptures = 0
+        var wavReadyGate: CompletableDeferred<Unit>? = null
+        val wavStarting = CompletableDeferred<Unit>()
+        var stoppedOnReady = false
+        private var wavRegistered = false
+        override fun finishWavCapture(lease: AudioLease) {
+            if (wavRegistered) stoppedOnReady = true
+        }
         var completePlayback = false
         override suspend fun captureWav(lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean, onReady: () -> Unit): DeviceAudioCapture {
-            wavCaptures++; onReady()
+            wavCaptures++
+            wavStarting.complete(Unit)
+            wavReadyGate?.await()
+            wavRegistered = true
+            onReady()
+            wavRegistered = false
             return DeviceAudioCapture(pcm16ToWav(byteArrayOf(1, 0), 16_000), "audio/wav")
         }
         val playStarted = CompletableDeferred<Unit>()

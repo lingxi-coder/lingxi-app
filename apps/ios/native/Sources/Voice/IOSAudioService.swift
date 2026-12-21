@@ -455,6 +455,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         }
         timeoutTask?.cancel()
         pending.removeValue(forKey: request.identity)
+        finishedCaptures.remove(request.identity)
         publishCapabilitySnapshot()
         return result
     }
@@ -971,11 +972,18 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         language: String?,
         automaticEndpointAfterSilence: Duration?,
         configurationSnapshot: AudioConfigurationSnapshot,
-        audioOwner: IOSAudioOwner?
+        audioOwner: IOSAudioOwner?,
+        isFinished: @MainActor () -> Bool = { false }
     ) async throws -> String {
-        if let cloud = try await providerService.pinIfSelected(
+        // A press may have ended before this task ran or while provider admission was in flight.
+        try Task.checkCancellation()
+        guard !isFinished() else { return "" }
+        let admission = try await providerService.pinIfSelected(
             kind: .recognition, snapshot: configurationSnapshot, owner: audioOwner
-        ) {
+        )
+        try Task.checkCancellation()
+        guard !isFinished() else { return "" }
+        if let cloud = admission {
             let owner = IOSAudioOwner.ui(instanceID: "voice-capture")
             guard activeListenIdentity == nil else { throw AudioServiceFailure.busy }
             let identity = Self.newIdentity(epoch: serviceEpoch, generation: 1)
@@ -991,11 +999,12 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 publishCapabilitySnapshot()
             }
             let result = await execute(IOSAudioOperationRequest(
-                identity: identity, owner: owner, initiator: nil, timeoutBudgetMs: 60_000,
+                identity: identity, owner: owner, initiator: nil, timeoutBudgetMs: cloud.captureBudgetMs(60_000),
                 maxPayloadBytes: maximumPayloadBytes ?? maxAudioPayloadBytes(),
-                operation: .capture(sampleRateHz: 24_000, format: "m4a")
+                operation: .capture(sampleRateHz: 16_000, format: "wav")
             ), configurationSnapshot: configurationSnapshot, automaticEndpointAfterSilence: automaticEndpointAfterSilence)
             switch result {
+            case let .failed(error) where error.kind == .noSpeech: return ""
             case let .recording(data, mimeType):
                 try Task.checkCancellation()
                 return try await providerService.transcribe(cloud, recording: IOSAudioRecording(audioBytes: data, mimeType: mimeType)).text
@@ -1010,7 +1019,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             initiator: nil,
             timeoutBudgetMs: nil,
             maxPayloadBytes: maximumPayloadBytes ?? maxAudioPayloadBytes(),
-            operation: .listen(language: language)
+            operation: .listen(language: language),
+            routePolicy: .hostConfiguredLocalOnly
         )
         let result = await execute(
             request,
@@ -1058,7 +1068,10 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
 
     func finishUITranscription() {
         for operation in pending.values where operation.request.owner == .ui(instanceID: "voice-capture") {
-            if case .capture = operation.request.operation { finishedCaptures.insert(operation.request.identity) }
+            switch operation.request.operation {
+            case .capture, .listen: finishedCaptures.insert(operation.request.identity)
+            default: break
+            }
         }
         stt.finishRecording()
     }
@@ -1351,6 +1364,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 return .recordingStarted(handle: handle)
 
             case let .capture(sampleRateHz, format):
+                if finishedCaptures.contains(request.identity) { throw AudioServiceFailure.noSpeech }
                 let recording = try await captureOwned(request, sampleRateHz: sampleRateHz, format: format, automaticEndpointAfterSilence: automaticEndpointAfterSilence)
                 return .recording(data: recording.audioBytes, mimeType: recording.mimeType)
 
@@ -1426,9 +1440,9 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     cloudCallbacks[request.identity] = cloud
                     recordCloudRoute(cloud, snapshot: cloudSnapshot, kind: .recognition, identity: request.identity)
                     let captureRequest = IOSAudioOperationRequest(identity: request.identity, owner: request.owner, initiator: request.initiator,
-                        timeoutBudgetMs: request.timeoutBudgetMs.map { max(1, $0 / 2) }, maxPayloadBytes: request.maxPayloadBytes,
-                        operation: .capture(sampleRateHz: 24_000, format: "m4a"))
-                    let recording = try await captureOwned(captureRequest, sampleRateHz: 24_000, format: "m4a", automaticEndpointAfterSilence: automaticEndpointAfterSilence ?? .milliseconds(1_200))
+                        timeoutBudgetMs: cloud.captureBudgetMs(request.timeoutBudgetMs.map { max(1, $0 / 2) }), maxPayloadBytes: request.maxPayloadBytes,
+                        operation: .capture(sampleRateHz: 16_000, format: "wav"))
+                    let recording = try await captureOwned(captureRequest, sampleRateHz: 16_000, format: "wav", automaticEndpointAfterSilence: automaticEndpointAfterSilence ?? .milliseconds(1_200))
                     let transcript = try await providerService.transcribe(
                         cloud,
                         recording: recording,
@@ -1449,6 +1463,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 }
                 recordRouteResolution(route, for: request.identity, phase: "running")
                 try Task.checkCancellation()
+                if finishedCaptures.contains(request.identity) { return .transcript(text: "", language: language, confidence: nil) }
                 activeListenIdentity = request.identity
                 activeListenOwner = request.owner
                 let transcript = try await stt.transcribe(

@@ -2,7 +2,7 @@ import type { ImageRefDto, AudioOperationDto, AudioOperationResultDto } from '@l
 
 import type { AudioConfigurationV4 } from '../../../shared/generatedAudioConfiguration.js';
 import { resolveAudioLanguage } from '../../../shared/generatedAudioConfiguration.js';
-import { StreamingSpeechSegmenter } from './segmenter.js';
+import { sanitizeSpeakableText, StreamingSpeechSegmenter } from './segmenter.js';
 import { tr } from '../../i18n/locale.js';
 
 export type VoiceFlowPhase =
@@ -59,6 +59,7 @@ export const DEFAULT_VOICE_FLOW_STATE: VoiceFlowState = {
 export interface VoiceFlowPreferences {
   configuration: AudioConfigurationV4;
   revision: number;
+  providerSpeech?: boolean;
 }
 
 export interface VoiceFlowTurnToken {
@@ -89,7 +90,7 @@ export interface VoiceFlowBridge {
 }
 
 export interface VoiceFlowAudio {
-  execute(operation: AudioOperationDto, configurationRevision: number): Promise<{ result: AudioOperationResultDto }>;
+  execute(operation: AudioOperationDto, configurationRevision: number, localSpeechOnly?: boolean): Promise<{ result: AudioOperationResultDto }>;
   finishListen(): Promise<void>;
   cancel(): Promise<void>;
 }
@@ -234,6 +235,8 @@ export class VoiceFlowController {
     this.turnPreferences = {
       configuration: structuredClone(preferences.configuration),
       revision: preferences.revision,
+      providerSpeech: preferences.configuration.speech.source === 'provider' ||
+        (preferences.configuration.speech.source === 'automatic' && !preferences.configuration.speech.voice && preferences.providerSpeech === true),
     };
     this.listeningActive = true;
     this.listeningFinalizeRequested = false;
@@ -344,13 +347,20 @@ export class VoiceFlowController {
       void this.stop();
       return;
     }
+    // A paid synthesis receives one confirmed reply. Never replay its partial messages.
+    const preferences = this.interruptContext?.previousPreferences ?? this.turnPreferences;
+    const providerSpeech = preferences?.providerSpeech;
     let text = event.text;
-    if (event.type === 'message') this.acceptedSpeechText += text;
-    else {
-      text = text.startsWith(this.acceptedSpeechText) ? text.slice(this.acceptedSpeechText.length) : text;
+    if (event.type === 'message') {
+      if (providerSpeech) return;
+      this.acceptedSpeechText += text;
+    } else {
+      if (!providerSpeech && text.startsWith(this.acceptedSpeechText)) text = text.slice(this.acceptedSpeechText.length);
       this.streamComplete = true;
     }
-    const segments = new StreamingSpeechSegmenter().finish(text);
+    const segments = providerSpeech
+      ? [sanitizeSpeakableText(text)].filter(Boolean)
+      : new StreamingSpeechSegmenter().finish(text);
     if (segments.length > 0) {
       this.speechQueue.push(...segments);
       void this.maybeStartSpeaking(generation);
@@ -373,7 +383,7 @@ export class VoiceFlowController {
         language: resolveAudioLanguage(preferences.configuration.language, typeof navigator !== 'undefined' ? navigator.language : 'en-US'),
         rate: preferences.configuration.rate,
         ...(voiceOverride(preferences.configuration) ? { voice: voiceOverride(preferences.configuration) } : {}),
-      }, preferences.revision);
+      }, preferences.revision, !preferences.providerSpeech);
       if (!this.isCurrent(generation)) return;
       const detail = errorDetail(result);
       if (detail) {
@@ -410,7 +420,7 @@ export class VoiceFlowController {
     this.relistenTimer = null;
     this.interruptContext = {
       pausedSegments: [
-        ...(this.currentSpeechSegment ? [this.currentSpeechSegment] : []),
+        ...(this.currentSpeechSegment && !this.turnPreferences?.providerSpeech ? [this.currentSpeechSegment] : []),
         ...this.speechQueue,
       ],
       turnId: this.currentTurnId,
@@ -443,7 +453,7 @@ export class VoiceFlowController {
     const paused = this.interruptContext;
     this.interruptContext = null;
     if (paused) this.turnPreferences = paused.previousPreferences;
-    if (paused && paused.pausedSegments.length > 0) {
+    if (paused && (paused.pausedSegments.length > 0 || this.speechQueue.length > 0)) {
       this.speechQueue = [...paused.pausedSegments, ...this.speechQueue];
       this.update({ phase: 'paused', ...flowDetail(flowMessage('desktop_flow_resume_reply')) });
       const generation = this.generation;

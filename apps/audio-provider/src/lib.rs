@@ -424,6 +424,7 @@ impl AudioProviderHost {
                 "reason":reason,
                 "credentialId":self.credential_ids.get(&route.profile_name),
                 "profileId":route.profile_name,"providerId":caps.provider_id,"modelId":model_id,
+                "maxDurationSeconds":model.ok().and_then(|m| m.max_duration_seconds),
                 "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":caps.agent_conversation,"capabilities":caps.native_realtime_contract}))
         }.await;
         result.unwrap_or_else(|error| error).to_string()

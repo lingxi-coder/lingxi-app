@@ -122,10 +122,14 @@ test('UI audio releases its runtime after ordinary completion and before-admissi
   } finally { await ui.close(); await f.close(); }
 });
 
+const readyRecognition = async () => ({
+  capability: { kind: 'recognition', profileId: 'a', providerId: 'speech', supported: true, readiness: 'ready', defaultModelId: 'asr', modelIds: ['asr'] },
+});
+
 test('provider UI listening keeps the owner until every admitted child capture closes', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async () => { throw new Error('failed capture cannot reach provider'); } } });
+    providerAudio: { probeOperation: readyRecognition, execute: async () => { throw new Error('failed capture cannot reach provider'); } } });
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
@@ -151,7 +155,7 @@ test('provider UI listening keeps the owner until every admitted child capture c
 test('provider UI listening releases its owner on normal child and provider completion', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async () => ({ type: 'transcript', text: 'provider result', language: 'en-US' }) } });
+    providerAudio: { probeOperation: readyRecognition, execute: async () => ({ type: 'transcript', text: 'provider result', language: 'en-US' }) } });
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
@@ -171,7 +175,7 @@ test('provider UI stop during capture releases the owner after the child close i
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   let providerCalls = 0;
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async () => { providerCalls++; return { type: 'transcript', text: 'late' }; } } });
+    providerAudio: { probeOperation: readyRecognition, execute: async () => { providerCalls++; return { type: 'transcript', text: 'late' }; } } });
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
@@ -194,7 +198,7 @@ test('provider UI cancellation keeps its owner when a dispatched provider task i
   let admitProvider!: () => void;
   const providerStarted = new Promise<void>(resolve => { admitProvider = resolve; });
   const f = await fixture({ getAudioConfiguration: () => configuration,
-    providerAudio: { preflight: async () => undefined, execute: async (_kind: unknown, _configuration: unknown, _payload: unknown, _session: unknown, signal: AbortSignal) => {
+    providerAudio: { probeOperation: readyRecognition, execute: async (_kind: unknown, _configuration: unknown, _payload: unknown, _session: unknown, signal: AbortSignal) => {
       admitProvider(); await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       return { type: 'failed', error: { kind: 'cancelled', message: 'provider cancelled' } };
     } } });
@@ -1103,4 +1107,41 @@ test('cancelling an automatic provider check does not start a local capture', as
     if (result.type === 'failed_without_resource') assert.equal(result.error.kind, 'cancelled');
     assert.equal(f.helper.writes.length, 1);
   } finally { await f.close(); }
+});
+
+test('a local Flow segment cannot switch to a provider that becomes ready during playback', async () => {
+  let probes = 0;
+  const f = await fixture({ providerAudio: { probeOperation: async () => { probes++; } } });
+  try {
+    const work = f.manager.executeUiAudioOperation({ type: 'speak', text: 'local reply' }, 'flow', undefined, undefined,
+      { session: { sessionId: 's', profileId: 'a' }, localSpeechOnly: true });
+    const command = await envelope(f.helper, 1);
+    assert.equal(command.request.operation.type, 'speak');
+    f.helper.respond(command, { type: 'playback_completed', duration_ms: 50 });
+    assert.equal((await work).result.type, 'playback_completed');
+    assert.equal(probes, 0);
+  } finally { await f.close(); }
+});
+
+test('provider dictation automatically finishes before the model duration limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const session = { sessionId: 's', profileId: 'a' };
+  const f = await fixture({ getAudioSessionContext: () => session, providerAudio: {
+    probeOperation: async () => ({ ...await readyRecognition(), maxDurationSeconds: 30 }),
+    execute: async () => ({ type: 'transcript', text: 'bounded' }),
+  } });
+  try {
+    const work = f.manager.executeUiAudioOperation({ type: 'listen' }, 'bounded');
+    const start = await envelope(f.helper, 1);
+    f.helper.respond(start, started('bounded-recording'));
+    await tick();
+    t.mock.timers.tick(29_000);
+    assert.equal(f.helper.writes.length, 2);
+    t.mock.timers.tick(1_000);
+    const stop = await envelope(f.helper, 2);
+    assert.equal(stop.request.operation.type, 'stop_recording');
+    f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('bounded-recording'), handle: 'bounded-recording' } });
+    assert.equal((await work).result.type, 'transcript');
+  } finally { t.mock.timers.reset(); await f.close(); }
 });

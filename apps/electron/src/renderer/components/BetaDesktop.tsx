@@ -26,6 +26,7 @@ import { DictationRecorderBar } from './DictationRecorderBar';
 export { DictationRecorderBar } from './DictationRecorderBar';
 import { AudioSetupGuide } from './AudioSetupGuide';
 import { ComposerSlashArgumentHint } from './ComposerSlashArgumentHint';
+import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute';
 import { defaultNativeAudioSnapshot } from '../../shared/nativeAudio';
 import { SESSION_PICKER_EVENT, type SessionMetadataSelection, type SessionOpenSelection } from '../../shared/sessionWorkspace';
 import { composerGoalState } from './goalPresentation';
@@ -1955,8 +1956,12 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
   const recordingTarget = recordingDestination(bridge.audioSnapshot, voicePrefs, activeSessionId, bridge.bootstrap?.settings.voiceRevision ?? 0);
   const [recordedTurn, setRecordedTurn] = useState(false);
   const conversationAudioGate = audioConversationGate(voicePrefs, bridge.audioSnapshot ?? defaultNativeAudioSnapshot());
-  const voicePrefsRef = useRef({ configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 });
-  voicePrefsRef.current = { configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0 };
+  const flowPreferences = {
+    configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0,
+    providerSpeech: !!bridge.audioSnapshot && resolveNativeAudioRoute(voicePrefs, bridge.audioSnapshot, 'speech').effective?.source === 'provider',
+  };
+  const voicePrefsRef = useRef(flowPreferences);
+  voicePrefsRef.current = flowPreferences;
   useEffect(() => { setAudioGuidance(null); }, [bridge.bootstrap?.settings.voiceRevision, activeSessionId]);
   useEffect(() => {
     if (!canDictate) return;
@@ -2668,9 +2673,10 @@ export function BetaComposer({ sideChat, localAppDraft, onLocalAppDraftConsumed,
       ? { sessionId: flowOwnerSessionId.current, leaseId: flowLeaseId.current } : undefined;
     const controller = new VoiceFlowController({
       audio: {
-        execute: (operation, revision) => {
+        execute: (operation, revision, localSpeechOnly) => {
           const owner = flowLease();
-          return owner ? bridge.audioExecute(operation, revision, undefined, owner) : Promise.reject(new Error('The audio flow owner is unavailable.'));
+          if (!owner) return Promise.reject(new Error('The audio flow owner is unavailable.'));
+          return bridge.audioExecute(operation, revision, undefined, localSpeechOnly ? { ...owner, localSpeechOnly: true } : owner);
         },
         cancel: async () => { const owner = flowLease(); if (owner) await bridge.audioCancel(owner); },
         finishListen: async () => { const owner = flowLease(); if (owner) await bridge.audioFinishListen(owner); },

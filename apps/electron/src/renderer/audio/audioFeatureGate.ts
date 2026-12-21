@@ -23,8 +23,11 @@ export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: 
   const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
   const route = resolveNativeAudioRoute(configuration, snapshot, kind);
   const provider = preference.source === 'provider' || route.effective?.source === 'provider';
-  if (!provider && !snapshot.capabilities?.supported_operations.includes(operation)) return { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' };
   if (route.reason === 'providerOperationUnsupported') return { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: route.reason };
+  const deviceOperation = provider ? (operation === 'listen' ? 'record' : undefined) : operation;
+  if (deviceOperation && !snapshot.capabilities?.supported_operations.includes(deviceOperation)) {
+    return { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: 'unsupported' };
+  }
   // Provider transcription uses native capture; provider speech uses native playback.
   // Their model readiness comes from the hosted route, not the helper's recognizer.
   const operationReadiness = provider
@@ -36,7 +39,7 @@ export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: 
   if (operation === 'listen') {
     const microphone = snapshot.permissions.microphone;
     const speechBlocked = route.reason === 'systemDenied' || (route.fallbackReason === 'systemDenied' && !route.effective);
-    if (microphone === 'denied' || microphone === 'unavailable' || speechBlocked) {
+    if (speechBlocked || (route.effective && (microphone === 'denied' || microphone === 'unavailable'))) {
       return { visible: true, ready: false, reasonCode: 'permission_denied',
         reason: microphone === 'granted' ? tr('voice_needs_permission_setup') : tr('desktop_audio_gate_microphone') };
     }

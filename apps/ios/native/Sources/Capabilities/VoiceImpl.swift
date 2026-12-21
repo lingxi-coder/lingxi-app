@@ -1,7 +1,7 @@
 // VoiceImpl.swift — iOS native mic-recorder capability (parity with Android
 // RecorderController.kt).
 //
-// The AudioService's raw recording driver. Capture returns AAC/m4a from
+// The AudioService's raw recording driver. Capture returns AAC/M4A or mono PCM/WAV from
 // `AVAudioRecorder`; live speech recognition stays in `SttImpl`.
 
 import Foundation
@@ -9,7 +9,7 @@ import Foundation
 #if canImport(AVFoundation)
     import AVFoundation
 
-    /// Native mic recorder over `AVAudioRecorder` producing AAC/m4a.
+    /// Native mic recorder over `AVAudioRecorder` producing AAC/M4A or mono PCM/WAV.
     final class VoiceImpl: NSObject, AudioRecordingDriving, AVAudioRecorderDelegate, @unchecked Sendable {
         private final class CallbackFence: @unchecked Sendable {
             private let lock = NSLock()
@@ -134,7 +134,8 @@ import Foundation
             guard registered else { throw AudioServiceFailure.busy }
 
             do {
-                guard ["m4a", "audio/m4a"].contains(format.lowercased()) else {
+                let wav = ["wav", "audio/wav"].contains(format.lowercased())
+                guard wav || ["m4a", "audio/m4a"].contains(format.lowercased()) else {
                     throw AudioServiceFailure.unsupported
                 }
                 guard [16_000, 22_050, 24_000, 32_000, 44_100, 48_000].contains(sampleRateHz),
@@ -174,9 +175,17 @@ import Foundation
                 guard isPendingStart(operationID) else { throw CancellationError() }
 
                 let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("lingxi-voice-\(UUID().uuidString).m4a")
+                    .appendingPathComponent("lingxi-voice-\(UUID().uuidString)")
+                    .appendingPathExtension(wav ? "wav" : "m4a")
                 lock.withLock { closeClaims[operationID]?.fileURL = url }
-                let settings: [String: Any] = [
+                let settings: [String: Any] = wav ? [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: Double(sampleRateHz),
+                    AVNumberOfChannelsKey: 1,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                ] : [
                     AVFormatIDKey: kAudioFormatMPEG4AAC,
                     AVSampleRateKey: Double(sampleRateHz),
                     AVNumberOfChannelsKey: 1,
@@ -189,7 +198,8 @@ import Foundation
                 }
                 rec.delegate = self
                 rec.isMeteringEnabled = true
-                let duration = min(4 * 60 * 60, max(0.1, Double(maximumBytes) * 8 / 32_000 * 0.9))
+                let bytesPerSecond = wav ? Double(sampleRateHz) * 2 : 4_000
+                let duration = min(4 * 60 * 60, max(0.1, Double(maximumBytes) / bytesPerSecond * 0.9))
                 let handle = UUID().uuidString
                 let installed = lock.withLock {
                     guard pendingStartOperationIDs.contains(operationID), recorder == nil else { return false }
@@ -268,7 +278,7 @@ import Foundation
                 guard !data.isEmpty else {
                     throw AudioServiceFailure.nativeFailure("recording produced no media")
                 }
-                return IOSAudioRecording(audioBytes: data, mimeType: "audio/m4a")
+                return IOSAudioRecording(audioBytes: data, mimeType: url.pathExtension == "wav" ? "audio/wav" : "audio/m4a")
             } catch let failure as AudioServiceFailure {
                 throw AudioRecordingClosedError(underlying: failure)
             } catch {

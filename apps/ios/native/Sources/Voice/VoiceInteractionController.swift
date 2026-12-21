@@ -851,7 +851,7 @@ final class VoiceInteractionController {
             realtimeSession.commitInput()
             return
         }
-        if phase == .requestingPermission, mode == .dictation {
+        if mode == .dictation, phase == .requestingPermission || captureStartGeneration != nil {
             close()
             return
         }
@@ -1419,7 +1419,12 @@ final class VoiceInteractionController {
     private func recoverUnavailablePermissionsOrRequireConfiguration(
         for mode: VoiceInteractionMode
     ) {
-        let hasUndeterminedPermission = currentReadiness.issues.contains { issue in
+        let issues = currentReadiness.issues.filter { mode == .flow || $0.component != .tts }
+        if issues.contains(where: { $0.kind == .unavailable || $0.kind == .unconfigured }) {
+            requireConfiguration(for: mode)
+            return
+        }
+        let hasUndeterminedPermission = issues.contains { issue in
             issue.kind == .permissionUndetermined
                 && (issue.component == .speech || issue.component == .microphone)
         }

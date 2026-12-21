@@ -538,3 +538,31 @@ test('interrupt cancels a turn whose identity arrives during replacement listeni
   assert.deepEqual(bridge.sent.map(({ text }) => text), ['first', 'replacement']);
   controller.dispose();
 });
+
+test('Flow sends one completed reply to provider speech and pins the decision through the turn', async () => {
+  for (const source of ['provider', 'automatic'] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge();
+    const config = audioConfigurationDefaults();
+    config.speech.source = source;
+    let providerSpeech = source === 'automatic';
+    audio.queue({ type: 'transcript', text: 'go' }, { type: 'playback_completed', duration_ms: 800 });
+    const controller = new VoiceFlowController({
+      audio, bridge, timers: new FakeTimers(), onStateChange() {},
+      getPreferences: () => ({ configuration: config, revision: 7, providerSpeech }),
+    });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    providerSpeech = false;
+    const text = '第一句话已经结束。'.repeat(20);
+    bridge.emit(token, { type: 'message', text });
+    bridge.emit(token, { type: 'message', text: '最后一句。' });
+    await flush();
+    assert.equal(audio.operations.length, 1);
+    bridge.emit(token, { type: 'completion', text: text + '最后一句。' });
+    await flush();
+    const spoken = audio.operations.map(row => row.operation).filter(op => op.type === 'speak');
+    assert.equal(spoken.length, 1);
+    assert.equal(spoken[0]?.text, text + '最后一句。');
+    controller.dispose();
+  }
+});

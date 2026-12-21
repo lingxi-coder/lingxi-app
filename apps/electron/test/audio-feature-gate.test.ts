@@ -151,6 +151,11 @@ test('automatic provider audio requires recording permission but bypasses system
     profileId: 'chosen', providerId: 'sample', kind, supported: true, readiness: 'ready', defaultModelId: kind, modelIds: [kind],
   }));
   assert.equal(audioConversationGate(config, snapshot).ready, true);
+  snapshot.capabilities!.supported_operations = [];
+  const missingDevice = audioFeatureGate(config, snapshot, 'listen');
+  assert.equal(canStartAudio(missingDevice), false);
+  assert.equal(blockedAudioGuidance(missingDevice, async () => undefined)?.titleKey, 'audio_guide_configuration_title');
+  snapshot.capabilities!.supported_operations = ['record'];
   snapshot.permissions.microphone = 'denied';
   assert.equal(canStartAudio(audioConversationGate(config, snapshot)), false);
 });

@@ -62,6 +62,7 @@ internal object AndroidAudioServiceProvider {
         owner: AudioOwnerKey,
         operation: DeviceAudioOperation,
         timeoutBudgetMs: Long? = null,
+        routePolicy: DeviceAudioRoutePolicy = DeviceAudioRoutePolicy.DEFAULT,
     ): DeviceAudioResult {
         val core = get(context)
         val capability = core.capabilities()
@@ -72,6 +73,7 @@ internal object AndroidAudioServiceProvider {
                 timeoutBudgetMs = timeoutBudgetMs,
                 maxPayloadBytes = capability.maxPayloadBytes,
                 operation = operation,
+                routePolicy = routePolicy,
             ),
         )
     }

@@ -3415,16 +3415,16 @@ internal fun RootScreen(
                         }
                     },
                     onFlowModeClick = {
-                        if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
-                            chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))
-                            return@ChatScreen
-                        }
                         val realtime = settingsState.voice.conversation.mode == "realtime"
                         if (!flowActive && ((realtime && settingsState.voiceCapability.providerRealtime?.let { it.supported && it.readiness == "ready" } != true) ||
                             (!realtime && (settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
                             settingsState.voiceCapability.speechReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
                             !settingsState.voiceCapability.recognitionSupported || !settingsState.voiceCapability.speechSupported)))) {
                             showVoiceSetup(realtime)
+                            return@ChatScreen
+                        }
+                        if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
+                            chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))
                             return@ChatScreen
                         }
                         audioGuidance = null

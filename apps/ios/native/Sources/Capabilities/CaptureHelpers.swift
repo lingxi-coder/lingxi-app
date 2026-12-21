@@ -113,11 +113,13 @@ extension VoiceTranscriptionSession {
 #if canImport(Speech) && canImport(AVFoundation)
     @MainActor
     private final class SystemVoiceTranscriptionSession: VoiceTranscriptionSession {
+        private var finished = false
+
         func transcribe(
             language: String?,
             automaticEndpointAfterSilence: Duration?
         ) async throws -> String {
-            try await IOSAudioService.shared.transcribeFromUI(
+            try await transcribe(
                 language: language,
                 automaticEndpointAfterSilence: automaticEndpointAfterSilence,
                 configurationSnapshot: AudioConfigurationRuntime.snapshot(),
@@ -135,11 +137,13 @@ extension VoiceTranscriptionSession {
                 language: language,
                 automaticEndpointAfterSilence: automaticEndpointAfterSilence,
                 configurationSnapshot: configurationSnapshot,
-                audioOwner: audioOwner
+                audioOwner: audioOwner,
+                isFinished: { self.finished }
             )
         }
 
         func finishRecording() {
+            finished = true
             IOSAudioService.shared.finishUITranscription()
         }
 

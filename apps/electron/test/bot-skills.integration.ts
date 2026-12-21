@@ -1,7 +1,8 @@
 /** Run explicitly with LINGXI_BRIDGE_SERVER_BIN pointing at a freshly built bridge-server. */
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,6 +14,8 @@ import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { DiagnosticBuffer } from '../src/main/host-utils.js';
 import type { BridgeLaunchConfig } from '../src/main/bridgeTypes.js';
 import { BotSkillsController, customSkills, selectedSkills } from '../src/renderer/bridge/botSkills.js';
+import { BotEditorController } from '../src/renderer/bridge/botEditor.js';
+import { CH_BOTS_GET, CH_BOTS_PERSONA_GET, type BotUi } from '../src/shared/bots.js';
 import { CH_BOTS_SKILL_CREATE, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT, CH_BOTS_UPDATE, type BotSkillProfile } from '../src/shared/bots.js';
 import type { AccountSkill } from '../src/shared/accountSkills.js';
 import { botFixture, noLoginItem, noTasks } from './bot-helpers.js';
@@ -75,12 +78,18 @@ function isolatedBots(t: TestContext) {
     skillsChanged: id => { for (const callback of changes) callback(id); },
   });
   const desktop = catalogFor(f.defaultConfigHome);
-  const content = new BotContent(f.store, () => desktop.botSkillImports());
+  const content = new BotContent(f.store, request => desktop.botSkillImports(request));
   const handlers = new BotsUi({ service, content, tasks: noTasks, loginItem: noLoginItem }).handlers();
+  const editor = (id: string) => new BotEditorController({
+    get: owner => handlers[CH_BOTS_GET]!(owner) as Promise<BotUi>,
+    update: (owner, revision, patch) => handlers[CH_BOTS_UPDATE]!(owner, revision, patch) as Promise<BotUi>,
+    persona: { get: owner => handlers[CH_BOTS_PERSONA_GET]!(owner) as Promise<string>, set: async () => assert.fail('Unexpected persona write') },
+  }, id, () => {});
   const panel = (botId: string) => {
     const controller = new BotSkillsController({
       catalog: id => service.skillCatalog(id), list: id => content.listSkills(id),
       listImportable: () => content.listImportableSkills(),
+      inventory: () => content.importOptions(),
       create: (id, skill) => handlers[CH_BOTS_SKILL_CREATE]!(id, skill) as ReturnType<BotContent['createSkill']>,
       importFromUser: (id, name) => handlers[CH_BOTS_SKILL_IMPORT]!(id, name) as ReturnType<BotContent['importUserSkill']>,
       delete: async (id, name) => { await handlers[CH_BOTS_SKILL_DELETE]!(id, name); },
@@ -99,7 +108,7 @@ function isolatedBots(t: TestContext) {
     await Promise.all(catalogs.map(catalog => catalog.dispose()));
     for (const remove of cleanup) remove();
   });
-  return { ...f, manager, service, panel, launch, catalogFor, save, desktopSessions, library };
+  return { ...f, manager, service, panel, editor, launch, catalogFor, save, desktopSessions, library };
 }
 
 test('real Bot settings follow the Desktop templates, live reloads and per-workspace selection', { timeout: 180_000 }, async t => {
@@ -300,6 +309,24 @@ async function localModel(t: TestContext, f: ReturnType<typeof isolatedBots>, ho
   return { firstRequest, reply, requests };
 }
 
+/** Extract the actual Skill reminder independently of the settings under test.
+ * Filtering the two requests by the Bot catalog would hide missing entries. */
+function modelSkills(request: string): string[] {
+  const header = 'The following skills are available for use with the Skill tool:';
+  const names: string[] = [];
+  JSON.parse(request, (_key, value) => {
+    if (typeof value === 'string' && value.includes(header)) {
+      // Runtime keeps names without descriptions when the listing reaches its
+      // character budget. Split only at colon-space, not the plugin namespace.
+      const listing = value.split(header)[1]!.split('</system-reminder>')[0]!;
+      for (const line of listing.split('\n')) if (line.startsWith('- ')) names.push(line.slice(2).split(': ')[0]!);
+    }
+    return value;
+  });
+  assert.ok(names.length, 'No Skill reminder in real request');
+  return names.sort();
+}
+
 test('Bot Chat and Code match Desktop skill listings at the model boundary', { timeout: 120_000 }, async t => {
   const f = isolatedBots(t);
   const bot = f.service.create({ name: 'Templates', model, sandbox });
@@ -308,7 +335,6 @@ test('Bot Chat and Code match Desktop skill listings at the model boundary', { t
   writeSkill(home, name, 'No modes declared');
   writeSkill(home, 'declared-chat', 'Chat in frontmatter', 'chat');
   const { requests } = await localModel(t, f, home);
-  const names = (await f.service.skillCatalog(id)).entries.filter(row => !row.manualOnly).map(row => row.name);
   for (const mode of ['chat', 'code'] as const) {
     const lists: string[][] = [];
     for (const desktop of [true, false]) {
@@ -326,11 +352,14 @@ test('Bot Chat and Code match Desktop skill listings at the model boundary', { t
       const response = await runtime.runHostTurn('Please briefly acknowledge.', { signal: AbortSignal.timeout(25_000) });
       assert.equal(response.status, 'completed', response.error);
       const request = requests[start]!;
-      lists.push(names.filter(item => request.includes(item + ': ') || request.includes(item + ' - ')));
+      lists.push(modelSkills(request));
       await f.manager.closeSession({ projectPath: ref.projectPath, sessionId: ref.sessionId, mode: runtime.sessionMode });
     }
     assert.ok(lists[0]!.includes(name) && lists[0]!.includes('declared-chat'));
     assert.equal(lists[0]!.includes('local-app'), mode === 'code');
+    for (const builtin of ['init', 'security-review', 'statusline']) {
+      assert.ok(lists[0]!.includes(builtin), 'Missing built-in prompt ' + builtin);
+    }
     assert.deepEqual(lists[1], lists[0]);
     t.diagnostic(mode + ' matched ' + lists[0]!.length + ' Desktop skill names in actual requests.');
   }
@@ -392,3 +421,182 @@ for (const tool of ['Skill', 'Agent'] as const) {
     });
   }
 }
+
+function fixtureFile(path: string, body: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+}
+
+function installPlugin(home: string, plugin: string, files: Record<string, string>, zip = false) {
+  const cache = join(home, 'plugins', 'cache', 'lab', plugin, '1.0.0');
+  const root = zip ? join(home, 'plugin-source', plugin) : cache;
+  fixtureFile(join(root, '.lingxi-plugin/plugin.json'), JSON.stringify({ name: plugin, version: '1.0.0', description: 'Test plugin' }));
+  for (const [path, body] of Object.entries(files)) fixtureFile(join(root, path), body);
+  const installPath = zip ? cache + '.zip' : cache;
+  if (zip) {
+    mkdirSync(dirname(cache), { recursive: true });
+    execFileSync('zip', ['-q', '-r', installPath, '.'], { cwd: root });
+  }
+  const key = plugin + '@lab';
+  fixtureFile(join(home, 'plugins/installed_plugins.json'), JSON.stringify({ version: 2, plugins: {
+    [key]: [{ scope: 'user', installPath, version: '1.0.0' }],
+  } }));
+  const config = join(home, 'settings.json');
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), enabledPlugins: { [key]: true } }));
+}
+
+test('real Chat and Code include every tested personal and archived plugin prompt, with stable Bot imports', { timeout: 120_000 }, async t => {
+  const f = isolatedBots(t);
+  const control = f.service.create({ name: 'Desktop control', model, sandbox }).bot_id;
+  const id = f.service.create({ name: 'Empty Bot', sandbox }).bot_id;
+  for (const home of [f.defaultConfigHome, f.store.homeDir(control)]) {
+    installPlugin(home, 'demo', {
+      'commands/summarize.md': '---\ndescription: Summarize notes\n---\nSummarize.',
+      'skills/weekly/SKILL.md': '---\nname: weekly\ndescription: Weekly notes\n---\nTake notes.',
+    }, true);
+    for (const skill of ['daily-report', 'vendor:notes', '周报']) writeSkill(home, skill, 'Test notes');
+  }
+  const { requests } = await localModel(t, f, f.store.homeDir(control));
+  const panel = f.panel(id);
+  await panel.load();
+  const available = panel.getSnapshot().available!;
+  const original = available.map(skill => skill.originalName ?? skill.name).sort();
+  const expected = ['daily-report', 'demo:summarize', 'demo:weekly', 'vendor:notes', '周报'].sort();
+  assert.deepEqual(original, expected);
+  await panel.load();
+  assert.deepEqual(panel.getSnapshot().available, available, 'ZIP extraction changed an import identity');
+  for (const mode of ['chat', 'code'] as const) {
+    const ref = await f.manager.newSession(f.store.workspaceDir(control), model, {
+      mode, projectId: null, draftKey: 'inventory-' + mode,
+      onAllocated: async session => {
+        f.desktopSessions.add(session.sessionId);
+        f.service.claimSession(control, session.sessionId);
+      },
+    });
+    const runtime = f.manager.get(ref.sessionId)!;
+    const start = requests.length;
+    const result = await runtime.runHostTurn('Briefly acknowledge.', { signal: AbortSignal.timeout(25_000) });
+    assert.equal(result.status, 'completed', result.error);
+    const actual = modelSkills(requests[start]!);
+    assert.deepEqual(available.filter(skill => skill[mode]).map(s => s.originalName ?? s.name).sort(), expected);
+    for (const skill of expected) assert.ok(actual.includes(skill), mode + ' missing ' + skill);
+    await f.manager.closeSession({ projectPath: ref.projectPath, sessionId: ref.sessionId, mode });
+    t.diagnostic(mode + ' matched all five independent Desktop probes including ZIP commands.');
+  }
+  const editor = f.editor(id);
+  await editor.load();
+  editor.setDraft({ skillProfile: { mode: 'custom', enabled: [] } });
+  for (const skill of available) editor.addSkill(skill);
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  // An account snapshot belongs to the configuration that created it.
+  // Do not launch another Bot with the Desktop control's local provider.
+  delete f.launch.providerAccounts;
+  delete f.launch.providerAccountCredentials;
+  delete f.launch.model;
+  await f.service.openSession(id);
+  const loaded = (await f.service.skillCatalog(id)).entries.filter(row => row.loaded);
+  assert.deepEqual(loaded.map(row => row.id).sort(), available.map(s => 'user/' + s.name).sort());
+});
+
+test('a real running Bot keeps a new custom draft private until save and survives plugin settings failure', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Draft Bot', sandbox }).bot_id;
+  const dir = join(f.store.homeDir(id), 'skills');
+  writeSkill(f.defaultConfigHome, 'personal', 'Local notes');
+  for (const [file, value] of [['manual', 'yes'], ['manual2', '"ON"'], ['manual3', '1']] as const) {
+    fixtureFile(join(f.defaultConfigHome, 'skills', file, 'SKILL.md'), '---\ndescription: Manual\ndisable-model-invocation: ' + value + '\n---\nManual.');
+  }
+  fixtureFile(join(f.defaultConfigHome, 'commands/brief.md'), '---\ndisable-model-invocation: ON\n---\nBrief.');
+  writeFileSync(join(f.defaultConfigHome, 'settings.json'), '{');
+  const panel = f.panel(id);
+  await f.service.openSession(id);
+  await panel.load();
+  const { available, pluginsUnavailable } = panel.getSnapshot();
+  assert.equal(pluginsUnavailable, true);
+  assert.equal(available?.length, 5);
+  assert.equal(available!.filter(item => item.manualOnly).length, 4);
+  const editor = f.editor(id);
+  await editor.load();
+  const edit = () => {
+    editor.setDraft({ skillProfile: { mode: 'custom', enabled: [] } });
+    for (const skill of available!) editor.addSkill(skill);
+    editor.addSkill({ name: 'written', description: 'Test' }, 'Only after Save');
+  };
+  edit();
+  assert.deepEqual(editor.getSnapshot().draft.skillProfile, { mode: 'custom', enabled: ['user/personal', 'user/written'] });
+  assert.deepEqual(readdirSync(dir), []);
+  assert.ok(!(await f.service.skillCatalog(id)).entries.some(row => ['written', 'personal'].includes(row.name)));
+  editor.discardDraft();
+  assert.equal(editor.getSnapshot().draft.pendingSkills, undefined);
+  assert.deepEqual(readdirSync(dir), []);
+  edit();
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  await f.service.settled();
+  const result = await f.service.skillCatalog(id);
+  assert.deepEqual(result.entries.filter(row => row.loaded).map(row => row.id).sort(), ['user/personal', 'user/written']);
+  assert.equal(result.entries.filter(row => row.source === 'user' && row.manualOnly && !row.loaded).length, 4);
+  assert.ok(!readFileSync(f.store.recordPath(id), 'utf8').includes('Only after Save'));
+  t.diagnostic('No files before Save or after Discard. Local import, creation and four manual-only prompts survived broken settings.');
+});
+
+test('a root plugin exports only the chosen prompt and its referenced resource', { timeout: 60_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Root', sandbox }).bot_id;
+  installPlugin(f.defaultConfigHome, 'single', {
+    'SKILL.md': '---\nname: root\ndescription: Only this one\n---\nRead [outline](templates/outline.md)',
+    'templates/outline.md': 'Outline',
+    'templates/unrelated.md': 'Unrelated',
+    'hooks/hooks.json': '{}',
+    'commands/unrelated.md': 'Other command.',
+    'commands/dependent.md': 'Read ${LINGXI_PLUGIN_DATA}/state.json.',
+  });
+  const panel = f.panel(id);
+  await panel.load();
+  const options = panel.getSnapshot().available!;
+  const unsupported = options.find(s => s.name === 'single-dependent')!;
+  assert.ok(unsupported.requiresPlugin);
+  assert.equal(await panel.importSkill(unsupported.importKey!), undefined);
+  const editor = f.editor(id);
+  await editor.load();
+  editor.addSkill(options.find(s => s.name === 'single-root')!);
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  assert.equal(f.service.get(id).revision, 2);
+  assert.deepEqual(readdirSync(join(f.store.homeDir(id), 'skills/single-root'), { recursive: true }).sort(),
+    ['SKILL.md', 'templates', join('templates', 'outline.md')].sort());
+  await f.service.openSession(id);
+  assert.equal((await f.service.skillCatalog(id)).entries.find(row => row.name === 'single-root')?.loaded, 1);
+});
+
+test('real Skill tool resolves a copied plugin template from the Bot after the source is gone', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const id = f.service.create({ name: 'Resource Bot', model, sandbox }).bot_id;
+  const home = f.store.homeDir(id);
+  installPlugin(f.defaultConfigHome, 'notes', {
+    'skills/for-check/SKILL.md': '---\nname: for-check\ndescription: Test resource\n---\nRead ${LINGXI_PLUGIN_ROOT}/templates/brief.md.',
+    'templates/brief.md': 'Test outline',
+    'templates/unused.md': 'Unrelated',
+  }, true);
+  const panel = f.panel(id);
+  await panel.load();
+  const editor = f.editor(id);
+  await editor.load();
+  editor.setDraft({ skillProfile: { mode: 'custom', enabled: [] } });
+  editor.addSkill(panel.getSnapshot().available!.find(s => s.name === name)!);
+  await editor.save();
+  assert.deepEqual(editor.getSnapshot().save, { kind: 'saved' });
+  const target = join(home, 'skills', name, 'plugin-assets/templates/brief.md');
+  assert.equal(readFileSync(target, 'utf8'), 'Test outline');
+  assert.equal(existsSync(join(dirname(target), 'unused.md')), false);
+  writeFileSync(join(f.defaultConfigHome, 'settings.json'), '{}');
+  const { requests } = await localModel(t, f, home, 'Skill');
+  const chat = await f.service.openSession(id);
+  const runtime = f.manager.get(chat.sessionId)!;
+  const outcome = await runtime.runHostTurn('Use notes-for-check to summarize.', { signal: AbortSignal.timeout(45_000) });
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.ok(requests.some(body => body.includes(target)), 'No Bot-local template path in Skill tool result');
+  assert.ok(requests.every(body => !body.includes('${LINGXI_PLUGIN_ROOT}')));
+  t.diagnostic('The real Skill result points to the Bot-owned template after the archive session ended.');
+});

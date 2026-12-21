@@ -510,13 +510,13 @@ function skillsController(present: BotSkillUi[], importable: BotSkillUi[]) {
 test('a Bot\'s skills are listed, and the owner\'s own are offered for import except the ones it already has', async () => {
   const controller = skillsController([{ name: 'review', description: 'Review a diff' }], OWNER_SKILLS);
   await controller.load();
-  const list = render(React.createElement(BotSkillsPanel, { controller, onChange: noop }));
+  const list = render(React.createElement(BotSkillsPanel, { controller, onChange: noop, onAdd: noop, onRemove: noop }));
   assert.match(list, /Review a diff/);
   assert.match(list, />Import from my skills…</);
   assert.ok(!list.includes('bots-prompt'));
 
   await controller.openImport();
-  const importing = render(React.createElement(BotSkillsPanel, { controller, onChange: noop }));
+  const importing = render(React.createElement(BotSkillsPanel, { controller, onChange: noop, onAdd: noop, onRemove: noop }));
   assert.match(importing, /class="tw-dialog bots-prompt"[\s\S]*?>Import a skill<\/h1>/);
   assert.match(importing, /Copies one of your skills into this Bot\./);
   assert.match(importing, /Write a commit message/);
@@ -528,16 +528,16 @@ test('a Bot\'s skills are listed, and the owner\'s own are offered for import ex
 test('with nothing left to import, the import says so; and a Bot without skills says so too', async () => {
   const controller = skillsController([], []);
   await controller.load();
-  assert.match(render(React.createElement(BotSkillsPanel, { controller, onChange: noop })), /No skills yet\./);
+  assert.match(render(React.createElement(BotSkillsPanel, { controller, onChange: noop, onAdd: noop, onRemove: noop })), /No skills yet\./);
   await controller.openImport();
-  assert.match(render(React.createElement(BotSkillsPanel, { controller, onChange: noop })), /None of your skills are left to import\./);
+  assert.match(render(React.createElement(BotSkillsPanel, { controller, onChange: noop, onAdd: noop, onRemove: noop })), /None of your skills are left to import\./);
 });
 
 test('deleting a skill asks first and says the owner\'s own skills are not affected', async () => {
   const controller = skillsController([{ name: 'review' }], []);
   await controller.load();
   controller.askDelete('review');
-  const html = render(React.createElement(BotSkillsPanel, { controller, onChange: noop }));
+  const html = render(React.createElement(BotSkillsPanel, { controller, onChange: noop, onAdd: noop, onRemove: noop }));
   assert.match(html, /class="tw-dialog bots-prompt bots-prompt--danger"[\s\S]*?>Delete this skill\?<\/h1>/);
   assert.match(html, /Your own skills are not affected\./);
   assert.match(html, />Delete skill</);

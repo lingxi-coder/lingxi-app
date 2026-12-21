@@ -908,7 +908,8 @@ export class BotStore {
   }
 
   /** Change a Bot that is still at `expectedRevision`; a Bot changed meanwhile is a conflict. */
-  update(botId: string, expectedRevision: number, patch: BotPatch, prepare?: (record: BotRecord) => void): BotRecord {
+  update(botId: string, expectedRevision: number, patch: BotPatch, prepare?: (record: BotRecord) => void,
+    publishSkills?: () => () => void): BotRecord {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
     const current = this.get(botId);
     if (current.revision !== expectedRevision) throw new BotConflictError();
@@ -938,12 +939,18 @@ export class BotStore {
     const unchanged = (['name', 'description', 'model', 'permission_mode', 'remote'] as const).every((key) => next[key] === current[key])
       && sameBotIds(next.accept_from, current.accept_from)
       && (['workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile'] as const).every((key) => JSON.stringify(next[key]) === JSON.stringify(current[key]));
-    if (unchanged) return current;
+    if (unchanged && !publishSkills) return current;
     next.revision = current.revision + 1;
     next.updated_at = Math.max(this.now(), current.updated_at);
     const text = serialize(next);
-    prepare?.(next);
-    writeFileAtomic(this.recordPath(botId), text);
+    // A file-only save also advances the revision. Do not yield between the
+    // conflict check, publication and record write.
+    const rollback = publishSkills?.();
+    try {
+      prepare?.(next);
+      writeFileAtomic(this.recordPath(botId), text);
+    }
+    catch (error) { rollback?.(); throw error; }
     return next;
   }
 

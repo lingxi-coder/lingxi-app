@@ -17,16 +17,9 @@ pub enum Profile {
 }
 
 fn catalog_skill(command: &SlashCommand) -> bool {
-    // The desktop Skill loader maps Rust handlers and MCP slash prompts to
-    // SkillCommandType::Other, even when the palette labels them as prompts.
-    command.is_prompt()
-        && command.is_enabled
-        && matches!(
-            command.kind,
-            SlashCommandKind::Markdown { .. }
-                | SlashCommandKind::Plugin { .. }
-                | SlashCommandKind::Bundled { .. }
-        )
+    // Desktop's model listing includes native prompt handlers too. A dispatch
+    // implementation (Builtin, Markdown, Plugin...) is not a mode policy.
+    command.is_prompt() && command.is_enabled
 }
 
 fn source(command: &SlashCommand) -> &'static str {
@@ -200,89 +193,8 @@ pub(crate) fn catalog(registry: &CommandRegistry) -> String {
     serde_json::json!({"botSkills": rows(registry, true)}).to_string()
 }
 
-/// Host-only import sources beyond the owner's ordinary skills directory.
-/// Discover installed plugins without running their hooks, MCP servers or tools.
-/// Paths are consumed by BotContent and never form part of the renderer API.
-pub async fn desktop_imports(home: &Path) -> anyhow::Result<String> {
-    let mut imports = Vec::new();
-    let mut commands = CommandRegistry::new();
-    let managed = lingxi_core::host::live_sessions::managed_settings_dir();
-    let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
-    builtins::load_and_register_custom_commands(&mut commands, &user, home, &managed, &user).await;
-    for cmd in commands.list_all() {
-        let SlashCommandKind::Markdown { file_path, .. } = &cmd.kind else {
-            continue;
-        };
-        if source(cmd) == "user"
-            && catalog_skill(cmd)
-            && file_path.starts_with(home.join("commands"))
-        {
-            imports.push(serde_json::json!({
-                "source":"command", "path":file_path, "name":cmd.name.string_at(""),
-                "description":cmd.description.string_at(""), "manualOnly":cmd.disable_model_invocation,
-            }));
-        }
-    }
-    let enabled = lingxi_core::settings::loader::read_settings_file(&home.join("settings.json"))
-        .map_err(|_| anyhow::anyhow!("Desktop skill settings unavailable"))?
-        .and_then(|settings| settings.enabled_plugins)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(id, value)| value.as_bool().map(|active| (id, active)))
-        .collect::<BTreeMap<_, _>>();
-    if !enabled.is_empty() {
-        let context = plugin::PluginDiscoveryContext::new(user.clone(), user, Default::default());
-        let root = home.join("plugins");
-        let plugins = plugin::discover_enabled_plugins(&root, &enabled, &context).await;
-        for (_, manifest, directory) in plugins {
-            for entry in &manifest.components.skills {
-                let path = directory.join(&entry.path);
-                if !path.starts_with(&root) || !path.ends_with("SKILL.md") {
-                    continue;
-                }
-                let Ok(markdown) = tokio::fs::read_to_string(&path).await else {
-                    continue;
-                };
-                let Ok(skill) = skill::parse_skill_markdown(
-                    &markdown,
-                    path.clone(),
-                    skill::SkillSource::Plugin,
-                    skill::LoadedFrom::Plugin,
-                ) else {
-                    continue;
-                };
-                // A directory-format skill may omit the frontmatter name.
-                let name = if skill.name.trim().is_empty() {
-                    let Some(folder) = path
-                        .parent()
-                        .and_then(Path::file_name)
-                        .and_then(|s| s.to_str())
-                    else {
-                        continue;
-                    };
-                    folder
-                } else {
-                    skill.name.trim()
-                };
-                imports.push(serde_json::json!({
-                    "source":"plugin", "path":path, "name":format!("{}:{name}", manifest.name),
-                    "description":skill.description.string_at(""), "manualOnly":skill.frontmatter.disable_model_invocation,
-                }));
-            }
-        }
-    }
-    // A user command may shadow /brief on Desktop. A skill with that same
-    // name would instead be skipped by the skill loader on the Bot.
-    let mut builtins = builtin_registry();
-    register_host_skills(&mut builtins);
-    let reserved = builtins
-        .list_all()
-        .into_iter()
-        .flat_map(|cmd| std::iter::once(&cmd.name).chain(cmd.aliases.iter()))
-        .filter_map(|name| name.string_at(""))
-        .collect::<Vec<_>>();
-    Ok(serde_json::json!({ "imports": imports, "reserved": reserved }).to_string())
-}
+mod imports;
+pub use imports::{desktop_imports, export_plugin};
 
 #[cfg(test)]
 mod tests {
@@ -380,6 +292,8 @@ mod tests {
                 .unwrap()
         };
         Profile::Chat.apply(&mut registry);
+        assert!(loaded(&registry, "init"));
+        assert!(loaded(&registry, "statusline"));
         assert!(!loaded(&registry, "manual"));
         assert!(loaded(&registry, "bot-brief"));
         assert!(loaded(&registry, "document-authoring"));

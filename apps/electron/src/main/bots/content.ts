@@ -6,12 +6,12 @@
  * one skill that is copied from the owner's.
  */
 
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
-import { constants } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, unlink } from 'node:fs/promises';
+import { constants, lstatSync, renameSync } from 'node:fs';
+import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory } from './skillImports.js';
+import { dirname, join, relative, sep } from 'node:path';
 
-import type { BotMemoryEntryUi, BotSkillCreate, BotSkillUi } from '../../shared/bots.js';
+import type { BotMemoryEntryUi, BotSkillAddition, BotSkillCreate, BotSkillInventory, BotSkillUi } from '../../shared/bots.js';
 import { writeFileAtomic } from './files.js';
 import { personaText, MAX_PERSONA_BYTES, type BotStore } from './store.js';
 
@@ -23,7 +23,6 @@ export const MAX_SKILL_BYTES = 16 * 1024 * 1024;
 const MAX_SKILL_DEPTH = 8;
 const FRONT_MATTER_BYTES = 8 * 1024;
 const MEMORY_NAME = /^[\p{L}\p{N}][\p{L}\p{N}_ .-]{0,120}\.md$/u;
-const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export class BotContentNotFoundError extends Error {
   constructor(what: string) {
@@ -86,7 +85,7 @@ async function readHead(path: string): Promise<string> {
 }
 
 export class BotContent {
-  constructor(private readonly store: BotStore, private readonly desktopImports?: () => Promise<string>) {}
+  constructor(private readonly store: BotStore, private readonly desktopImports?: DesktopImportReader) {}
 
   // Persona
 
@@ -230,105 +229,113 @@ export class BotContent {
       } catch { continue; }
       const fields = frontMatter(await readHead(skillFile));
       skills.push({ name: dirent.name, ...(fields['description'] ? { description: fields['description'] } : {}),
-        ...(fields['disable-model-invocation'] === 'true' ? { manualOnly: true } : {}) });
+        ...(/^(true|yes|on|1)$/i.test(fields['disable-model-invocation'] ?? '') ? { manualOnly: true } : {}) });
     }
     return skills.sort((left, right) => left.name.localeCompare(right.name));
   }
 
-  /** Resolve a fresh host-owned inventory on import. Renderer input is never a path. */
-  private async desktopSources() {
-    const sources = new Map<string, { skill: BotSkillUi; path: string }>();
-    if (!this.desktopImports) return { sources, reserved: new Set<string>() };
-    const data = JSON.parse(await this.desktopImports());
-    if (!Array.isArray(data?.imports) || !Array.isArray(data?.reserved)) throw new Error('Invalid Desktop skill inventory');
-    const reserved = new Set<string>(data.reserved);
-    for (const row of data.imports) {
-      if (!row || !['plugin', 'command'].includes(row.source) || typeof row.path !== 'string' || !isAbsolute(row.path)
-        || typeof row.name !== 'string' || !row.name.trim()) continue;
-      if (row.source === 'plugin' && basename(row.path) !== 'SKILL.md') continue;
-      const root = join(this.store.locations.defaultConfigHomes[0]!, row.source === 'plugin' ? 'plugins' : 'commands');
-      const path = await realpath(row.path).catch(() => undefined);
-      const base = await realpath(root).catch(() => undefined);
-      if (!path || !base || !path.startsWith(base + sep) || !(await lstat(row.path).catch(() => undefined))?.isFile()) continue;
-      const importKey = 'desktop:' + createHash('sha256').update(path).digest('hex');
-      const slug = (row.source === 'command' ? 'command-' : '') +
-        row.name.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '');
-      const name = slug && slug.length <= 64 ? slug : (slug.slice(0, 52) || 'skill') + '-' + importKey.slice(-10);
-      sources.set(importKey, { path, skill: { name, importKey, originalName: row.name, origin: row.source,
-        ...(typeof row.description === 'string' ? { description: row.description.slice(0, 300) } : {}),
-        ...(row.manualOnly ? { manualOnly: true } : {}) } });
-    }
-    return { sources, reserved };
+  private async importInventory(scope?: 'reserved' | 'personal'): Promise<ImportInventory> {
+    if (this.desktopImports) return desktopInventory(this.store.locations.defaultConfigHomes[0]!, this.desktopImports, scope);
+    return { sources: new Map(), choices: scope === 'reserved' ? [] : await this.personalSkills(),
+      reserved: new Set<string>(), pluginsUnavailable: false };
   }
 
-  private async importInventory() {
-    const [personal, { sources, reserved }] = await Promise.all([this.personalSkills(), this.desktopSources()]);
-    const options = [...personal, ...[...sources.values()].map(source => source.skill)];
-    const used = new Set(reserved);
-    const choices = options.map(item => {
-      let name = item.name;
-      if (used.has(name)) {
-        const prefix = ('my-' + name).slice(0, 55);
-        name = prefix;
-        for (let suffix = 2; used.has(name); suffix++) name = prefix + '-' + suffix;
-      }
-      used.add(name);
-      return item.name === name ? item : { ...item, name, importKey: item.importKey ?? item.name, originalName: item.originalName ?? item.name };
-    }).sort((a, b) => a.name.localeCompare(b.name));
-    return { sources, choices };
+  async importOptions(): Promise<BotSkillInventory> {
+    const { choices, pluginsUnavailable } = await this.importInventory();
+    return { skills: choices, pluginsUnavailable };
   }
 
   async listImportableSkills(): Promise<BotSkillUi[]> {
-    return (await this.importInventory()).choices;
+    return (await this.importOptions()).skills;
   }
 
-  async createSkill(botId: string, input: BotSkillCreate): Promise<BotSkillUi> {
+  private newSkill(input: BotSkillCreate, reserved: ReadonlySet<string>) {
     const name = skillName(input.name);
     if (typeof input.description !== 'string' || !input.description.trim() || input.description.length > 300
         || /[\p{Cc}\p{Cs}]/u.test(input.description)) throw new Error('Invalid skill description');
     if (typeof input.instructions !== 'string' || !input.instructions.trim() || input.instructions.includes('\0')
         || Buffer.byteLength(input.instructions) > MAX_INSTRUCTION_BYTES) throw new Error('Invalid skill instructions');
-    if ((await this.desktopSources()).reserved.has(name)) throw new Error('This name is already used by a Desktop command.');
-    const markdown = ['---', 'name: ' + name, 'description: ' + JSON.stringify(input.description.trim()), '---', input.instructions.trim(), ''].join('\n');
-    return this.publishSkill(botId, name, async staging => writeFileAtomic(join(staging, 'SKILL.md'), markdown));
+    if (reserved.has(name)) throw new Error('This name is already used by a Desktop command.');
+    return ['---', 'name: ' + name, 'description: ' + JSON.stringify(input.description.trim()), '---', input.instructions.trim(), ''].join('\n');
   }
 
-  private async publishSkill(botId: string, skill: string, write: (staging: string) => Promise<void>): Promise<BotSkillUi> {
-    const skills = this.skillsDirectory(botId);
-    const destination = join(skills, skill);
-    const exists = await lstat(destination).then(() => true, (error: unknown) => {
-      if (missing(error)) return false;
-      throw error;
-    });
-    if (exists) throw new Error(`The Bot already has a skill named ${skill}.`);
-    const staging = join(skills, `.import-${randomUUID()}`);
+  private async stageSkill(stage: string, input: BotSkillAddition, inventory: ImportInventory): Promise<BotSkillUi> {
+    const key = 'importKey' in input ? input.importKey : undefined;
+    const item = key && this.desktopImports ? inventory.choices.find(choice => choice.importKey === key) : undefined;
+    if (key && this.desktopImports && !item) throw new BotContentNotFoundError('skill');
+    const name = skillName(item?.name ?? input.name);
+    if (input.name && name !== input.name) throw new Error('The skill name changed. Refresh the skill list.');
+    if (item?.requiresPlugin) throw new Error('This skill needs its original plugin.');
+    const staging = join(stage, name);
+    await mkdir(staging, { mode: 0o700 });
+    if (!('importKey' in input)) {
+      writeFileAtomic(join(staging, 'SKILL.md'), this.newSkill(input, inventory.reserved));
+    } else {
+      const source = inventory.sources.get(input.importKey);
+      if (source?.skill.origin === 'plugin') {
+        await this.desktopImports!({ key: input.importKey, directory: staging });
+      } else if (source?.skill.origin === 'command') {
+        writeFileAtomic(join(staging, 'SKILL.md'), await readRegularText(source.path!, MAX_SKILL_BYTES, 'command'));
+      } else {
+        const folder = source?.path ? dirname(source.path) : join(this.store.locations.defaultConfigHomes[0]!, 'skills', skillName(input.importKey));
+        await this.copyFolder(folder, staging);
+      }
+    }
+    if (!(await lstat(join(staging, 'SKILL.md'))).isFile()) throw new Error('Missing skill instructions');
+    const fields = frontMatter(await readHead(join(staging, 'SKILL.md')));
+    const description = item?.description ?? fields['description'];
+    const manualOnly = item ? item.manualOnly : /^(true|yes|on|1)$/i.test(fields['disable-model-invocation'] ?? '');
+    return { name, ...(description ? { description } : {}), ...(manualOnly ? { manualOnly: true } : {}) };
+  }
+
+  /** Prepare outside the watched tree. Only publish from the revision-checked
+   * record update, with a rollback if the record cannot be written. */
+  async prepareSkills(botId: string, additions: readonly BotSkillAddition[]) {
+    const directory = this.skillsDirectory(botId);
+    const imports = additions.filter(item => 'importKey' in item);
+    const scope = !imports.length ? 'reserved' : imports.every(item => !DESKTOP_KEY.test(item.importKey)) ? 'personal' : undefined;
+    const inventory = await this.importInventory(scope);
+    const stage = await mkdtemp(join(this.store.botDir(botId), '.skill-save-'));
+    const dispose = () => rm(stage, { recursive: true, force: true });
+    const skills: BotSkillUi[] = [];
     try {
-      await mkdir(staging, { recursive: true, mode: 0o700 });
-      await write(staging);
-      await rename(staging, destination);
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true });
-      throw error;
-    }
-    const fields = frontMatter(await readHead(join(destination, 'SKILL.md')));
-    return { name: skill, ...(fields['description'] ? { description: fields['description'] } : {}),
-      ...(fields['disable-model-invocation'] === 'true' ? { manualOnly: true } : {}) };
+      for (const input of additions) skills.push(await this.stageSkill(stage, input, inventory));
+      const publish = () => {
+        const moved: string[] = [];
+        const rollback = () => {
+          for (const name of moved.reverse()) renameSync(join(directory, name), join(stage, name));
+        };
+        try {
+          for (const { name } of skills) {
+            const target = join(directory, name);
+            if (lstatSync(target, { throwIfNoEntry: false })) throw new Error('The Bot already has a skill named ' + name + '.');
+            renameSync(join(stage, name), target);
+            moved.push(name);
+          }
+          return rollback;
+        } catch (error) { rollback(); throw error; }
+      };
+      return { skills, publish, dispose };
+    } catch (error) { await dispose(); throw error; }
   }
 
-  /** Copy only the chosen command or skill folder. Never import a plugin's configuration or hooks. */
+  /** Explicit single-file operations for callers outside the settings editor. */
+  private async publishOne(botId: string, input: BotSkillAddition): Promise<BotSkillUi> {
+    const batch = await this.prepareSkills(botId, [input]);
+    try { batch.publish(); return batch.skills[0]!; }
+    finally { await batch.dispose(); }
+  }
+
+  async createSkill(botId: string, input: BotSkillCreate): Promise<BotSkillUi> {
+    return this.publishOne(botId, input);
+  }
+
   async importUserSkill(botId: string, name: unknown): Promise<BotSkillUi> {
-    this.store.get(botId);
-    const key = typeof name === 'string' && /^desktop:[0-9a-f]{64}$/.test(name) ? name : skillName(name);
-    const inventory = this.desktopImports ? await this.importInventory() : undefined;
-    const extra = inventory?.sources.get(key);
-    const candidate = inventory?.choices.find(item => (item.importKey ?? item.name) === key);
-    if (inventory && !candidate) throw new BotContentNotFoundError('skill');
-    const skill = skillName(candidate?.name ?? key);
-    if (extra?.skill.origin === 'command') {
-      const markdown = await readRegularText(extra.path, MAX_SKILL_BYTES, 'command');
-      return this.publishSkill(botId, skill, async staging => writeFileAtomic(join(staging, 'SKILL.md'), markdown));
-    }
-    const source = extra ? dirname(extra.path) : join(this.store.locations.defaultConfigHomes[0]!, 'skills', skillName(key));
+    const key = typeof name === 'string' && DESKTOP_KEY.test(name) ? name : skillName(name);
+    return this.publishOne(botId, { name: this.desktopImports ? '' : key, importKey: key });
+  }
+
+  private async copyFolder(source: string, staging: string) {
     let sourceInfo;
     try { sourceInfo = await stat(source); }
     catch (error) { throw missing(error) ? new BotContentNotFoundError('skill') : error; }
@@ -357,13 +364,11 @@ export class BotContent {
     };
     await scan(real, '', 0);
     if (!files.some((file) => file.relative === 'SKILL.md')) throw new Error('The folder is not a skill: it has no SKILL.md.');
-    return this.publishSkill(botId, skill, async staging => {
-      for (const directory of directories) await mkdir(join(staging, directory), { recursive: true, mode: 0o700 });
-      for (const file of files) {
-        const target = join(staging, file.relative);
-        await copyFile(file.from, target);
-        await chmod(target, (file.mode & 0o700) | 0o600);
-      }
-    });
+    for (const directory of directories) await mkdir(join(staging, directory), { recursive: true, mode: 0o700 });
+    for (const file of files) {
+      const target = join(staging, file.relative);
+      await copyFile(file.from, target);
+      await chmod(target, (file.mode & 0o700) | 0o600);
+    }
   }
 }

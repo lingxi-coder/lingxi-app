@@ -2,10 +2,11 @@
  * One Bot open for editing: the record and persona as last read, the draft the
  * owner is changing, and where saving stands. The draft covers the parts of a
  * Bot that are saved together (name, description, model, persona, permission
- * mode, folders, sandbox, skill profile). Memory and skill files act at once.
+ * mode, folders, sandbox, skill profile and additions).
  */
 
-import type { BotUi, BotsApi } from '../../shared/bots';
+import type { BotSkillUi, BotUi, BotsApi } from '../../shared/bots';
+import { customSkills } from './botSkills';
 import {
   botChanges,
   botDraftProblems,
@@ -91,6 +92,35 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     this.update({ draft: { ...state.draft, ...change }, save: { kind: 'idle' } });
   }
 
+  /** Queue the source and the switch in the same synchronous draft update.
+   * There is no file IPC racing Save, a tab change or Discard. */
+  addSkill(skill: BotSkillUi, instructions?: string): void {
+    const { draft } = this.getSnapshot();
+    const pending = draft.pendingSkills ?? [];
+    if (skill.requiresPlugin || pending.some(item => item.skill.name === skill.name)) return;
+    const request = instructions === undefined
+      ? { name: skill.name, importKey: skill.importKey ?? skill.name }
+      : { name: skill.name, description: skill.description ?? '', instructions };
+    const profile = draft.skillProfile;
+    this.setDraft({
+      pendingSkills: [...pending, { skill, request }],
+      ...(profile?.mode === 'custom' && !skill.manualOnly
+        ? { skillProfile: customSkills(new Set([...profile.enabled, 'user/' + skill.name])) } : {}),
+    });
+  }
+
+  removePendingSkill(name: string): void {
+    const { draft, bot } = this.getSnapshot();
+    const profile = draft.skillProfile;
+    const id = 'user/' + name;
+    const wasSelected = bot?.skillProfile?.mode === 'custom' && bot.skillProfile.enabled.includes(id);
+    this.setDraft({
+      pendingSkills: draft.pendingSkills?.filter(item => item.skill.name !== name),
+      ...(profile?.mode === 'custom' && !wasSelected
+        ? { skillProfile: customSkills(new Set(profile.enabled.filter(value => value !== id))) } : {}),
+    });
+  }
+
   discardDraft(): void {
     const { bot, persona } = this.getSnapshot();
     if (bot) this.update({ draft: draftFromBot(bot, persona), save: { kind: 'idle' } });
@@ -111,7 +141,10 @@ export class BotEditorController extends ObservableState<BotEditorState> {
       this.update({ save: { kind: 'conflict' } });
     } else {
       // The record may have been written even though the persona was not: take its new revision, so that trying again does not conflict with ourselves.
-      this.update({ ...(result.saved ? { bot: result.saved } : {}), save: { kind: 'failed', message: result.message } });
+      // The skill files and the profile were committed with that revision.
+      // A retry must only write the persona.
+      this.update({ ...(result.saved ? { bot: result.saved, draft: draftFromBot(result.saved, draft.persona) } : {}),
+        save: { kind: 'failed', message: result.message } });
       if (result.saved) this.onRecord(result.saved);
     }
   }

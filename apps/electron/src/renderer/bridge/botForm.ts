@@ -24,6 +24,8 @@ import {
   type BotReplyApprovalUi,
   type BotSandboxUi,
   type BotScopeUi,
+  type BotSkillAddition,
+  type BotSkillUi,
   type BotSkillProfile,
   type BotUi,
   type BotUpdateRequest,
@@ -62,6 +64,8 @@ export interface BotDraft {
   /** The Local Apps and datasets of the owner's that the Bot may be given, at the most. A new Bot is made with none. */
   scope: BotScopeUi;
   skillProfile?: BotSkillProfile;
+  /** The host receives the source key or a new skill's text only on Save. */
+  pendingSkills?: { skill: BotSkillUi; request: BotSkillAddition }[];
   /** When the Bot answers on its own in the chats of the Teams it is published to. */
   autoReply: BotReplyDraft;
 }
@@ -361,6 +365,7 @@ export function botChanges(bot: BotUi, persona: string, draft: BotDraft, peers?:
   if (draft.skillProfile && JSON.stringify(draft.skillProfile) !== JSON.stringify(bot.skillProfile ?? { mode: 'code' })) {
     patch.skillProfile = draft.skillProfile;
   }
+  if (draft.pendingSkills?.length) patch.skillAdditions = draft.pendingSkills.map(item => item.request);
   if (!sameReply(draft.autoReply, replyDraft(bot.autoReply))) patch.autoReply = replyInput(draft.autoReply);
   if (peers !== undefined) {
     const accepted = present(draft.acceptFrom, peers);

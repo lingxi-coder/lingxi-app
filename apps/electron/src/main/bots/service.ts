@@ -368,7 +368,7 @@ export class BotService {
    * Change a Bot. A folder that is left out of the list is removed: the Bot's chats there end (they
    * are not touched while one of them is working), and what the Bot did there stays in its home.
    */
-  async update(botId: string, expectedRevision: number, patch: BotPatch): Promise<BotRecord> {
+  async update(botId: string, expectedRevision: number, patch: BotPatch, publishSkills?: () => () => void): Promise<BotRecord> {
     this.assertAvailable();
     this.assertNotDeleting(botId);
     this.options.teamRevoking?.(botId);
@@ -381,10 +381,11 @@ export class BotService {
       // Only turning the sandbox on asks the computer for one: a Bot that has it on and cannot run can still be given up, or made free.
       if (!before.sandbox.enabled) this.assertSandboxPossible(draft);
       this.writeSettings(draft);
-    }));
+    }, publishSkills));
     if (record.revision !== expectedRevision) {
       if (!sameApps(before.scope.localApps, record.scope.localApps)) await this.publishLocalApps(record);
-      this.syncSoon(botId);
+      if (publishSkills) this.skillFilesChanged(botId);
+      else this.syncSoon(botId);
       this.changed();
     }
     return record;

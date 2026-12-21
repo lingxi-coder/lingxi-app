@@ -270,6 +270,8 @@ export interface BotCreateRequest {
 
 export interface BotUpdateRequest {
   skillProfile?: BotSkillProfile;
+  /** Transient save input. The Bot record only stores the profile, never skill instructions. */
+  skillAdditions?: BotSkillAddition[];
   name?: string;
   description?: string;
   /** `null` goes back to the default model. */
@@ -339,6 +341,9 @@ export interface BotMemoryEntryUi {
 
 export interface BotSkillUi {
   name: string;
+  chat?: boolean;
+  code?: boolean;
+  requiresPlugin?: boolean;
   /** Opaque desktop import option. Only the host knows its source path. */
   importKey?: string;
   origin?: 'plugin' | 'command';
@@ -352,6 +357,12 @@ export interface BotSkillCreate {
   name: string;
   description: string;
   instructions: string;
+}
+
+export type BotSkillAddition = BotSkillCreate | { name: string; importKey: string };
+export interface BotSkillInventory {
+  skills: BotSkillUi[];
+  pluginsUnavailable: boolean;
 }
 
 /** Chat and Code are skill templates only. The conversation keeps its own fixed mode. */
@@ -467,6 +478,7 @@ export interface BotsApi {
     importFromUser(botId: string, name: string): Promise<BotSkillUi>;
     /** What `importFromUser` can copy: the skills of the owner's configuration, whatever the Bot has. */
     listImportable(): Promise<BotSkillUi[]>;
+    inventory?(): Promise<BotSkillInventory>;
   };
   tasks: {
     list(botId: string): Promise<BotTasksUi>;

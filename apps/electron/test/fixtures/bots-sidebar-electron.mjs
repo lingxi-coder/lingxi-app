@@ -412,16 +412,35 @@ try {
   await inputValue('.bots-skill-selection input', '');
   assert.equal(await enabled('document-authoring'), true);
   assert.equal(await enabled('weekly-notes'), false);
+  await click('.bots-skill-selection [aria-label="Add daily-agenda"]');
+  assert.equal(await enabled('daily-agenda'), true);
+  assert.equal(await shown('.bots-skill-selection [aria-label="Add daily-agenda"]'), false);
+  await run(`Array.from(document.querySelectorAll('.bots-skills-toolbar button')).find(button => button.textContent === 'New skill').click()`);
+  await wait(`document.querySelector('.bots-skill-editor textarea')`);
+  await inputValue('.bots-skill-editor label:first-child input', 'release-notes');
+  await inputValue('.bots-skill-editor input[maxlength="300"]', 'Release summary');
+  await inputValue('.bots-skill-editor textarea', 'Write release notes.');
+  await run(`Array.from(document.querySelectorAll('dialog.bots-prompt button')).find(button => button.textContent === 'Add').click()`);
+  await wait(`document.querySelector('${skillSwitch('release-notes')}')`);
+  assert.equal(await enabled('release-notes'), true);
+  assert.equal(await run(`document.querySelector('.bots-skill-selection').textContent.includes('Pending save')`), true);
   await snapshot('Skills-custom');
   await selectSettingsTab('Tasks');
+  await selectSettingsTab('Skills');
+  await wait(`document.querySelector('${skillSwitch('release-notes')}')`);
+  assert.equal(await enabled('daily-agenda'), true);
   assert.equal((await calls()).filter(call => call[0] === 'updateBot').length, 0);
   await click('.bots-savebar button');
   await wait(`!document.querySelector('${settings}')`);
   const updates = (await calls()).filter(call => call[0] === 'updateBot');
   assert.equal(updates.length, 1);
   const [, id, revision, patch] = updates[0];
-  assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope', 'skillProfile']]);
-  assert.deepEqual(patch.skillProfile, { mode: 'custom', enabled: ['bundled/document-authoring'] });
+  assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope', 'skillAdditions', 'skillProfile']]);
+  assert.deepEqual(patch.skillProfile, { mode: 'custom', enabled: ['bundled/document-authoring', 'user/daily-agenda', 'user/release-notes'] });
+  assert.deepEqual(patch.skillAdditions, [
+    { name: 'daily-agenda', importKey: 'daily-agenda' },
+    { name: 'release-notes', description: 'Release summary', instructions: 'Write release notes.' },
+  ]);
   assert.deepEqual(patch.scope, { localApps: [], datasets: [{ dataset: 'briefs', write: true, reportReview: true }] });
   assert.deepEqual(patch.autoReply.keywords, ['billing']);
   assert.ok(patch.autoReply.quietHours);

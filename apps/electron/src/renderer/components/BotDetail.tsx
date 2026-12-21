@@ -285,6 +285,8 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
               {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
               {tab === 'skills' && showDraft ? <BotSkillsPanel controller={skills} profile={state.draft.skillProfile}
+                pending={state.draft.pendingSkills?.map(item => item.skill)}
+                onAdd={(skill, instructions) => editor.addSkill(skill, instructions)} onRemove={name => editor.removePendingSkill(name)}
                 disabled={state.save.kind === 'saving'} onChange={skillProfile => editor.setDraft({ skillProfile })} /> : null}
               {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
               {showDraft ? <>

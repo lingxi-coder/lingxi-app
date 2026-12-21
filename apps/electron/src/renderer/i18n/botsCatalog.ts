@@ -971,11 +971,32 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "영문자 또는 숫자로 시작하세요. 하이픈, 밑줄, 단일 마침표를 사용할 수 있습니다."
   },
   "bots_skills_create_hint": {
-    "zh-Hans": "添加后立即写入这个 Bot 的技能目录。自定义模式下，保存设置后启用。",
-    "zh-Hant": "新增後立即寫入這個 Bot 的技能目錄。自訂模式下，儲存設定後啟用。",
-    "en": "Adding writes the skill to this Bot immediately. In Custom mode, save settings to enable it.",
-    "ja": "追加するとこの Bot に保存されます。カスタムモードでは設定の保存後に有効になります。",
-    "ko": "추가한 스킬은 이 Bot에 바로 저장됩니다. 사용자 지정 모드에서는 설정을 저장하면 활성화됩니다."
+    "zh-Hans": "保存设置后，技能才会写入这个 Bot。取消编辑会丢弃本次添加。",
+    "zh-Hant": "儲存設定後，技能才會寫入這個 Bot。取消編輯會捨棄本次新增。",
+    "en": "Save settings to add the skill to this Bot. Discarding changes also discards the new skill.",
+    "ja": "設定を保存するとこの Bot にスキルが追加されます。変更を破棄するとスキルも破棄されます。",
+    "ko": "설정을 저장하면 이 Bot에 스킬이 추가됩니다. 변경 사항을 취소하면 새 스킬도 취소됩니다."
+  },
+  "bots_skills_pending": {
+    "zh-Hans": "待保存",
+    "zh-Hant": "待儲存",
+    "en": "Pending save",
+    "ja": "未保存",
+    "ko": "저장 대기 중"
+  },
+  "bots_skills_needs_plugin": {
+    "zh-Hans": "依赖原插件，无法单独添加",
+    "zh-Hant": "依賴原外掛程式，無法單獨新增",
+    "en": "Requires the original plugin",
+    "ja": "元のプラグインが必要です",
+    "ko": "원본 플러그인이 필요합니다"
+  },
+  "bots_skills_plugins_unavailable": {
+    "zh-Hans": "暂时无法读取插件技能，仍可添加个人技能或新建技能。",
+    "zh-Hant": "暫時無法讀取外掛程式技能，仍可新增個人技能或建立技能。",
+    "en": "Plugin skills are unavailable. You can still import personal skills or create a new one.",
+    "ja": "プラグインのスキルを読み込めません。個人スキルの追加と新規作成は可能です。",
+    "ko": "플러그인 스킬을 불러올 수 없습니다. 개인 스킬을 가져오거나 새 스킬을 만들 수 있습니다."
   },
   "bots_skills_hint": {
     "zh-Hans": "用 Chat 或 Code 作为模板，调整开关即可自定义。保存后，空闲会话会重新加载，工作中的会话将在结束后更新。",
@@ -1034,11 +1055,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "모두 끄기"
   },
   "bots_skills_sessions": {
-    "zh-Hans": "加载状态来自 %1$d 个运行中的会话。已加载表示 Bot 可以调用该技能。",
-    "zh-Hant": "載入狀態來自 %1$d 個執行中的對話。已載入表示 Bot 可以呼叫該技能。",
-    "en": "Checking %1$d live sessions. Loaded skills are available for the Bot to call.",
-    "ja": "実行中の %1$d セッションを確認しました。読み込み済みのスキルは Bot が呼び出せます。",
-    "ko": "실행 중인 세션 %1$d개의 상태입니다. 로드된 스킬은 Bot이 호출할 수 있습니다."
+    "zh-Hans": "加载状态来自 %1$d 个运行中的会话。开关显示下次保存时的选择。",
+    "zh-Hant": "載入狀態來自 %1$d 個執行中的對話。開關顯示下次儲存時的選擇。",
+    "en": "Checking %1$d live sessions. Switches show your selection for the next save.",
+    "ja": "実行中の %1$d セッションの状態です。スイッチには次回保存する設定が表示されます。",
+    "ko": "실행 중인 세션 %1$d개의 로드 상태입니다. 스위치는 다음 저장 시 적용할 설정을 보여 줍니다."
   },
   "bots_skills_offline": {
     "zh-Hans": "暂无运行中的会话。会话启动后可查看实际加载状态。",

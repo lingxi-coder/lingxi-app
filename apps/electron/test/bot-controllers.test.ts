@@ -137,6 +137,26 @@ function editorApi(initial: BotUi, options: { persona?: string; update?: (patch:
   return { api: api as unknown as Pick<BotsApi, 'get' | 'update' | 'persona'>, state };
 }
 
+test('a same-tick save includes the chosen skill and its switch, without waiting for a catalog refresh', async () => {
+  const { api, state } = editorApi(bot());
+  const editor = new BotEditorController(api, 'b1', () => {});
+  await editor.load();
+  editor.setDraft({ skillProfile: { mode: 'custom', enabled: ['user/other'] } });
+  editor.addSkill({ name: 'ignored' }, 'discard this');
+  editor.removePendingSkill('ignored');
+  editor.addSkill({ name: 'demo', importKey: 'key' });
+  editor.addSkill({ name: 'manual', manualOnly: true });
+  editor.addSkill({ name: 'cannot-copy', requiresPlugin: true });
+  const saving = editor.save();
+  editor.addSkill({ name: 'late' });
+  await saving;
+  assert.deepEqual(state.updates, [[1, {
+    skillProfile: { mode: 'custom', enabled: ['user/demo', 'user/other'] },
+    skillAdditions: [{ name: 'demo', importKey: 'key' }, { name: 'manual', importKey: 'manual' }],
+  }]]);
+  assert.equal(editor.getSnapshot().draft.pendingSkills, undefined);
+});
+
 test('opening a Bot reads it and its persona into a draft that is not yet changed', async () => {
   const { api } = editorApi(bot());
   const records: BotUi[] = [];
@@ -224,8 +244,10 @@ test('when the record was written but the persona was not, trying again writes o
   const editor = new BotEditorController(api, 'b1', () => undefined);
   await editor.load();
   editor.setDraft({ name: 'Renamed', persona: 'new persona' });
+  editor.addSkill({ name: 'already-committed' }, 'Only write once');
   await editor.save();
   const failed = editor.getSnapshot();
+  assert.equal(failed.draft.pendingSkills, undefined);
   assert.deepEqual(failed.save, { kind: 'failed', message: 'The persona could not be written.' });
   assert.equal(failed.bot?.name, 'Renamed');
   assert.equal(failed.bot?.revision, 2);

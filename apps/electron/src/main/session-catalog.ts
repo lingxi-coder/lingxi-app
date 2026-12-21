@@ -558,9 +558,13 @@ export class ProjectSessionCatalog {
     return boundedOutput(await this.runOutput(realpathSync.native(projectPath), ['--bot-skills-json', ...folders]));
   }
 
-  /** Read desktop user commands and enabled plugin skills for explicit Bot import. */
-  async botSkillImports(): Promise<string> {
-    return boundedOutput(await this.runOutput(realpathSync.native(homedir()), ['--bot-skill-imports-json']));
+  /** Only the main process creates the private staging directory for a selected plugin prompt. */
+  async botSkillImports(request?: 'reserved' | 'personal' | { key: string; directory: string }): Promise<string> {
+    if (typeof request === 'object') {
+      return boundedOutput(await this.runOutput(realpathSync.native(request.directory), ['--bot-skill-export', request.key]));
+    }
+    return boundedOutput(await this.runOutput(realpathSync.native(homedir()),
+      ['--bot-skill-imports-json', ...(request ? ['--' + request] : [])]));
   }
 
   async projectSettings(projectPath: string, command: ProjectSettingsCommand, marketplaceSeedSignal?: AbortSignal) {

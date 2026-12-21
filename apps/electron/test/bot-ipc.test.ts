@@ -348,6 +348,24 @@ test('a Bot cannot be made with its sandbox on where the computer has none, and 
 
 // The mode, the activity and the skills to import
 
+test('a stale or partially failed skill save leaves both the profile and existing files intact', async t => {
+  const s = setup(t);
+  const { botId } = await s.call(CH_BOTS_CREATE, { name: 'Atomic' });
+  const skill = (name: string) => ({ name, description: name, instructions: 'Write notes' });
+  const patch = { skillAdditions: [skill('first'), skill('existing')], skillProfile: { mode: 'custom', enabled: ['user/first'] } };
+  await s.call(CH_BOTS_SKILL_CREATE, botId, skill('existing'));
+  await assert.rejects(s.call(CH_BOTS_UPDATE, botId, 1, patch), /already has a skill/);
+  assert.equal(s.store.get(botId).revision, 1);
+  assert.equal(s.store.get(botId).skillProfile, undefined);
+  await s.call(CH_BOTS_UPDATE, botId, 1, { name: 'Changed' });
+  await assert.rejects(s.call(CH_BOTS_UPDATE, botId, 1, { skillAdditions: [skill('late')] }), BotConflictError);
+  for (const invalid of [{ name: 'oops', importKey: '../outside' }, { ...skill('other'), path: 'bad' }, { ...skill('bad'), instructions: '' }]) {
+    await assert.rejects(s.call(CH_BOTS_UPDATE, botId, 2, { skillAdditions: [invalid] }));
+  }
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, botId), [{ name: 'existing', description: 'existing' }]);
+  assert.deepEqual(readdirSync(s.store.botDir(botId)).filter(name => name.startsWith('.skill-save-')), []);
+});
+
 test('the skill editor creates one private SKILL.md and rejects duplicate names and broken drafts', async t => {
   const s = setup(t);
   const one = await s.call(CH_BOTS_CREATE, { name: 'One' });

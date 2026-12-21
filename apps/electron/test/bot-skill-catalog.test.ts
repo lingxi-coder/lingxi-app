@@ -47,6 +47,7 @@ test('only explicitly chosen account prompts and no manual commands are selected
   const account = { ...ordinary, id: 'account/a/lingxi-skills:daily', name: 'lingxi-skills:daily', source: 'account' };
   const manual = { ...ordinary, id: 'bundled/debug', name: 'debug', manualOnly: true };
   const rows = [ordinary, account, manual];
+  assert.deepEqual([...selectedSkills({ mode: 'custom', enabled: [manual.id, 'debug', 'offline'] }, rows)], ['offline']);
   for (const mode of ['chat', 'code'] as const) {
     const selected = selectedSkills({ mode }, rows);
     assert.deepEqual([...selected], [ordinary.id]);

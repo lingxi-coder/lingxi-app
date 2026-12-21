@@ -1328,7 +1328,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       scheduled?.attachBots(bots);
       host.attachBots(new BotsUi({ desktop: command => desktop.execute(command),
         watchDesktop: (bot, directory, publish) => desktop.subscribe(bot,directory,publish), service: bots,
-        content: new BotContent(botStore, () => sessionCatalog.botSkillImports()), tasks, loginItem, workspaceRequests,
+        content: new BotContent(botStore, request => sessionCatalog.botSkillImports(request)), tasks, loginItem, workspaceRequests,
         market: new BotMarketHost({store:botStore,service:bots,accountToken:()=>account.getIdToken(),accountId:()=>account.snapshot().user?.uid??undefined,changed:()=>remotePolicy?.notifySessionsChanged()}) }));
     } catch (error) {
       diagnostics.add('warn', 'host', `bots unavailable: ${sanitizeDiagnostic(error)}`);

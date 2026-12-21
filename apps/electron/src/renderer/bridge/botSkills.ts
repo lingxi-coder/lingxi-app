@@ -17,6 +17,7 @@ export interface BotSkillsState {
   catalog?: BotSkillCatalog;
   catalogError?: string;
   available?: readonly BotSkillUi[];
+  pluginsUnavailable?: boolean;
   adding?: string;
   addError?: string;
   /** Unknown until the first read. */
@@ -44,13 +45,15 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     const request = ++this.request;
     this.update({ loading: true });
     const [files, catalog, imports] = await Promise.allSettled([
-      this.api.list(this.botId), this.api.catalog(this.botId), this.api.listImportable(),
+      this.api.list(this.botId), this.api.catalog(this.botId), this.api.inventory?.()
+        ?? this.api.listImportable().then(skills => ({ skills, pluginsUnavailable: false })),
     ]);
     if (request !== this.request) return;
     this.update({
       loading: false,
       available: files.status === 'fulfilled' && imports.status === 'fulfilled'
-        ? importCandidates(imports.value, files.value) : [],
+        ? importCandidates(imports.value.skills, files.value) : [],
+      pluginsUnavailable: imports.status === 'fulfilled' && imports.value.pluginsUnavailable,
       addError: imports.status === 'rejected' ? ipcErrorMessage(imports.reason) : undefined,
       ...(files.status === 'fulfilled' ? { skills: files.value, error: undefined } : { error: ipcErrorMessage(files.reason) }),
       ...(catalog.status === 'fulfilled' ? { catalog: catalog.value, catalogError: undefined }
@@ -59,6 +62,11 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
   }
 
   async openImport(): Promise<void> {
+    const state = this.getSnapshot();
+    if (state.available && !state.addError) {
+      this.update({ importing: { candidates: state.available, busy: undefined, error: undefined } });
+      return;
+    }
     this.update({ importing: { candidates: undefined, busy: undefined, error: undefined } });
     try {
       const [importable, present] = await Promise.all([this.api.listImportable(), this.api.list(this.botId)]);
@@ -81,7 +89,7 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
   async importSkill(key: string): Promise<BotSkillUi | undefined> {
     const { importing, available, adding } = this.getSnapshot();
     const candidates = importing?.candidates ?? available;
-    if (adding || !candidates?.some(item => (item.importKey ?? item.name) === key)) return;
+    if (adding || !candidates?.some(item => !item.requiresPlugin && (item.importKey ?? item.name) === key)) return;
     this.update({ adding: key, addError: undefined,
       importing: importing ? { ...importing, busy: key, error: undefined } : undefined });
     try {
@@ -132,10 +140,11 @@ export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSk
   const selected = new Set(profile.enabled);
   const legacy = new Set(profile.enabled.filter(name => !name.includes('/')));
   for (const entry of entries) {
-    if (legacy.has(entry.name)) {
+    if (legacy.has(entry.name) && entry.source !== 'account') {
       selected.delete(entry.name);
       selected.add(entry.id);
     }
+    if (entry.manualOnly) selected.delete(entry.id);
   }
   return selected;
 }

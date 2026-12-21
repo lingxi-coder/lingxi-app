@@ -42,6 +42,7 @@ import {
   type BotReachUi,
   type BotsLoginItemUi,
   type BotSessionRefUi,
+  type BotSkillAddition,
   type BotSessionsUi,
   type BotTasksUi,
   type BotUi,
@@ -52,6 +53,7 @@ import {
 import { isPermissionModeId } from '../host-utils.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { memoryName, skillName, type BotContent } from './content.js';
+import { DESKTOP_KEY } from './skillImports.js';
 import type { BotService } from './service.js';
 import { isBotId, parseSkillProfile, type BotAutoReply, type BotRecord, type BotSandbox, type BotScope } from './store.js';
 import { isTaskId } from './tasks.js';
@@ -171,8 +173,22 @@ function createRequest(value: unknown): BotCreateRequest {
   };
 }
 
+function skillAdditions(value: unknown): BotSkillAddition[] {
+  if (!Array.isArray(value) || !value.length || value.length > 1024) throw new Error('invalid skill additions');
+  return value.map(item => {
+    const input = plainObject(item, ['name', 'description', 'instructions', 'importKey']);
+    const name = skillName(input['name']);
+    if ('importKey' in input) {
+      plainObject(item, ['name', 'importKey']);
+      const key = text(input['importKey'], 'skill key');
+      return { name, importKey: DESKTOP_KEY.test(key) ? key : skillName(key) };
+    }
+    return { name, description: text(input['description'], 'description'), instructions: text(input['instructions'], 'instructions') };
+  });
+}
+
 function updateRequest(value: unknown): BotUpdateRequest {
-  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile']);
+  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile', 'skillAdditions']);
   const name = optionalText(request['name'], 'name');
   const description = optionalText(request['description'], 'description');
   const model = request['model'] === null ? null : optionalText(request['model'], 'model');
@@ -191,6 +207,7 @@ function updateRequest(value: unknown): BotUpdateRequest {
     ...(accepted !== undefined ? { acceptFrom: accepted } : {}),
     ...(remote !== undefined ? { remote } : {}),
     ...(request['skillProfile'] !== undefined ? { skillProfile: parseSkillProfile(request['skillProfile']) } : {}),
+    ...(request['skillAdditions'] !== undefined ? { skillAdditions: skillAdditions(request['skillAdditions']) } : {}),
     ...(bound !== undefined ? { workspaces: bound } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(scope !== undefined ? { scope } : {}),
@@ -312,7 +329,21 @@ export class BotsUi {
       [CH_BOTS_LIST]: async (): Promise<BotUi[]> => Promise.all(service.list().map(present)),
       [CH_BOTS_GET]: (id): Promise<BotUi> => present(service.get(botId(id))),
       [CH_BOTS_CREATE]: (request): Promise<BotUi> => present(service.create(createRequest(request))),
-      [CH_BOTS_UPDATE]: async (id, expectedRevision, patch): Promise<BotUi> => present(await service.update(botId(id), revision(expectedRevision), updateRequest(patch))),
+      [CH_BOTS_UPDATE]: async (id, expectedRevision, patch): Promise<BotUi> => {
+        const owner = botId(id);
+        const expected = revision(expectedRevision);
+        const { skillAdditions, ...changes } = updateRequest(patch);
+        if (!skillAdditions) return present(await service.update(owner, expected, changes));
+        const batch = await content.prepareSkills(owner, skillAdditions);
+        try {
+          const profile = changes.skillProfile;
+          if (profile?.mode === 'custom') {
+            const manual = new Set(batch.skills.filter(s => s.manualOnly).map(s => 'user/' + s.name));
+            profile.enabled = profile.enabled.filter(id => !manual.has(id));
+          }
+          return present(await service.update(owner, expected, changes, batch.publish));
+        } finally { await batch.dispose(); }
+      },
       [CH_BOTS_DELETE]: async (id): Promise<void> => { await service.delete(botId(id)); },
       [CH_BOTS_SESSION_OPEN]: (id, sessionId, transcriptPath, workspaceId): Promise<BotSessionRefUi> => this.openSession(id, sessionId, transcriptPath, true, workspaceId),
       [CH_BOTS_SESSIONS_LIST]: async (id): Promise<BotSessionsUi> => ({ sessions: await service.listSessions(botId(id)) }),
@@ -345,7 +376,7 @@ export class BotsUi {
         service.skillFilesChanged(owner);
         return imported;
       },
-      [CH_BOTS_SKILLS_IMPORTABLE]: () => content.listImportableSkills(),
+      [CH_BOTS_SKILLS_IMPORTABLE]: detailed => detailed === true ? content.importOptions() : content.listImportableSkills(),
       [CH_BOTS_TASKS_LIST]: (id): BotTasksUi => tasks.forOwner(botId(id)),
       [CH_BOTS_TASK_CANCEL]: (id, task): void => { tasks.cancelForOwner(botId(id), taskId(task)); },
       [CH_BOTS_WORKSPACE_REQUESTS_LIST]: (id): BotWorkspaceRequestUi[] => this.workspaceRequests(id),

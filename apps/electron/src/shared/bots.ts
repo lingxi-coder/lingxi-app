@@ -344,9 +344,11 @@ export interface BotSkillUi {
   chat?: boolean;
   code?: boolean;
   requiresPlugin?: boolean;
+  /** Only a pending move of a Bot copy shadowing a project skill. */
+  renameFrom?: string;
   /** Opaque desktop import option. Only the host knows its source path. */
   importKey?: string;
-  origin?: 'plugin' | 'command';
+  origin?: 'plugin' | 'command' | 'workflow';
   originalName?: string;
   manualOnly?: boolean;
   /** From the `SKILL.md` front matter. */
@@ -359,7 +361,7 @@ export interface BotSkillCreate {
   instructions: string;
 }
 
-export type BotSkillAddition = BotSkillCreate | { name: string; importKey: string };
+export type BotSkillAddition = BotSkillCreate | { name: string; importKey: string } | { name: string; renameFrom: string };
 export interface BotSkillInventory {
   reserved?: string[];
   skills: BotSkillUi[];
@@ -388,9 +390,15 @@ export interface BotSkillEntry extends BotSkillUi {
   code: boolean;
   /** Number of this Bot's responding sessions that admit this skill. */
   loaded: number;
+  /** Actual model-facing projections, before truncation of descriptions. */
+  listed?: number;
+  nameOnly?: number;
+  shadowsProject?: boolean;
+  conditional?: boolean;
 }
 
 export interface BotSkillCatalog {
+  managedOnly?: boolean;
   entries: BotSkillEntry[];
   sessions: number;
   pending?: 'applying' | 'waiting';
@@ -482,7 +490,7 @@ export interface BotsApi {
   };
   skills: {
     list(botId: string): Promise<BotSkillUi[]>;
-    catalog(botId: string): Promise<BotSkillCatalog>;
+    catalog(botId: string, folders?: readonly BotWorkspaceInputUi[], accountOnly?: boolean): Promise<BotSkillCatalog>;
     onChanged?(callback: (botId: string | null) => void): () => void;
     create(botId: string, skill: BotSkillCreate): Promise<BotSkillUi>;
     delete(botId: string, name: string): Promise<void>;

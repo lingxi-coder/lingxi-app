@@ -176,8 +176,12 @@ function createRequest(value: unknown): BotCreateRequest {
 function skillAdditions(value: unknown): BotSkillAddition[] {
   if (!Array.isArray(value) || !value.length || value.length > 1024) throw new Error('invalid skill additions');
   return value.map(item => {
-    const input = plainObject(item, ['name', 'description', 'instructions', 'importKey']);
+    const input = plainObject(item, ['name', 'description', 'instructions', 'importKey', 'renameFrom']);
     const name = skillName(input['name']);
+    if ('renameFrom' in input) {
+      plainObject(item, ['name', 'renameFrom']);
+      return { name, renameFrom: skillName(input['renameFrom']) };
+    }
     if ('importKey' in input) {
       plainObject(item, ['name', 'importKey']);
       const key = text(input['importKey'], 'skill key');
@@ -334,12 +338,13 @@ export class BotsUi {
         const expected = revision(expectedRevision);
         const { skillAdditions, ...changes } = updateRequest(patch);
         if (!skillAdditions) return present(await service.update(owner, expected, changes));
-        const batch = await content.prepareSkills(owner, skillAdditions, changes.workspaces);
+        const batch = await content.prepareSkills(owner, skillAdditions, changes.workspaces, true);
         try {
           const profile = changes.skillProfile;
           if (profile?.mode === 'custom') {
             const manual = new Set(batch.skills.filter(s => s.manualOnly).map(s => 'user/' + s.name));
-            profile.enabled = profile.enabled.filter(id => !manual.has(id));
+            const names = new Map(batch.skills.map((item, i) => ['user/' + skillAdditions[i]!.name, 'user/' + item.name]));
+            profile.enabled = [...new Set(profile.enabled.map(id => names.get(id) ?? id).filter(id => !manual.has(id)))];
           }
           return present(await service.update(owner, expected, changes, batch.publish));
         } finally { await batch.dispose(); }
@@ -354,7 +359,7 @@ export class BotsUi {
       [CH_BOTS_MEMORY_WRITE]: async (id, name, body): Promise<void> => { await content.writeMemory(botId(id), memoryName(name), text(body, 'memory content')); },
       [CH_BOTS_MEMORY_DELETE]: async (id, name): Promise<void> => { await content.deleteMemory(botId(id), memoryName(name)); },
       [CH_BOTS_SKILLS_LIST]: (id) => content.listSkills(botId(id)),
-      [CH_BOTS_SKILLS_CATALOG]: (id) => service.skillCatalog(botId(id)),
+      [CH_BOTS_SKILLS_CATALOG]: (id, folders, accountOnly) => service.skillCatalog(botId(id), workspaces(folders), accountOnly === true),
       [CH_BOTS_SKILL_CREATE]: async (id, input) => {
         const owner = botId(id);
         const draft = plainObject(input, ['name', 'description', 'instructions']);

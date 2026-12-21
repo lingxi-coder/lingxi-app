@@ -275,7 +275,7 @@ export class BotContent {
     return ['---', 'name: ' + name, 'description: ' + JSON.stringify(input.description.trim()), '---', input.instructions.trim(), ''].join('\n');
   }
 
-  private async stageSkill(stage: string, input: BotSkillAddition, inventory: ImportInventory): Promise<BotSkillUi> {
+  private async stageSkill(stage: string, input: Exclude<BotSkillAddition, { renameFrom: string }>, inventory: ImportInventory): Promise<BotSkillUi> {
     const key = 'importKey' in input ? input.importKey : undefined;
     const item = key && this.desktopImports ? inventory.choices.find(choice => choice.importKey === key) : undefined;
     if (key && this.desktopImports && !item) throw new BotContentNotFoundError('skill');
@@ -303,14 +303,14 @@ export class BotContent {
     const fields = frontMatter(await readHead(join(staging, 'SKILL.md')));
     const description = item?.description ?? fields['description'];
     const manualOnly = item ? item.manualOnly : /^(true|yes|on|1)$/i.test(fields['disable-model-invocation'] ?? '');
-    const sourceInfo = item?.originalName ? { originalName: item.originalName, importKey: item.importKey } : {};
-    if (item?.originalName) writeFileAtomic(join(staging, SOURCE_INFO), JSON.stringify(sourceInfo));
+    const sourceInfo = item?.importKey ? { originalName: item.originalName ?? item.name, importKey: item.importKey } : {};
+    if (item?.importKey) writeFileAtomic(join(staging, SOURCE_INFO), JSON.stringify(sourceInfo));
     return { name, ...sourceInfo, ...(description ? { description } : {}), ...(manualOnly ? { manualOnly: true } : {}) };
   }
 
   /** Prepare outside the watched tree. Only publish from the revision-checked
    * record update, with a rollback if the record cannot be written. */
-  async prepareSkills(botId: string, additions: readonly BotSkillAddition[], folders?: readonly BotWorkspaceInput[]) {
+  async prepareSkills(botId: string, additions: readonly BotSkillAddition[], folders?: readonly BotWorkspaceInput[], reconcileDraft = false) {
     const directory = this.skillsDirectory(botId);
     const imports = additions.filter(item => 'importKey' in item);
     const keys = imports.map(item => item.importKey).filter(key => DESKTOP_KEY.test(key));
@@ -321,24 +321,56 @@ export class BotContent {
       const exportDir = join(stage, '.exports');
       if (keys.length) await mkdir(exportDir, { mode: 0o700 });
       const inventory = await this.importInventory(keys.length ? { keys, directory: exportDir } : imports.length ? 'personal' : 'reserved');
+      const moves = new Map<string, BotSkillUi>();
       if (this.catalog) {
         const catalog = await this.catalog(botId, folders);
+        if (catalog.managedOnly) throw new Error('The current policy does not allow adding local Bot skills.');
+        const present = await this.listSkills(botId);
+        const copied = new Set(present.flatMap(row => row.importKey ? [row.importKey] : []));
+        if (imports.some(row => copied.has(row.importKey))) throw new Error('This skill has already been imported.');
         const names = workspaceSkillNames(catalog.entries);
-        inventory.choices = assignSkillNames(inventory.choices, [...inventory.reserved, ...names]);
+        // A move is offered only for a real Bot directory that masks a
+        // project skill. Keep assets and import metadata in that directory.
+        const occupied = new Set([...inventory.reserved, ...names, ...present.map(row => row.name)]);
+        for (const item of additions) {
+          if (!('renameFrom' in item)) continue;
+          const from = skillName(item.renameFrom);
+          const name = skillName(item.name);
+          const row = catalog.entries.find(e => e.source === 'user' && e.name === from && e.shadowsProject);
+          if (!row || !present.some(s => s.name === from) || occupied.has(name) || moves.has(from)) {
+            throw new Error('Skill name conflict changed. Refresh the skill list.');
+          }
+          moves.set(from, { name, renameFrom: from, manualOnly: row.manualOnly });
+          occupied.add(name);
+        }
+        inventory.choices = assignSkillNames(inventory.choices, occupied);
         for (const name of names) inventory.reserved.add(name);
       }
-      for (const input of additions) skills.push(await this.stageSkill(stage, input, inventory));
+      for (const input of additions) {
+        if ('renameFrom' in input) {
+          const move = moves.get(input.renameFrom);
+          if (!move) throw new Error('Skill move unavailable');
+          skills.push(move);
+          continue;
+        }
+        // The project can be bound after an import was queued. The editor
+        // commits by immutable source key and maps any new name in one save.
+        const request = reconcileDraft && 'importKey' in input && this.desktopImports ? { ...input, name: '' } : input;
+        skills.push(await this.stageSkill(stage, request, inventory));
+      }
       const publish = () => {
-        const moved: string[] = [];
+        const moved: Array<{ source: string; target: string }> = [];
         const rollback = () => {
-          for (const name of moved.reverse()) renameSync(join(directory, name), join(stage, name));
+          for (const { source, target } of moved.reverse()) renameSync(target, source);
         };
         try {
-          for (const { name } of skills) {
+          for (const { name, renameFrom } of skills) {
+            const source = renameFrom ? join(directory, renameFrom) : join(stage, name);
             const target = join(directory, name);
             if (lstatSync(target, { throwIfNoEntry: false })) throw new Error('The Bot already has a skill named ' + name + '.');
-            renameSync(join(stage, name), target);
-            moved.push(name);
+            if (!lstatSync(source).isDirectory()) throw new Error('Missing skill folder');
+            renameSync(source, target);
+            moved.push({ source, target });
           }
           return rollback;
         } catch (error) { rollback(); throw error; }

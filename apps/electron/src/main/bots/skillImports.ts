@@ -33,12 +33,12 @@ export async function desktopInventory(home: string, read: DesktopImportReader, 
   const reserved = new Set<string>(data.reserved);
   const commands = await realpath(join(home, 'commands')).catch(() => undefined);
   for (const row of data.imports) {
-    if (!row || !['personal', 'plugin', 'command'].includes(row.source)
+    if (!row || !['personal', 'plugin', 'command', 'workflow'].includes(row.source)
       || typeof row.name !== 'string' || !row.name.trim() || typeof row.chat !== 'boolean' || typeof row.code !== 'boolean') continue;
     const personal = row.source === 'personal';
     let path: string | undefined;
     let key: string;
-    if (row.source === 'plugin') {
+    if (row.source === 'plugin' || row.source === 'workflow') {
       if (typeof row.key !== 'string' || !DESKTOP_KEY.test(row.key)) continue;
       key = row.key;
     } else {

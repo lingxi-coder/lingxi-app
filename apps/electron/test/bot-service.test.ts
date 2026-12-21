@@ -45,7 +45,9 @@ function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptio
   let sandbox: BotSandboxAvailability = { available: true };
   const controllers = new Set<string>();
   const liveRuntimes = new Map<string, any>();
+  let catalogChanged: ((id: string) => void) | undefined;
   const runtimes: BotRuntimes = {
+    onSkillCatalogChanged: cb => { catalogChanged = cb; },
     newSession: async (projectPath, model, owner) => {
       calls.push(['newSession', projectPath, model, { mode: owner.mode, projectId: owner.projectId, draftKey: owner.draftKey }]);
       const ref = { projectPath, sessionId: nextSession };
@@ -94,7 +96,7 @@ function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptio
     ...options,
   });
   return {
-    ...f, service, calls, warnings, catalogs, liveRuntimes,
+    ...f, service, calls, warnings, catalogs, liveRuntimes, catalogChanged,
     /** Make a session the controller of a Bot's routines. */
     controllerOf(workspace: string, sessionId: string) { controllers.add(`${workspace}:${sessionId}`); },
     /** The id the next new session is given, and whether starting one fails after it has its id. */
@@ -959,6 +961,15 @@ async function launchedChat(s: ReturnType<typeof setup>, mode: 'read' | 'write' 
   s.calls.length = 0;
   return { ...bound, runtime };
 }
+
+test('a recovered Bot with an unknown applied profile reconciles without a new save', async t => {
+  const s = setup(t);
+  const { runtime } = await launchedChat(s);
+  Object.assign(runtime, { needsBotReconciliation: true });
+  s.catalogChanged!(SESSION);
+  await s.service.settled();
+  assert.equal(s.asked('restart').length, 1);
+});
 
 test('skill changes restart only the owning Bot and preserve the transcript mode', async t => {
   const s = setup(t);

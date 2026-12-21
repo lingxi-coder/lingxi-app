@@ -956,6 +956,62 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "スキルの選択が 1 MiB を超えています。選択を減らして保存してください。",
     "ko": "선택한 스킬 목록이 1 MiB를 초과합니다. 스킬 수를 줄인 후 저장하세요."
   },
+  "bots_skills_not_listed": {
+    "zh-Hans": "已注册，当前未向模型列出",
+    "zh-Hant": "已註冊，目前未向模型列出",
+    "en": "Registered, currently hidden from the model listing",
+    "ja": "登録済み、現在はモデルの一覧に非表示",
+    "ko": "등록됨, 현재 모델 목록에서 숨김"
+  },
+  "bots_skills_name_only": {
+    "zh-Hans": "仅列出名称的会话 %1$d 个",
+    "zh-Hant": "僅列出名稱的工作階段 %1$d 個",
+    "en": "Name only in %1$d sessions",
+    "ja": "名前のみ表示するセッション %1$d 件",
+    "ko": "이름만 표시되는 세션 %1$d개"
+  },
+  "bots_skills_managed": {
+    "zh-Hans": "当前管理策略限制个人、项目和账号技能，无法新建或导入本地副本。",
+    "zh-Hant": "目前的管理政策限制個人、專案和帳號技能，無法建立或匯入本機副本。",
+    "en": "Managed settings restrict personal, project and account skills. Creating or importing local copies is unavailable.",
+    "ja": "管理設定により個人、プロジェクト、アカウントのスキルが制限されています。ローカルへの作成とインポートはできません。",
+    "ko": "관리 정책이 개인, 프로젝트 및 계정 스킬을 제한합니다. 로컬 사본을 만들거나 가져올 수 없습니다."
+  },
+  "bots_skills_workflow": {
+    "zh-Hans": "工作流",
+    "zh-Hant": "工作流程",
+    "en": "Workflow",
+    "ja": "ワークフロー",
+    "ko": "워크플로"
+  },
+  "bots_skills_workflow_host": {
+    "zh-Hans": "需要原工作流环境，无法单独复制为技能",
+    "zh-Hant": "需要原工作流程環境，無法單獨複製為技能",
+    "en": "Requires the original workflow environment. Cannot be copied as a standalone skill.",
+    "ja": "元のワークフロー環境が必要です。単独のスキルとしてコピーできません。",
+    "ko": "원본 워크플로 환경이 필요하여 독립 스킬로 복사할 수 없습니다."
+  },
+  "bots_skills_shadows_project": {
+    "zh-Hans": "与项目技能同名，当前使用 Bot 副本",
+    "zh-Hant": "與專案技能同名，目前使用 Bot 副本",
+    "en": "The Bot copy takes precedence over a project skill of the same name",
+    "ja": "同名のプロジェクトスキルより Bot のコピーが優先されます",
+    "ko": "동일한 이름의 프로젝트 스킬보다 Bot 사본이 우선합니다"
+  },
+  "bots_skills_conditional": {
+    "zh-Hans": "匹配文件后列出",
+    "zh-Hant": "比對到檔案後列出",
+    "en": "Listed after a file matches",
+    "ja": "ファイルが一致すると表示",
+    "ko": "파일이 일치하면 표시"
+  },
+  "bots_skills_rename_copy": {
+    "zh-Hans": "重命名 Bot 副本",
+    "zh-Hant": "重新命名 Bot 副本",
+    "en": "Rename Bot copy",
+    "ja": "Bot のコピーを改名",
+    "ko": "Bot 사본 이름 변경"
+  },
   "bots_skills_command_only": {
     "zh-Hans": "仅限命令，Skill 工具不可调用",
     "zh-Hant": "僅限命令，Skill 工具無法呼叫",

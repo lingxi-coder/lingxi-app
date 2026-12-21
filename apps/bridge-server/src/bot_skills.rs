@@ -1,7 +1,9 @@
 //! Bot skill templates and the model-facing state of a running Bot.
 //! A template selects skills only. It never changes the transcript's conversation mode.
 use command_api::{CommandRegistry, SlashCommand, SlashCommandKind};
-use harness_runtime::desktop::{desktop_skill_preview, mode_allows_skill, skill_tool_supports};
+#[cfg(test)]
+use harness_runtime::desktop::desktop_skill_preview;
+use harness_runtime::desktop::{desktop_skill_sources, mode_allows_skill, skill_tool_supports};
 use lingxi_core::host::session_context::ConversationMode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -122,15 +124,44 @@ impl Profile {
 /// an extra root of a single registry would shadow same-named project skills.
 pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Result<String> {
     let mut skills = BTreeMap::new();
+    let mut managed_only = false;
+    let mut incomplete = false;
     for root in std::iter::once(cwd).chain(folders.iter().map(PathBuf::as_path)) {
-        let registry = desktop_skill_preview(home, root).await?;
-        for row in rows(&registry, false) {
-            skills
+        let mut sources = desktop_skill_sources(home, root).await?;
+        managed_only |= sources.managed_only;
+        incomplete |= sources.incomplete;
+        incomplete |= !imports::preview_plugins(&mut sources).await;
+        // The Runtime resolves collisions before exposing its registry. Keep
+        // that ordering and flag a newly bound project with a hidden namesake.
+        let mut project_names = HashSet::new();
+        if !sources.managed_only {
+            let project = root.join(branding::DOT_DIR).join("skills");
+            if let Ok(mut dirs) = tokio::fs::read_dir(project).await {
+                while let Some(item) = dirs.next_entry().await? {
+                    if item.file_type().await?.is_dir() && item.path().join("SKILL.md").is_file() {
+                        project_names.insert(item.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        for row in rows(&sources.registry, false) {
+            let current = skills
                 .entry(row["id"].as_str().unwrap().to_owned())
                 .or_insert(row);
+            if current["source"] == "user"
+                && current["name"]
+                    .as_str()
+                    .is_some_and(|name| project_names.contains(name))
+            {
+                current["shadowsProject"] = true.into();
+            }
         }
     }
-    Ok(serde_json::json!({"botSkills": skills.into_values().collect::<Vec<_>>()}).to_string())
+    Ok(
+        serde_json::json!({"botSkills": skills.into_values().collect::<Vec<_>>(),
+        "managedOnly": managed_only, "incomplete": incomplete})
+        .to_string(),
+    )
 }
 
 fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
@@ -154,6 +185,7 @@ fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
                 "workspaceKey": project.map(path_key),
                 "description": description(command),
                 "commandOnly": !skill_tool_supports(command),
+                "conditional": command.paths.is_some(),
                 "source": source(command),
                 "manualOnly": command.disable_model_invocation,
                 "chat": in_template(command, ConversationMode::Chat),
@@ -164,8 +196,26 @@ fn rows(registry: &CommandRegistry, live: bool) -> Vec<serde_json::Value> {
         .collect()
 }
 
-pub(crate) fn catalog(registry: &CommandRegistry) -> String {
-    serde_json::json!({"botSkills": rows(registry, true)}).to_string()
+pub(crate) fn catalog(
+    registry: &CommandRegistry,
+    listing: Option<&orchestrator::prompt::skill_listing::SkillListingSnapshot>,
+    request_id: Option<&str>,
+) -> String {
+    let mut entries = rows(registry, true);
+    let names = listing
+        .into_iter()
+        .flat_map(|snapshot| &snapshot.entries)
+        .filter_map(|entry| Some((entry.name.string_at("")?, entry.is_name_only)))
+        .collect::<BTreeMap<_, _>>();
+    for row in &mut entries {
+        let visible = row["name"]
+            .as_str()
+            .and_then(|name| names.get(name))
+            .copied();
+        row["listed"] = visible.is_some().into();
+        row["nameOnly"] = visible.unwrap_or(false).into();
+    }
+    serde_json::json!({"botSkills": entries, "incomplete": listing.is_none(), "requestId": request_id}).to_string()
 }
 
 mod imports;

@@ -90,6 +90,7 @@ export class AccountSkillsService {
   botLibrary() {
     if (!this.state.enabled || !this.state.owner || !this.file) return undefined;
     return {
+      revision: this.state.revision,
       scope: createHash('sha256').update(this.file).digest('base64url').slice(0, 22),
       skills: this.state.skills.filter(skill => skill.enabled),
     };

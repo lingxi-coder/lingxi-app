@@ -150,3 +150,39 @@ test('opening settings waits for a superseding session refresh and shares plugin
   assert.equal(discoveries, 1);
   stop?.();
 });
+
+test('counts registry, listing and name-only separately and keeps host policy visible', async () => {
+  const base = entry('notes', true);
+  const result = await collectBotSkills(async () => JSON.stringify({ botSkills: [], managedOnly: true }),
+    [read({ ...base, listed: false }), read({ ...base, listed: true, nameOnly: true })]);
+  assert.equal(result.managedOnly, true);
+  const item = result.entries[0]!;
+  assert.deepEqual([item.loaded, item.listed, item.nameOnly], [2, 1, 1]);
+});
+
+test('Bot-owned names and plugin identity remain distinct across draft and account refresh', async () => {
+  let notify: ((id: string | null) => void) | undefined;
+  let scans = 0, fileReads = 0;
+  const reads: boolean[] = [];
+  const plugin = { name: 'demo-weekly', originalName: 'demo:weekly', origin: 'plugin' as const, importKey: 'desktop:' + '1'.repeat(64) };
+  const panel = new BotSkillsController({
+    list: async () => { fileReads++; return [{ name: 'demo-weekly' }]; },
+    listImportable: async () => { scans++; return [plugin]; },
+    catalog: async (_, folders, accountOnly) => {
+      assert.equal(folders?.[0]?.path, '/new');
+      reads.push(!!accountOnly);
+      return { entries: [], sessions: 0, incomplete: false };
+    },
+    onChanged: callback => { notify = callback; return () => { notify = undefined; }; },
+    create: async (_, { name }) => ({ name }), delete: async () => {}, importFromUser: async (_, name) => ({ name }),
+  }, 'bot');
+  panel.setDraftFolders([{ path: '/new', mode: 'read' }]);
+  const stop = panel.watch();
+  await panel.load();
+  notify!(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [false, true]);
+  assert.deepEqual([scans, fileReads], [1, 1]);
+  assert.deepEqual(panel.getSnapshot().available, [{ ...plugin, name: 'my-demo-weekly' }]);
+  stop?.();
+});

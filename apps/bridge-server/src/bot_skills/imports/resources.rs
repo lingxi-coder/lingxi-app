@@ -35,6 +35,7 @@ pub(super) fn regular_file(root: &Path, relative: &Path) -> Result<fs::Metadata>
 }
 
 pub(super) struct Plan {
+    entry: PathBuf,
     markdown: String,
     files: BTreeMap<PathBuf, PathBuf>,
     bytes: u64,
@@ -44,6 +45,11 @@ pub(super) struct Plan {
 impl Plan {
     fn add(&mut self, root: &Path, relative: &str, plugin_root: bool) -> Result<()> {
         let relative = Path::new(relative);
+        // A reference to our own entry is already satisfied by the exported
+        // SKILL.md. Do not relax component checks for any other skill.
+        if !plugin_root && root.join(relative) == self.entry {
+            return Ok(());
+        }
         ensure!(
             relative.components().count() <= 8,
             "Resource nested too deeply"
@@ -225,6 +231,7 @@ pub(super) fn plan<'a>(
     }
     let markdown = normalized.replace(ROOT, &format!("{SKILL}/plugin-assets"));
     let mut plan = Plan {
+        entry: entry.to_owned(),
         bytes: markdown.len() as u64,
         markdown,
         files: BTreeMap::new(),
@@ -260,6 +267,16 @@ pub(super) fn plan<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_reference_does_not_require_a_plugin() {
+        let root = tempfile::tempdir().unwrap();
+        let entry = root.path().join("SKILL.md");
+        let body = "Read SKILL.md or see [this file](./SKILL.md).";
+        fs::write(&entry, body).unwrap();
+        let plan = plan(root.path(), &entry, body, "demo", std::iter::empty()).unwrap();
+        assert!(plan.files.is_empty());
+    }
 
     #[test]
     fn standalone_prompt_keeps_only_selected_static_dependencies() {

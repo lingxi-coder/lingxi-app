@@ -99,13 +99,17 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     const pending = draft.pendingSkills ?? [];
     if (skill.requiresPlugin || pending.some(item => item.skill.name !== previousName && item.skill.name === skill.name)) return;
     if (previousName && !pending.some(item => item.skill.name === previousName && 'instructions' in item.request)) return;
-    const request = instructions === undefined
+    const request = skill.renameFrom ? { name: skill.name, renameFrom: skill.renameFrom } : instructions === undefined
       ? { name: skill.name, importKey: skill.importKey ?? skill.name }
       : { name: skill.name, description: skill.description ?? '', instructions };
     const profile = draft.skillProfile;
     const selected = new Set(profile?.mode === 'custom' ? profile.enabled : []);
     // Editing a disabled draft must leave it off, including after a rename.
-    const enable = previousName === undefined || selected.delete('user/' + previousName);
+    let enable = previousName === undefined || selected.delete('user/' + previousName);
+    if (skill.renameFrom) {
+      const legacy = selected.delete(skill.renameFrom);
+      enable = selected.delete('user/' + skill.renameFrom) || legacy;
+    }
     if (enable && !skill.manualOnly) selected.add('user/' + skill.name);
     this.setDraft({
       pendingSkills: previousName
@@ -120,10 +124,12 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     const profile = draft.skillProfile;
     const id = 'user/' + name;
     const wasSelected = bot?.skillProfile?.mode === 'custom' && bot.skillProfile.enabled.includes(id);
+    const from = draft.pendingSkills?.find(item => item.skill.name === name)?.skill.renameFrom;
+    const enabled = new Set(profile?.mode === 'custom' ? profile.enabled : []);
+    if (!wasSelected && enabled.delete(id) && from) enabled.add('user/' + from);
     this.setDraft({
       pendingSkills: draft.pendingSkills?.filter(item => item.skill.name !== name),
-      ...(profile?.mode === 'custom' && !wasSelected
-        ? { skillProfile: customSkills(new Set(profile.enabled.filter(value => value !== id))) } : {}),
+      ...(profile?.mode === 'custom' && !wasSelected ? { skillProfile: customSkills(enabled) } : {}),
     });
   }
 

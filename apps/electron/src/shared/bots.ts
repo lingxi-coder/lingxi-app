@@ -71,6 +71,7 @@ export const CH_BOTS_SKILLS_CHANGED = 'lingxi:bots:skills:changed';
 export const CH_BOTS_SKILL_DELETE = 'lingxi:bots:skills:delete';
 /** Invoke(`botId: string, name: string`) → `BotSkillUi`. Copies `~/.lingxi/skills/<name>` into the Bot once; the copy is not kept in step. */
 export const CH_BOTS_SKILL_IMPORT = 'lingxi:bots:skills:import';
+export const CH_BOTS_SKILL_CREATE = 'lingxi:bots:skills:create';
 /** Invoke → `BotSkillUi[]`. The skills of the owner's own configuration that can be copied into a Bot. */
 export const CH_BOTS_SKILLS_IMPORTABLE = 'lingxi:bots:skills:importable';
 /** Invoke(`botId: string`) → `BotTasksUi`. The tasks the Bot was given and the ones it handed to other Bots. */
@@ -338,8 +339,19 @@ export interface BotMemoryEntryUi {
 
 export interface BotSkillUi {
   name: string;
+  /** Opaque desktop import option. Only the host knows its source path. */
+  importKey?: string;
+  origin?: 'plugin' | 'command';
+  originalName?: string;
+  manualOnly?: boolean;
   /** From the `SKILL.md` front matter. */
   description?: string;
+}
+
+export interface BotSkillCreate {
+  name: string;
+  description: string;
+  instructions: string;
 }
 
 /** Chat and Code are skill templates only. The conversation keeps its own fixed mode. */
@@ -449,7 +461,8 @@ export interface BotsApi {
   skills: {
     list(botId: string): Promise<BotSkillUi[]>;
     catalog(botId: string): Promise<BotSkillCatalog>;
-    onChanged?(callback: (botId: string) => void): () => void;
+    onChanged?(callback: (botId: string | null) => void): () => void;
+    create(botId: string, skill: BotSkillCreate): Promise<BotSkillUi>;
     delete(botId: string, name: string): Promise<void>;
     importFromUser(botId: string, name: string): Promise<BotSkillUi>;
     /** What `importFromUser` can copy: the skills of the owner's configuration, whatever the Bot has. */

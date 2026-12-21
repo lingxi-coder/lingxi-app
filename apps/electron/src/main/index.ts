@@ -708,8 +708,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       ready: () => account.execute({ type: 'status' }),
       account: () => account.snapshot().user?.uid ?? 'local',
     },
-    accountSkills: (projectPath, sessionId) => bots?.ownsSession({projectPath, sessionId})
-      ? undefined : accountSkills?.runtimePayload(),
+    accountSkills: (projectPath, sessionId) => {
+      const botId = bots?.botIdForSession({ projectPath, sessionId });
+      return botId ? bots!.accountSkillPayload(botId) : accountSkills?.runtimePayload();
+    },
     getTelemetryConfig: () => settings.getTelemetryConfig(),
     telemetryUploads,
     // A Bot's working directory is not a project: it has its own configuration home and grants.
@@ -1312,6 +1314,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         openProject: (sessionId) => manager.get(sessionId)?.projectPath,
         changed: () => remotePolicy?.notifySessionsChanged(),
         skillsChanged: botId => host?.sendToWindows(CH_BOTS_SKILLS_CHANGED, botId),
+        accountLibrary: () => accountSkills?.botLibrary(),
         deleted: (botId) => { desktop.removeBot(botId); workspaceRequests.dropBot(botId); },
         teamRevoking: (botId) => teamConnector?.botChanged(botId),
         catalogFor: (configHome) => new ProjectSessionCatalog({ ...catalogOptions, configHome }),
@@ -1324,7 +1327,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       });
       scheduled?.attachBots(bots);
       host.attachBots(new BotsUi({ desktop: command => desktop.execute(command),
-        watchDesktop: (bot, directory, publish) => desktop.subscribe(bot,directory,publish), service: bots, content: new BotContent(botStore), tasks, loginItem, workspaceRequests,
+        watchDesktop: (bot, directory, publish) => desktop.subscribe(bot,directory,publish), service: bots,
+        content: new BotContent(botStore, () => sessionCatalog.botSkillImports()), tasks, loginItem, workspaceRequests,
         market: new BotMarketHost({store:botStore,service:bots,accountToken:()=>account.getIdToken(),accountId:()=>account.snapshot().user?.uid??undefined,changed:()=>remotePolicy?.notifySessionsChanged()}) }));
     } catch (error) {
       diagnostics.add('warn', 'host', `bots unavailable: ${sanitizeDiagnostic(error)}`);

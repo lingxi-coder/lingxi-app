@@ -13,6 +13,7 @@ function entries(json: string, live: boolean): BotSkillEntry[] {
       || (live && typeof row.loaded !== 'boolean')) throw new Error('Invalid Bot skill');
     unique.set(row.id, {
       id: row.id, name: row.name, source: row.source, chat: row.chat, code: row.code,
+      ...(row.manualOnly === true ? { manualOnly: true } : {}),
       ...(typeof row.workspace === 'string' && row.workspace ? { workspace: row.workspace } : {}),
       ...(typeof row.description === 'string' && row.description ? { description: row.description } : {}),
       loaded: live && row.loaded ? 1 : 0,

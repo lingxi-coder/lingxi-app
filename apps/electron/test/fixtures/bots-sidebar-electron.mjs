@@ -386,6 +386,22 @@ try {
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-skill-state'), el => el.textContent)`),
     ['Loaded', 'Loaded in 1 of 2', 'Not loaded']);
   assert.equal(await enabled('local-app'), true);
+  const filterSkills = value => run(`(() => {
+    const filter = document.querySelector('.bots-skill-filters select');
+    filter.value = '${value}';
+    filter.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await filterSkills('chat');
+  assert.equal(await shown(skillSwitch('local-app')), false);
+  assert.equal(await enabled('document-authoring'), true);
+  await filterSkills('available');
+  assert.equal(await shown('.bots-skill-selection [aria-label="Add daily-agenda"]'), true);
+  await filterSkills('all');
+  assert.equal(await enabled('local-app'), true, 'a display filter must not edit the template');
+  await run(`Array.from(document.querySelectorAll('.bots-skills-toolbar button')).find(button => button.textContent === 'New skill').click()`);
+  await wait(`document.querySelector('.bots-skill-editor textarea')`);
+  await click('dialog.bots-prompt [aria-label="Close"]');
+  await wait(`!document.querySelector('.bots-skill-editor')`);
   await click('.bots-skills-modes button:first-child');
   assert.equal(await enabled('local-app'), false);
   assert.equal(await enabled('document-authoring'), true);

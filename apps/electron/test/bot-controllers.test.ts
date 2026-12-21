@@ -410,6 +410,7 @@ const OWNER_SKILLS: BotSkillUi[] = [{ name: 'commit', description: 'Write a comm
 function skillsApi(present: BotSkillUi[], importable: BotSkillUi[], options: { importError?: Error; deleteError?: Error } = {}) {
   const calls = { imports: [] as string[], deletes: [] as string[] };
   const api: BotsApi['skills'] = {
+    async create(_botId, { name, description }) { return { name, description }; },
     async catalog() { return { entries: [], sessions: 0, incomplete: false }; },
     async list() { return present.map((skill) => ({ ...skill })); },
     async listImportable() { return importable.map((skill) => ({ ...skill })); },
@@ -474,6 +475,17 @@ test('an import that fails keeps the choice open and says why', async () => {
   assert.equal(importing?.error, 'This skill is too large.');
   assert.equal(importing?.busy, undefined);
   assert.deepEqual(importing?.candidates?.map((skill) => skill.name), ['commit', 'review', 'translate']);
+});
+
+test('an available Desktop skill can be added directly and disappears from suggestions', async () => {
+  const { api, calls } = skillsApi([], OWNER_SKILLS);
+  const controller = new BotSkillsController(api, 'b1');
+  await controller.load();
+  assert.deepEqual(controller.getSnapshot().available?.map(row => row.name), ['commit', 'review', 'translate']);
+  await controller.importSkill('translate');
+  assert.deepEqual(calls.imports, ['translate']);
+  assert.deepEqual(controller.getSnapshot().available?.map(row => row.name), ['commit', 'review']);
+  assert.deepEqual(controller.getSnapshot().skills?.map(row => row.name), ['translate']);
 });
 
 test('skills are deleted only after the owner confirms', async () => {

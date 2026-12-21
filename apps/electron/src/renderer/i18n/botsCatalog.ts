@@ -893,6 +893,90 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "記憶を削除",
     "ko": "기억 삭제"
   },
+  "bots_skills_personal": {
+    "zh-Hans": "我的技能",
+    "zh-Hant": "我的技能",
+    "en": "My skills",
+    "ja": "自分のスキル",
+    "ko": "내 스킬"
+  },
+  "bots_skills_command": {
+    "zh-Hans": "我的命令",
+    "zh-Hant": "我的命令",
+    "en": "My commands",
+    "ja": "自分のコマンド",
+    "ko": "내 명령"
+  },
+  "bots_skills_filter": {
+    "zh-Hans": "按适用模式筛选",
+    "zh-Hant": "依適用模式篩選",
+    "en": "Filter by mode",
+    "ja": "モードで絞り込む",
+    "ko": "모드별 필터"
+  },
+  "bots_skills_show_all": {
+    "zh-Hans": "全部技能",
+    "zh-Hant": "所有技能",
+    "en": "All skills",
+    "ja": "すべてのスキル",
+    "ko": "전체 스킬"
+  },
+  "bots_skills_available": {
+    "zh-Hans": "可添加",
+    "zh-Hant": "可新增",
+    "en": "Available to add",
+    "ja": "追加可能",
+    "ko": "추가 가능"
+  },
+  "bots_skills_add": {
+    "zh-Hans": "添加",
+    "zh-Hant": "新增",
+    "en": "Add",
+    "ja": "追加",
+    "ko": "추가"
+  },
+  "bots_skills_create": {
+    "zh-Hans": "新建技能",
+    "zh-Hant": "建立技能",
+    "en": "New skill",
+    "ja": "スキルを作成",
+    "ko": "새 스킬"
+  },
+  "bots_skills_manual": {
+    "zh-Hans": "仅限手动调用",
+    "zh-Hant": "僅限手動呼叫",
+    "en": "Manual only",
+    "ja": "手動のみ",
+    "ko": "수동 전용"
+  },
+  "bots_skills_instructions": {
+    "zh-Hans": "技能指令",
+    "zh-Hant": "技能指示",
+    "en": "Skill instructions",
+    "ja": "スキルの指示",
+    "ko": "스킬 지침"
+  },
+  "bots_skills_duplicate": {
+    "zh-Hans": "已有同名技能，请换一个名称。",
+    "zh-Hant": "已有同名技能，請換一個名稱。",
+    "en": "Choose a name that is not already in use.",
+    "ja": "別のスキル名を入力してください。",
+    "ko": "이미 사용 중인 이름입니다. 다른 이름을 입력하세요."
+  },
+  "bots_skills_name_hint": {
+    "zh-Hans": "用英文字母或数字开头，可包含短横线、下划线和单个句点。",
+    "zh-Hant": "以英文字母或數字開頭，可包含連字號、底線和單一英文句點。",
+    "en": "Start with a letter or number. Hyphens, underscores and single dots are allowed.",
+    "ja": "半角英数字で始めてください。ハイフン、下線、単独のピリオドも使えます。",
+    "ko": "영문자 또는 숫자로 시작하세요. 하이픈, 밑줄, 단일 마침표를 사용할 수 있습니다."
+  },
+  "bots_skills_create_hint": {
+    "zh-Hans": "添加后立即写入这个 Bot 的技能目录。自定义模式下，保存设置后启用。",
+    "zh-Hant": "新增後立即寫入這個 Bot 的技能目錄。自訂模式下，儲存設定後啟用。",
+    "en": "Adding writes the skill to this Bot immediately. In Custom mode, save settings to enable it.",
+    "ja": "追加するとこの Bot に保存されます。カスタムモードでは設定の保存後に有効になります。",
+    "ko": "추가한 스킬은 이 Bot에 바로 저장됩니다. 사용자 지정 모드에서는 설정을 저장하면 활성화됩니다."
+  },
   "bots_skills_hint": {
     "zh-Hans": "用 Chat 或 Code 作为模板，调整开关即可自定义。保存后，空闲会话会重新加载，工作中的会话将在结束后更新。",
     "zh-Hant": "用 Chat 或 Code 作為範本，調整開關即可自訂。儲存後，閒置對話會重新載入，進行中的對話會在結束後更新。",
@@ -929,11 +1013,11 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "이름, 설명 또는 출처 검색"
   },
   "bots_skills_selected": {
-    "zh-Hans": "已选择 %1$d / %2$d",
-    "zh-Hant": "已選取 %1$d / %2$d",
-    "en": "%1$d of %2$d selected",
-    "ja": "%2$d 件中 %1$d 件を選択",
-    "ko": "%2$d개 중 %1$d개 선택"
+    "zh-Hans": "可配置技能已选 %1$d / %2$d",
+    "zh-Hant": "可設定技能已選 %1$d / %2$d",
+    "en": "%1$d of %2$d configurable skills selected",
+    "ja": "設定可能な %2$d 件中 %1$d 件を選択",
+    "ko": "설정 가능한 스킬 %2$d개 중 %1$d개 선택"
   },
   "bots_skills_all": {
     "zh-Hans": "全选",

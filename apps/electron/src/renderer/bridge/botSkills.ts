@@ -3,7 +3,7 @@
  * copies an owner's skill once, without sharing the rest of their catalog.
  */
 
-import type { BotSkillCatalog, BotSkillEntry, BotSkillProfile, BotSkillUi, BotsApi } from '../../shared/bots';
+import type { BotSkillCatalog, BotSkillCreate, BotSkillEntry, BotSkillProfile, BotSkillUi, BotsApi } from '../../shared/bots';
 import { ipcErrorMessage } from './botForm';
 import { ObservableState } from './observableState';
 
@@ -16,6 +16,9 @@ export function importCandidates(importable: readonly BotSkillUi[], present: rea
 export interface BotSkillsState {
   catalog?: BotSkillCatalog;
   catalogError?: string;
+  available?: readonly BotSkillUi[];
+  adding?: string;
+  addError?: string;
   /** Unknown until the first read. */
   skills: readonly BotSkillUi[] | undefined;
   loading: boolean;
@@ -34,16 +37,21 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
   }
 
   watch(): (() => void) | undefined {
-    return this.api.onChanged?.(id => { if (id === this.botId) void this.load(); });
+    return this.api.onChanged?.(id => { if (id === null || id === this.botId) void this.load(); });
   }
 
   async load(): Promise<void> {
     const request = ++this.request;
     this.update({ loading: true });
-    const [files, catalog] = await Promise.allSettled([this.api.list(this.botId), this.api.catalog(this.botId)]);
+    const [files, catalog, imports] = await Promise.allSettled([
+      this.api.list(this.botId), this.api.catalog(this.botId), this.api.listImportable(),
+    ]);
     if (request !== this.request) return;
     this.update({
       loading: false,
+      available: files.status === 'fulfilled' && imports.status === 'fulfilled'
+        ? importCandidates(imports.value, files.value) : [],
+      addError: imports.status === 'rejected' ? ipcErrorMessage(imports.reason) : undefined,
       ...(files.status === 'fulfilled' ? { skills: files.value, error: undefined } : { error: ipcErrorMessage(files.reason) }),
       ...(catalog.status === 'fulfilled' ? { catalog: catalog.value, catalogError: undefined }
         : { catalog: undefined, catalogError: ipcErrorMessage(catalog.reason) }),
@@ -64,18 +72,31 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     if (!this.getSnapshot().importing?.busy) this.update({ importing: undefined });
   }
 
-  async importSkill(name: string): Promise<void> {
-    const { importing } = this.getSnapshot();
-    if (!importing?.candidates || importing.busy) return;
-    this.update({ importing: { ...importing, busy: name, error: undefined } });
-    try {
-      await this.api.importFromUser(this.botId, name);
-    } catch (error) {
-      this.update({ importing: { ...importing, busy: undefined, error: ipcErrorMessage(error) } });
-      return;
-    }
-    this.update({ importing: { candidates: importing.candidates.filter((skill) => skill.name !== name), busy: undefined, error: undefined } });
+  async create(input: BotSkillCreate): Promise<BotSkillUi> {
+    const created = await this.api.create(this.botId, input);
     await this.load();
+    return created;
+  }
+
+  async importSkill(key: string): Promise<BotSkillUi | undefined> {
+    const { importing, available, adding } = this.getSnapshot();
+    const candidates = importing?.candidates ?? available;
+    if (adding || !candidates?.some(item => (item.importKey ?? item.name) === key)) return;
+    this.update({ adding: key, addError: undefined,
+      importing: importing ? { ...importing, busy: key, error: undefined } : undefined });
+    try {
+      const added = await this.api.importFromUser(this.botId, key);
+      const remaining = candidates.filter(item => item.name !== added.name);
+      this.update({ adding: undefined, available: remaining,
+        importing: importing ? { candidates: remaining, busy: undefined, error: undefined } : undefined });
+      await this.load();
+      return added;
+    } catch (error) {
+      const message = ipcErrorMessage(error);
+      this.update({ adding: undefined, ...(importing
+        ? { importing: { ...importing, busy: undefined, error: message } } : { addError: message }) });
+      return undefined;
+    }
   }
 
   askDelete(name: string): void {
@@ -103,7 +124,9 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
 
 /** A custom profile is a snapshot, including selections missing from the current workspace. */
 export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[]): Set<string> {
-  if (profile.mode !== 'custom') return new Set(entries.filter(entry => entry[profile.mode]).map(entry => entry.id));
+  if (profile.mode !== 'custom') {
+    return new Set(entries.filter(entry => !entry.manualOnly && entry.source !== 'account' && entry[profile.mode]).map(entry => entry.id));
+  }
   // Upgrade a legacy exact-name selection to the matching source identities
   // when editing. Keep missing selections so an offline session loses nothing.
   const selected = new Set(profile.enabled);

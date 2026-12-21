@@ -558,6 +558,11 @@ export class ProjectSessionCatalog {
     return boundedOutput(await this.runOutput(realpathSync.native(projectPath), ['--bot-skills-json', ...folders]));
   }
 
+  /** Read desktop user commands and enabled plugin skills for explicit Bot import. */
+  async botSkillImports(): Promise<string> {
+    return boundedOutput(await this.runOutput(realpathSync.native(homedir()), ['--bot-skill-imports-json']));
+  }
+
   async projectSettings(projectPath: string, command: ProjectSettingsCommand, marketplaceSeedSignal?: AbortSignal) {
     const read = command.type === 'refresh_listings' || ('command' in command
       && /^(get_|preview_operation$|validate_document$)/.test(command.command.action));

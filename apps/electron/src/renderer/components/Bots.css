@@ -411,7 +411,15 @@
 
 .bots-panel { display: flex; flex-direction: column; gap: 14px; }
 .bots-skill-selection { display: grid; grid-template-columns: minmax(0, 1fr); gap: .625rem; }
-.tw-dialog.bots-settings-dialog .bots-page .bots-skill-selection input[type='search'] { border-color: transparent; }
+.bots-skill-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.bots-skill-filters select { max-width: 11rem; }
+.bots-skill-modes { font-size: .75rem; font-weight: 450; color: var(--bots-muted); }
+.bots-skill-selection .bots-row-title { flex-wrap: wrap; }
+.bots-skill-editor { display: grid; gap: .75rem; }
+.bots-skill-editor label { display: grid; gap: .25rem; }
+.tw-dialog.bots-prompt .bots-skill-editor :is(input, textarea) { min-width: 0; width: 100%; box-sizing: border-box; background: color-mix(in srgb, var(--dialog-text) 7%, transparent); border: 0; outline: none; box-shadow: none; padding: .5rem .75rem; border-radius: .5rem; color: var(--dialog-text); font: inherit; resize: vertical; }
+.tw-dialog.bots-prompt .bots-skill-editor :is(input, textarea):focus { background: color-mix(in srgb, var(--tw-accent) 12%, var(--dialog-surface)); }
+.tw-dialog.bots-settings-dialog .bots-page .bots-skill-selection :is(input[type='search'], select) { border-color: transparent; }
 .bots-skill-files summary { cursor: pointer; border-radius: .375rem; padding-block: .25rem; }
 .bots-skill-selection .bots-skills-toolbar { min-height: 2rem; }
 .bots-skills-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }

@@ -13,7 +13,8 @@ import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { DiagnosticBuffer } from '../src/main/host-utils.js';
 import type { BridgeLaunchConfig } from '../src/main/bridgeTypes.js';
 import { BotSkillsController, customSkills, selectedSkills } from '../src/renderer/bridge/botSkills.js';
-import { CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT, CH_BOTS_UPDATE, type BotSkillProfile } from '../src/shared/bots.js';
+import { CH_BOTS_SKILL_CREATE, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT, CH_BOTS_UPDATE, type BotSkillProfile } from '../src/shared/bots.js';
+import type { AccountSkill } from '../src/shared/accountSkills.js';
 import { botFixture, noLoginItem, noTasks } from './bot-helpers.js';
 
 const sandbox = { enabled: false, allowedDomains: [] };
@@ -42,11 +43,16 @@ function isolatedBots(t: TestContext) {
   const diagnostics = new DiagnosticBuffer();
   const changes = new Set<(botId: string) => void>();
   const launch: Partial<BridgeLaunchConfig> = {};
+  const library: { scope: string; skills: AccountSkill[] } = { scope: 'owner-one', skills: [] };
   const desktopSessions = new Set<string>();
   symlinkSync(dirname(serverBin), join(f.root, 'bin'), 'dir');
   const manager: SessionRuntimeManager = new SessionRuntimeManager({
     isPackaged: true, resourcesPath: f.root, diagnostics, bridgeRoot: join(f.root, 'bridge'), lockfileTimeoutMs: 45_000,
     accessState: ref => ({ workspace: ref.projectPath, trusted: true }),
+    accountSkills: (path, sessionId) => {
+      const owner = service.botIdForSession({ projectPath: path, sessionId });
+      return owner ? service.accountSkillPayload(owner) : undefined;
+    },
     captureSessionSource: (ref, runtime) => service.captureSessionSource(ref, runtime),
     resolveSavedTranscript: ref => service.resolveSavedTranscript(ref),
     launchConfig: ref => ({ ...launch, workspace: ref.projectPath, trusted: true }),
@@ -65,14 +71,17 @@ function isolatedBots(t: TestContext) {
   const service: BotService = new BotService({
     store: f.store, runtimes: manager, sandbox: () => ({ available: true }), retryMs: 120, catalogFor,
     warn: message => t.diagnostic(message),
+    accountLibrary: () => library,
     skillsChanged: id => { for (const callback of changes) callback(id); },
   });
-  const content = new BotContent(f.store);
+  const desktop = catalogFor(f.defaultConfigHome);
+  const content = new BotContent(f.store, () => desktop.botSkillImports());
   const handlers = new BotsUi({ service, content, tasks: noTasks, loginItem: noLoginItem }).handlers();
   const panel = (botId: string) => {
     const controller = new BotSkillsController({
       catalog: id => service.skillCatalog(id), list: id => content.listSkills(id),
       listImportable: () => content.listImportableSkills(),
+      create: (id, skill) => handlers[CH_BOTS_SKILL_CREATE]!(id, skill) as ReturnType<BotContent['createSkill']>,
       importFromUser: (id, name) => handlers[CH_BOTS_SKILL_IMPORT]!(id, name) as ReturnType<BotContent['importUserSkill']>,
       delete: async (id, name) => { await handlers[CH_BOTS_SKILL_DELETE]!(id, name); },
       onChanged: callback => { changes.add(callback); return () => changes.delete(callback); },
@@ -90,7 +99,7 @@ function isolatedBots(t: TestContext) {
     await Promise.all(catalogs.map(catalog => catalog.dispose()));
     for (const remove of cleanup) remove();
   });
-  return { ...f, manager, service, panel, launch, catalogFor, save, desktopSessions };
+  return { ...f, manager, service, panel, launch, catalogFor, save, desktopSessions, library };
 }
 
 test('real Bot settings follow the Desktop templates, live reloads and per-workspace selection', { timeout: 180_000 }, async t => {
@@ -118,6 +127,7 @@ test('real Bot settings follow the Desktop templates, live reloads and per-works
   const runtime = () => manager.get(first.sessionId)!;
   const code = await catalog();
   assert.equal(code.sessions, 2);
+  assert.ok(code.entries.some(entry => entry.name === 'debug' && entry.manualOnly && !entry.loaded));
   assert.deepEqual(code.entries.filter(row => row.name === 'report').map(row => row.loaded), [1, 1]);
   assert.ok(code.entries.find(row => row.name === 'local-app')?.loaded);
   assert.ok(code.entries.every(row => row.chat === (row.name !== 'local-app') && row.code));
@@ -170,6 +180,53 @@ test('real Bot settings follow the Desktop templates, live reloads and per-works
   assert.equal(service.get(other.bot_id).skillProfile, undefined);
   assert.ok(!(await service.skillCatalog(other.bot_id)).entries.some(entry => entry.name === 'notes'));
   t.diagnostic('Two live workspaces, two Bots. Matched templates, isolated reports, reloaded late skills, imported, deleted and turned all off.');
+});
+
+test('Desktop choices are private until added and account selection is scoped and revocable', { timeout: 90_000 }, async t => {
+  const f = isolatedBots(t);
+  const home = f.defaultConfigHome;
+  const folder = join(home, 'plugins', 'cache', 'lab', 'demo', '1.0.0');
+  mkdirSync(join(folder, '.lingxi-plugin'), { recursive: true });
+  writeFileSync(join(folder, '.lingxi-plugin/plugin.json'), JSON.stringify({ name: 'demo', version: '1.0.0', description: 'Test plugin' }));
+  writeFileSync(join(home, 'plugins/installed_plugins.json'), JSON.stringify({ version: 2, plugins: {
+    'demo@lab': [{ scope: 'user', installPath: folder, version: '1.0.0' }],
+  } }));
+  writeFileSync(join(home, 'settings.json'), JSON.stringify({ enabledPlugins: { 'demo@lab': true } }));
+  mkdirSync(join(home, 'commands'), { recursive: true });
+  writeFileSync(join(home, 'commands/brief.md'), '---\ndescription: Prepare brief\n---\nSummarize the file.');
+  writeSkill(folder, 'weekly', 'Weekly brief');
+  writeSkill(home, 'personal', 'Personal notes');
+  f.library.skills = ['first', 'second'].map(name => ({ name, description: name, body: 'ACCOUNT-' + name, enabled: true }));
+  const bot = f.service.create({ name: 'Catalog', sandbox });
+  const other = f.service.create({ name: 'Other', sandbox });
+  const id = bot.bot_id;
+  const panel = f.panel(id);
+  await panel.load();
+  const { available, catalog } = panel.getSnapshot();
+  assert.deepEqual(available?.map(row => row.originalName ?? row.name), ['brief', 'demo:weekly', 'personal']);
+  assert.ok(!JSON.stringify(available).includes(home));
+  assert.ok(!JSON.stringify(catalog).includes('ACCOUNT-'));
+  assert.equal(available?.find(row => row.origin === 'plugin')?.description, 'Weekly brief');
+  assert.deepEqual(JSON.parse(f.service.accountSkillPayload(id)), []);
+  assert.ok(!catalog?.entries.some(row => row.name === 'personal'));
+  for (const item of available!) await panel.importSkill(item.importKey ?? item.name);
+  await panel.create({ name: 'written', description: 'Only this Bot', instructions: 'Use a short summary.' });
+  await f.service.settled();
+  const account = catalog!.entries.find(row => row.name === 'lingxi-skills:first')!;
+  const enabled = [account.id, 'user/demo-weekly', 'user/written', 'user/command-brief', 'user/personal'];
+  await f.save(id, { mode: 'custom', enabled });
+  assert.deepEqual(JSON.parse(f.service.accountSkillPayload(id)).map((s: AccountSkill) => s.name), ['first']);
+  assert.deepEqual(JSON.parse(f.service.accountSkillPayload(other.bot_id)), []);
+  await f.service.openSession(id);
+  const loaded = async () => (await f.service.skillCatalog(id)).entries.filter(row => row.loaded).map(row => row.id).sort();
+  await until(async () => (await loaded()).length === enabled.length, 'The real Bot did not load the selected Desktop skills');
+  assert.deepEqual(await loaded(), [...enabled].sort());
+  f.library.scope = 'owner-two';
+  f.manager.refreshAccountSkills();
+  assert.equal(f.service.accountSkillPayload(id), '[]');
+  await until(async () => (await loaded()).length === enabled.length - 1, 'Previous account skill was not revoked');
+  assert.ok(!(await f.service.skillCatalog(other.bot_id)).entries.some(row => row.name === 'written'));
+  t.diagnostic('Added local, command, plugin and new Bot files. A selected in-memory account skill was revoked on owner change.');
 });
 
 // The OpenAI-compatible endpoint is a local deterministic test double. The
@@ -251,7 +308,7 @@ test('Bot Chat and Code match Desktop skill listings at the model boundary', { t
   writeSkill(home, name, 'No modes declared');
   writeSkill(home, 'declared-chat', 'Chat in frontmatter', 'chat');
   const { requests } = await localModel(t, f, home);
-  const names = (await f.service.skillCatalog(id)).entries.map(row => row.name);
+  const names = (await f.service.skillCatalog(id)).entries.filter(row => !row.manualOnly).map(row => row.name);
   for (const mode of ['chat', 'code'] as const) {
     const lists: string[][] = [];
     for (const desktop of [true, false]) {
@@ -286,7 +343,7 @@ for (const tool of ['Skill', 'Agent'] as const) {
       const bot = f.service.create({ name: 'Notes', model, sandbox });
       const id = bot.bot_id;
       const home = f.store.homeDir(id);
-      writeSkill(home, name, 'Summarize notes');
+      await f.panel(id).create({ name, description: 'Summarize notes', instructions: 'PRIVATE-NOTES-MARKER' });
       mkdirSync(join(home, 'agents'), { recursive: true });
       writeFileSync(join(home, 'agents', 'notes-helper.md'),
         '---\nname: notes-helper\ndescription: Summarize notes\nskills: [notes-for-check]\n---\nPrepare a short summary.');

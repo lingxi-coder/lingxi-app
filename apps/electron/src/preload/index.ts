@@ -52,6 +52,7 @@ import {
   CH_BOTS_SESSIONS_LIST,
   CH_BOTS_SKILL_DELETE,
   CH_BOTS_SKILL_IMPORT,
+  CH_BOTS_SKILL_CREATE,
   CH_BOTS_SKILLS_CATALOG,
   CH_BOTS_SKILLS_CHANGED,
   CH_BOTS_SKILLS_IMPORTABLE,
@@ -711,7 +712,12 @@ const api: LingxiApi = {
     skills: {
       list: botId => ipcRenderer.invoke(CH_BOTS_SKILLS_LIST, botId),
       catalog: botId => ipcRenderer.invoke(CH_BOTS_SKILLS_CATALOG, botId),
-      onChanged: callback => subscribe(CH_BOTS_SKILLS_CHANGED, callback),
+      onChanged: callback => {
+        const stop = subscribe(CH_BOTS_SKILLS_CHANGED, callback);
+        const stopAccount = subscribe(CH_ACCOUNT_SKILLS_CHANGED, () => callback(null));
+        return () => { stop(); stopAccount(); };
+      },
+      create: (botId, skill) => ipcRenderer.invoke(CH_BOTS_SKILL_CREATE, botId, skill),
       delete: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_DELETE, botId, name),
       importFromUser: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_IMPORT, botId, name),
       listImportable: () => ipcRenderer.invoke(CH_BOTS_SKILLS_IMPORTABLE),

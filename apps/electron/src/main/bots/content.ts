@@ -8,16 +8,16 @@
 
 import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { join, relative, sep } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
-import type { BotMemoryEntryUi, BotSkillUi } from '../../shared/bots.js';
+import type { BotMemoryEntryUi, BotSkillCreate, BotSkillUi } from '../../shared/bots.js';
 import { writeFileAtomic } from './files.js';
 import { personaText, MAX_PERSONA_BYTES, type BotStore } from './store.js';
 
 export const MAX_MEMORY_BYTES = 128 * 1024;
 export const MAX_MEMORY_FILES = 500;
-export const MAX_SKILLS = 200;
+const MAX_INSTRUCTION_BYTES = 128 * 1024;
 export const MAX_SKILL_FILES = 512;
 export const MAX_SKILL_BYTES = 16 * 1024 * 1024;
 const MAX_SKILL_DEPTH = 8;
@@ -86,7 +86,7 @@ async function readHead(path: string): Promise<string> {
 }
 
 export class BotContent {
-  constructor(private readonly store: BotStore) {}
+  constructor(private readonly store: BotStore, private readonly desktopImports?: () => Promise<string>) {}
 
   // Persona
 
@@ -196,7 +196,6 @@ export class BotContent {
     const skills: BotSkillUi[] = [];
     for (const dirent of dirents) {
       if (!dirent.isDirectory() || !SKILL_NAME.test(dirent.name) || dirent.name.includes('..')) continue;
-      if (skills.length >= MAX_SKILLS) break;
       const fields = frontMatter(await readHead(join(directory, dirent.name, 'SKILL.md')));
       skills.push({ name: dirent.name, ...(fields['description'] ? { description: fields['description'] } : {}) });
     }
@@ -213,13 +212,7 @@ export class BotContent {
     await rm(path, { recursive: true });
   }
 
-  /**
-   * The skills of the owner's own configuration (`<default configuration
-   * home>/skills`) that `importUserSkill` can copy: folders, or links to
-   * folders, with a `SKILL.md` of their own. Nothing of them is shared with a
-   * Bot until one is imported.
-   */
-  async listImportableSkills(): Promise<BotSkillUi[]> {
+  private async personalSkills(): Promise<BotSkillUi[]> {
     const directory = join(this.store.locations.defaultConfigHomes[0]!, 'skills');
     let dirents;
     try { dirents = await readdir(directory, { withFileTypes: true }); }
@@ -230,38 +223,116 @@ export class BotContent {
     const skills: BotSkillUi[] = [];
     for (const dirent of dirents) {
       if (!SKILL_NAME.test(dirent.name) || dirent.name.includes('..')) continue;
-      if (skills.length >= MAX_SKILLS) break;
       const skillFile = join(directory, dirent.name, 'SKILL.md');
       try {
         // A link to a folder counts, as it does when the skill is imported.
         if (!(await stat(join(directory, dirent.name))).isDirectory() || !(await lstat(skillFile)).isFile()) continue;
       } catch { continue; }
       const fields = frontMatter(await readHead(skillFile));
-      skills.push({ name: dirent.name, ...(fields['description'] ? { description: fields['description'] } : {}) });
+      skills.push({ name: dirent.name, ...(fields['description'] ? { description: fields['description'] } : {}),
+        ...(fields['disable-model-invocation'] === 'true' ? { manualOnly: true } : {}) });
     }
     return skills.sort((left, right) => left.name.localeCompare(right.name));
   }
 
-  /**
-   * Copy `<default configuration home>/skills/<name>` into the Bot, once. The
-   * copy does not follow the original afterwards. A link inside the skill, a
-   * file that is not a regular file, or a skill that is too large is refused:
-   * a link would carry something from outside the skill into the Bot.
-   */
-  async importUserSkill(botId: string, name: unknown): Promise<BotSkillUi> {
-    const skill = skillName(name);
+  /** Resolve a fresh host-owned inventory on import. Renderer input is never a path. */
+  private async desktopSources() {
+    const sources = new Map<string, { skill: BotSkillUi; path: string }>();
+    if (!this.desktopImports) return { sources, reserved: new Set<string>() };
+    const data = JSON.parse(await this.desktopImports());
+    if (!Array.isArray(data?.imports) || !Array.isArray(data?.reserved)) throw new Error('Invalid Desktop skill inventory');
+    const reserved = new Set<string>(data.reserved);
+    for (const row of data.imports) {
+      if (!row || !['plugin', 'command'].includes(row.source) || typeof row.path !== 'string' || !isAbsolute(row.path)
+        || typeof row.name !== 'string' || !row.name.trim()) continue;
+      if (row.source === 'plugin' && basename(row.path) !== 'SKILL.md') continue;
+      const root = join(this.store.locations.defaultConfigHomes[0]!, row.source === 'plugin' ? 'plugins' : 'commands');
+      const path = await realpath(row.path).catch(() => undefined);
+      const base = await realpath(root).catch(() => undefined);
+      if (!path || !base || !path.startsWith(base + sep) || !(await lstat(row.path).catch(() => undefined))?.isFile()) continue;
+      const importKey = 'desktop:' + createHash('sha256').update(path).digest('hex');
+      const slug = (row.source === 'command' ? 'command-' : '') +
+        row.name.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '');
+      const name = slug && slug.length <= 64 ? slug : (slug.slice(0, 52) || 'skill') + '-' + importKey.slice(-10);
+      sources.set(importKey, { path, skill: { name, importKey, originalName: row.name, origin: row.source,
+        ...(typeof row.description === 'string' ? { description: row.description.slice(0, 300) } : {}),
+        ...(row.manualOnly ? { manualOnly: true } : {}) } });
+    }
+    return { sources, reserved };
+  }
+
+  private async importInventory() {
+    const [personal, { sources, reserved }] = await Promise.all([this.personalSkills(), this.desktopSources()]);
+    const options = [...personal, ...[...sources.values()].map(source => source.skill)];
+    const used = new Set(reserved);
+    const choices = options.map(item => {
+      let name = item.name;
+      if (used.has(name)) {
+        const prefix = ('my-' + name).slice(0, 55);
+        name = prefix;
+        for (let suffix = 2; used.has(name); suffix++) name = prefix + '-' + suffix;
+      }
+      used.add(name);
+      return item.name === name ? item : { ...item, name, importKey: item.importKey ?? item.name, originalName: item.originalName ?? item.name };
+    }).sort((a, b) => a.name.localeCompare(b.name));
+    return { sources, choices };
+  }
+
+  async listImportableSkills(): Promise<BotSkillUi[]> {
+    return (await this.importInventory()).choices;
+  }
+
+  async createSkill(botId: string, input: BotSkillCreate): Promise<BotSkillUi> {
+    const name = skillName(input.name);
+    if (typeof input.description !== 'string' || !input.description.trim() || input.description.length > 300
+        || /[\p{Cc}\p{Cs}]/u.test(input.description)) throw new Error('Invalid skill description');
+    if (typeof input.instructions !== 'string' || !input.instructions.trim() || input.instructions.includes('\0')
+        || Buffer.byteLength(input.instructions) > MAX_INSTRUCTION_BYTES) throw new Error('Invalid skill instructions');
+    if ((await this.desktopSources()).reserved.has(name)) throw new Error('This name is already used by a Desktop command.');
+    const markdown = ['---', 'name: ' + name, 'description: ' + JSON.stringify(input.description.trim()), '---', input.instructions.trim(), ''].join('\n');
+    return this.publishSkill(botId, name, async staging => writeFileAtomic(join(staging, 'SKILL.md'), markdown));
+  }
+
+  private async publishSkill(botId: string, skill: string, write: (staging: string) => Promise<void>): Promise<BotSkillUi> {
     const skills = this.skillsDirectory(botId);
     const destination = join(skills, skill);
-    const source = join(this.store.locations.defaultConfigHomes[0]!, 'skills', skill);
-    let sourceInfo;
-    try { sourceInfo = await stat(source); }
-    catch (error) { throw missing(error) ? new BotContentNotFoundError('skill') : error; }
-    if (!sourceInfo.isDirectory()) throw new Error('skill is not a directory');
     const exists = await lstat(destination).then(() => true, (error: unknown) => {
       if (missing(error)) return false;
       throw error;
     });
     if (exists) throw new Error(`The Bot already has a skill named ${skill}.`);
+    const staging = join(skills, `.import-${randomUUID()}`);
+    try {
+      await mkdir(staging, { recursive: true, mode: 0o700 });
+      await write(staging);
+      await rename(staging, destination);
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true });
+      throw error;
+    }
+    const fields = frontMatter(await readHead(join(destination, 'SKILL.md')));
+    return { name: skill, ...(fields['description'] ? { description: fields['description'] } : {}),
+      ...(fields['disable-model-invocation'] === 'true' ? { manualOnly: true } : {}) };
+  }
+
+  /** Copy only the chosen command or skill folder. Never import a plugin's configuration or hooks. */
+  async importUserSkill(botId: string, name: unknown): Promise<BotSkillUi> {
+    this.store.get(botId);
+    const key = typeof name === 'string' && /^desktop:[0-9a-f]{64}$/.test(name) ? name : skillName(name);
+    const inventory = this.desktopImports ? await this.importInventory() : undefined;
+    const extra = inventory?.sources.get(key);
+    const candidate = inventory?.choices.find(item => (item.importKey ?? item.name) === key);
+    if (inventory && !candidate) throw new BotContentNotFoundError('skill');
+    const skill = skillName(candidate?.name ?? key);
+    if (extra?.skill.origin === 'command') {
+      const markdown = await readRegularText(extra.path, MAX_SKILL_BYTES, 'command');
+      return this.publishSkill(botId, skill, async staging => writeFileAtomic(join(staging, 'SKILL.md'), markdown));
+    }
+    const source = extra ? dirname(extra.path) : join(this.store.locations.defaultConfigHomes[0]!, 'skills', skillName(key));
+    let sourceInfo;
+    try { sourceInfo = await stat(source); }
+    catch (error) { throw missing(error) ? new BotContentNotFoundError('skill') : error; }
+    if (!sourceInfo.isDirectory()) throw new Error('skill is not a directory');
     const real = await realpath(source);
     const files: Array<{ from: string; relative: string; mode: number }> = [];
     const directories: string[] = [];
@@ -286,21 +357,13 @@ export class BotContent {
     };
     await scan(real, '', 0);
     if (!files.some((file) => file.relative === 'SKILL.md')) throw new Error('The folder is not a skill: it has no SKILL.md.');
-    const staging = join(skills, `.import-${randomUUID()}`);
-    try {
-      await mkdir(staging, { recursive: true, mode: 0o700 });
+    return this.publishSkill(botId, skill, async staging => {
       for (const directory of directories) await mkdir(join(staging, directory), { recursive: true, mode: 0o700 });
       for (const file of files) {
         const target = join(staging, file.relative);
         await copyFile(file.from, target);
         await chmod(target, (file.mode & 0o700) | 0o600);
       }
-      await rename(staging, destination);
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true });
-      throw error;
-    }
-    const fields = frontMatter(await readHead(join(destination, 'SKILL.md')));
-    return { name: skill, ...(fields['description'] ? { description: fields['description'] } : {}) };
+    });
   }
 }

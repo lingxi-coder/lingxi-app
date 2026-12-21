@@ -86,6 +86,14 @@ export class AccountSkillsService {
     const skills = this.state.enabled ? this.state.skills.filter(s => s.enabled) : [];
     return JSON.stringify(skills.map(({name, description, body}) => ({ name, description, body })));
   }
+  /** Bot selections must stay with the same account across sign-out and restart. */
+  botLibrary() {
+    if (!this.state.enabled || !this.state.owner || !this.file) return undefined;
+    return {
+      scope: createHash('sha256').update(this.file).digest('base64url').slice(0, 22),
+      skills: this.state.skills.filter(skill => skill.enabled),
+    };
+  }
   private publish(runtime = false): void {
     try { this.notify(runtime); }
     catch { this.state.error = 'runtime'; }

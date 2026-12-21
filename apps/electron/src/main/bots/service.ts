@@ -30,6 +30,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import type { SessionRowDto } from '@lingxi/bridge-client';
 import type { BotReachUi, BotSandboxAvailability, BotSkillCatalog, BotsAvailability } from '../../shared/bots.js';
 import type { BotMarketOrigin } from '../../shared/botMarket.js';
+import type { AccountSkill } from '../../shared/accountSkills.js';
 import type { SessionRef, WorkspaceLaunchSettings } from '../bridgeTypes.js';
 import type { LocalAppBotAudience } from '../local-apps/mcpGateway.js';
 import type { SessionRuntime } from '../bridge.js';
@@ -151,6 +152,7 @@ export interface BotServiceOptions {
   changed?: () => void;
   /** Invalidate only the settings panel of the Bot whose sessions are changing. */
   skillsChanged?: (botId: string) => void;
+  accountLibrary?: () => { scope: string; skills: readonly AccountSkill[] } | undefined;
   /** A Bot was deleted: whatever is kept of it elsewhere (what it asked for, say) goes too. */
   deleted?: (botId: string) => void;
   /** Revoke private Team runs before a local policy change or deletion awaits, and again once a deleted Bot is trashed (a run may start while the deletion waits). */
@@ -282,6 +284,18 @@ export class BotService {
     return this.store.get(botId);
   }
 
+  /** Never send a Bot the owner's entire account library. An empty list also
+   * revokes previously synced instructions on sign-out or account change. */
+  accountSkillPayload(botId: string): string {
+    const library = this.options.accountLibrary?.();
+    const profile = this.get(botId).skillProfile;
+    if (!library || profile?.mode !== 'custom') return '[]';
+    const selected = new Set(profile.enabled);
+    return JSON.stringify(library.skills
+      .filter(skill => selected.has(`account/${library.scope}/lingxi-skills:${skill.name}`))
+      .map(({ name, description, body }) => ({ name, description, body })));
+  }
+
   async skillCatalog(botId: string): Promise<BotSkillCatalog> {
     const record = this.get(botId);
     const pending = this.retries.has(botId) ? 'waiting' : this.syncing.has(botId) ? 'applying' : undefined;
@@ -307,6 +321,18 @@ export class BotService {
       }];
     });
     const result = await collectBotSkills(preview, live);
+    // Account prompts remain in memory. Project only metadata into Settings
+    // and require an explicit switch even for a template that supports them.
+    const library = this.options.accountLibrary?.();
+    const active = new Map(result.entries.filter(row => row.source === 'account').map(row => [row.name, row.loaded]));
+    result.entries = result.entries.filter(row => row.source !== 'account');
+    if (library) {
+      for (const skill of library.skills) {
+        const name = 'lingxi-skills:' + skill.name;
+        result.entries.push({ id: `account/${library.scope}/${name}`, name, source: 'account',
+          description: skill.description, chat: true, code: true, loaded: active.get(name) ?? 0 });
+      }
+    }
     result.incomplete ||= missingSource;
     return pending ? { ...result, pending } : result;
   }
@@ -1070,7 +1096,9 @@ export class BotService {
       // A bound folder is someone's project: its own settings, hooks and permission rules must not
       // loosen the Bot's sandbox or isolation, so only the Bot's settings apply.
       userSettingsOnly: true,
-      botSkillProfile: record.skillProfile ?? { mode: 'code' },
+      botSkillProfile: record.skillProfile?.mode === 'custom'
+        ? { mode: 'custom', enabled: record.skillProfile.enabled.map(id => id.replace(/^account\/[^/]+\/(lingxi-skills:)/, 'account/$1')) }
+        : record.skillProfile ?? { mode: 'code' },
       additionalDirectories: grants,
     };
   }

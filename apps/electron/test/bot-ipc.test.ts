@@ -17,7 +17,7 @@ import { SettingsStore } from '../src/main/settings.js';
 import {
   BOT_CONFLICT_MESSAGE, BOT_SANDBOX_UNAVAILABLE_MESSAGE, CH_BOTS_AVAILABILITY, CH_BOTS_CREATE, CH_BOTS_DELETE, CH_BOTS_GET, CH_BOTS_LIST, CH_BOTS_LOGIN_ITEM_GET, CH_BOTS_LOGIN_ITEM_SET,
   CH_BOTS_LOGIN_ITEMS_OPEN, CH_BOTS_MEMORY_DELETE, CH_BOTS_MEMORY_LIST, CH_BOTS_MEMORY_READ,
-  CH_BOTS_MEMORY_WRITE, CH_BOTS_PERSONA_GET, CH_BOTS_PERSONA_SET, CH_BOTS_REACH_DATASET, CH_BOTS_REACH_LOCAL_APP, CH_BOTS_SESSION_OPEN, CH_BOTS_SESSIONS_LIST, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT,
+  CH_BOTS_MEMORY_WRITE, CH_BOTS_PERSONA_GET, CH_BOTS_PERSONA_SET, CH_BOTS_REACH_DATASET, CH_BOTS_REACH_LOCAL_APP, CH_BOTS_SESSION_OPEN, CH_BOTS_SESSIONS_LIST, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_CREATE, CH_BOTS_SKILL_IMPORT,
   CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_SKILLS_LIST, CH_BOTS_SKILLS_CATALOG, CH_BOTS_TASK_CANCEL, CH_BOTS_TASKS_LIST, CH_BOTS_UPDATE,
   CH_BOTS_WORKSPACE_REQUEST_DECIDE, CH_BOTS_WORKSPACE_REQUESTS_LIST,
   type BotUi,
@@ -28,7 +28,7 @@ const ALL_CHANNELS = [
   CH_BOTS_MARKET,
   CH_BOTS_AVAILABILITY, CH_BOTS_LIST, CH_BOTS_GET, CH_BOTS_CREATE, CH_BOTS_UPDATE, CH_BOTS_DELETE, CH_BOTS_SESSION_OPEN, CH_BOTS_SESSIONS_LIST,
   CH_BOTS_PERSONA_GET, CH_BOTS_PERSONA_SET, CH_BOTS_MEMORY_LIST, CH_BOTS_MEMORY_READ, CH_BOTS_MEMORY_WRITE, CH_BOTS_MEMORY_DELETE,
-  CH_BOTS_SKILLS_LIST, CH_BOTS_SKILLS_CATALOG, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_IMPORT, CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_TASKS_LIST, CH_BOTS_TASK_CANCEL,
+  CH_BOTS_SKILLS_LIST, CH_BOTS_SKILLS_CATALOG, CH_BOTS_SKILL_DELETE, CH_BOTS_SKILL_CREATE, CH_BOTS_SKILL_IMPORT, CH_BOTS_SKILLS_IMPORTABLE, CH_BOTS_TASKS_LIST, CH_BOTS_TASK_CANCEL,
   CH_BOTS_LOGIN_ITEM_GET, CH_BOTS_LOGIN_ITEM_SET, CH_BOTS_LOGIN_ITEMS_OPEN,
   CH_BOTS_WORKSPACE_REQUESTS_LIST, CH_BOTS_WORKSPACE_REQUEST_DECIDE,
   CH_BOTS_REACH_LOCAL_APP, CH_BOTS_REACH_DATASET,
@@ -347,6 +347,21 @@ test('a Bot cannot be made with its sandbox on where the computer has none, and 
 });
 
 // The mode, the activity and the skills to import
+
+test('the skill editor creates one private SKILL.md and rejects duplicate names and broken drafts', async t => {
+  const s = setup(t);
+  const one = await s.call(CH_BOTS_CREATE, { name: 'One' });
+  const two = await s.call(CH_BOTS_CREATE, { name: 'Two' });
+  const input = { name: 'daily-report', description: 'Write a report', instructions: 'Summarize today.' };
+  await s.call(CH_BOTS_SKILL_CREATE, one.botId, input);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, one.botId), [{ name: 'daily-report', description: input.description }]);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, two.botId), []);
+  await assert.rejects(s.call(CH_BOTS_SKILL_CREATE, one.botId, input), /already has a skill/);
+  for (const invalid of [{ name: '../outside' }, { description: 'bad\nmode: test' }, { instructions: '' }, { path: 'new' }]) {
+    await assert.rejects(s.call(CH_BOTS_SKILL_CREATE, two.botId, { ...input, ...invalid }));
+  }
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, two.botId), []);
+});
 
 test('Bot skill settings use the isolated catalog, persist independently and never turn catalog entries into files', async t => {
   const s = setup(t);

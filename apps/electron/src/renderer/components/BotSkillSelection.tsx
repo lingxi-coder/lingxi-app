@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { BotSkillCatalog, BotSkillEntry, BotSkillProfile } from '../../shared/bots';
+import type { BotSkillCatalog, BotSkillEntry, BotSkillProfile, BotSkillUi } from '../../shared/bots';
 import { customSkills, selectedSkills } from '../bridge/botSkills';
 import { tr } from '../i18n/locale';
 import { Toggle } from './settings/primitives';
@@ -10,29 +10,45 @@ function sourceLabel(source: string): string {
       return tr(`skills_source_${source}`);
     case 'mcp': return 'MCP';
     case 'user': return tr('bots_skills_own');
+    case 'account': return 'lingxi.ai';
+    case 'personal': return tr('bots_skills_personal');
+    case 'command': return tr('bots_skills_command');
     default: return source;
   }
 }
 
-export function BotSkillSelection({ catalog, profile, disabled, onChange, refresh, importButton }: {
+type View = 'all' | 'chat' | 'code' | 'available';
+
+export function BotSkillSelection({ catalog, profile, disabled, onChange, refresh, importButton, available = [], onAdd }: {
   catalog: BotSkillCatalog;
   profile: BotSkillProfile;
   disabled: boolean;
   onChange: (profile: BotSkillProfile) => void;
   refresh: () => void;
   importButton: ReactNode;
+  available?: readonly BotSkillUi[];
+  onAdd?: (key: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [view, setView] = useState<View>('all');
   const { entries, sessions } = catalog;
   const selected = selectedSkills(profile, entries);
   const known = new Set(entries.map(entry => entry.id));
+  const selectable = entries.filter(entry => !entry.manualOnly);
+  const additions: BotSkillEntry[] = available.map(item => ({
+    ...item, importKey: item.importKey ?? item.name, id: 'import/' + (item.importKey ?? item.name),
+    source: item.origin ?? 'personal', chat: true, code: true, loaded: 0,
+  }));
+  const all = [...entries, ...additions];
   const missing: BotSkillEntry[] = [...selected].filter(id => !known.has(id)).map(id =>
     ({ id, name: id.split('/').at(-1) || id, source: '', chat: false, code: false, loaded: 0 }));
   // A partial template cannot be safely converted into an explicit list.
   const lockSelection = disabled || catalog.incomplete || catalog.pending === 'applying';
   const needle = query.trim().toLowerCase();
-  const visible = [...entries, ...missing].filter(entry =>
-    [entry.name, entry.workspace, entry.description, sourceLabel(entry.source)].some(text => text?.toLowerCase().includes(needle)));
+  const rows = view === 'available' ? additions : view === 'all' ? [...all, ...missing] : all.filter(row => row[view]);
+  const visible = rows.filter(entry =>
+    [entry.name, entry.originalName, entry.workspace, entry.description, sourceLabel(entry.source)]
+      .some(text => text?.toLowerCase().includes(needle)));
   return <section className="bots-skill-selection" aria-label={tr('bots_skills_mode')}>
     <div className="bots-skills-toolbar">
       <div className="bots-skills-modes" role="group" aria-label={tr('bots_skills_mode')}>
@@ -48,41 +64,57 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
       </div>
     </div>
     <p className="bots-hint">{tr('bots_skills_hint')}</p>
-    <input type="search" value={query} onChange={event => setQuery(event.target.value)}
-      placeholder={tr('bots_skills_search')} aria-label={tr('bots_skills_search')} />
-    <div className="bots-skills-toolbar">
-      <span className="bots-label">{tr('bots_skills_selected', selected.size, entries.length + missing.length)}</span>
-      {!needle ? <div className="bots-row-actions">
-        <button type="button" data-variant="quiet" disabled={lockSelection || selected.size === entries.length + missing.length}
-          onClick={() => onChange(customSkills(new Set([...selected, ...known])))}>{tr('bots_skills_all')}</button>
+    <div className="bots-skill-filters">
+      <input type="search" value={query} onChange={event => setQuery(event.target.value)}
+        placeholder={tr('bots_skills_search')} aria-label={tr('bots_skills_search')} />
+      <select aria-label={tr('bots_skills_filter')} value={view} onChange={event => setView(event.target.value as View)}>
+        <option value="all">{tr('bots_skills_show_all')} · {all.length + missing.length}</option>
+        <option value="chat">Chat · {all.filter(entry => entry.chat).length}</option>
+        <option value="code">Code · {all.filter(entry => entry.code).length}</option>
+        <option value="available">{tr('bots_skills_available')} · {additions.length}</option>
+      </select>
+    </div>
+    {view === 'available' ? <p className="bots-hint">{tr('bots_skills_import_body')}</p> : <div className="bots-skills-toolbar">
+      <span className="bots-label">{tr('bots_skills_selected', selected.size, selectable.length + missing.length)}</span>
+      {!needle && view === 'all' ? <div className="bots-row-actions">
+        <button type="button" data-variant="quiet" disabled={lockSelection || selectable.every(row => selected.has(row.id))}
+          onClick={() => onChange(customSkills(new Set([...selected, ...selectable.map(row => row.id)])))}>{tr('bots_skills_all')}</button>
         <button type="button" data-variant="quiet" disabled={lockSelection || !selected.size}
           onClick={() => onChange(customSkills(new Set()))}>{tr('bots_skills_none')}</button>
       </div> : null}
-    </div>
+    </div>}
     {catalog.pending ? <p className="bots-muted" role="status">
       {tr(catalog.pending === 'applying' ? 'bots_skills_applying' : 'bots_skills_waiting')}
     </p> : null}
     {catalog.incomplete && catalog.pending !== 'applying' ? <p className="bots-problem" role="alert">{tr('bots_skills_incomplete')}</p> : null}
-    {sessions || (!catalog.pending && !catalog.incomplete) ? <p role="status" className="bots-muted">
+    {view !== 'available' && (sessions || (!catalog.pending && !catalog.incomplete)) ? <p role="status" className="bots-muted">
       {sessions ? tr('bots_skills_sessions', sessions) : tr('bots_skills_offline')}
     </p> : null}
-    {visible.length === 0 ? <p className="bots-empty-line">{needle ? tr('bots_skills_no_results') : tr('bots_skills_empty')}</p> :
+    {visible.length === 0 ? <p className="bots-empty-line">{needle ? tr('bots_skills_no_results') :
+      view === 'available' ? tr('bots_skills_import_empty') : tr('bots_skills_empty')}</p> :
       <ul className="bots-rows" aria-label={tr('bots_tab_skills')}>
         {visible.map(entry => <li className="bots-row" key={entry.id}>
           <div className="bots-row-main">
             <span className="bots-row-title">
-              <span>{entry.name}</span>
-              <span className="bots-tag">{known.has(entry.id) ? sourceLabel(entry.source) : tr('bots_skills_missing')}</span>
+              <span>{entry.originalName ?? entry.name}</span>
+              {entry.originalName && entry.originalName !== entry.name ? <span className="bots-muted">→ {entry.name}</span> : null}
+              <span className="bots-tag">{entry.source ? sourceLabel(entry.source) : tr('bots_skills_missing')}</span>
               {entry.workspace ? <span className="bots-muted">{entry.workspace}</span> : null}
-              {sessions > 0 && known.has(entry.id) ? <span className="bots-skill-state" data-loaded={entry.loaded > 0}>
+              {entry.chat || entry.code ? <span className="bots-skill-modes">{entry.chat && entry.code ? 'Chat / Code' : entry.chat ? 'Chat' : 'Code'}</span> : null}
+              {entry.manualOnly ? <span className="bots-muted">{tr('bots_skills_manual')}</span> : null}
+              {!entry.manualOnly && sessions > 0 && known.has(entry.id) ? <span className="bots-skill-state" data-loaded={entry.loaded > 0}>
                 {entry.loaded === 0 ? tr('bots_skills_not_loaded') : entry.loaded === sessions
                   ? tr('bots_skills_loaded') : tr('bots_skills_partial', entry.loaded, sessions)}
               </span> : null}
             </span>
             {entry.description ? <span className="bots-row-text" title={entry.description}>{entry.description}</span> : null}
           </div>
-          <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection}
-            onChange={() => onChange(customSkills(selected, entry.id))} />
+          {entry.importKey ? <button type="button" disabled={disabled || !onAdd}
+            aria-label={`${tr('bots_skills_add')} ${entry.originalName ?? entry.name}`} onClick={() => onAdd?.(entry.importKey!)}>
+            {tr('bots_skills_add')}
+          </button> : !entry.manualOnly || selected.has(entry.id) ?
+            <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection}
+              onChange={() => onChange(customSkills(selected, entry.id))} /> : null}
         </li>)}
       </ul>}
   </section>;

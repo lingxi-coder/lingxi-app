@@ -497,6 +497,7 @@ const OWNER_SKILLS: BotSkillUi[] = [{ name: 'commit', description: 'Write a comm
 
 function skillsController(present: BotSkillUi[], importable: BotSkillUi[]) {
   const api: BotsApi['skills'] = {
+    async create(_botId, { name, description }) { return { name, description }; },
     async catalog() { return { entries: [], sessions: 0, incomplete: false }; },
     async list() { return present; },
     async listImportable() { return importable; },

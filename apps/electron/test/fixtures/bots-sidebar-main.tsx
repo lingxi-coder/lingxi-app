@@ -119,7 +119,9 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
         { id: 'user/weekly-notes', name: 'weekly-notes', description: 'Write a summary of this week.', source: 'user', chat: true, code: true, loaded: 0 },
       ] }),
       list: async () => [{ name: 'weekly-notes' }, { name: 'meeting-summary' }, { name: 'project-handbook' }],
-      delete: async () => {}, importFromUser: async () => ({ name: '' }), listImportable: async () => [],
+      delete: async () => {}, importFromUser: async (_id: string, name: string) => ({ name }),
+      create: async (_id: string, skill: { name: string; description: string }) => skill,
+      listImportable: async () => [{ name: 'daily-agenda', description: 'Prepare an agenda for the day.' }],
     },
     market: async (request: BotMarketRequest) => {
       calls.push(['market', request]);

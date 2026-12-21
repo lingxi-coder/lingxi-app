@@ -55,6 +55,8 @@ test('only enabled account prompts enter the engine and automatic sync never wri
   const result = await first.execute({type:'configure',owner,enabled:true});
   assert.equal(result.error,undefined);
   assert.equal(result.skills.length,2);
+  const library = first.botLibrary()!;
+  assert.deepEqual(library.skills, [skill]);
   assert.deepEqual(JSON.parse(first.runtimePayload()),[{name:skill.name,description:skill.description,body:skill.body}]);
   assert.deepEqual(readdirSync(dir).map(file => readFileSync(join(dir,file),'utf8')), ['true']);
   await first.execute({type:'refresh',owner});
@@ -62,6 +64,7 @@ test('only enabled account prompts enter the engine and automatic sync never wri
   first.dispose();
   const second = open();
   const restored = await second.execute({type:'status'});
+  assert.equal(second.botLibrary()?.scope, library.scope);
   assert.equal(restored.enabled,true);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(methods,['GET','GET','GET']);

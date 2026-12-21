@@ -29,6 +29,7 @@ import {
   CH_BOTS_SESSIONS_LIST,
   CH_BOTS_SKILL_DELETE,
   CH_BOTS_SKILL_IMPORT,
+  CH_BOTS_SKILL_CREATE,
   CH_BOTS_SKILLS_CATALOG,
   CH_BOTS_SKILLS_IMPORTABLE,
   CH_BOTS_SKILLS_LIST,
@@ -323,6 +324,16 @@ export class BotsUi {
       [CH_BOTS_MEMORY_DELETE]: async (id, name): Promise<void> => { await content.deleteMemory(botId(id), memoryName(name)); },
       [CH_BOTS_SKILLS_LIST]: (id) => content.listSkills(botId(id)),
       [CH_BOTS_SKILLS_CATALOG]: (id) => service.skillCatalog(botId(id)),
+      [CH_BOTS_SKILL_CREATE]: async (id, input) => {
+        const owner = botId(id);
+        const draft = plainObject(input, ['name', 'description', 'instructions']);
+        const created = await content.createSkill(owner, {
+          name: skillName(draft['name']), description: text(draft['description'], 'description'),
+          instructions: text(draft['instructions'], 'instructions'),
+        });
+        service.skillFilesChanged(owner);
+        return created;
+      },
       [CH_BOTS_SKILL_DELETE]: async (id, name): Promise<void> => {
         const owner = botId(id);
         await content.deleteSkill(owner, skillName(name));
@@ -330,7 +341,7 @@ export class BotsUi {
       },
       [CH_BOTS_SKILL_IMPORT]: async (id, name) => {
         const owner = botId(id);
-        const imported = await content.importUserSkill(owner, skillName(name));
+        const imported = await content.importUserSkill(owner, name);
         service.skillFilesChanged(owner);
         return imported;
       },

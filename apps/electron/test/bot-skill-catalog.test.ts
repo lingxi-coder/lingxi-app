@@ -27,6 +27,7 @@ test('settings observe completion from their Bot only and unsubscribe when close
   let publish: ((id: string) => void) | undefined;
   let reads = 0;
   const controller = new BotSkillsController({
+    create: async (_, { name, description }) => ({ name, description }),
     list: async () => [], listImportable: async () => [], delete: async () => {}, importFromUser: async (_, name) => ({ name }),
     catalog: async () => ({ sessions: ++reads, entries: [], incomplete: false }),
     onChanged: next => { publish = next; return () => { publish = undefined; }; },
@@ -39,6 +40,18 @@ test('settings observe completion from their Bot only and unsubscribe when close
   assert.equal(controller.getSnapshot().catalog?.sessions, 1);
   unsubscribe!();
   assert.equal(publish, undefined);
+});
+
+test('only explicitly chosen account prompts and no manual commands are selected by the editor', async () => {
+  const ordinary = { ...entry('daily', false), loaded: 0, chat: true };
+  const account = { ...ordinary, id: 'account/a/lingxi-skills:daily', name: 'lingxi-skills:daily', source: 'account' };
+  const manual = { ...ordinary, id: 'bundled/debug', name: 'debug', manualOnly: true };
+  const rows = [ordinary, account, manual];
+  for (const mode of ['chat', 'code'] as const) {
+    const selected = selectedSkills({ mode }, rows);
+    assert.deepEqual([...selected], [ordinary.id]);
+    assert.deepEqual(customSkills(selected, account.id), { mode: 'custom', enabled: [account.id, ordinary.id] });
+  }
 });
 
 test('live skill status counts each responding session once, including runtime-only and disabled entries', async () => {
@@ -69,6 +82,7 @@ test('a stale catalog cannot overwrite refresh and a failed catalog leaves the B
   const old = Promise.withResolvers<BotSkillCatalog>();
   let counter = 0;
   const controller = new BotSkillsController({
+    create: async (_, { name, description }) => ({ name, description }),
     list: async () => [{ name: 'file' }], listImportable: async () => [], delete: async () => {},
     importFromUser: async (_, name) => ({ name }),
     catalog: async () => {

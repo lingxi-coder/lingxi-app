@@ -1,4 +1,7 @@
-import type { BotSkillProfile, BotUi } from '../../shared/bots';
+import { useState } from 'react';
+import type { BotSkillProfile, BotSkillUi, BotUi } from '../../shared/bots';
+import { ipcErrorMessage } from '../bridge/botForm';
+import { customSkills } from '../bridge/botSkills';
 import { BotSkillSelection } from './BotSkillSelection';
 import { tr } from '../i18n/locale';
 import { botMemoryProblem, type BotMemoryController } from '../bridge/botMemory';
@@ -87,6 +90,49 @@ export function BotMemoryPanel({ controller }: { controller: BotMemoryController
   </div>;
 }
 
+function NewBotSkill({ controller, onAdded, onClose }: {
+  controller: BotSkillsController;
+  onAdded: (skill: BotSkillUi) => void;
+  onClose: () => void;
+}) {
+  const state = useObservable(controller);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const valid = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) && !name.includes('..');
+  const duplicate = [...state.catalog?.entries ?? [], ...state.skills ?? []].some(skill => skill.name === name);
+  const create = async () => {
+    if (busy || !valid || duplicate || !description.trim() || !instructions.trim()) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const added = await controller.create({ name, description, instructions });
+      onAdded(added);
+      onClose();
+    } catch (cause) {
+      setError(ipcErrorMessage(cause));
+      setBusy(false);
+    }
+  };
+  return <BotConfirm title={tr('bots_skills_create')} danger={false} icon="puzzle" busy={busy}
+    confirmLabel={tr('bots_skills_add')} disabled={!valid || duplicate || !description.trim() || !instructions.trim()}
+    onConfirm={() => void create()} onCancel={onClose} error={error}>
+    <div className="bots-skill-editor">
+      <label>{tr('bots_field_name')}<input value={name} onChange={event => setName(event.target.value)}
+        disabled={busy} maxLength={64} placeholder="weekly-report" spellCheck={false} /></label>
+      {duplicate ? <p role="alert" className="bots-problem">{tr('bots_skills_duplicate')}</p> :
+        <p className="bots-hint">{tr('bots_skills_name_hint')}</p>}
+      <label>{tr('bots_field_description')}<input value={description} disabled={busy} maxLength={300}
+        onChange={event => setDescription(event.target.value)} /></label>
+      <label>{tr('bots_skills_instructions')}<textarea rows={7} value={instructions} disabled={busy}
+        onChange={event => setInstructions(event.target.value)} /></label>
+      <p className="bots-hint">{tr('bots_skills_create_hint')}</p>
+    </div>
+  </BotConfirm>;
+}
+
 export function BotSkillsPanel({ controller, profile = { mode: 'code' }, disabled = false, onChange }: {
   controller: BotSkillsController;
   profile?: BotSkillProfile;
@@ -95,10 +141,27 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, disable
 }) {
   const state = useObservable(controller);
   const { importing, deleting } = state;
-  const importButton = <button type="button" disabled={disabled || state.loading} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>;
+  const [creating, setCreating] = useState(false);
+  const busy = disabled || state.loading || !!state.adding;
+  const includeAdded = (skill: BotSkillUi) => {
+    if (profile.mode === 'custom' && !skill.manualOnly) {
+      onChange(customSkills(new Set([...profile.enabled, 'user/' + skill.name])));
+    }
+  };
+  const add = async (key: string) => {
+    const skill = await controller.importSkill(key);
+    if (skill) includeAdded(skill);
+  };
+  const importButton = <>
+    <button type="button" disabled={busy} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>
+    <button type="button" disabled={busy} onClick={() => setCreating(true)}>{tr('bots_skills_create')}</button>
+  </>;
   return <div className="bots-panel">
-    {state.catalog ? <BotSkillSelection catalog={state.catalog} profile={profile} disabled={disabled || state.loading}
-      onChange={onChange} refresh={() => void controller.load()} importButton={importButton} /> : null}
+    {state.catalog ? <BotSkillSelection catalog={state.catalog} profile={profile} disabled={busy}
+      available={state.available} onAdd={key => void add(key)} onChange={onChange}
+      refresh={() => void controller.load()} importButton={importButton} /> : null}
+    {creating ? <NewBotSkill controller={controller} onAdded={includeAdded} onClose={() => setCreating(false)} /> : null}
+    {state.addError ? <p className="bots-problem" role="alert">{tr('bots_action_failed', state.addError)}</p> : null}
     {state.catalogError !== undefined ? <p role="alert" className="bots-problem">{tr('bots_skills_failed', state.catalogError)} <button type="button" onClick={() => void controller.load()}>{tr('common_retry')}</button></p> : null}
     {!state.catalog && !state.loading ? <div>{importButton}</div> : null}
     {state.error !== undefined ? <p role="alert" className="bots-problem">{tr('bots_skills_failed', state.error)} <button type="button" onClick={() => void controller.load()}>{tr('common_retry')}</button></p> : null}
@@ -124,14 +187,15 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, disable
         {importing.candidates === undefined ? <p role="status" className="bots-muted">{tr('bots_skills_loading')}</p> : null}
         {importing.candidates?.length === 0 && importing.error === undefined ? <p className="bots-empty-line">{tr('bots_skills_import_empty')}</p> : null}
         {importing.candidates && importing.candidates.length > 0 ? <ul className="bots-rows" aria-label={tr('bots_skills_import_title')}>
-          {importing.candidates.map((skill) => <li key={skill.name} className="bots-row">
+          {importing.candidates.map((skill) => <li key={skill.importKey ?? skill.name} className="bots-row">
             <div className="bots-row-main">
-              <span className="bots-row-title">{skill.name}</span>
+              <span className="bots-row-title">{skill.originalName ?? skill.name}</span>
+              {skill.originalName && skill.originalName !== skill.name ? <span className="bots-muted">→ {skill.name}</span> : null}
               {skill.description ? <span className="bots-row-text">{skill.description}</span> : null}
             </div>
             <div className="bots-row-actions">
-              <button type="button" disabled={importing.busy !== undefined} aria-label={`${tr('bots_skills_import_action')}: ${skill.name}`} onClick={() => void controller.importSkill(skill.name)}>
-                {importing.busy === skill.name ? tr('bots_skills_importing') : tr('bots_skills_import_action')}
+              <button type="button" disabled={busy} aria-label={`${tr('bots_skills_import_action')}: ${skill.originalName ?? skill.name}`} onClick={() => void add(skill.importKey ?? skill.name)}>
+                {importing.busy === (skill.importKey ?? skill.name) ? tr('bots_skills_importing') : tr('bots_skills_import_action')}
               </button>
             </div>
           </li>)}

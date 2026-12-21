@@ -59,7 +59,7 @@ test('revoking while the pairing offer is in flight waits for settlement before 
     };
     (connection as any).dispose(attempt, 'revoked');
     (connection as any).dispose(attempt, 'revoked');
-    assert.deepEqual(removed, []);
+    assert.equal(removed.length, 0);
     settle(); await Promise.resolve();
     assert.equal(removed.length, 2);
     assert.ok(removed.every(path => path.endsWith('/simulated')));

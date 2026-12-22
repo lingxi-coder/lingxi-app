@@ -108,7 +108,7 @@ export interface DesktopTurnToken {
 export type TrackedSpeechTerminal = 'turn_ended' | 'stale' | 'withdrawn' | 'incorporated' | 'cancelled';
 
 export interface TrackedSpeechEvent {
-  readonly type: 'delta' | 'message' | 'completion';
+  readonly type: 'started' | 'delta' | 'message' | 'completion';
   readonly token: DesktopTurnToken;
   readonly text: string;
   readonly sequence: number;

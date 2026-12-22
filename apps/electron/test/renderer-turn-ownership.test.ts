@@ -10,7 +10,7 @@ import * as tracked from '../src/renderer/bridge/trackedTurns';
 import { matchesComposerSubmission } from '../src/renderer/bridge/composerSubmission';
 import { VoiceFlowController } from '../src/renderer/audio/flow/controller';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
-import { emptyConversation, appendPendingUserPrompt, acknowledgePromptDispatch, reduceEvent } from '../src/renderer/bridge/conversation';
+import { emptyConversation, appendPendingUserPrompt, acknowledgePromptDispatch, failPendingUserPrompts, reduceEvent } from '../src/renderer/bridge/conversation';
 import { sideCreationInput } from '../src/renderer/bridge/sideChatState';
 
 function source(path: string) {
@@ -46,9 +46,10 @@ function eventHarness(purpose: 'flow' | 'composer' = 'flow') {
     cancellingRefs: { current: new Map() }, cancellationTasks: { current: new Map() }, activeSessionIdRef: { current: 'A' },
     cancelledTrackedTokens: { current: new Set() }, pendingTrackedDispatches: { current: new Set() },
     updateRuntime: () => {}, scheduleProjectCatalogRefresh: () => {}, clearSlashTurnClaim: () => {}, isPendingFusionSessionRestore: () => false,
-    shouldReleaseSlashTurn: () => false, host: { command: async () => {} }, accountSnapshotRefresh: { refresh: async () => {} },
+    shouldReleaseSlashTurn: () => false, host: { command: async () => {}, withdrawPendingPrompt: async () => null }, accountSnapshotRefresh: { refresh: async () => {} },
   };
   evaluate('globalThis.completeTrackedSpeech = ' + declaration(bridgeSource, 'completeTrackedSpeech'), context);
+  evaluate('globalThis.withdrawTrackedPrompt = ' + declaration(bridgeSource, 'withdrawTrackedPrompt'), context);
   const call = find(bridgeSource, (node) => ts.isCallExpression(node) && node.expression.getText(bridgeSource) === 'host.onEvent');
   evaluate('globalThis.onEvent = ' + call.arguments[0].getText(bridgeSource), context);
   const token = tracked.createDesktopTurnToken('A', 1, purpose, 123);
@@ -366,6 +367,27 @@ test('Flow follows ordinary pending admission for its bound session and Next con
   assert.deepEqual(state.conversation.items.map((row: any) => row.delivery), [undefined, 'pending']);
   assert.equal(h.context.activeTrackedTurns.current.get('A').token, h.token);
   assert.equal(h.context.pendingComposerToken('A', state.conversation.items[1].transcriptRowToken), b.token);
+});
+
+test('targeted Flow cancellation uses a withdrawal receipt for queued input and keeps its running predecessor', async () => {
+  const h = eventHarness(), calls: number[] = [];
+  let state: any = { conversation: appendPendingUserPrompt(emptyConversation(), 'follow up', [], 1, 'client-turn:123') };
+  Object.assign(h.context, {
+    failPendingUserPrompts, rollbackRuntimeResources: () => ({}),
+    updateRuntime: (_id: string, update: any) => { state = update(state); },
+  });
+  h.context.host.withdrawPendingPrompt = async (_session: string, turnId: number) => {
+    calls.push(turnId);
+    return { foregroundActive: true };
+  };
+  h.context.host.cancel = () => assert.fail('must not interrupt the running owner');
+  evaluate('globalThis.cancelTrackedPrompt = ' + declaration(bridgeSource, 'cancelTrackedPrompt'), h.context);
+  await h.context.cancelTrackedPrompt(h.token);
+  assert.deepEqual(calls, [123]);
+  assert.equal(state.conversation.items[0].delivery, 'failed');
+  assert.equal(state.conversation.running, true);
+  assert.equal(h.context.pendingTrackedTurns.current.size, 0);
+  assert.equal(h.speech[0].terminal, 'withdrawn');
 });
 
 test('owned cancellation targets A after navigation to B and a settled token cannot cancel newer work', async () => {

@@ -4,6 +4,14 @@ import Testing
 @testable import LingXiAudioHelper
 
 @Suite struct FlowTranscriberTests {
+    @Test func initialTimeoutGivesLateSpeechAndDecoderBacklogBoundedGrace() {
+        #expect(!flowInitialSilenceExpired(elapsed: 14, sinceSpeech: 14, decoderBehind: false))
+        #expect(flowInitialSilenceExpired(elapsed: 15, sinceSpeech: 15, decoderBehind: false))
+        #expect(!flowInitialSilenceExpired(elapsed: 15, sinceSpeech: 0.1, decoderBehind: false))
+        #expect(!flowInitialSilenceExpired(elapsed: 15, sinceSpeech: 15, decoderBehind: true))
+        #expect(flowInitialSilenceExpired(elapsed: 17, sinceSpeech: 0.1, decoderBehind: true))
+    }
+
     // Use only the two public test clips packaged with the selected Zipformer.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LINGXI_TEST_ZIPFORMER"] != nil))
     func endpointsKeepListeningAcrossPhrasesAndFlushTheTail() async throws {

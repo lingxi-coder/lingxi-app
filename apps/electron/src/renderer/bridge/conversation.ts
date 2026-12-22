@@ -1399,6 +1399,17 @@ function reducePageBlock(
   };
 }
 
+// The pinned Runtime surrounds a mid-turn human batch with these two
+// instructions for the model. Only unwrap a complete envelope for display.
+const midTurnPrefix = 'The user sent a new message while you were working:\n';
+const midTurnSuffix = '\n\nThis is how LingXi surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.';
+
+function restoredUserText(text: string): string {
+  if (!text.startsWith(midTurnPrefix) || !text.endsWith(midTurnSuffix)) return text;
+  const body = text.slice(midTurnPrefix.length, -midTurnSuffix.length);
+  return body.trim() ? body : text;
+}
+
 export function conversationFromMessages(
   messages: readonly MessageDto[],
 ): ConversationState {
@@ -1444,7 +1455,7 @@ export function conversationFromMessages(
             items.push({
               type: 'narration',
               id: itemId(nextId++),
-              text: block.text,
+              text: message.role === 'user' ? restoredUserText(block.text) : block.text,
               skillName: message.role === 'user' ? message.skill_name ?? undefined : undefined,
               strong: message.role === 'user',
               role: message.role === 'user' ? 'user' : 'assistant',

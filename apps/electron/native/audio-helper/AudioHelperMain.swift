@@ -1649,6 +1649,14 @@ final class CaptureAdmissionGate {
     }
 }
 
+/// Give a last-moment onset time to reach the recognizer, while bounding
+/// how long noise alone can hold an empty Flow listen open.
+func flowInitialSilenceExpired(elapsed: TimeInterval, sinceSpeech: TimeInterval, decoderBehind: Bool) -> Bool {
+    guard elapsed >= noSpeechTimeout else { return false }
+    if elapsed >= noSpeechTimeout + 2 { return true }
+    return sinceSpeech >= silenceDuration && !decoderBehind
+}
+
 func listeningMonitorOutcome(
     hasHeardSpeech: Bool,
     elapsedSinceStart: TimeInterval,
@@ -1882,8 +1890,12 @@ final class ListeningSession {
         if flowTranscriber != nil {
             // The streaming decoder owns endpoints. An initial empty listen
             // still has the same timeout as a regular Flow listen.
-            if !flowHasText && now.timeIntervalSince(startedAt) >= noSpeechTimeout {
-                submitNotification(onNoSpeech)
+            if !flowHasText && flowInitialSilenceExpired(
+                elapsed: now.timeIntervalSince(startedAt), sinceSpeech: now.timeIntervalSince(lastSpeechAt),
+                decoderBehind: flowQueue.count > 2
+            ) {
+                // Flush the decoder before deciding that no words were heard.
+                submitNotification(onSilence)
                 return false
             }
             return !Task.isCancelled
@@ -1939,7 +1951,7 @@ final class ListeningSession {
             : resample(Array(source), from: sourceRate, to: outputSampleRate, outputCount: outputCount)
         if let flowTranscriber, let onFlowUpdate {
             guard flowQueue.count < 128 else {
-                captureFailure = .mediaTooLarge("the offline speech decoder could not keep up with the microphone")
+                captureFailure = .native("the offline speech decoder could not keep up with the microphone")
                 signalCaptureLimit()
                 return
             }
@@ -4581,7 +4593,9 @@ actor HelperStateStore {
                     }
                 },
                 onLimit: { [weak self] in
-                    Task { await self?.failListen(identity: identity, error: .mediaTooLarge("captured audio exceeds the configured payload limit")) }
+                    // Finalization returns the exact capture failure, including
+                    // decoder backpressure, without misreporting a size limit.
+                    Task { _ = try? await self?.finishListen(context: context) }
                 },
                 flowTranscriber: flowTranscriber,
                 flowStreamID: flowStreamID

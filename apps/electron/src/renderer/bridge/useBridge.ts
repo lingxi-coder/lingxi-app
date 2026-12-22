@@ -1021,6 +1021,11 @@ export function useBridge(): UseBridge {
       if (event.type === 'turn_started') {
         if (activeTrackedTurns.current.has(sessionId)) completeTrackedSpeech(sessionId, 'stale');
         startedPrompt = bindTrackedTurn(pendingTrackedTurns.current, activeTrackedTurns.current, sessionId, event)?.token;
+        if (startedPrompt?.purpose === 'flow') {
+          emitTrackedSpeech(trackedSpeechListeners.current, {
+            type: 'started', token: startedPrompt, text: '', sequence: 0, turnId: event.turn_id,
+          });
+        }
         clearSlashTurnClaim(slashPendingRefs.current, sessionId);
       }
       // The reducer resets `pendingSlashName` to null on every one of these
@@ -1631,17 +1636,16 @@ export function useBridge(): UseBridge {
     pendingTrackedTurns.current.get(sessionId)?.find(entry =>
       entry.turnId !== undefined && rowToken === `client-turn:${entry.turnId}`), []);
 
-  const withdrawPendingPrompt = useCallback<UseBridge['withdrawPendingPrompt']>(async (sessionId, prompt, canRestore) => {
-    if (!host || sessionLoadingRef.current || sessionId !== activeSessionIdRef.current
-      || prompt.type !== 'narration' || prompt.role !== 'user' || prompt.delivery !== 'pending'
-      || !prompt.transcriptRowToken || !runtimeStatesRef.current.get(sessionId)?.conversation.items.includes(prompt)) return null;
-    const token = pendingComposerToken(sessionId, prompt.transcriptRowToken);
-    if (!token?.turnId) return null;
+  const withdrawTrackedPrompt = useCallback(async (token: DesktopTurnToken, restoreDraft?: {
+    prompt: ConversationState['items'][number]; canRestore: () => boolean;
+  }) => {
+    if (!host || !token.turnId) return null;
+    const { sessionId } = token;
     const receipt = await host.withdrawPendingPrompt(sessionId, token.turnId);
     if (!receipt) return null;
     dequeueTrackedTurn(pendingTrackedTurns.current, token);
     settlePendingSpeech(trackedSpeechListeners.current, token, 'withdrawn');
-    if (removedRuntimeIds.current.has(sessionId)) return null;
+    if (removedRuntimeIds.current.has(sessionId)) return { restored: false };
     // A bootstrap may have counted this very prompt's preparation as active.
     // The receipt reports the foreground owner after removing the prompt.
     const foreground = receipt.foregroundActive || activeTrackedTurns.current.has(sessionId);
@@ -1649,19 +1653,28 @@ export function useBridge(): UseBridge {
     const running = foreground
       || Boolean(pendingTrackedTurns.current.get(sessionId)?.length) || slashPendingRefs.current.get(sessionId) === true;
     turnActiveRefs.current.set(sessionId, running);
-    const restore = canRestore();
-    const rowToken = prompt.transcriptRowToken;
+    const restore = restoreDraft?.canRestore() === true;
+    const rowToken = `client-turn:${token.turnId}`;
     updateRuntime(sessionId, state => {
-      const conversation = restore ? removePendingUserPrompt(state.conversation, prompt)
+      const conversation = restore && restoreDraft ? removePendingUserPrompt(state.conversation, restoreDraft.prompt)
         : failPendingUserPrompts(state.conversation, new Set([rowToken]));
-      if (conversation === state.conversation) return state;
       return { ...state, conversation: { ...conversation, running },
         submittedSession: conversation.items.some(item => item.type === 'narration' && item.role === 'user')
           ? state.submittedSession : undefined,
         runtimeCenter: rollbackRuntimeResources(state.runtimeCenter, token.clientTurnId) };
     });
-    return restore ? token : null;
-  }, [host, pendingComposerToken, updateRuntime]);
+    return { restored: restore };
+  }, [host, updateRuntime]);
+
+  const withdrawPendingPrompt = useCallback<UseBridge['withdrawPendingPrompt']>(async (sessionId, prompt, canRestore) => {
+    if (!host || sessionLoadingRef.current || sessionId !== activeSessionIdRef.current
+      || prompt.type !== 'narration' || prompt.role !== 'user' || prompt.delivery !== 'pending'
+      || !prompt.transcriptRowToken || !runtimeStatesRef.current.get(sessionId)?.conversation.items.includes(prompt)) return null;
+    const token = pendingComposerToken(sessionId, prompt.transcriptRowToken);
+    if (!token) return null;
+    const receipt = await withdrawTrackedPrompt(token, { prompt, canRestore });
+    return receipt?.restored ? token : null;
+  }, [host, pendingComposerToken, withdrawTrackedPrompt]);
 
   const offerVisualizationFollowup = useCallback((followup: VisualizationFollowup) => {
     const sessionId = activeSessionIdRef.current;
@@ -1703,12 +1716,18 @@ export function useBridge(): UseBridge {
     const active = activeTrackedTurns.current.get(token.sessionId)?.token.clientTurnId === token.clientTurnId;
     if (!pending && !active) return;
     if (pendingTrackedDispatches.current.has(token.clientTurnId)) cancelledTrackedTokens.current.add(token.clientTurnId);
-    try { await host.cancel(token.sessionId, token.turnId); }
+    try {
+      // Pending turns have no terminal event on cancellation. Retire the
+      // journal and pending row using the same receipt as composer editing.
+      if (pending && await withdrawTrackedPrompt(token)) return;
+      if (removedRuntimeIds.current.has(token.sessionId)) return;
+      await host.cancel(token.sessionId, token.turnId);
+    }
     catch (cause) {
       cancelledTrackedTokens.current.delete(token.clientTurnId);
       throw cause;
     }
-    if (pending) {
+    if (pending && pendingTrackedTurns.current.get(token.sessionId)?.includes(token)) {
       dequeueTrackedTurn(pendingTrackedTurns.current, token);
       trackedSpeechListeners.current.delete(trackedListenerKey(token));
       if (!activeTrackedTurns.current.has(token.sessionId) && !(pendingTrackedTurns.current.get(token.sessionId)?.length)
@@ -1717,7 +1736,7 @@ export function useBridge(): UseBridge {
         updateRuntime(token.sessionId, (state) => ({ ...state, conversation: { ...state.conversation, running: false } }));
       }
     }
-  }, [host, updateRuntime]);
+  }, [host, updateRuntime, withdrawTrackedPrompt]);
 
   const runSlashCommand = useCallback(async (raw: string, images: ImageRefDto[], onTerminal?: (result: SlashCommandTerminalResult) => void): Promise<boolean> => {
     const command = raw.trim();

@@ -3907,8 +3907,10 @@ export class SessionRuntime {
     client.on('promptIncorporated', turnId => {
       if (client !== this.client || this.generation !== generation) return;
       const prompt = [...this.unconsumedReplayPrompts].find(([, entry]) => entry.composer && entry.turnId === turnId);
-      if (!prompt) return;
-      this.unconsumedReplayPrompts.delete(prompt[0]);
+      // A long turn can outlive the bounded replay journal. BridgeClient
+      // already correlated the receipt with this socket, request and turn.
+      if (prompt) this.unconsumedReplayPrompts.delete(prompt[0]);
+      else if (!this.replayPromptOverflow) return;
       this.telemetry?.settleQueuedTurn(turnId, 'completed');
       this.broadcast(CH_PROMPT_INCORPORATED, { sessionId: this.sessionId, turnId });
       this.queueReplayCheckpoint();

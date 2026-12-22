@@ -5359,10 +5359,14 @@ impl BridgeConnection {
                         .then(|| self.active_turn.cancellation_target(None))
                         .flatten();
                     self.queue.enqueue(command).await;
-                    if let Some((_, cancel)) = interrupt {
+                    if let Some((generation, cancel)) = interrupt {
                         if !cancel.is_cancelled() {
                             driver.interrupt_for_queued_prompt(&cancel);
                         }
+                        // A permission or question can outlive the token. Close
+                        // only the interrupted owner's interactions before the
+                        // handoff can promote this prompt.
+                        self.drain_cancelled_turn(generation).await;
                     }
                     if self
                         .policy_helper_refusal
@@ -5639,6 +5643,11 @@ impl BridgeConnection {
         // bypasses an ordinary control. Cleanup shares owner retirement and
         // admission: none of these awaited broker drains can reach a successor.
         let _handoff = self.turn_handoff.lock().await;
+        self.drain_cancelled_turn(generation).await;
+    }
+
+    /// Caller holds turn_handoff, including when msgqueue fired the token.
+    async fn drain_cancelled_turn(&self, generation: u64) {
         if self
             .active_turn
             .cancellation_target(None)

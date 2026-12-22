@@ -53,6 +53,9 @@ test('the main composer snapshots priority at submission, and Next consumption r
   h.client.emit('promptIncorporated', 21);
   h.client.emit('promptIncorporated', 21);
   assert.deepEqual(incorporated, [21]);
+  h.internal.replayPromptOverflow = true;
+  h.client.emit('promptIncorporated', 19);
+  assert.deepEqual(incorporated, [21, 19]);
   assert.equal(await h.runtime.withdrawPendingPrompt(21), false);
   assert.equal(h.internal.activeTurnId, 20);
   assert.deepEqual([...h.internal.unconsumedReplayPrompts.values()].map(p => p.turnId), [22, 23]);

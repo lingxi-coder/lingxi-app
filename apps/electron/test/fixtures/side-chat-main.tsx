@@ -140,34 +140,64 @@ const snapshot = {
 };
 if (new URLSearchParams(location.search).has('offline-flow')) {
   const voice = audioConfigurationDefaults();
+  const single = new URLSearchParams(location.search).has('single');
   voice.language = 'zh-CN';
-  voice.recognition.source = 'offline';
+  voice.recognition.source = single ? 'system' : 'offline';
   voice.recognition.offlineModelId = 'sherpa.zipformer-zh-14m-mobile';
   voice.conversation.mode = 'agent';
   Object.assign(snapshot.settings, { voice, voiceRevision: 4 });
   const audio = defaultNativeAudioSnapshot();
   audio.permissions.microphone = 'granted';
+  audio.permissions.speech = 'authorized';
+  audio.recognizerAvailable = true;
   audio.models = [{ modelId: voice.recognition.offlineModelId, state: { type: 'ready' } }];
   audio.voices = [{ id: 'system:fixture', label: 'Fixture', languageTag: 'zh-CN', source: 'system', familyId: 'fixture', isDefault: true }];
   audio.capabilities!.supported_operations = ['listen', 'speak'];
   const listeners = new Set<(event: unknown) => void>();
   let release: (() => void) | undefined;
-  const mic = { listens: 0, flowStreamID: '', say(text: string, sequence: number, isFinal: boolean) {
-    listeners.forEach(listener => listener({ type: 'recognition_state', snapshot: audio,
-      progress: { owner: { kind: 'ui', id: 'fixture' }, text, sequence, isFinal, flowStreamID: mic.flowStreamID } }));
-  } };
+  const mic = {
+    listens: 0, speaks: 0, releases: 0, agentCancels: 0, flowStreamID: '', delayRetain: false,
+    retained: undefined as (() => void) | undefined,
+    say(text: string, sequence: number, isFinal: boolean) {
+      listeners.forEach(listener => listener({ type: 'recognition_state', snapshot: audio,
+        progress: { owner: { kind: 'ui', id: 'fixture' }, text, sequence, isFinal, flowStreamID: mic.flowStreamID } }));
+    },
+    switchChat() {
+      const other = { ...activeSession, sessionId: 'other' };
+      const next = {
+        ...snapshot, revision: ++snapshot.revision, activeSession: other, settings: { ...snapshot.settings, activeSession: other },
+        conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: [projectPath], selectedProject: projectPath,
+          activeSession: other, sessions: [activeSession, other] }),
+        runtimes: [...snapshot.runtimes, { ...snapshot.runtimes[0], ...other, turnActive: false }],
+      };
+      shownCallbacks.forEach(callback => callback(structuredClone(next)));
+    },
+  };
   (window as any).sideFixture.mic = mic;
+  (window as any).lingxi.cancel = async () => { mic.agentCancels++; };
   (window as any).lingxi.audio = {
     request: async () => ({ type: 'snapshot', snapshot: audio }),
     onRealtimeState: () => () => {},
     onEvent: (cb: any) => { listeners.add(cb); return () => listeners.delete(cb); },
-    retainFlow: async () => {}, cancel: async () => release?.(),
+    retainFlow: async (_session: string, _lease: string, retain: boolean) => {
+      if (!retain) mic.releases++;
+      else if (mic.delayRetain) await new Promise<void>(resolve => { mic.retained = resolve; });
+    },
+    cancel: async () => release?.(),
+    finishListen: async () => release?.(),
     execute: async (op: any, revision: number, _override: unknown, lease: any) => {
-      if (op.type !== 'listen' || !lease?.flowStreamID || revision !== 4) throw new Error('Unexpected Flow operation');
+      if (op.type === 'speak') {
+        mic.speaks++;
+        await new Promise<void>(resolve => { release = resolve; });
+        return { snapshot: audio, result: { type: 'playback_completed', duration_ms: 100 } };
+      }
+      if (op.type !== 'listen' || !lease?.sessionId || !!lease.flowStreamID === single || revision !== 4) throw new Error('Unexpected Flow operation');
       mic.listens++;
+      if (single) return { snapshot: audio, result: { type: 'transcript', text: '单轮录音' } };
       mic.flowStreamID = lease.flowStreamID;
       await new Promise<void>(resolve => { release = resolve; });
-      return { snapshot: audio, result: { type: 'failed', error: { kind: 'cancelled', message: 'closed' } } };
+      // A finish racing cancellation may still deliver a successful aggregate.
+      return { snapshot: audio, result: { type: 'transcript', text: '第一句' } };
     },
   };
 }

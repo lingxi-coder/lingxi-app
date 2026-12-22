@@ -606,6 +606,54 @@ async fn send_request<P: serde::Serialize>(socket: &mut Socket, id: u64, method:
 }
 
 #[tokio::test]
+async fn composer_priority_now_releases_a_parked_question_without_closing_the_successor() {
+    let connection = BridgeConnection::new();
+    let broker = Arc::new(AskUserQuestionBroker::new(connection.event_sink()));
+    let (question_tx, question_rx) = mpsc::channel(2);
+    let driver = Arc::new(WaitingQuestionDriver {
+        question_tx,
+        stopped_loop: AtomicUsize::new(0),
+    });
+    let gate = Arc::new(AdapterPermissionGate::new(connection.permission_sink()));
+    let connection = connection
+        .bind(gate, driver)
+        .bind_ask_user_question(broker.clone(), question_rx);
+    let (endpoint, mut socket, sink) = captured_sink().await;
+    assert!(connection.claim_outbound(&sink).await);
+    connection.handshaken.store(true, Ordering::SeqCst);
+    connection
+        .handle_send_prompt("park".into(), vec![], Some(1))
+        .await;
+    assert!(matches!(
+        next_frame(&mut socket).await,
+        Frame::Event(ClientEvent::TurnStarted { turn_id: Some(1) })
+    ));
+    assert!(matches!(
+        next_frame(&mut socket).await,
+        Frame::Event(ClientEvent::AskUserQuestion { .. })
+    ));
+    connection.on_frame(Frame::Request(BridgeRequest {
+        id: 202, method: "send_prompt".into(), trace_context: None,
+        params: serialize_source(&serde_json::json!({
+            "type": "send_prompt", "turn_id": 2, "text": "urgent", "images": [], "queue_priority": "now"
+        })).unwrap(),
+    }), sink).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while connection.active_turn.turn_id() != Some(2) || broker.pending_count().await != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Now must unblock the old question and allow a new one");
+    connection.cancel_active_turn(Some(1)).await;
+    assert_eq!(broker.pending_count().await, 1);
+    connection.cancel_active_turn(Some(2)).await;
+    assert_eq!(broker.pending_count().await, 0);
+    connection.close_connection(None).await;
+    endpoint.shutdown().await;
+}
+
+#[tokio::test]
 async fn active_session_replacement_rejects_before_router_and_socket_close_drains_question() {
     let connection = BridgeConnection::new();
     let broker = Arc::new(AskUserQuestionBroker::new(connection.event_sink()));

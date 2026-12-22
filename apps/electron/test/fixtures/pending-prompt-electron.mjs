@@ -60,13 +60,46 @@ async function runTests() {
   const pending = 'document.querySelector(\'[data-delivery="pending"]\')';
   const busy = 'document.querySelector(\'[aria-label="Send pending message"]\')';
 
-  await window.loadURL(process.argv.find(arg => arg.startsWith('http://')) + '?offline-flow');
-  await wait("document.body.innerText.includes('The main task is running')");
-  await run(end);
   const flow = 'document.querySelector(\'[aria-label="Turn On Flow Mode"]\')';
-  await wait(flow + ' && !' + flow + '.disabled');
-  await run(flow + '.click()');
-  await wait('sideFixture.mic.listens === 1');
+  const loadFlow = async (delayRetain = false, single = false) => {
+    await window.loadURL(process.argv.find(arg => arg.startsWith('http://')) + '?offline-flow' + (single ? '&single' : ''));
+    await wait("document.body.innerText.includes('The main task is running')");
+    await run(end);
+    await wait(flow + ' && !' + flow + '.disabled');
+    await run('sideFixture.mic.delayRetain = ' + delayRetain + ';' + flow + '.click()');
+    await wait(delayRetain ? 'sideFixture.mic.retained' : 'sideFixture.mic.listens === 1');
+  };
+  await loadFlow(true);
+  await run('sideFixture.mic.switchChat()');
+  await wait("!document.body.innerText.includes('The main task is running')");
+  await run('sideFixture.mic.retained()');
+  await wait('sideFixture.mic.releases === 1');
+  assert.equal(await run('sideFixture.mic.listens'), 0);
+
+  await loadFlow(false, true);
+  await wait('sideFixture.parentQueue.size === 1');
+  await run("sideFixture.emit({type:'turn_started',turn_id:[...sideFixture.parentQueue.keys()][0]})");
+  await run('sideFixture.mic.switchChat()');
+  await wait('sideFixture.mic.releases === 1');
+  assert.equal(await run('sideFixture.mic.agentCancels'), 0, 'leaving a chat must not cancel its task');
+
+  await loadFlow();
+  await run('sideFixture.mic.switchChat()');
+  await wait('sideFixture.mic.releases === 1');
+  assert.equal(await run('sideFixture.state.parentPrompts.length'), 0, 'stale aggregate cannot post to another chat');
+
+  await loadFlow();
+  await run("sideFixture.mic.say('第一句', 0, true)");
+  await wait('sideFixture.parentQueue.size === 1');
+  await run("sideFixture.emit({type:'turn_started',turn_id:[...sideFixture.parentQueue.keys()][0]}); sideFixture.emit({type:'text_delta',text:'答复。'}); sideFixture.emit({type:'turn_ended',outcome:{type:'end_turn'},cost:{formatted:''}})");
+  await wait('sideFixture.mic.speaks === 1');
+  await run('sideFixture.mic.switchChat()');
+  await wait('sideFixture.mic.releases === 1');
+  await delay(550);
+  assert.equal(await run('sideFixture.mic.listens'), 1, 'old chat must not reopen the microphone after playback');
+  assert.equal(await run('sideFixture.mic.agentCancels'), 0);
+
+  await loadFlow();
   await run("sideFixture.mic.say('第一句', 0, true)");
   await wait('sideFixture.parentQueue.size === 1');
   await run("sideFixture.emit({ type: 'turn_started', turn_id: [...sideFixture.parentQueue.keys()][0] })");

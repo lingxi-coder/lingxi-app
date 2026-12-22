@@ -2,6 +2,7 @@ import type { ImageRefDto, AudioOperationDto, AudioOperationResultDto } from '@l
 
 import type { AudioConfigurationV4 } from '../../../shared/generatedAudioConfiguration.js';
 import { resolveAudioLanguage } from '../../../shared/generatedAudioConfiguration.js';
+import { offlineVoiceModelById } from '../../../shared/voiceModelCatalog.js';
 import { sanitizeSpeakableText, StreamingSpeechSegmenter } from './segmenter.js';
 import { tr } from '../../i18n/locale.js';
 
@@ -70,7 +71,7 @@ export interface VoiceFlowTurnToken {
 }
 
 export interface VoiceFlowTrackedSpeechEvent {
-  type: 'delta' | 'message' | 'completion';
+  type: 'started' | 'delta' | 'message' | 'completion';
   token: VoiceFlowTurnToken;
   text: string;
   turnId?: number;
@@ -117,6 +118,7 @@ export interface VoiceFlowControllerOptions {
 
 interface InterruptContext {
   pausedSegments: string[];
+  streamOwner?: VoiceFlowTurnToken;
   turnId?: number;
   previousPreferences: VoiceFlowPreferences | null;
 }
@@ -144,7 +146,9 @@ export class VoiceFlowController {
   private offTrackedSpeech: (() => void) | null = null;
   private relistenTimer: unknown = null;
   private playbackHandoff: unknown = null;
-  private stream?: { committed: string[]; hearingSpeech: boolean; extendedPlaybackWait: boolean };
+  private playbackDeadline: unknown = null;
+  private stream?: { committed: string[]; hearingSpeech: boolean };
+  private activeStreamTurn?: VoiceFlowTurnToken;
   // Only subscriptions live here. Pending messages and their admission
   // policy belong to the same bridge as typed composer input.
   private readonly replyObservers = new Set<() => void>();
@@ -170,15 +174,10 @@ export class VoiceFlowController {
     return this.state;
   }
 
-  get listeningRevision(): number | undefined {
-    return this.stream ? this.turnPreferences?.revision : undefined;
-  }
-
-  /** An initial syllable can precede the first recognizer token. Give it one
-   * extra decoding window, without using microphone volume to split speech. */
+  /** The first syllable may precede the decoder's first token. Defer playback
+   * until quiet, with a separate deadline for persistent background noise. */
   noteInputActivity(): void {
-    if (this.playbackHandoff === null || !this.stream || this.stream.extendedPlaybackWait) return;
-    this.stream.extendedPlaybackWait = true;
+    if (this.playbackHandoff === null || !this.stream) return;
     this.resumePlayback(this.generation);
   }
 
@@ -196,8 +195,10 @@ export class VoiceFlowController {
     await this.startListening(generation, false);
   }
 
-  async stop(): Promise<boolean> {
+  async stop(prompt: 'cancel' | 'detach' = 'cancel'): Promise<boolean> {
     const generation = this.bumpGeneration();
+    // Losing the audio surface does not revoke an already submitted task.
+    if (prompt === 'detach' && this.currentToken) this.releaseOwnedTurn(this.currentToken);
     const token = this.currentToken;
     this.clearTimers();
     this.listeningActive = false;
@@ -247,7 +248,8 @@ export class VoiceFlowController {
     }
   }
 
-  dispose(): void {
+  dispose(prompt: 'cancel' | 'detach' = 'cancel'): void {
+    if (prompt === 'detach' && this.currentToken) this.releaseOwnedTurn(this.currentToken);
     if (this.disposed) {
       if (this.currentToken) void this.cancelOwnedTurn(this.currentToken);
       return;
@@ -277,7 +279,8 @@ export class VoiceFlowController {
     });
     const configuration = this.turnPreferences.configuration;
     const stream = !interrupting && configuration.conversation.mode === 'agent' && configuration.recognition.source === 'offline'
-      ? { committed: [] as string[], hearingSpeech: false, extendedPlaybackWait: false } : undefined;
+      && offlineVoiceModelById(configuration.recognition.offlineModelId ?? '')?.streaming
+      ? { committed: [] as string[], hearingSpeech: false } : undefined;
     this.stream = stream;
     let result: AudioOperationResultDto;
     try {
@@ -288,7 +291,6 @@ export class VoiceFlowController {
         if (!this.isCurrent(generation) || !this.listeningActive || this.stream !== stream) return;
         if (progress.sequence !== stream.committed.length || !progress.text.trim()) return;
         this.clearPlaybackHandoff();
-        stream.extendedPlaybackWait = false;
         stream.hearingSpeech = !progress.isFinal;
         if (!progress.isFinal) return;
         const text = progress.text.trim();
@@ -317,12 +319,12 @@ export class VoiceFlowController {
     const transcript = result.text.trim();
     this.stream = undefined;
     this.clearPlaybackHandoff();
-    if (stream?.committed.length) {
+    if (stream && (stream.committed.length || transcript)) {
       // The helper returns the complete listen transcript on finish. Only
       // its unobserved suffix can be new. Identical consecutive phrases
       // are intentionally different inputs.
       const previous = stream.committed.join('\n');
-      if (transcript !== previous && !transcript.startsWith(previous + '\n')) {
+      if (previous && transcript !== previous && !transcript.startsWith(previous + '\n')) {
         this.fail(flowMessage('desktop_flow_recognition_invalid'));
         return;
       }
@@ -355,7 +357,10 @@ export class VoiceFlowController {
     this.streamComplete = false;
     this.update({ phase: this.listeningActive ? 'listening' : 'thinking', ...flowDetail(text) });
     const off = this.options.bridge.subscribeTrackedSpeech(prompt.token, event => {
-      if (event.type !== 'completion' || !this.isCurrent(generation) || !this.replyObservers.delete(off)) return;
+      if (!this.isCurrent(generation)) return;
+      if (event.type === 'started') this.activeStreamTurn = prompt.token;
+      if (event.type !== 'completion' || !this.replyObservers.delete(off)) return;
+      if (this.activeStreamTurn === prompt.token) this.activeStreamTurn = undefined;
       off();
       if (event.terminal === 'stale') { void this.stop(); return; }
       if (!event.terminal || event.terminal === 'turn_ended') {
@@ -375,7 +380,9 @@ export class VoiceFlowController {
 
   private clearPlaybackHandoff(): void {
     if (this.playbackHandoff !== null) this.options.timers.clearTimeout(this.playbackHandoff);
+    if (this.playbackDeadline !== null) this.options.timers.clearTimeout(this.playbackDeadline);
     this.playbackHandoff = null;
+    this.playbackDeadline = null;
   }
 
   private resumePlayback(generation: number): void {
@@ -385,11 +392,14 @@ export class VoiceFlowController {
       // Agent playback shares the physical device. Let the recognizer finish
       // the user's next phrase before releasing capture to the speaker.
       if (!this.speechQueue.length || this.stream?.hearingSpeech || this.listeningFinalizeRequested) return;
-      this.clearPlaybackHandoff();
-      this.playbackHandoff = this.options.timers.setTimeout(() => {
-        this.playbackHandoff = null;
+      if (this.playbackHandoff !== null) this.options.timers.clearTimeout(this.playbackHandoff);
+      const finishWhenIdle = () => {
+        if (!this.isCurrent(generation)) return;
+        this.clearPlaybackHandoff();
         if (!this.stream?.hearingSpeech && !this.replyObservers.size) void this.finishListening(generation);
-      }, 1000);
+      };
+      this.playbackHandoff = this.options.timers.setTimeout(finishWhenIdle, 1000);
+      this.playbackDeadline ??= this.options.timers.setTimeout(finishWhenIdle, 4000);
       return;
     }
     if (this.speechQueue.length) void this.maybeStartSpeaking(generation);
@@ -457,7 +467,7 @@ export class VoiceFlowController {
     }
     // Raw deltas may belong to an attempt the SDK immediately retracts. Only
     // confirmed message chunks enter playback; completion owns relistening.
-    if (event.type === 'delta') return;
+    if (event.type === 'started' || event.type === 'delta') return;
     if (event.type === 'completion' && event.terminal === 'stale') {
       void this.stop();
       return;
@@ -534,6 +544,7 @@ export class VoiceFlowController {
     this.options.timers.clearTimeout(this.relistenTimer);
     this.relistenTimer = null;
     this.interruptContext = {
+      streamOwner: this.activeStreamTurn,
       pausedSegments: [
         ...(this.currentSpeechSegment && !this.turnPreferences?.providerSpeech ? [this.currentSpeechSegment] : []),
         ...this.speechQueue,
@@ -551,6 +562,11 @@ export class VoiceFlowController {
   }
 
   private async commitInterrupt(transcript: string): Promise<void> {
+    // Only an explicit replacement gesture can cancel a streamed prompt.
+    // Never follow a completed owner into its queued successor.
+    if (this.activeStreamTurn && this.activeStreamTurn === this.interruptContext?.streamOwner) {
+      this.currentToken = this.activeStreamTurn;
+    }
     const token = this.currentToken;
     const replacementPreferences = this.turnPreferences;
     this.interruptContext = null;
@@ -675,6 +691,7 @@ export class VoiceFlowController {
 
   private clearTimers(): void {
     this.stream = undefined;
+    this.activeStreamTurn = undefined;
     this.clearPlaybackHandoff();
     for (const off of this.replyObservers) off();
     this.replyObservers.clear();

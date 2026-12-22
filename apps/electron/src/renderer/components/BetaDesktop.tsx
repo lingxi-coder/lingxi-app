@@ -1925,7 +1925,13 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   const flowOwnerMode = useRef<'realtime' | 'standard' | null>(null);
   const flowDuplex = useRef(false);
   const closingAudio = useRef(false);
-  const flowLeaseId = useRef<string | null>(null);
+  const standardFlow = useRef<{
+    owner: { sessionId: string; leaseId: string };
+    revision: number;
+    streamRevision?: number;
+    retained: boolean;
+    release(): Promise<void>;
+  } | null>(null);
   const flowStartGeneration = useRef(0);
   const fileSearchRequest = useRef(0);
   const savedEditorSelection = useRef<Range | null>(null);
@@ -2641,23 +2647,23 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     }
   };
 
-  const stopFlowMode = useCallback(async () => {
+  const stopFlowMode = useCallback(async (prompt: 'cancel' | 'detach' = 'cancel') => {
     const generation = ++flowStartGeneration.current;
     if (closingAudio.current) return;
     closingAudio.current = true;
     const ownerMode = flowOwnerMode.current;
     const ownerSessionId = flowOwnerSessionId.current;
-    const leaseId = flowLeaseId.current;
+    const lease = standardFlow.current;
     try {
       if (ownerMode === 'realtime') await bridge.audioRealtimeCommand('stop');
-      else if (ownerMode === 'standard') {
-        if (flowControllerRef.current && !await flowControllerRef.current.stop()) return;
-        if (ownerSessionId && leaseId) await bridge.audioRetainFlow(ownerSessionId, leaseId, false);
+      else if (ownerMode === 'standard' && lease?.retained) {
+        if (flowControllerRef.current && !await flowControllerRef.current.stop(prompt)) return;
+        await lease.release();
       }
-      if (flowOwnerSessionId.current === ownerSessionId && flowLeaseId.current === leaseId) {
+      if (flowOwnerSessionId.current === ownerSessionId && standardFlow.current === lease) {
         flowOwnerSessionId.current = null;
         flowOwnerMode.current = null;
-        flowLeaseId.current = null;
+        standardFlow.current = null;
         setFlowMode(false);
         return generation;
       }
@@ -2665,11 +2671,11 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       // Retain the UI owner so another call cannot start on a missing close acknowledgement.
       setAudioGuidance(audioSetupGuidance('unavailable', tr('bots_input_stop')));
     } finally { closingAudio.current = false; }
-  }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow]);
+  }, [bridge.audioRealtimeCommand]);
 
   const startFlowMode = useCallback(async (recording?: RecordedTurn) => {
     const sessionId = activeAudioSessionId.current;
-    if (!sessionId || closingAudio.current) return;
+    if (!sessionId || closingAudio.current || document.hidden) return;
     if (botSpeaking || flowOwnerSessionId.current || standardListeningRef.current || dictationLease.current || autoplayOwner.current) {
       setAudioGuidance(audioSetupGuidance('unavailable', 'Another conversation owns the audio session.'));
       return;
@@ -2678,28 +2684,39 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     const realtime = !!recording?.chatVoice || voicePrefsRef.current.configuration.conversation.mode === 'realtime';
     if (recording && (!realtime || recording.sessionId !== sessionId)) return;
     const leaseId = crypto.randomUUID();
-    let retained = false;
+    const lease = {
+      owner: { sessionId, leaseId }, revision: voicePrefsRef.current.revision, retained: false,
+      release: () => bridge.audioRetainFlow(sessionId, leaseId, false),
+    };
     flowOwnerSessionId.current = sessionId;
     flowOwnerMode.current = realtime ? 'realtime' : 'standard';
     flowDuplex.current = !recording && realtime && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible';
-    flowLeaseId.current = realtime ? null : leaseId;
+    standardFlow.current = realtime ? null : lease;
     setRecordedTurn(!!recording);
     setFlowMode(true);
     try {
       if (realtime) await bridge.audioRealtimeCommand(recording ?? 'start');
       else {
         await bridge.audioRetainFlow(sessionId, leaseId, true);
-        retained = true;
-        if (flowStartGeneration.current !== generation) { await bridge.audioRetainFlow(sessionId, leaseId, false); return; }
+        if (flowStartGeneration.current !== generation || standardFlow.current !== lease) {
+          // Stop or unmount revoked this start before the host acknowledged it.
+          await lease.release();
+          return;
+        }
+        lease.retained = true;
+        if (document.hidden || activeAudioSessionId.current !== sessionId || voicePrefsRef.current.revision !== lease.revision) {
+          await stopFlowMode('detach');
+          return;
+        }
         await flowControllerRef.current?.start();
       }
     } catch (error) {
       if (flowStartGeneration.current === generation) {
-        if (!realtime && !retained) { flowOwnerSessionId.current = null; flowOwnerMode.current = null; flowLeaseId.current = null; setFlowMode(false); }
+        if (!realtime && !lease.retained) { flowOwnerSessionId.current = null; flowOwnerMode.current = null; standardFlow.current = null; setFlowMode(false); }
         setAudioGuidance(audioSetupGuidance('unavailable', error instanceof Error ? error.message : ''));
       }
     }
-  }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow]);
+  }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow, stopFlowMode]);
 
   const retryFlowMode = async () => {
     const sessionId = flowOwnerSessionId.current;
@@ -2729,32 +2746,41 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       });
       return;
     }
-    const flowLease = () => flowOwnerMode.current === 'standard' && flowOwnerSessionId.current && flowLeaseId.current
-      ? { sessionId: flowOwnerSessionId.current, leaseId: flowLeaseId.current } : undefined;
+    const flowLease = () => standardFlow.current?.retained ? standardFlow.current.owner : undefined;
+    const ownsFlow = (owner: NonNullable<ReturnType<typeof flowLease>>) =>
+      flowLease() === owner && !closingAudio.current && !document.hidden &&
+      activeAudioSessionId.current === owner.sessionId && (standardFlow.current?.streamRevision === undefined ||
+        voicePrefsRef.current.revision === standardFlow.current.streamRevision);
     const controller = new VoiceFlowController({
       audio: {
         execute: async (operation, revision, localSpeechOnly, observe) => {
           const owner = flowLease();
-          if (!owner) return Promise.reject(new Error('The audio flow owner is unavailable.'));
-          if (!observe) return bridge.audioExecute(operation, revision, undefined, localSpeechOnly ? { ...owner, localSpeechOnly: true } : owner);
-          const flowStreamID = crypto.randomUUID();
-          const off = audio.onEvent((event) => {
-            if (flowLeaseId.current !== owner.leaseId || flowOwnerSessionId.current !== owner.sessionId || document.hidden
-                || activeAudioSessionId.current !== owner.sessionId || voicePrefsRef.current.revision !== revision) return;
+          if (observe && standardFlow.current) standardFlow.current.streamRevision = revision;
+          if (!owner || !ownsFlow(owner)) throw new Error('The audio flow owner is unavailable.');
+          const flowStreamID = observe ? crypto.randomUUID() : undefined;
+          const off = observe && audio.onEvent((event) => {
+            if (!ownsFlow(owner)) return;
             if (event.type === 'input_level' && event.owner.kind === 'ui' && event.level >= 0.015) controller.noteInputActivity();
             if (event.type === 'recognition_state' && event.progress.flowStreamID === flowStreamID && event.progress.sequence !== undefined) {
               observe({ sequence: event.progress.sequence, text: event.progress.text, isFinal: event.progress.isFinal });
             }
           });
-          try { return await bridge.audioExecute(operation, revision, undefined, { ...owner, flowStreamID }); }
-          finally { off(); }
+          try {
+            const response = await bridge.audioExecute(operation, revision, undefined,
+              flowStreamID ? { ...owner, flowStreamID } : localSpeechOnly ? { ...owner, localSpeechOnly: true } : owner);
+            if (!ownsFlow(owner)) throw new Error('The audio flow owner changed.');
+            return response;
+          } finally { off?.(); }
         },
         cancel: async () => { const owner = flowLease(); if (owner) await bridge.audioCancel(owner); },
         finishListen: async () => { const owner = flowLease(); if (owner) await bridge.audioFinishListen(owner); },
       },
       bridge: {
-        sendTrackedPrompt: (text, images, imageNames, filePaths, options) => bridge.sendTrackedPrompt(text, images, imageNames, filePaths,
-          { ...options, sessionId: flowOwnerSessionId.current ?? undefined }),
+        sendTrackedPrompt: (text, images, imageNames, filePaths, options) => {
+          const owner = flowLease();
+          return owner && ownsFlow(owner) ? bridge.sendTrackedPrompt(text, images, imageNames, filePaths,
+            { ...options, sessionId: owner.sessionId }) : null;
+        },
         subscribeTrackedSpeech: bridge.subscribeTrackedSpeech,
         cancelTrackedPrompt: bridge.cancelTrackedPrompt,
       },
@@ -2774,7 +2800,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     setFlowState(controller.getState());
     return () => {
       if (flowControllerRef.current === controller) flowControllerRef.current = null;
-      controller.dispose();
+      controller.dispose('detach');
     };
   }, [audio, botSpeaking, bridge.audioCancel, bridge.audioExecute, bridge.audioFinishListen, bridge.cancelTrackedPrompt, bridge.sendTrackedPrompt, bridge.subscribeTrackedSpeech]);
 
@@ -2794,12 +2820,15 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     return undefined;
   }, [audio]);
 
-  // A continuous microphone has no between-turn restart at which to pick up
-  // changed voice settings. Close the old lease without opening another route.
-  useEffect(() => {
-    const listening = flowControllerRef.current?.listeningRevision;
-    if (listening !== undefined && (listening !== flowPreferences.revision || flowOwnerSessionId.current !== activeSessionId)) {
-      void stopFlowMode();
+  // The same owner spans startup, capture, speech and the relisten delay.
+  // Keep a failed panel available for explicit Retry after editing settings.
+  useLayoutEffect(() => {
+    const lease = standardFlow.current;
+    if (!lease) return;
+    const phase = flowControllerRef.current?.getState().phase;
+    if (lease.owner.sessionId !== activeSessionId || (lease.streamRevision !== undefined &&
+        lease.streamRevision !== flowPreferences.revision && phase !== 'failed' && phase !== 'configurationRequired')) {
+      void stopFlowMode('detach');
     }
   }, [activeSessionId, flowPreferences.revision, stopFlowMode]);
 
@@ -2817,7 +2846,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       if (!document.hidden) return;
       if (standardListeningRef.current) void cancelStandardListening();
       void cancelAutoplay();
-      if (flowModeRef.current) void stopFlowMode();
+      if (flowOwnerSessionId.current) void stopFlowMode('detach');
     };
     document.addEventListener('visibilitychange', handleHidden);
     return () => document.removeEventListener('visibilitychange', handleHidden);
@@ -2827,7 +2856,10 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     flowStartGeneration.current += 1;
     if (standardListeningRef.current) void cancelStandardListening();
     void cancelAutoplay();
-    flowControllerRef.current?.dispose();
+    flowControllerRef.current?.dispose('detach');
+    const lease = standardFlow.current;
+    standardFlow.current = null;
+    if (lease?.retained) void lease.release().catch(() => undefined);
   }, [cancelAutoplay, cancelStandardListening]);
 
   const stopVoice = () => {

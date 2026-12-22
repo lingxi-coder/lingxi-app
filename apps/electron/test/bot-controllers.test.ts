@@ -509,3 +509,26 @@ test('skills are deleted only after the owner confirms', async () => {
   assert.deepEqual(controller.getSnapshot().skills?.map((skill) => skill.name), ['commit']);
   assert.equal(controller.getSnapshot().deleting, undefined);
 });
+
+test('a folder approval cannot revive skills disabled by another editor', async () => {
+  const { api, state } = editorApi(bot({ skillProfile: { mode: 'custom', enabled: ['user/daily'] } }));
+  const editor = new BotEditorController(api, 'b1', () => undefined);
+  await editor.load();
+  editor.setDraft({ description: 'New description' });
+  state.bot = { ...state.bot, revision: 3, skillProfile: { mode: 'custom', enabled: [] },
+    workspaces: [{ id: 'wB', path: '/work/b', mode: 'read', addedAt: 2 }] };
+  editor.adopt(state.bot);
+  assert.deepEqual(editor.getSnapshot().draft.skillProfile, { mode: 'custom', enabled: [] });
+  await editor.save();
+  assert.deepEqual(state.updates, [[3, { description: 'New description' }]]);
+});
+
+test('folder adoption detects conflicting edits to the skill profile', async () => {
+  const { api, state } = editorApi(bot({ skillProfile: { mode: 'chat' } }));
+  const editor = new BotEditorController(api, 'b1', () => undefined);
+  await editor.load();
+  editor.setDraft({ skillProfile: { mode: 'custom', enabled: ['user/local'] } });
+  editor.adopt({ ...state.bot, revision: 2, skillProfile: { mode: 'custom', enabled: [] } });
+  assert.equal(editor.getSnapshot().save.kind, 'conflict');
+  assert.equal(editor.getSnapshot().bot?.revision, 1);
+});

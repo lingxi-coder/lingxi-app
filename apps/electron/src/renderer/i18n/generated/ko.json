@@ -195,6 +195,7 @@
   "bots_market_examples_hint": "한 줄에 예시 하나를 입력하세요.",
   "bots_market_recover": "검토한 게시물 복구",
   "bots_market_missing": "현재 계정에 게시 준비가 된 항목이 없습니다.",
+  "bots_market_skill_resources": "다음 스킬에는 SKILL.md만 포함됩니다. 추가 파일 없이 사용할 수 있는지 확인하세요. %1$s",
   "bots_market_review": "패키지 내용 검토",
   "bots_market_confirm": "모든 파일을 검토하고 개인 정보를 제거했으며 선택한 라이선스에 따라 이 내용을 배포할 권한이 있습니다.",
   "bots_market_summary": "마켓 소개",

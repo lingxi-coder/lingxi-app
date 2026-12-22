@@ -195,6 +195,7 @@
   "bots_market_examples_hint": "例を 1 行に 1 つ入力します。",
   "bots_market_recover": "確認済みの公開内容を復元",
   "bots_market_missing": "このアカウントに公開準備済みの項目はありません。",
+  "bots_market_skill_resources": "次のスキルには SKILL.md のみが含まれます。参照先のファイルがなくても使用できることを確認してください。%1$s",
   "bots_market_review": "内容を確認",
   "bots_market_confirm": "すべてのファイルを確認し、個人情報を削除しました。選択したライセンスの下でこれらの内容を配布する権限があります。",
   "bots_market_summary": "マーケットの概要",

@@ -1170,8 +1170,27 @@ export class SessionRuntime {
     return !!this.adoptedPid && !this.adoptedProcessOwned;
   }
 
+  private reconcileBot?: () => Promise<void>;
+  private checkingBot?: Promise<void>;
+
+  setBotAdmissionCheck(check: () => Promise<void>): void { this.reconcileBot = check; }
+
+  private async verifyBotAdmission(): Promise<void> {
+    if (!this.reconcileBot || !this.needsBotReconciliation) return;
+    const generation = this.generation;
+    if (!this.checkingBot) {
+      const run = this.reconcileBot().finally(() => {
+        if (this.checkingBot === run) this.checkingBot = undefined;
+      });
+      this.checkingBot = run;
+    }
+    await this.checkingBot;
+    if (generation !== this.generation || this.needsBotReconciliation)
+      throw new Error('Wait for the Bot settings to finish updating.');
+  }
+
   get canUpdateSideChatSkills(): boolean {
-    return (this.liveSideChats.size > 0 || this.externallyOwnedBotProcess)
+    return (this.liveSideChats.size > 0 || this.externallyOwnedBotProcess || this.needsBotReconciliation)
       && this.state.status === 'connected' && !this.turnActive && !this.isStarting && !this.hasWorkBeyondSideChats
       && !this.pendingBotSkills?.applying && !this.pendingSideWork.size && !this.runningSides.size
       && !this.compactingSides.size && !this.sideInteractions.size;
@@ -1203,8 +1222,8 @@ export class SessionRuntime {
       }
     }
     if (generation !== this.generation) throw new Error('The Bot session changed while saving');
-    this.connectedBotLaunchKey = key;
     this.refreshAccountSkills();
+    this.connectedBotLaunchKey = key;
     return true;
   }
 
@@ -1352,6 +1371,7 @@ export class SessionRuntime {
    * Rejects when the connection is lost or the session is closed first.
    */
   async runHostTurn(prompt: string, options: HostTurnOptions = {}): Promise<HostTurnResult> {
+    if (this.reconcileBot && this.needsBotReconciliation) await this.verifyBotAdmission();
     if (this.disposed) throw new Error('The session was closed.');
     if (this.turnActive || this.pendingInteractions > 0) throw new Error('busy: The session is working on something else.');
     const { signal } = options;
@@ -2196,6 +2216,8 @@ export class SessionRuntime {
   private recoveringSideList?: () => void;
 
   private readonly releasedSideIds = new Set<string>();
+  private readonly releasedCreates = new Set<string>();
+  private readonly failedSideRestores = new Set<string>();
 
   private releasePreviousSideOwner(client: BridgeClient): boolean {
     if (this.savedSidesOwner === undefined || this.opts.sideChatStorage?.account() === this.savedSidesOwner) return false;
@@ -2203,6 +2225,10 @@ export class SessionRuntime {
     // Flush to the original store before closing any engine-side children.
     this.clearSavedSides();
     this.liveSideChats.clear();
+    for (const request_id of this.pendingSideCreates) {
+      this.releasedCreates.add(request_id);
+      this.broadcastClientEvent({ type: 'side_chat_error', request_id, message: 'Side Chat account changed.' });
+    }
     this.pendingSideCreates.clear();
     for (const id of ids) {
       this.clearSideWork(id);
@@ -2228,8 +2254,8 @@ export class SessionRuntime {
     const failed = (side_id: string, error: Error) => {
       this.clearSideWork(side_id);
       this.diagnostics.add('warn', 'host', 'One side chat could not be restored.');
-      if (error.message === 'Side Chat recovery timed out.')
-        this.broadcastClientEvent({ type: 'side_chat_error', side_id, message: error.message });
+      this.failedSideRestores.add(side_id);
+      this.broadcastClientEvent({ type: 'side_chat_error', side_id, message: 'side_chat_restore_failed' });
     };
     if (fresh) {
       await this.sideChatRecovery.restoreMissing(new Set(), send, failed);
@@ -2497,6 +2523,7 @@ export class SessionRuntime {
     this.savedSidesLoading = undefined;
     this.savedSidesOwner = undefined;
     this.savedSidesFailed = false;
+    this.failedSideRestores.clear();
     this.sideChatRecovery.clear();
   }
 
@@ -2536,7 +2563,7 @@ export class SessionRuntime {
         if (this.disposing || this.disposed || this.client !== client || this.generation !== generation ||
           !this.opts.accessState?.().trusted || storage.account() !== account) throw new Error('Side Chat owner changed');
         client.sendCommand(command);
-      }, warn, entries).catch(() => warn('load'));
+      }, warn, entries, this.releasedSideIds).catch(() => warn('load'));
     }).finally(() => {
       if (this.savedSidesLoading === loading) this.savedSidesLoading = undefined;
     });
@@ -3330,10 +3357,27 @@ export class SessionRuntime {
       // the engine acknowledges closing the previous owner's children.
       if (event.type.startsWith('side_chat_')) {
         this.releasePreviousSideOwner(client);
-        if ('side_id' in event && event.side_id && this.releasedSideIds.has(event.side_id)) {
-          if (event.type === 'side_chat_ended' || event.type === 'side_chat_error') this.releasedSideIds.delete(event.side_id);
+        // Runtime sends the first checkpoint before side_chat_created. Its
+        // creation IDs are the only owner information available at this point.
+        if (event.type === 'side_chat_checkpoint' && this.releasedCreates.size && !this.liveSideChats.has(event.side_id)) {
+          try {
+            const ids: unknown = JSON.parse(event.checkpoint_json).creation_ids;
+            if (!Array.isArray(ids)) return;
+            if (ids.some(id => this.releasedCreates.has(id))) {
+              this.releasedSideIds.add(event.side_id);
+              return;
+            }
+          } catch { return; }
+        }
+        if (event.type === 'side_chat_created' && this.releasedCreates.delete(event.request_id)) {
+          this.releasedSideIds.add(event.side_id);
+          client.sendCommand({ type: 'side_chat_end', side_id: event.side_id });
           return;
         }
+        if (event.type === 'side_chat_error' && event.request_id && this.releasedCreates.delete(event.request_id)) return;
+        if ('side_id' in event && event.side_id && this.releasedSideIds.has(event.side_id)) return;
+        if (event.type === 'side_chat_snapshot' || event.type === 'side_chat_ended')
+          this.failedSideRestores.delete(event.side_id);
         if (event.type === 'side_chat_list' && this.releasedSideIds.size) {
           event = { ...event, side_ids: event.side_ids.filter(id => !this.releasedSideIds.has(id)) };
         }
@@ -4181,6 +4225,8 @@ export class SessionRuntime {
   }
 
   sendPrompt(text: unknown, images: unknown = [], turnId?: unknown, visualizationContext?: unknown, source?: PromptSource, admission?: PromptAdmission): void | Promise<void> {
+    if (this.reconcileBot && this.needsBotReconciliation)
+      return this.verifyBotAdmission().then(() => this.sendPrompt(text, images, turnId, visualizationContext, source, admission));
     if (this.pendingPlanSwitch) throw new Error('Wait for the Plan change to finish.');
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
@@ -4244,6 +4290,7 @@ export class SessionRuntime {
     if (this.desktopTurn && this.desktopTurn.client === this.client)
       throw new Error('Stop desktop assistance before sending another prompt');
     if (this.draftModeRestorationRequired) throw new Error('Wait for the conversation mode to be ready before sending a prompt.');
+    if (this.reconcileBot && this.needsBotReconciliation) throw new Error('Bot settings changed while preparing the prompt.');
     // Credential hydration may yield after the gateway's admission check.
     // Verify the owner and competing turns immediately before the synchronous
     // bridge send, excluding only this prompt's own hydration lease.
@@ -4647,6 +4694,9 @@ export class SessionRuntime {
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
     const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
+    if (this.reconcileBot && this.needsBotReconciliation &&
+        ['run_slash_command', 'side_chat_create', 'side_chat_submit', 'task_message', 'send_prompt'].includes(input.type))
+      await this.verifyBotAdmission();
     const checkDesktop = () => {
       if (this.desktopTurn && ['run_slash_command', 'set_permission_mode', 'side_chat_submit', 'side_chat_create', 'task_message', 'start_realtime_audio'].includes(input.type))
         throw new Error('Stop desktop assistance before changing this session');
@@ -4680,6 +4730,20 @@ export class SessionRuntime {
       if (this.savedSidesOwner !== undefined && this.opts.sideChatStorage?.account() !== this.savedSidesOwner)
         throw new Error('Side Chat account changed. Reopen this conversation.');
       const client = this.requireClient();
+      if ((validated.type === 'side_chat_get' || validated.type === 'side_chat_end')
+          && this.failedSideRestores.has(validated.side_id)) {
+        const id = validated.side_id;
+        if (validated.type === 'side_chat_get') {
+          await this.sideChatRecovery.retry(id, command => client.sendCommand(command));
+        } else {
+          this.sideChatRecovery.discard(id);
+          this.failedSideRestores.delete(id);
+          this.clearSideWork(id);
+          this.broadcastClientEvent({ type: 'side_chat_ended', side_id: id });
+        }
+        this.notifyActivityChanged();
+        return;
+      }
       if (validated.type === 'side_chat_end') this.sideChatRecovery.requestEnd(validated.side_id);
       if (validated.type === 'side_chat_create') this.pendingSideCreates.add(validated.request_id);
       if (validated.type === 'side_chat_submit') {
@@ -5331,6 +5395,7 @@ export class SessionRuntime {
     }
     this.sideChatRecovery.interrupt();
     this.releasedSideIds.clear();
+    this.releasedCreates.clear();
     this.liveSideChats.clear();
     this.pendingSideWork.clear();
     this.runningSides.clear();

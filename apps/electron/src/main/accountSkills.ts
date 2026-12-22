@@ -76,7 +76,7 @@ export class AccountSkillsService {
   private readonly ready: Promise<void>;
 
   constructor(private readonly account: Account, private readonly project: string, private readonly userData: string,
-    private readonly notify: (refreshRuntime: boolean) => void,
+    private readonly notify: (refreshRuntime: boolean, retryOnly?: boolean) => void,
     private readonly store = new AccountSkillsStore(project)) {
     this.stop = account.onChanged(() => this.reconcile());
     this.ready = account.execute({type: 'status'}).then(() => this.reconcile());
@@ -95,9 +95,15 @@ export class AccountSkillsService {
       skills: this.state.skills.filter(skill => skill.enabled),
     };
   }
-  private publish(runtime = false): void {
-    try { this.notify(runtime); }
-    catch { this.state.error = 'runtime'; }
+  private deliveryPending = false;
+  private publish(runtime = false, retryOnly = false): void {
+    try {
+      this.notify(runtime, retryOnly);
+      if (runtime) this.deliveryPending = false;
+    } catch {
+      this.deliveryPending ||= runtime;
+      this.state.error = 'runtime';
+    }
   }
   private reconcile(): void {
     const uid = this.account.snapshot().user?.uid;
@@ -185,7 +191,8 @@ export class AccountSkillsService {
         this.controller = undefined;
         this.state.busy = false;
         if (controller.signal.aborted) this.state.error = 'offline';
-        this.publish(before !== this.runtimePayload());
+        const changed = before !== this.runtimePayload();
+        this.publish(this.deliveryPending || changed, this.deliveryPending && !changed);
       }
     }
   }

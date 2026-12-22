@@ -229,6 +229,7 @@
   "bots_market_examples_hint": "每行輸入一個範例。",
   "bots_market_recover": "還原已審核的發佈內容",
   "bots_market_missing": "目前帳號沒有待發佈的內容。",
+  "bots_market_skill_resources": "下列技能只會封裝 SKILL.md，引用的其他檔案不會隨套件發佈。請先確認文字可單獨使用。%1$s",
   "bots_market_review": "檢查封裝內容",
   "bots_market_confirm": "我已檢查每個檔案並移除私人資訊，且有權依所選授權條款散佈這些內容。",
   "bots_market_summary": "市集簡介",

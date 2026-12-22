@@ -340,6 +340,9 @@ export function BotMarketPanel({
             <p className="bots-hint">
               {preview.manifest.name} · {preview.manifest.version} · {preview.manifest.license}
             </p>
+            {preview.warnings?.length ? <p className="bots-problem" role="alert">
+              {tr('bots_market_skill_resources', preview.warnings.join(', '))}
+            </p> : null}
             <div className="bots-market-files">
               {preview.files.map((file) => (
                 <details key={file.path}>

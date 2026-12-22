@@ -199,10 +199,19 @@ export class SessionRuntimeManager {
     this.maxCachedRuntimes = requestedLimit;
   }
 
-  refreshAccountSkills(): void {
+  private readonly pendingAccountDelivery = new WeakSet<SessionRuntime>();
+
+  refreshAccountSkills(retryOnly = false): void {
     let failed = false;
     for (const runtime of this.runtimes.values()) {
-      try { runtime.refreshAccountSkills(); } catch { failed = true; }
+      if (retryOnly && !this.pendingAccountDelivery.has(runtime)) continue;
+      try {
+        runtime.refreshAccountSkills();
+        this.pendingAccountDelivery.delete(runtime);
+      } catch {
+        this.pendingAccountDelivery.add(runtime);
+        failed = true;
+      }
     }
     if (failed) throw new Error('Some sessions did not receive account skills.');
   }

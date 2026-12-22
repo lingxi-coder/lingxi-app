@@ -79,7 +79,19 @@ export async function collectBotSkills(preview: Reader, live: Reader[], workspac
     managedOnly ||= result.value.managedOnly;
     for (const entry of result.value.rows) {
       const known = skills.get(entry.id);
-      skills.set(entry.id, { ...entry, loaded: (known?.loaded ?? 0) + entry.loaded,
+      // A file may still have a short name in one session while another
+      // has discovered a sibling. Prefer a qualified name and retain every
+      // migration key regardless of response order.
+      const aliases = new Set([...(known?.previousIds ?? []), known?.previousId, entry.previousId]
+        .filter((id): id is string => !!id));
+      const chosen = known && known.name !== entry.name &&
+        (known.name.length > entry.name.length ||
+         (known.name.length === entry.name.length && known.name < entry.name)) ? known : entry;
+      const previous = [...aliases].sort();
+      skills.set(entry.id, { ...chosen,
+        ...(previous.length ? { previousId: previous[0] } : {}),
+        ...(previous.length > 1 ? { previousIds: previous } : {}),
+        loaded: (known?.loaded ?? 0) + entry.loaded,
         ...(known?.listingUnknown ? { listingUnknown: true } : {}),
         ...(known?.shadowsProject ? { shadowsProject: true } : {}),
         ...(entry.listed !== undefined || known?.listed !== undefined ? {

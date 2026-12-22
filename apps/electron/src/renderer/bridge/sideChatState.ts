@@ -26,6 +26,7 @@ export interface SideChatState {
   permissions: PermissionRequest[];
   questions: AskUserQuestionRequestDto[];
   restoring?: boolean;
+  restoreFailed?: boolean;
   closing: boolean;
   ending: boolean;
   error?: string;

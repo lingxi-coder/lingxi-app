@@ -202,3 +202,42 @@ test('a change of side chat owner discards late responses before reattachment', 
   assert.equal(internal.liveSideChats.size, 0);
   await runtime.dispose();
 });
+
+test('a checkpoint arriving before a released creation receipt stays with its original owner', async () => {
+  const runtime = new SessionRuntime({
+    sessionId: '11111111-2222-4333-8444-555555555555', projectPath: '/workspace',
+    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
+  });
+  const internal = runtime as any;
+  const sent: ClientCommand[] = [];
+  const client = Object.assign(new EventEmitter(), { sendCommand(command: ClientCommand) { sent.push(command); } });
+  internal.wireClient(client, internal.generation);
+  internal.savedSidesOwner = 'prior';
+  internal.opts.sideChatStorage = { account: () => 'current' };
+  internal.pendingSideCreates.add('prior-create');
+  client.emit('event', { ...checkpoint('old'), checkpoint_json: JSON.stringify({ creation_ids: ['prior-create'] }) });
+  assert.equal(internal.sideChatRecovery.size, 0);
+  client.emit('event', { ...checkpoint('current'), checkpoint_json: JSON.stringify({ creation_ids: ['new-create'] }) });
+  client.emit('event', { type: 'side_chat_created', request_id: 'prior-create', side_id: 'old' });
+  client.emit('event', { type: 'side_chat_list', side_ids: ['old', 'current'] });
+  assert.deepEqual(internal.sideChatRecovery.ids, ['current']);
+  assert.deepEqual([...internal.liveSideChats], ['current']);
+  assert.deepEqual(sent, [{ type: 'side_chat_end', side_id: 'old' }]);
+  await runtime.dispose();
+});
+
+test('a failed restore can be retried or discarded without touching the other child', async () => {
+  const recovery = new SideChatRecovery();
+  recovery.observe(checkpoint('bad'));
+  recovery.observe(checkpoint('ok'));
+  await recovery.restoreMissing(new Set(['ok']), cmd => {
+    assert.equal(cmd.type, 'side_chat_restore');
+    recovery.observe({ type: 'side_chat_error', side_id: 'bad', message: 'incompatible' });
+  });
+  await recovery.retry('bad', cmd => {
+    assert.equal(cmd.type, 'side_chat_restore');
+    recovery.observe({ type: 'side_chat_snapshot', side_id: 'bad', events_json: [] } as ClientEvent);
+  });
+  recovery.discard('bad');
+  assert.deepEqual(recovery.ids, ['ok']);
+});

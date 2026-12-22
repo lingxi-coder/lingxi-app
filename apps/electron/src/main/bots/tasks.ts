@@ -99,6 +99,8 @@ export interface TaskRecord {
   cost_usd?: number;
   /** How many turns the receiver took on it: one, and one for each follow-up. */
   turns: number;
+  /** Number of follow-up messages acknowledged in this session. */
+  sent_messages?: number;
 }
 
 function plainObject(value: unknown, what: string): Record<string, unknown> {
@@ -159,7 +161,7 @@ export function parseTask(source: string, expectedId: string, receiverBotId: str
   if (input['v'] !== TASK_RECORD_VERSION) throw new Error('the task file has an unsupported version');
   exactKeys(input, [
     'v', 'task_id', 'created_at', 'updated_at', 'sender', 'receiver', 'chain', 'goal', 'inputs', 'deadline_at', 'request_digest', 'state', 'messages', 'artifacts', 'turns',
-  ], ['parent_task_id', 'idempotency_key', 'reason', 'result', 'cost_usd'], 'task');
+  ], ['parent_task_id', 'idempotency_key', 'reason', 'result', 'cost_usd', 'sent_messages'], 'task');
   if (input['task_id'] !== expectedId || !isTaskId(input['task_id'])) throw new Error('the task file belongs to a different task');
   const sender = party(input['sender'], 'sender');
   const receiver = party(input['receiver'], 'receiver');
@@ -176,6 +178,9 @@ export function parseTask(source: string, expectedId: string, receiverBotId: str
     return { at: timestamp(message['at'], 'message time'), text: text(message['text'], 'message', MAX_MESSAGE_CHARS) };
   });
   if (!Number.isSafeInteger(input['turns']) || (input['turns'] as number) < 0 || (input['turns'] as number) > MAX_FOLLOW_UPS + 1) throw new Error('invalid turns');
+  const sent = input['sent_messages'];
+  if (sent !== undefined && (typeof sent !== 'number' || !Number.isSafeInteger(sent) || sent < 0 || sent > messages.length))
+    throw new Error('invalid delivered message count');
   if (input['parent_task_id'] !== undefined && !isTaskId(input['parent_task_id'])) throw new Error('invalid parent task');
   if (input['cost_usd'] !== undefined && (typeof input['cost_usd'] !== 'number' || !Number.isFinite(input['cost_usd']) || input['cost_usd'] < 0)) throw new Error('invalid cost');
   return {
@@ -199,6 +204,7 @@ export function parseTask(source: string, expectedId: string, receiverBotId: str
     artifacts: files(input['artifacts'], 'artifacts'),
     ...(input['cost_usd'] !== undefined ? { cost_usd: input['cost_usd'] as number } : {}),
     turns: input['turns'] as number,
+    ...(sent !== undefined ? { sent_messages: sent } : {}),
   };
 }
 

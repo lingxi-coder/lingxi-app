@@ -253,6 +253,28 @@ export class BotService {
       const live = options.runtimes.get?.(sessionId);
       // On adoption the process may predate both the saved profile and this
       // host's pending-restart queue. Reconcile even with no settings UI.
+      if (live?.needsBotReconciliation) {
+        // The first turn cannot wait behind an unrelated chat's restart, or
+        // use the detached engine's stale profile while that restart runs.
+        live.setBotAdmissionCheck?.(async () => {
+          const id = sessionId.toLowerCase();
+          if (this.claims.get(id) !== owner || this.options.runtimes.get?.(id) !== live)
+            throw new Error('Bot session changed');
+          const record = this.get(owner);
+          const current = this.launchKey(record);
+          const bound = record.workspaces.filter(folder => stillBound(this.store, folder));
+          const directories = this.grantsFor(record, bound, live.projectPath);
+          const confirmed = await live.applySideChatSkills(runtimeProfile(record), current, true,
+            { base: launchBase(record), directories });
+          if (!confirmed || this.launchKey(this.get(owner)) !== current)
+            throw new Error('The Bot settings changed during session recovery.');
+          this.prepared.set(id, current);
+          this.preparedBase.set(id, {
+            grants: launchKeyOf({ ...record, skillProfile: { mode: 'code' } }),
+            files: this.fileVersions.get(owner) ?? 0,
+          });
+        });
+      }
       if (live?.needsBotReconciliation && !this.retries.has(owner)) {
         if (this.syncing.has(owner)) this.recheckAfterSync.add(owner);
         else this.syncSoon(owner);
@@ -434,8 +456,23 @@ export class BotService {
     const recordFile = lstatSync(join(folder, 'bot.json'), { throwIfNoEntry: false });
     const alias = lstatSync(join(folder, 'BOT.JSON'), { throwIfNoEntry: false });
     if (recordFile && alias && recordFile.ino === alias.ino) result.caseInsensitive = true;
+    // An unavailable selection reserves its old identity before the UI allocates
+    // automatic names for moves or new imports, even if it is absent on disk.
+    if (record.skillProfile?.mode === 'custom') {
+      const present = new Set(result.entries.map(row => row.id));
+      const missing = record.skillProfile.enabled.filter(id => id.startsWith('user/') && !present.has(id));
+      if (missing.length) result.reserved = [...new Set([...result.reserved ?? [], ...missing.map(id => id.slice(5))])];
+    }
     await Promise.all(result.entries.map(async row => {
-      if (row.source !== 'user' || !SKILL_NAME.test(row.name) || row.name.includes('..')) return;
+      if (row.source !== 'user') return;
+      if (!SKILL_NAME.test(row.name) || row.name.includes('..')) {
+        if (row.shadowsProject) row.canRename = false;
+        return;
+      }
+      if (row.shadowsProject) {
+        const dir = join(this.store.homeDir(botId), 'skills', row.name);
+        row.canRename = lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+      }
       const info = await readSkillSource(join(this.store.homeDir(botId), 'skills', row.name));
       if (info.originalName) row.originalName = info.originalName;
     }));

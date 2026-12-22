@@ -47,7 +47,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
   const selected = selectedSkills(profile, entries);
   const stored = catalog.incomplete ? selectedSkills(profile, entries, true) : selected;
   const grouped = (entry: BotSkillEntry) => catalog.incomplete && profile.mode === 'custom'
-    && (!!entry.previousId && stored.has(entry.previousId)
+    && (!!entry.previousId && stored.has(entry.previousId) || !!entry.previousIds?.some(id => stored.has(id))
       || entry.source !== 'account' && !entry.name.includes('/') && stored.has(entry.name));
   const known = new Set(entries.map(entry => entry.id));
   const managed = (entry: BotSkillEntry) => catalog.managedOnly && ['user', 'account', 'local', 'project'].includes(entry.source);
@@ -143,7 +143,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
             </span>
             {entry.description ? <span className="bots-row-text" title={entry.description}>{entry.description}</span> : null}
           </div>
-          {entry.shadowsProject && onAdd && !catalog.managedOnly ? <button type="button" data-variant="quiet"
+          {entry.shadowsProject && entry.canRename !== false && onAdd && !catalog.managedOnly ? <button type="button" data-variant="quiet"
             disabled={disabled} onClick={() => rename(entry)}>{tr('bots_skills_rename_copy')}</button> : null}
           {queued.has(entry.id) && onEdit && pending.some(item => item.name === entry.name && !item.importKey && !item.renameFrom) ?
             <button type="button" data-variant="quiet" disabled={disabled} onClick={() => onEdit(entry.name)}>{tr('bots_skills_edit')}</button> : null}

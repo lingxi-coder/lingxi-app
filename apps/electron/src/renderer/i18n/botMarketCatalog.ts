@@ -125,6 +125,13 @@ export const botMarketCatalog: Record<string, Record<string, string>> = {
     "ja": "このアカウントに公開準備済みの項目はありません。",
     "ko": "현재 계정에 게시 준비가 된 항목이 없습니다."
   },
+  "bots_market_skill_resources": {
+    "zh-Hans": "以下技能只会打包 SKILL.md，引用的其他文件不会随包发布。请先确认文本可独立使用。%1$s",
+    "zh-Hant": "下列技能只會封裝 SKILL.md，引用的其他檔案不會隨套件發佈。請先確認文字可單獨使用。%1$s",
+    "en": "Only SKILL.md is included for these skills. Check that each works without its companion files. %1$s",
+    "ja": "次のスキルには SKILL.md のみが含まれます。参照先のファイルがなくても使用できることを確認してください。%1$s",
+    "ko": "다음 스킬에는 SKILL.md만 포함됩니다. 추가 파일 없이 사용할 수 있는지 확인하세요. %1$s"
+  },
   "bots_market_review": {
     "zh-Hans": "检查打包内容",
     "zh-Hant": "檢查封裝內容",

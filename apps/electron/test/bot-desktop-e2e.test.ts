@@ -199,7 +199,13 @@ test('desktop settings → chat → two simulated targets → Rust action review
     t.after(() => { if (ui.exitCode === null) ui.kill('SIGKILL'); });
     let passed = false;
     createInterface({ input: ui.stdout }).on('line', line => {
-      if (line === 'PASS') passed = true;
+      if (line === 'PASS') {
+        // The simulation has no more requests. Release Electron's pending
+        // readline before waiting for the child to exit.
+        passed = true;
+        ui.stdin.end();
+        return;
+      }
       if (!line.startsWith('SIM ')) return;
       const { id, command } = JSON.parse(line.slice(4));
       commands.push(command.action);

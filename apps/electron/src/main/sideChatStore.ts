@@ -53,17 +53,32 @@ export class SideChatStore {
     return join(this.directory, digest(id) + '.enc');
   }
 
+  private sealed = new Map<string, Buffer>();
+
+  // Seal the checkpoint while its owner is current. If the account changes
+  // before the debounced disk write, only this owner's ciphertext may be flushed.
+  stage(id: string, checkpoint: SideCheckpoint): void {
+    try { this.sealed.set(id, this.encrypt(id, checkpoint)); }
+    catch { this.sealed.delete(id); }
+  }
+
+  private encrypt(id: string, checkpoint: SideCheckpoint): Buffer {
+    if (!this.order.has(id)) this.order.set(id, ++this.nextOrder);
+    return this.secureVault().encryptString(
+      JSON.stringify({ version: 1, owner: this.owner, id, order: this.order.get(id), ...checkpoint }),
+    );
+  }
+
   save(id: string, checkpoint: SideCheckpoint): boolean {
     const target = this.path(id);
     const temporary = target + '.' + randomUUID() + '.tmp';
     try {
-      if (!this.order.has(id)) this.order.set(id, ++this.nextOrder);
-      const bytes = this.secureVault().encryptString(
-        JSON.stringify({ version: 1, owner: this.owner, id, order: this.order.get(id), ...checkpoint }),
-      );
+      const bytes = this.storage.account() === this.account ? this.encrypt(id, checkpoint) : this.sealed.get(id);
+      if (!bytes) throw new Error('No sealed checkpoint for this owner');
       mkdirSync(this.directory, { recursive: true, mode: 0o700 });
       writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 });
       renameSync(temporary, target);
+      this.sealed.delete(id);
       return true;
     } catch {
       try {
@@ -77,6 +92,7 @@ export class SideChatStore {
   }
 
   remove(id: string): boolean {
+    this.sealed.delete(id);
     if (this.storage.account() !== this.account) {
       this.warn('remove');
       return false;

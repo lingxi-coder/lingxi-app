@@ -165,34 +165,63 @@ fn local_path(directory: &Path, value: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Collect real Markdown destinations (including reference definitions) with
+/// their complete URL. Restrict the fallback text scan to ordinary prose.
 fn resources_in(
     plan: &mut Plan,
-    base: &Path,
+    root: &Path,
+    parent: &Path,
     directory: &Path,
     plugin_root: bool,
     text: &str,
-) -> Result<()> {
-    // Let the Markdown parser resolve inline links, definitions and images.
-    // Fenced examples and literal inline code have no link events.
-    use pulldown_cmark::{Event, Parser, Tag};
+) -> Result<String> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let base = if plugin_root { root } else { parent };
+    let mut prose = String::new();
+    let mut code = false;
     for event in Parser::new(text) {
-        let (Event::Start(Tag::Link { dest_url, .. }) | Event::Start(Tag::Image { dest_url, .. })) =
-            event
-        else {
-            continue;
-        };
-        let link = dest_url.split(['?', '#']).next().unwrap_or_default();
-        if !link.is_empty() && !link.contains(':') && !link.starts_with(['/', '$']) {
-            let relative = local_path(directory, link)?;
-            plan.add(
-                base,
-                relative.to_str().context("Invalid resource name")?,
-                plugin_root,
-            )?;
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Text(value) if !code => {
+                prose.push_str(&value);
+                prose.push('\n');
+            }
+            Event::Start(Tag::Link { dest_url, .. })
+            | Event::Start(Tag::Image { dest_url, .. }) => {
+                let link = dest_url.split(['?', '#']).next().unwrap_or_default();
+                if link.is_empty() || link.contains(':') || link.starts_with('/') {
+                    continue;
+                }
+                let link = percent_encoding::percent_decode_str(link).decode_utf8()?;
+                let (source, dir, file, global) = if let Some(file) = link.strip_prefix(ROOT) {
+                    (
+                        root,
+                        Path::new(""),
+                        file.strip_prefix('/').context("Dynamic plugin resource")?,
+                        true,
+                    )
+                } else if let Some(file) = link.strip_prefix(SKILL) {
+                    (
+                        parent,
+                        Path::new(""),
+                        file.strip_prefix('/').context("Dynamic skill resource")?,
+                        false,
+                    )
+                } else {
+                    (base, directory, link.as_ref(), plugin_root)
+                };
+                let relative = local_path(dir, file)?;
+                plan.add(
+                    source,
+                    relative.to_str().context("Invalid resource name")?,
+                    global,
+                )?;
+            }
+            _ => {}
         }
     }
-    // A bare path can also be a real file named in the instructions.
-    for token in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '`')) {
+    for token in prose.split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '`')) {
         let name = file_token(token);
         if name.is_empty()
             || name.starts_with(['/', '$'])
@@ -205,10 +234,14 @@ fn resources_in(
             continue;
         };
         if regular_file(base, &relative).is_ok() {
-            plan.add(base, relative.to_str().unwrap(), plugin_root)?;
+            plan.add(
+                base,
+                relative.to_str().context("Invalid resource name")?,
+                plugin_root,
+            )?;
         }
     }
-    Ok(())
+    Ok(prose)
 }
 
 pub(super) fn plan<'a>(
@@ -238,6 +271,8 @@ pub(super) fn plan<'a>(
         let normalized = raw
             .replace("${CLAUDE_PLUGIN_ROOT}", ROOT)
             .replace("${CLAUDE_SKILL_DIR}", SKILL);
+        let (dir, plugin_root) = nested.unwrap_or((Path::new(""), false));
+        let prose = resources_in(plan, root, parent, dir, plugin_root, &normalized)?;
         for context in [
             "${CLAUDE_PLUGIN_DATA}",
             "${LINGXI_PLUGIN_DATA}",
@@ -246,9 +281,9 @@ pub(super) fn plan<'a>(
             "${CLAUDE_PROJECT_DIR}",
             "${LINGXI_PROJECT_DIR}",
         ] {
-            ensure!(!normalized.contains(context), "Plugin context required");
+            ensure!(!prose.contains(context), "Plugin context required");
         }
-        for token in normalized.split('$').skip(1) {
+        for token in prose.split('$').skip(1) {
             let name = token
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
                 .next()
@@ -259,7 +294,7 @@ pub(super) fn plan<'a>(
             );
         }
         for (token, base) in [(ROOT, root), (SKILL, parent)] {
-            for tail in normalized.split(token).skip(1) {
+            for tail in prose.split(token).skip(1) {
                 let Some(path) = tail.strip_prefix('/') else {
                     ensure!(token == SKILL, "Dynamic plugin resource");
                     continue;
@@ -267,14 +302,6 @@ pub(super) fn plan<'a>(
                 plan.add(base, file_token(path), token == ROOT)?;
             }
         }
-        let (dir, plugin_root) = nested.unwrap_or((Path::new(""), false));
-        resources_in(
-            plan,
-            if plugin_root { root } else { parent },
-            dir,
-            plugin_root,
-            &normalized,
-        )?;
         if nested.is_none() {
             return Ok(normalized.replace(ROOT, &format!("{SKILL}/plugin-assets")));
         }
@@ -347,6 +374,21 @@ mod tests {
             .path()
             .join("plugin-assets/templates/sample.md")
             .is_file());
+    }
+
+    #[test]
+    fn examples_do_not_export_files_and_static_links_keep_spaces() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::write(dir.join("guide one.md"), "body").unwrap();
+        fs::write(dir.join("ignore.md"), "example").unwrap();
+        let md = "~~~md\n[code](${LINGXI_PLUGIN_ROOT}/missing.md) ignore.md\n~~~\n[local](guide%20one.md) [asset](<${LINGXI_PLUGIN_ROOT}/guide one.md>)";
+        let p = plan(dir, &dir.join("SKILL.md"), md, "demo", [].into_iter()).unwrap();
+        assert_eq!(p.files.len(), 2);
+        assert!(p.files.contains_key(Path::new("guide one.md")));
+        assert!(p
+            .files
+            .contains_key(Path::new("plugin-assets/guide one.md")));
     }
 
     #[test]

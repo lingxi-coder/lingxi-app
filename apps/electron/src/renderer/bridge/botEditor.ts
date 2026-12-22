@@ -83,7 +83,23 @@ export class BotEditorController extends ObservableState<BotEditorState> {
   adopt(bot: BotUi): void {
     const state = this.getSnapshot();
     if (state.phase !== 'ready' || !state.bot || bot.botId !== state.bot.botId || bot.revision <= state.bot.revision || state.save.kind === 'saving') return;
-    this.update({ bot, draft: draftWithNewFolders(state.draft, state.bot, bot) });
+    const previous = draftFromBot(state.bot, state.persona);
+    const latest = draftFromBot(bot, state.persona);
+    const draft = { ...draftWithNewFolders(state.draft, state.bot, bot) };
+    // Don't bless stale settings when a folder approval advances the revision.
+    for (const key of new Set([...Object.keys(latest), ...Object.keys(previous)]) as Set<keyof BotDraft>) {
+      if (key === 'workspaces' || key === 'persona') continue;
+      const original = JSON.stringify(previous[key]);
+      const remote = JSON.stringify(latest[key]);
+      const local = JSON.stringify(state.draft[key]);
+      if (remote === original || local === remote) continue;
+      if (local !== original || (key === 'skillProfile' && state.draft.pendingSkills?.length)) {
+        this.update({ save: { kind: 'conflict' } });
+        return;
+      }
+      Object.assign(draft, { [key]: latest[key] });
+    }
+    this.update({ bot, draft });
   }
 
   setDraft(change: Partial<BotDraft>): void {
@@ -110,7 +126,9 @@ export class BotEditorController extends ObservableState<BotEditorState> {
       const legacy = selected.delete(skill.renameFrom);
       enable = selected.delete('user/' + skill.renameFrom) || legacy;
     }
-    if (enable && !skill.manualOnly) selected.add('user/' + skill.name);
+    const target = 'user/' + skill.name;
+    if (enable && !skill.manualOnly) selected.add(target);
+    else selected.delete(target);
     this.setDraft({
       pendingSkills: previousName
         ? pending.map(item => item.skill.name === previousName ? { skill, request } : item)

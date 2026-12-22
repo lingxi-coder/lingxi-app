@@ -229,6 +229,7 @@
   "bots_market_examples_hint": "Enter one example per line.",
   "bots_market_recover": "Recover reviewed publication",
   "bots_market_missing": "No prepared publication is available for this account.",
+  "bots_market_skill_resources": "Only SKILL.md is included for these skills. Check that each works without its companion files. %1$s",
   "bots_market_review": "Review package contents",
   "bots_market_confirm": "I reviewed every file, removed private information, and have permission to distribute these contents under the selected license.",
   "bots_market_summary": "Market summary",

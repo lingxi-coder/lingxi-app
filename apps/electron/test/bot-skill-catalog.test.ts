@@ -233,3 +233,34 @@ test('ancestor projects with identical names still have distinct short labels', 
   assert.deepEqual(result.entries.map(row => row.workspace), ['alpha/repo', 'beta/repo']);
   assert.ok(!JSON.stringify(result).includes('/tmp/'));
 });
+
+test('the same file retains its historical qualified name regardless of session order', async () => {
+  const id = 'project/ref/daily';
+  const previousId = 'project/ref/web:daily';
+  const plain = read({ ...entry('daily', true), source: 'project', id });
+  const qualified = read({ ...entry('web:daily', true), source: 'project', id, previousId });
+  for (const order of [[plain, qualified], [qualified, plain]]) {
+    const result = await collectBotSkills(read(), order);
+    assert.equal(result.entries[0]?.name, 'web:daily');
+    assert.deepEqual([...selectedSkills({ mode: 'custom', enabled: [previousId] }, result.entries)], [id]);
+  }
+});
+
+test('account notifications share the in-flight file list after a Bot import', async () => {
+  const imported = { name: 'daily', importKey: 'daily' };
+  const next = Promise.withResolvers<typeof imported[]>();
+  let calls = 0;
+  const controller = new BotSkillsController({
+    create: async (_, { name }) => ({ name }), delete: async () => {}, importFromUser: async () => imported,
+    listImportable: async () => [imported], list: async () => ++calls === 1 ? [] : next.promise,
+    catalog: async () => ({ entries: [], sessions: 0, incomplete: false }),
+  }, 'bot');
+  await controller.load();
+  const first = controller.load(true);
+  const second = controller.load(true, true);
+  next.resolve([imported]);
+  await Promise.all([first, second]);
+  assert.deepEqual(controller.getSnapshot().skills, [imported]);
+  assert.deepEqual(controller.getSnapshot().available, []);
+  assert.equal(calls, 2);
+});

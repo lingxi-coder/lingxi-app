@@ -14,7 +14,7 @@ const fixtureRoot = join(electronRoot, 'test', 'fixtures');
 const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const composerDraftDriver = join(fixtureRoot, 'composer-draft-electron.mjs');
 
-async function checkComposerDraft(loadingCaret = false) {
+async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
   const rendererHtml = readFileSync(join(electronRoot, 'src/renderer/index.html'), 'utf8');
   const imagePolicy = rendererHtml.match(/\bimg-src [^;]+/)?.[0];
   assert.ok(imagePolicy, 'Desktop renderer must define its image policy');
@@ -41,7 +41,7 @@ async function checkComposerDraft(loadingCaret = false) {
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
-    const fixtureUrl = `http://127.0.0.1:${address.port}/composer-draft-fixture.html${loadingCaret ? '?loading-caret' : ''}`;
+    const fixtureUrl = `http://127.0.0.1:${address.port}/composer-draft-fixture.html${loadingCaret ? '?loading-caret' : flowRetry ? '?flow-retry' : ''}`;
     child = spawn(process.execPath, [electronBinary, composerDraftDriver, fixtureUrl], {
       cwd: electronRoot,
       env: {
@@ -73,6 +73,10 @@ async function checkComposerDraft(loadingCaret = false) {
       });
     });
 
+    if (flowRetry) {
+      assert.deepEqual(result, { flowRetry: true });
+      return;
+    }
     if (loadingCaret) {
       assert.deepEqual(result, { loadingSelection: true });
       return;
@@ -132,3 +136,4 @@ async function checkComposerDraft(loadingCaret = false) {
 
 test('real Electron restores an independent unsent composer draft for each session', () => checkComposerDraft());
 test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft(true));
+test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft(false, true));

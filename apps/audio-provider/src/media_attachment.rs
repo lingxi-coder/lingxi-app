@@ -462,6 +462,10 @@ fn image_input_supported_for_request(
         )
         .ok()?;
     if !capabilities.agent_conversation
+        || !model
+            .id
+            .as_deref()
+            .is_some_and(sdk::realtime::supports_agent_audio)
         || request
             .voice
             .as_ref()

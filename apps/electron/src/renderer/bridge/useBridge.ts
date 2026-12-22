@@ -410,6 +410,14 @@ export function useBridge(): UseBridge {
     }).catch(() => {
       if (!cancelled) setAudioSnapshot(defaultNativeAudioSnapshot());
     });
+    // Draft settings only preview a route. Refresh the committed capability
+    // snapshot before the next Flow gesture, including after session changes.
+    return () => { cancelled = true; };
+  }, [host, activeSessionId, bootstrap?.settings.voiceRevision]);
+
+  useEffect(() => {
+    if (!host?.audio) return;
+    let cancelled = false;
     const offRealtime = host.audio.onRealtimeState((state) => {
       if (cancelled || !state.sessionId) return;
       const sessionId = state.sessionId;

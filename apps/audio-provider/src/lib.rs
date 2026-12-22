@@ -23,6 +23,9 @@ pub mod media_host;
 pub mod media_native;
 pub mod media_store;
 pub mod realtime;
+mod voice_peer;
+#[cfg(test)]
+mod voice_tests;
 
 pub use media_attachment::{AppMediaConversationAttachment, AudioConfigurationSnapshot};
 
@@ -100,8 +103,8 @@ pub struct AudioProviderHost {
 struct AudioSelection {
     route: audio::AudioRoute,
     client: sdk::LlmClient,
-    credential: sdk::protocol::Secret<String>,
-    account: llm_runtime::services::SelectedServiceAccount,
+    credential: llm_runtime::services::AudioCredential,
+    account: llm_runtime::services::SelectedAudioAccount,
 }
 
 struct AudioCallFailure {
@@ -390,10 +393,14 @@ impl AudioProviderHost {
             let descriptor = caps.operation(operation);
             let adapter_supported = if operation == audio::AudioOperation::NativeRealtime { caps.native_realtime_contract.is_some() } else { caps.supports(operation) };
             let model = caps.model(operation, request.cloud.model_id.as_deref());
-            let voice_supported = request.voice.as_ref().is_none_or(|voice| model.as_ref().is_ok_and(|model| model.voices.is_empty() || model.voices.iter().any(|entry| &entry.id == voice)));
+            let voice_supported = request.voice.as_ref().is_none_or(|voice| model.as_ref().is_ok_and(|model| (operation != audio::AudioOperation::NativeRealtime && model.voices.is_empty()) || model.voices.iter().any(|entry| &entry.id == voice)));
             let format_supported = operation != audio::AudioOperation::Synthesis || model.as_ref().is_ok_and(|model| model.formats.contains(&audio::AudioFormat::Pcm16Le));
             let rate_supported = request.rate.is_none_or(|rate| rate.is_finite() && (rate - 1.0).abs() <= f32::EPSILON);
-            let interaction_supported = request.interaction.as_deref() != Some("interruptible") || caps.native_realtime_contract.is_some() && caps.provider_id != "google";
+            let chosen = model.as_ref().ok().and_then(|m|m.id.as_deref());
+            let duplex = request.interaction.as_deref()==Some("interruptible");
+            let interaction_supported = operation!=audio::AudioOperation::NativeRealtime ||
+                chosen.is_some_and(|id|sdk::realtime::supports_voice_interaction(id,duplex));
+            let agent_supported=caps.agent_conversation && chosen.is_some_and(sdk::realtime::supports_agent_audio);
             let supported = adapter_supported;
             let workspace_invalid = if operation == audio::AudioOperation::NativeRealtime && caps.provider_id == "qwen" {
                 use sdk::providers::qwen::realtime::{QwenRealtimeRegion,QwenRealtimeRoute};
@@ -408,7 +415,8 @@ impl AudioProviderHost {
                 else if !voice_supported { Some("select a supported audio voice") }
                 else if !format_supported { Some("select a model that returns playable PCM audio") }
                 else if !rate_supported { Some("this provider requires normal speech speed") }
-                else if !interaction_supported { Some("this provider requires turn-based conversation") }
+                else if !interaction_supported && !duplex { Some("this model requires interruptible conversation") }
+                else if !interaction_supported { Some("this model requires turn-based conversation") }
                 else { None };
             let credential_error = if supported && configuration_reason.is_none() {
                 account_credential_error
@@ -419,13 +427,26 @@ impl AudioProviderHost {
             let reason = if !supported { Some("selected profile does not implement this audio operation".to_owned()) }
                 else { configuration_reason.map(str::to_owned).or_else(|| credential_error.as_ref().and_then(|error| error["error"]["message"].as_str().map(str::to_owned))) };
             let model_id = request.cloud.model_id.as_deref().or_else(|| descriptor.and_then(|d| d.default_model.as_deref()));
-            let models = descriptor.map(|d| d.models.iter().map(|model| json!({"id":model.id,"voices":model.voices})).collect::<Vec<_>>()).unwrap_or_default();
+            let models = descriptor.map(|d| d.models.iter().map(|model| {
+                let mut entry=json!({"id":model.id,"voices":model.voices});
+                if operation==audio::AudioOperation::NativeRealtime {
+                    if let Some(id)=model.id.as_deref(){
+                        if sdk::realtime::requires_continuous_audio(id) {
+                            entry["requiredInteraction"]=json!("interruptible");
+                        }else if !sdk::realtime::supports_voice_interaction(id,true){
+                            entry["requiredInteraction"]=json!("turn_based");
+                        }
+                    }
+                }
+                entry
+            }).collect::<Vec<_>>()).unwrap_or_default();
             Ok::<_,Value>(json!({"supported":supported,"readiness":readiness,
                 "reason":reason,
                 "credentialId":self.credential_ids.get(&route.profile_name),
                 "profileId":route.profile_name,"providerId":caps.provider_id,"modelId":model_id,
                 "maxDurationSeconds":model.ok().and_then(|m| m.max_duration_seconds),
-                "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":caps.agent_conversation,"capabilities":caps.native_realtime_contract}))
+                "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":agent_supported,
+                "capabilities":caps.native_realtime_contract.map(|mut c|{if !agent_supported{c.tools=false;c.history_import=false;c.audio_truncation=false;}c})}))
         }.await;
         result.unwrap_or_else(|error| error).to_string()
     }
@@ -563,7 +584,9 @@ impl AudioProviderHost {
                 .map_err(|_| failure("unsupported", "audio profile is unavailable"))?;
             validate_audio_controls(&request, op, &caps)?;
             let options = sdk::RequestOptions {
-                credential: Some(selected.credential.clone()),
+                credential: Some(selected.credential.service_token().ok_or_else(|| {
+                    failure("unsupported", "voice login cannot be used as a service key")
+                })?),
                 account_scope: Some(selected.route.account_scope.clone()),
                 total_timeout: Some(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),

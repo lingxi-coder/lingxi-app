@@ -213,6 +213,60 @@ test('UI audio keeps the original runtime after an admitted timeout until the ex
   } finally { await ui.close(); await f.close(); }
 });
 
+test('silent Flow waits for the exact microphone close, then Retry can listen on the same lease', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const pending = ui.listen();
+    const listen = await envelope(f.helper, 1);
+    const silence = { type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } };
+    f.helper.respond(listen, silence);
+    const close = await envelope(f.helper, 2);
+    assert.equal(close.command.type, 'cancel_operation');
+    assert.deepEqual(close.command.identity, listen.request.identity);
+    assert.deepEqual(close.command.owner, listen.request.owner);
+    assert.deepEqual(close.command.closeContext, listen.closeContext);
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    await tick();
+    assert.equal(settled, false);
+    answerClose(f.helper, close);
+    assert.deepEqual((await pending).result, silence);
+    assert.deepEqual((await ackEnvelope(f.helper, 0)).command.identity, listen.request.identity);
+    const retry = ui.listen();
+    const next = await envelope(f.helper, 3);
+    assert.equal(next.request.operation.type, 'listen');
+    assert.notDeepEqual(next.request.identity, listen.request.identity);
+    f.helper.respond(next, { type: 'transcript', text: '重试成功' });
+    assert.equal((await retry).result.text, '重试成功');
+    ui.lease(false);
+    assert.equal(ui.runtime.hasActiveAudio, false);
+    await f.manager.suspend('window hidden');
+    assert.equal(f.helper.killCount, 0);
+  } finally { await ui.close(); await f.close(); }
+});
+
+test('silent listening does not free a mismatched flight and can retry its close after leaving the panel', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const pending = ui.listen();
+    f.helper.respond(await envelope(f.helper, 1), { type: 'failed', error: { kind: 'no_speech', message: 'no speech was captured' } });
+    const close = await envelope(f.helper, 2);
+    answerClose(f.helper, close, { context: { ...close.command.closeContext, flight_id: 'wrong' } });
+    assert.equal((await pending).result.error.kind, 'unavailable');
+    ui.lease(false);
+    assert.equal(ui.runtime.hasActiveAudio, true);
+    assert.equal((await f.manager.executeUiAudioOperation({ type: 'listen' }, '7')).result.type, 'failed_without_resource');
+    const closing = f.manager.cancelUiAudioOperations('7');
+    const retry = await envelope(f.helper, 3);
+    assert.deepEqual(retry.command, close.command);
+    answerClose(f.helper, retry);
+    await closing;
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { await ui.close(); await f.close(); }
+});
+
 test('UI audio releases its runtime after ordinary completion and before-admission rejection', async () => {
   const f = await fixture(), ui = await uiOwnerFixture(f.manager);
   try {
@@ -323,6 +377,35 @@ test('provider UI cancellation keeps its owner when a dispatched provider task i
     assert.equal(ui.runtime.hasActiveAudio, true, 'provider cancellation without a completion receipt remains unconfirmed');
     assert.throws(() => ui.runtime.beginWorkspaceChange(), /active work/);
   } finally { await ui.close(); await f.close(); }
+});
+
+test('only interruptible realtime output is paired with its live capture handle', async () => {
+  const f = await fixture();
+  try {
+    const capture = f.manager.startRealtimeCapture('s', 24_000);
+    const start = await envelope(f.helper, 1);
+    f.helper.respond(start, started('live-input'));
+    await capture;
+    const signal = new AbortController().signal;
+    assert.equal((await f.manager.playRealtimeAudio('other', 'AAA=', 24_000, signal)).type, 'failed_without_resource');
+    const playback = f.manager.playRealtimeAudio('s', 'AAA=', 24_000, signal);
+    const play = await envelope(f.helper, 2);
+    assert.equal(play.request.operation.type, 'play');
+    assert.equal(play.duplexCaptureHandle, 'live-input');
+    assert.deepEqual(play.request.owner, start.request.owner);
+    f.helper.respond(play, { type: 'playback_completed', duration_ms: 20 });
+    assert.equal((await playback).type, 'playback_completed');
+    const stopping = f.manager.stopRealtimeCapture('s', 'live-input');
+    const stop = await envelope(f.helper, 3);
+    assert.equal((await f.manager.playRealtimeAudio('s', 'AAA=', 24_000, signal)).type, 'failed_without_resource');
+    f.helper.respond(stop, stopped);
+    await stopping;
+    const regular = f.manager.playRealtimeAudio('s', 'AAA=', 24_000);
+    const normalPlay = await envelope(f.helper, 4);
+    assert.equal(normalPlay.duplexCaptureHandle, undefined);
+    f.helper.respond(normalPlay, { type: 'playback_completed', duration_ms: 20 });
+    assert.equal((await regular).type, 'playback_completed');
+  } finally { await f.close(); }
 });
 
 test('controller and JSONL manager stop forwarding immediately and report helper failure', async () => {

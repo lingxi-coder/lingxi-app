@@ -89,6 +89,7 @@ export function VoiceFlowPanel({
   const t = useT();
   useI18n();
   const retryVisible = state.phase === 'configurationRequired' || state.phase === 'failed' || state.phase === 'paused';
+  const handsFree = duplex && !retryVisible;
 
   return (
     <section
@@ -119,7 +120,9 @@ export function VoiceFlowPanel({
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <span style={{ width: 8, height: 8, borderRadius: 999, background: state.phase === 'failed' ? t.danger : t.accent, boxShadow: `0 0 16px ${state.phase === 'failed' ? t.danger : t.accent}` }} />
           <div style={{ display: 'grid', gap: 2 }}>
-            <span style={{ color: t.text, fontSize: 13, fontWeight: 650 }}>{tr('voice_flow_mode_label')}</span>
+            <span style={{ color: t.text, fontSize: 13, fontWeight: 650 }}>
+              {recordedTurn ? tr('audio_send_recording') : realtimeTurnBased ? tr('audio_realtime_conversation') : tr('audio_agent_conversation')}
+            </span>
             <span style={{ color: t.text3, fontSize: 11.5 }}>{phaseLabel(state.phase)}</span>
           </div>
         </div>
@@ -154,9 +157,9 @@ export function VoiceFlowPanel({
         <button
           type="button"
           onClick={onOrb}
-          aria-label={duplex ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking') ? tr('desktop_flow_turn_based_processing') : orbLabel(state.phase)}
-          disabled={recordedTurn || duplex || realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking')}
-          title={duplex ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : orbLabel(state.phase)}
+          aria-label={handsFree ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking') ? tr('desktop_flow_turn_based_processing') : orbLabel(state.phase)}
+          disabled={recordedTurn || handsFree || realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking')}
+          title={handsFree ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : orbLabel(state.phase)}
           style={{
             width: 138,
             height: 138,
@@ -188,7 +191,7 @@ export function VoiceFlowPanel({
         </div>
       </div>
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 14, textAlign: 'center', color: t.text4, fontSize: 11 }}>
-        {recordedTurn ? tr('audio_send_recording') : duplex ? tr('audio_duplex_hint') : realtimeTurnBased ? tr('desktop_flow_turn_based_hint') : footerLabel(state.phase)}
+        {recordedTurn ? tr('audio_send_recording') : retryVisible ? footerLabel(state.phase) : handsFree ? tr('audio_duplex_hint') : realtimeTurnBased ? tr('desktop_flow_turn_based_hint') : footerLabel(state.phase)}
       </div>
     </section>
   );

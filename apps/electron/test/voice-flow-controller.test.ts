@@ -166,6 +166,40 @@ test('Flow pins the saved audio revision through each spoken reply and refreshes
   controller.dispose();
 });
 
+test('a saved switch to realtime cannot start another Agent listen or upload silence', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  const current = preferences(1);
+  audio.queue({ type: 'transcript', text: 'hello' });
+  const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => current, onStateChange() {} });
+  await controller.start();
+  bridge.emit(bridge.sent[0]!.token, { type: 'completion', text: '', terminal: 'turn_ended' });
+  current.configuration.conversation.mode = 'realtime';
+  timers.advance(350);
+  await flush();
+  assert.equal(controller.getState().phase, 'paused');
+  assert.equal(audio.operations.length, 1);
+  assert.equal(bridge.sent.length, 1);
+  controller.dispose();
+});
+
+test('no speech sends nothing and mode handoff waits for a confirmed stop', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  audio.queue({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } });
+  const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+  await controller.start();
+  timers.advance(1000);
+  assert.equal(controller.getState().phase, 'failed');
+  assert.deepEqual(bridge.sent, []);
+  assert.equal(audio.operations.length, 1);
+  audio.cancel = async () => { throw new Error('close unconfirmed'); };
+  assert.equal(await controller.stop(), false);
+  assert.equal(controller.getState().phase, 'failed');
+  audio.cancel = async () => {};
+  assert.equal(await controller.stop(), true);
+  assert.equal(controller.getState().phase, 'paused');
+  controller.dispose();
+});
+
 test('a model-missing Listen fails honestly and does not manufacture a transcript', async () => {
   const audio = new FakeAudio();
   const bridge = new FakeBridge();

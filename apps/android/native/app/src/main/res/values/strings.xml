@@ -1807,7 +1807,7 @@
     <string name="audio_optional_question">可选，补充一个问题</string>
     <string name="audio_chat_disclosure">将完整录音和本条文字发送给当前模型，可能计费。聊天记录不保留原音。</string>
     <string name="audio_independent">独立语音会话</string>
-    <string name="audio_independent_guide">指定服务或使用 GLM、Qwen 实时模型时，将开启独立会话。只发送本次语音，不带原聊天、项目或工具。模型直接回复语音，可能计费。</string>
+    <string name="audio_independent_guide">指定语音服务、选择“随时打断”或使用 GLM、千问、Grok 时将开启独立会话。语音会发送给所选服务，可能计费。不会发送原聊天、项目或工具。</string>
     <string name="audio_native_reply">发送录音并听取模型原声</string>
     <string name="audio_independent_notice">本次录音将发送给上方模型。新会话不带聊天历史、项目或工具，可能计费。</string>
     <string name="audio_reply_waiting">正在等待模型语音回复…</string>
@@ -1859,7 +1859,7 @@
     <string name="desktop_audio_duration_hint">下次录音生效。系统和离线识别检测到停顿时可能提前结束。</string>
     <string name="audio_duplex_hint">独立对话。请佩戴耳机以避免回声误触发。</string>
     <string name="audio_realtime_interruptible">随时打断</string>
-    <string name="audio_realtime_turn_based_detail">轮流对话会在回复播放期间暂停输入；随时打断要求提供商支持音频历史截断。</string>
+    <string name="audio_realtime_turn_based_detail">轮流对话会在播放时暂停麦克风。选择“随时打断”后，麦克风在播放期间保持开启。</string>
     <string name="audio_ready">可用</string>
     <string name="audio_session_required">请先打开会话，或独立选择提供商配置。</string>
     <string name="audio_configuration_required">请检查提供商配置和凭据。</string>

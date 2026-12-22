@@ -1807,7 +1807,7 @@
     <string name="audio_optional_question">Add a question (optional)</string>
     <string name="audio_chat_disclosure">Send the entire recording and your question to this model. Charges may apply. Chat history does not retain the recording.</string>
     <string name="audio_independent">Independent voice chat</string>
-    <string name="audio_independent_guide">Choosing a specific profile or using GLM or Qwen realtime starts a separate voice chat. No chat history, project or tools are shared. The model replies in audio. Charges may apply.</string>
+    <string name="audio_independent_guide">Choosing a specific voice provider, Interruptible mode, GLM, Qwen, or Grok starts a separate conversation. Audio goes to the selected service and may incur charges. Chat history, projects, and tools stay private.</string>
     <string name="audio_native_reply">Send recording for a voice reply</string>
     <string name="audio_independent_notice">Only this recording goes to the model above. The new session has no chat history, project or tools. Charges may apply.</string>
     <string name="audio_reply_waiting">Waiting for a voice reply…</string>
@@ -1859,7 +1859,7 @@
     <string name="desktop_audio_duration_hint">Applies to the next recording. System and offline recognition may stop earlier after a pause.</string>
     <string name="audio_duplex_hint">Independent conversation. Use headphones to prevent echo.</string>
     <string name="audio_realtime_interruptible">Interruptible</string>
-    <string name="audio_realtime_turn_based_detail">Turn-based conversation pauses input during playback. Interruptible conversation requires provider audio history truncation.</string>
+    <string name="audio_realtime_turn_based_detail">Turn-based mode pauses the microphone during playback. Interruptible mode keeps it on while the model speaks.</string>
     <string name="audio_ready">Ready</string>
     <string name="audio_session_required">Open a session or choose a separate provider profile.</string>
     <string name="audio_configuration_required">Check the provider profile and credentials.</string>

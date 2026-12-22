@@ -414,6 +414,13 @@ export function Voice({ bridge }: PageContentProps) {
     const selectableModels = (capability?.modelIds ?? []).filter((id): id is string => typeof id === 'string');
     const models = kind === 'conversation' ? snapshot.realtimeReadiness?.models : snapshot.providerCatalog?.find((entry) => entry.profileId === resolvedProfile && entry.kind === kind)?.models;
     const voices = models?.find((entry) => entry.id === (effectiveModel ?? null))?.voices ?? [];
+    const modelLabel = (id: string) => {
+      const entry = models?.find((item) => item.id === id);
+      const label = entry?.label ?? id;
+      const interaction = entry?.requiredInteraction;
+      if (!interaction || kind !== 'conversation') return label;
+      return label + ' · ' + tr(interaction === 'interruptible' ? 'audio_realtime_interruptible' : 'audio_realtime_turn_based');
+    };
     const selectedVoice = kind === 'conversation' ? displayDraft.conversation.voice : kind === 'speech' ? displayDraft.speech.voice : null;
     const voiceId = selectedVoice?.source === 'provider' ? selectedVoice.id : '';
     const voiceSelect = <select aria-label={kind === 'conversation' ? tr("desktop_voice_realtime_voice") : tr("desktop_voice_cloud_voice")} value={voiceId} onChange={(event) => {
@@ -437,7 +444,7 @@ export function Voice({ bridge }: PageContentProps) {
       <Row title={tr('audio_model')} desc={capabilityReadiness === 'ready' ? undefined : tr("desktop_voice_check_capability")} align="center">
         <select aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))} value={cloud.modelId ?? ''} onChange={(event) => changeCloud({ modelId: event.target.value || null })} style={inputStyle(t)}>
           <option value="">{capability?.modelIds?.includes(null) ? tr("desktop_voice_native_model") : tr("desktop_voice_provider_default")}{capability?.defaultModelId ? ` · ${capability.defaultModelId}` : ''}</option>
-          {selectableModels.map((id) => <option key={id} value={id}>{models?.find((model) => model.id === id)?.label ?? id}</option>)}
+          {selectableModels.map((id) => <option key={id} value={id}>{modelLabel(id)}</option>)}
           {cloud.modelId && !capability?.modelIds?.includes(cloud.modelId) && <option value={cloud.modelId}>{cloud.modelId}{tr("desktop_voice_check_suffix")}</option>}
         </select>
       </Row>

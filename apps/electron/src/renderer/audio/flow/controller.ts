@@ -172,7 +172,7 @@ export class VoiceFlowController {
     await this.startListening(generation, false);
   }
 
-  async stop(): Promise<void> {
+  async stop(): Promise<boolean> {
     const generation = this.bumpGeneration();
     const token = this.currentToken;
     this.clearTimers();
@@ -180,12 +180,19 @@ export class VoiceFlowController {
     // Revoke a queued credential hydration immediately, even if native audio
     // teardown is slow. Both cancellations retain the captured old owner.
     const cancelTurn = token ? this.cancelOwnedTurn(token) : Promise.resolve(true);
-    try { await this.options.audio.cancel(); } catch { /* best-effort owner teardown */ }
+    let closeError: string | VoiceFlowMessage | undefined;
+    try { await this.options.audio.cancel(); }
+    catch (cause) { closeError = cause instanceof Error ? cause.message : flowMessage('desktop_flow_stop_failed'); }
     const released = await cancelTurn;
-    if (!this.isCurrent(generation) || !released) return;
+    if (!this.isCurrent(generation) || !released) return false;
+    if (closeError !== undefined) {
+      this.fail(closeError);
+      return false;
+    }
     this.cleanupTrackedSpeech();
     this.resetTurnState();
     this.update({ phase: 'paused', ...flowDetail(flowMessage('desktop_flow_idle')) });
+    return true;
   }
 
   async retry(): Promise<void> {
@@ -472,6 +479,11 @@ export class VoiceFlowController {
     this.relistenTimer = this.options.timers.setTimeout(() => {
       if (!this.isCurrent(generation)) return;
       this.relistenTimer = null;
+      if (this.options.getPreferences().configuration.conversation.mode === 'realtime') {
+        // A saved provider change is not permission to start streaming audio.
+        this.update({ phase: 'paused', ...flowDetail(flowMessage('desktop_flow_idle')) });
+        return;
+      }
       void this.startListening(generation, false);
     }, 350);
   }

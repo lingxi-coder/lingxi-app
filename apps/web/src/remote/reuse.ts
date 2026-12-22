@@ -51,4 +51,4 @@ export { isTaskProgressTool, isTaskWorkflowTool, transcriptToolKey } from '@ling
 export { AGENT_AVATARS, agentAvatarIndex, teamBotAvatarId } from '@lingxi/electron/renderer/components/agentAvatarArt';
 
 export { fileTypeIcon } from '@lingxi/electron/renderer/model/fileTypeIcon';
-export type { DecisionConfiguration, DecisionMutation, DecisionRemoteSettings } from '@lingxi/electron/shared/decision';
+export { DECISION_MODEL_ID, type DecisionConfiguration, type DecisionMutation, type DecisionRemoteSettings } from '@lingxi/electron/shared/decision';

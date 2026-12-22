@@ -151,7 +151,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   const move = (from: number, delta: number) => {
     const ids = accounts.map(a => a.accountId);
     [ids[from], ids[from + delta]] = [ids[from + delta], ids[from]];
-    void perform({ action: 'reorder', providerId: logicalProviderId(provider.id), accountIds: ids });
+    void perform({ action: 'reorder', providerId: accounts[from].providerId, accountIds: ids });
   };
   const cancelLogin = () => { if (activeOperation.current !== undefined) void api.cancel(activeOperation.current).catch(() => setError(tr('provider_accounts_error'))); };
   const theme = { '--pa-bg': t.surface, '--pa-text': t.text, '--pa-secondary': t.text2, '--pa-border': t.border, '--pa-accent': t.accent, '--pa-ok': t.ok, '--pa-danger': t.danger } as CSSProperties;

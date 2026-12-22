@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot } from '../shared/providerAccounts.js';
-import { logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
+import { builtinAccountGroup, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
 import { CODEX_SESSION_EXPIRED, codexAccessToken, type CodexSessionStore, type CodexTokenManager } from './codex-tokens.js';
@@ -372,11 +372,14 @@ export class DesktopProviderAccounts {
       const previousSecret = await this.options.broker.resolve(secretRef);
       const previousRecord: ProviderAccountCredential | undefined = previousSecret ? parseStoredCredential(previousSecret) : undefined;
       const authKind = account?.authKind ?? request.authKind;
-      const providerId = logicalProviderId(account?.providerId ?? request.providerId ?? '');
+      const requestedProvider = logicalProviderId(account?.providerId ?? request.providerId ?? '');
       const binding = account?.executionBindingId ?? request.executionBindingId;
       const definition = this.options.providerDefinition?.(binding ?? '') ?? providerById(binding ?? '');
-      const configuredKeyBinding = authKind === 'api_key' && await this.options.configuredApiBinding?.(providerId, binding ?? '');
-      if (!configuredKeyBinding && (!definition?.available || logicalProviderId(definition.id) !== providerId
+      const configuredKeyBinding = authKind === 'api_key' && await this.options.configuredApiBinding?.(requestedProvider, binding ?? '');
+      const providerId = !configuredKeyBinding && !account && requestedProvider === binding
+        ? builtinAccountGroup(binding) : requestedProvider;
+      if (!configuredKeyBinding && (!definition?.available ||
+        (logicalProviderId(definition.id) !== providerId && builtinAccountGroup(definition.id) !== providerId)
         || (authKind === 'oauth') !== (definition.id === CODEX_PROVIDER_ID))) throw new Error('Authentication method is unavailable for this provider.');
       const mutationRef = `${secretRef}.mutation`;
       let mutationStarted = false;
@@ -587,9 +590,9 @@ export class DesktopProviderAccounts {
     return this.track(this.loadForRuntime(undefined, probeSignal));
   }
   /** Load one saved API-key binding without probing or refreshing other accounts. */
-  launchApiKeyAccount(accountId: string, providerId: string, executionBindingId: string): Promise<ProviderAccountLaunch> {
+  launchApiKeyAccount(accountId: string, providerId: string, executionBindingId: string, signal?: AbortSignal): Promise<ProviderAccountLaunch> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
-    return this.track(this.loadForRuntime({ accountId, providerId, executionBindingId, authKind: 'api_key' }));
+    return this.track(this.loadForRuntime({ accountId, providerId, executionBindingId, authKind: 'api_key' }, signal));
   }
   async usageAccounts(): Promise<Pick<UsageReport, 'accounts' | 'providers' | 'providersUnavailable'>> {
     return this.usage.usageAccounts();

@@ -1868,6 +1868,7 @@ export class HostController {
       }
       const result = await this.sessionCatalog.providerSettings(patch as Record<string, unknown> | undefined, expected as Record<string, unknown> | undefined);
       if (patch !== undefined) {
+        this.decision?.providerSettingsChanged();
         try { await this.bridge.applyProviderSettings(); }
         catch { throw new Error('Provider settings were saved but could not be applied. Retry when active work has finished.'); }
         void this.resyncVaultProfiles(result.effective.providers);
@@ -2723,6 +2724,7 @@ export class HostController {
       if (plan.kind === 'unsupported') return { id: provider.id, ok: false, code: plan.code };
       if (plan.kind === 'custom' && plan.profile) {
         await this.sessionCatalog.providerSettings({ providers: { ...record(settings.raw.providers), [plan.providerId]: plan.profile } }, settings.raw);
+        this.decision?.providerSettingsChanged();
         await this.bridge.applyProviderSettings();
       }
       const accounts = await this.providerAccounts!.snapshot();

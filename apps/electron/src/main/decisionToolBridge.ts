@@ -1,9 +1,10 @@
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 import type { DecisionInput, DecisionResult } from '../shared/decision.js';
+import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 
 /** Host-only facade. Configuration and credentials never cross into Agent inputs. */
 export interface DesktopDecisionService {
-  isConfigured(): Promise<boolean>;
+  isConfigured(accounts?: ProviderAccountSnapshot): Promise<boolean>;
   onConfigurationChanged(listener: () => void): () => void;
   evaluateTool(input: DecisionInput, signal: AbortSignal, timeoutMs: number): Promise<DecisionResult>;
 }
@@ -21,9 +22,9 @@ export class DecisionToolBridge {
     this.unsubscribe = service?.onConfigurationChanged(() => { void this.refreshConfiguration(); });
   }
 
-  async refreshConfiguration(): Promise<void> {
+  async refreshConfiguration(accounts?: ProviderAccountSnapshot): Promise<void> {
     const revision = ++this.revision;
-    const configured = await this.service?.isConfigured().catch(() => false) ?? false;
+    const configured = await this.service?.isConfigured(accounts).catch(() => false) ?? false;
     if (this.closed || revision !== this.revision || configured === this.advertised) return;
     try {
       this.send({ type: 'decision_configuration_changed', configured });

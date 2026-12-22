@@ -71,6 +71,7 @@ internal fun RemoteDecisionSettings(manager: RemoteControlManager, hostId: Strin
     var revision by remember { mutableStateOf<String?>(null) }
     var providers by remember { mutableStateOf(emptyList<DecisionProvider>()) }
     var activeId by remember { mutableStateOf<String?>(null) }
+    var globalModel by remember { mutableStateOf<String?>(null) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var presets by remember { mutableStateOf(emptyMap<String, DecisionDraft>()) }
     var accounts by remember { mutableStateOf(emptyMap<String, String>()) }
@@ -93,7 +94,7 @@ internal fun RemoteDecisionSettings(manager: RemoteControlManager, hostId: Strin
         clearKey = false
     }
 
-    suspend fun request(action: String) {
+    suspend fun request(action: String, target: String? = selectedId) {
         if (busy) return
         busy = true
         failed = false
@@ -107,7 +108,7 @@ internal fun RemoteDecisionSettings(manager: RemoteControlManager, hostId: Strin
                     credential = if (savedKey && clearKey) "" else key.takeIf(String::isNotEmpty)
                 }
                 "remove" -> json.put("providerId", selectedId)
-                "activate" -> json.put("providerId", selectedId?.takeIf { it != activeId } ?: JSONObject.NULL)
+                "activate" -> json.put("providerId", target?.takeIf { it != activeId } ?: JSONObject.NULL)
             }
             val response = JSONObject(manager.decisionSettings(hostId, json.toString(), credential))
             val snapshot = response.getJSONObject("snapshot")
@@ -119,6 +120,9 @@ internal fun RemoteDecisionSettings(manager: RemoteControlManager, hostId: Strin
             }
             revision = snapshot.getString("revision")
             activeId = snapshot.optString("activeProviderId").takeIf { !snapshot.isNull("activeProviderId") }
+            globalModel = snapshot.optJSONObject("modelBinding")?.let {
+                it.getString("profileId") + " · " + it.getString("model")
+            }
             response.optJSONObject("presets")?.let { values ->
                 presets = values.keys().asSequence().associateWith { DecisionDraft(values.getJSONObject(it)) }
             }
@@ -153,6 +157,13 @@ internal fun RemoteDecisionSettings(manager: RemoteControlManager, hostId: Strin
                 }
                 if (selected != null) TextButton(onClick = { select(null) }, enabled = !busy) {
                     Text(stringResource(R.string.remote_decision_add))
+                }
+            }
+            globalModel?.let { label ->
+                val active = activeId == "global-model"
+                Text(if (active) label + " · " + stringResource(R.string.remote_decision_active) else label)
+                OutlinedButton(onClick = { scope.launch { request("activate", "global-model") } }, enabled = !busy) {
+                    Text(stringResource(if (active) R.string.remote_decision_disable else R.string.remote_decision_activate))
                 }
             }
             providers.forEach { provider ->

@@ -7,11 +7,11 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "ko": "서비스 이름"
   },
   "decision_description": {
-    "en": "Add Decision providers and choose which one this Desktop uses.",
-    "zh-Hans": "添加 Decision 服务提供商，并选择此桌面端使用的配置。",
-    "zh-Hant": "新增 Decision 服務提供者，並選擇此桌面端使用的設定。",
-    "ja": "Decision プロバイダを追加し、このデスクトップで使用する設定を選びます。",
-    "ko": "Decision 제공자를 추가하고 이 데스크톱에서 사용할 구성을 선택하세요."
+    "en": "Use a dedicated model to evaluate conditions, choose options, or assign scores.",
+    "zh-Hans": "使用专用模型判断条件、选择选项或评分。",
+    "zh-Hant": "使用專用模型判斷條件、選擇選項或評分。",
+    "ja": "専用モデルで条件の判定、選択、採点を行います。",
+    "ko": "전용 모델로 조건을 판단하고 선택하거나 점수를 매깁니다."
   },
   "decision_conflict": {
     "en": "Settings changed in another window. Reload before saving.",
@@ -22,20 +22,6 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "en": "Reload",
     "zh-Hans": "重新加载",
     "zh-Hant": "重新載入"
-  },
-  "decision_providers": {
-    "en": "Providers",
-    "zh-Hans": "服务提供商",
-    "zh-Hant": "服務提供者",
-    "ja": "プロバイダ",
-    "ko": "제공자"
-  },
-  "decision_add_provider": {
-    "en": "Add provider",
-    "zh-Hans": "添加提供商",
-    "zh-Hant": "新增提供者",
-    "ja": "プロバイダを追加",
-    "ko": "제공자 추가"
   },
   "decision_active_provider": {
     "en": "Active",
@@ -57,13 +43,6 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "zh-Hant": "新增提供者設定",
     "ja": "新しいプロバイダ",
     "ko": "새 제공자"
-  },
-  "decision_set_active": {
-    "en": "Set active",
-    "zh-Hans": "设为启用",
-    "zh-Hant": "設為啟用",
-    "ja": "使用する",
-    "ko": "활성화"
   },
   "decision_remove_provider": {
     "en": "Remove provider",
@@ -100,12 +79,33 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "ja": "API キー",
     "ko": "API 키"
   },
+  "decision_key_unavailable": {
+    "en": "The saved key is unavailable. Unlock the key store or enter a new key.",
+    "zh-Hans": "无法读取已保存的密钥。请解锁密钥存储或输入新密钥。",
+    "zh-Hant": "無法讀取已儲存的金鑰。請解鎖金鑰儲存區或輸入新金鑰。",
+    "ja": "保存済みのキーを読み取れません。キーストアのロックを解除するか、新しいキーを入力してください。",
+    "ko": "저장된 키를 읽을 수 없습니다. 키 저장소의 잠금을 해제하거나 새 키를 입력하세요."
+  },
+  "decision_save_changes": {
+    "en": "Save changes before testing",
+    "zh-Hans": "请先保存更改再测试",
+    "zh-Hant": "請先儲存變更再測試",
+    "ja": "テストする前に変更を保存してください",
+    "ko": "테스트하기 전에 변경 사항을 저장하세요"
+  },
+  "decision_image_limit": {
+    "en": "Choose up to %s images for this provider.",
+    "zh-Hans": "此服务商每次最多接受 %s 张图片。",
+    "zh-Hant": "此服務提供者每次最多接受 %s 張圖片。",
+    "ja": "このプロバイダでは画像を最大 %s 枚まで選択できます。",
+    "ko": "이 제공자는 한 번에 최대 %s개의 이미지를 받습니다."
+  },
   "decision_save_before_test": {
-    "en": "Save a service to run a test.",
-    "zh-Hans": "请先保存服务，再运行测试。",
-    "zh-Hant": "請先儲存服務，再執行測試。",
-    "ja": "テストを実行するにはサービスを保存してください。",
-    "ko": "테스트를 실행하려면 서비스를 저장하세요."
+    "en": "Enable a model or save a service first",
+    "zh-Hans": "请先启用模型或保存专用服务",
+    "zh-Hant": "請先啟用模型或儲存專用服務",
+    "ja": "モデルを有効にするか、サービスを保存してください",
+    "ko": "모델을 켜거나 서비스를 먼저 저장하세요"
   },
   "decision_test_result": {
     "en": "Test result",
@@ -169,11 +169,6 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "zh-Hans": "保存",
     "zh-Hant": "儲存"
   },
-  "decision_disable": {
-    "en": "Disable",
-    "zh-Hans": "停用",
-    "zh-Hant": "停用"
-  },
   "decision_unconfigured": {
     "en": "Not configured",
     "zh-Hans": "尚未配置",
@@ -185,11 +180,11 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "zh-Hant": "測試 Decision"
   },
   "decision_test_hint": {
-    "en": "Tests use the selected provider’s saved settings and return suggestions without executing actions.",
-    "zh-Hans": "测试使用所选提供商已保存的配置，仅返回判断结果。",
-    "zh-Hant": "測試使用所選提供者已儲存的設定，僅回傳判斷結果。",
-    "ja": "テストには選択したプロバイダの保存済み設定を使用し、提案を返します。アクションは実行しません。",
-    "ko": "테스트는 선택한 제공자의 저장된 설정을 사용하며 제안만 반환합니다."
+    "en": "The selected model receives your evidence and questions. No actions are taken.",
+    "zh-Hans": "测试会将内容和问题发送给所选模型，仅返回判断结果。",
+    "zh-Hant": "測試會將內容和問題傳給所選模型，僅回傳判斷結果。",
+    "ja": "選択したモデルに資料と質問を送信します。操作は実行されません。",
+    "ko": "선택한 모델에 자료와 질문을 보냅니다. 작업은 실행되지 않습니다."
   },
   "decision_input": {
     "en": "Evidence",
@@ -280,5 +275,82 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "en": "Model version not reported",
     "zh-Hans": "服务未报告模型版本",
     "zh-Hant": "服務未回報模型版本"
+  },
+  "decision_enable": {
+    "en": "Use Decision",
+    "zh-Hans": "启用 Decision",
+    "zh-Hant": "啟用 Decision",
+    "ja": "Decision を使用",
+    "ko": "Decision 사용"
+  },
+  "decision_provider": {
+    "en": "Provider",
+    "zh-Hans": "服务商",
+    "zh-Hant": "服務提供者",
+    "ja": "プロバイダ",
+    "ko": "제공자"
+  },
+  "decision_manage": {
+    "en": "Manage providers",
+    "zh-Hans": "管理服务商",
+    "zh-Hant": "管理服務提供者",
+    "ja": "プロバイダを管理",
+    "ko": "제공자 관리"
+  },
+  "decision_dedicated": {
+    "en": "Dedicated Decision services",
+    "zh-Hans": "Decision 专用服务",
+    "zh-Hant": "Decision 專用服務",
+    "ja": "Decision 専用サービス",
+    "ko": "Decision 전용 서비스"
+  },
+  "decision_new_dedicated": {
+    "en": "Add dedicated service…",
+    "zh-Hans": "添加专用服务…",
+    "zh-Hant": "新增專用服務…",
+    "ja": "専用サービスを追加…",
+    "ko": "전용 서비스 추가…"
+  },
+  "decision_use_global": {
+    "en": "Use an existing provider",
+    "zh-Hans": "使用已有服务商",
+    "zh-Hant": "使用現有服務提供者",
+    "ja": "既存のプロバイダを使用",
+    "ko": "기존 제공자 사용"
+  },
+  "decision_apply": {
+    "en": "Apply selection",
+    "zh-Hans": "应用选择",
+    "zh-Hant": "套用選擇",
+    "ja": "選択を適用",
+    "ko": "선택 적용"
+  },
+  "decision_no_accounts": {
+    "en": "Connect a provider with an API key (%s).",
+    "zh-Hans": "请先在服务商设置中添加 API 密钥。当前地区支持 %s。",
+    "zh-Hant": "請先在服務提供者設定中新增 API 金鑰。目前地區支援 %s。",
+    "ja": "プロバイダ設定で API キーを追加してください。対応プロバイダは %s です。",
+    "ko": "제공자 설정에서 API 키를 추가하세요. 현재 지역에서 %s을 지원합니다."
+  },
+  "decision_accounts_error": {
+    "en": "Couldn’t load provider accounts.",
+    "zh-Hans": "无法加载服务商账号。",
+    "zh-Hant": "無法載入服務提供者帳號。",
+    "ja": "プロバイダのアカウントを読み込めませんでした。",
+    "ko": "제공자 계정을 불러오지 못했습니다."
+  },
+  "decision_unavailable": {
+    "en": "This account or model is unavailable. Choose another or check provider settings.",
+    "zh-Hans": "此账号或模型不可用，请重新选择或检查服务商设置。",
+    "zh-Hant": "此帳號或模型無法使用，請重新選擇或檢查服務提供者設定。",
+    "ja": "このアカウントまたはモデルは利用できません。選び直すか設定を確認してください。",
+    "ko": "이 계정이나 모델을 사용할 수 없습니다. 다시 선택하거나 제공자 설정을 확인하세요."
+  },
+  "decision_question_limit": {
+    "en": "This provider accepts up to %s questions per test.",
+    "zh-Hans": "此服务商每次最多接受 %s 个问题。",
+    "zh-Hant": "此服務提供者每次最多接受 %s 個問題。",
+    "ja": "このプロバイダは一度に最大 %s 件の質問に対応しています。",
+    "ko": "이 제공자는 한 번에 최대 %s개의 질문을 받습니다."
   }
 };

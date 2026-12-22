@@ -64,7 +64,7 @@ export interface ImageCodec {
 
 export interface RemoteCommandsDeps {
   providerAccounts?: DesktopProviderAccounts;
-  decision?: Pick<DecisionHost, 'command'>;
+  decision?: Pick<DecisionHost, 'command' | 'savedOpenAIAccounts'>;
   authorizeProviderAccounts?: (viewer: RemoteViewer) => boolean;
   /** Whether "always allow" may be given remotely. */
   allowAlwaysAllow(): boolean;
@@ -253,11 +253,8 @@ export class RemoteCommands {
     if (action !== 'get') boundedString(revision, 'revision', MAX_ID_CHARS);
     try {
       const snapshot = await decision.command(0, { action, revision, providerId, configuration, credential }, authorize);
-      const accountSnapshot = action === 'get' ? await this.deps.providerAccounts?.snapshot().catch(() => undefined) : undefined;
+      const accounts = action === 'get' ? await decision.savedOpenAIAccounts().catch(() => undefined) : undefined;
       authorize();
-      const accounts = accountSnapshot?.accounts
-        .filter(account => account.enabled && account.authKind === 'api_key' && account.providerId === 'openai' && account.executionBindingId === 'openai')
-        .map(({ accountId, displayName }) => ({ accountId, displayName }));
       return { snapshot_json: JSON.stringify({ snapshot, accounts, presets: action === 'get' ? decisionPresets : undefined }) };
     } catch (error) {
       if (error instanceof RemoteRpcError) throw error;

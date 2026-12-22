@@ -2362,6 +2362,48 @@ test('account configuration captures effective region and profiles together afte
   assert.equal(requests, 1);
 });
 
+test('Decision discovery cannot block the handshake or overwrite a newer account refresh', { timeout: 5000 }, async t => {
+  const locked = deferred<boolean>();
+  const directory = { storeScope: 'test', configRevision: 1, accounts: [], health: [] };
+  const events: boolean[] = [];
+  let reads = 0;
+  const runtime = new SessionRuntime({
+    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
+    decisionService: {
+      isConfigured: async snapshot => {
+        ++reads;
+        if (!snapshot) return locked.promise;
+        assert.equal(snapshot, directory);
+        return true;
+      },
+      onConfigurationChanged: () => () => {},
+      evaluateTool: async () => { throw new Error('unexpected Decision request'); },
+    },
+    resolveProviderAccounts: async () => ({ providerAccounts: directory, providerAccountCredentials: {} }),
+  });
+  t.mock.method(BridgeClient.prototype, 'connect', async function (this: BridgeClient) {
+    this.sendCommand = command => {
+      if (command.type === 'decision_configuration_changed') events.push(command.configured);
+      if (command.type === 'provider_accounts') {
+        this.emit('event', { type:'provider_accounts_updated', operation_id:command.operation_id, error:null } as ClientEvent);
+      }
+    };
+    return { server_name:'fixture', protocol_version:'0.2.0', capabilities:{client_protocol_version:'11.0.0'} } as never;
+  });
+  t.after(async () => { locked.resolve(false); await runtime.dispose(); });
+  (runtime as any).activeWorkspace = '/workspace';
+  (runtime as any).activeWorkspaceTrusted = true;
+  await (runtime as any).connectBridgeClient('/fixture', 0, false);
+  assert.equal(runtime.connectionState.status, 'connected');
+  assert.equal(reads, 1);
+  assert.deepEqual(events, []);
+  await runtime.refreshProviderAccounts();
+  locked.resolve(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.deepEqual(events, [true]);
+});
+
 test('account configuration rejects an unknown effective region instead of choosing another catalog', async () => {
   const runtime = new SessionRuntime({ launchConfig: () => ({ workspace: '/workspace', trusted: true }) });
   const client = audioContextEventClient();

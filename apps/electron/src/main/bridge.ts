@@ -2988,9 +2988,11 @@ export class SessionRuntime {
     };
     const handshakeStartedAt = Date.now();
     const hello = await client.connect(capturedLockfile);
-    await this.decisionToolBridge?.refreshConfiguration();
     assertCurrentConnection();
     if (this.disposing) return;
+    // Decision discovery may consult the global account store. Keep it off
+    // the critical path of the handshake and transcript replay.
+    void this.decisionToolBridge?.refreshConfiguration();
     if (this.telemetryRevoked || this.opts.getTelemetryConfig?.().enabled === false) {
       this.telemetryRevoked = true;
       this.telemetry?.disable();
@@ -5074,6 +5076,7 @@ export class SessionRuntime {
     const launch = await this.opts.resolveProviderAccounts?.();
     if (!launch) return;
     if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Account update interrupted.');
+    void this.decisionToolBridge?.refreshConfiguration(launch.providerAccounts);
     for (const account of launch.providerAccounts.accounts) this.accountBindings.add(account.executionBindingId);
     const operationId = ++this.nextProviderAccountsOperation;
     await new Promise<void>((resolve, reject) => {

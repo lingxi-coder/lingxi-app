@@ -604,6 +604,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     },
     login: signal => loginCodex({ openExternal: url => shell.openExternal(url), signal }),
     changed: async () => {
+      decisionHost.providerSettingsChanged();
       if (bridge) await bridge.refreshProviderAccounts();
     },
     probe: async (account, credential) => {
@@ -685,7 +686,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   notifier.setPreferences(settings.getPublic().notifications);
   const decisionHost = new DecisionHost({
     userData, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
-    broker: credentialBroker ?? systemDecisionCredentials(userData), accounts: accountId => providerAccounts?.launchApiKeyAccount(accountId, 'openai', 'openai') ?? Promise.resolve(undefined),
+    directory: providerAccounts,
+    providerSettings: () => sessionCatalog.providerSettings().then(value => value.effective),
+    broker: credentialBroker ?? systemDecisionCredentials(userData),
     changed: snapshot => host?.sendToWindows(CH_DECISION_CHANGED, snapshot),
   });
   // A chat of a Bot may work in any of the Bot's folders: which chats are its is the Bot's record, not where they are.

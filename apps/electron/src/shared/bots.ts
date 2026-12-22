@@ -273,6 +273,7 @@ export interface BotCreateRequest {
 }
 
 export interface BotUpdateRequest {
+  personaEdit?: { previous: string; text: string };
   skillProfile?: BotSkillProfile;
   /** Transient save input. The Bot record only stores the profile, never skill instructions. */
   skillAdditions?: BotSkillAddition[];

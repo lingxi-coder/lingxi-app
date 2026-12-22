@@ -85,11 +85,14 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
         || !files.value.some(file => file.name === item.name)), [...reserved, ...names,
         ...(files.status === 'fulfilled' ? files.value.map(file => file.name) : [])],
         catalog.status === 'fulfilled' && catalog.value.caseInsensitive) : [];
+    const available = files.status === 'fulfilled' && imports.status === 'fulfilled'
+      ? importCandidates(choices, files.value) : [];
+    const { importing } = this.getSnapshot();
     this.update({
       reserved,
       loading: false,
-      available: files.status === 'fulfilled' && imports.status === 'fulfilled'
-        ? importCandidates(choices, files.value) : [],
+      available,
+      ...(importing ? { importing: { ...importing, candidates: catalog.status === 'fulfilled' && !catalog.value.managedOnly && !catalog.value.previewIncomplete ? available : [] } } : {}),
       pluginsUnavailable: imports.status === 'fulfilled' && imports.value.pluginsUnavailable,
       addError: imports.status === 'rejected' ? ipcErrorMessage(imports.reason) : undefined,
       ...(files.status === 'fulfilled' ? { skills: files.value, error: undefined } : { error: ipcErrorMessage(files.reason) }),

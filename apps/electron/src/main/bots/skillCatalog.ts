@@ -67,6 +67,10 @@ function entries(json: string, live: boolean, labels: Map<string, string>) {
 export async function collectBotSkills(preview: Reader, live: Reader[], workspaces: readonly Workspace[] = []): Promise<BotSkillCatalog> {
   const labels = workspaceLabels(workspaces);
   const results = await Promise.allSettled([preview, ...live].map(async (read, index) => entries(await read(), index > 0, labels)));
+  const definitions = new Map((results[0]?.status === 'fulfilled' ? results[0].value.rows : []).map(row => [row.id, row]));
+  // Without a disk definition prefer the restrictive version, then a stable
+  // metadata order independent of the order in which chats were opened.
+  const rank = (item: BotSkillEntry) => JSON.stringify([!item.manualOnly, !item.commandOnly, item.name, item.description, item.workspace, item.source, item.chat, item.code, item.conditional]);
   const skills = new Map<string, BotSkillEntry>();
   const reserved = new Set<string>();
   let sessions = 0;
@@ -85,16 +89,18 @@ export async function collectBotSkills(preview: Reader, live: Reader[], workspac
       // migration key regardless of response order.
       const aliases = new Set([...(known?.previousIds ?? []), ...(entry.previousIds ?? []), known?.previousId, entry.previousId]
         .filter((id): id is string => !!id));
-      const chosen = known && known.name !== entry.name &&
+      const display = known && known.name !== entry.name &&
         (known.name.length > entry.name.length ||
          (known.name.length === entry.name.length && known.name < entry.name)) ? known : entry;
+      const definition = definitions.get(entry.id) ?? (known && rank(known) <= rank(entry) ? known : entry);
+      const chosen = { ...definition, name: display.name };
       const previous = [...aliases].sort();
       skills.set(entry.id, { ...chosen,
         ...(previous.length ? { previousId: previous[0] } : {}),
         ...(previous.length > 1 ? { previousIds: previous } : {}),
         loaded: (known?.loaded ?? 0) + entry.loaded,
-        ...(known?.listingUnknown ? { listingUnknown: true } : {}),
-        ...(known?.shadowsProject ? { shadowsProject: true } : {}),
+        ...(known?.listingUnknown || entry.listingUnknown ? { listingUnknown: true } : {}),
+        ...(known?.shadowsProject || entry.shadowsProject ? { shadowsProject: true } : {}),
         ...(entry.listed !== undefined || known?.listed !== undefined ? {
           listed: (known?.listed ?? 0) + (entry.listed ?? 0),
           nameOnly: (known?.nameOnly ?? 0) + (entry.nameOnly ?? 0),

@@ -79,8 +79,12 @@ export function validateBotManifest(value: unknown): BotPackageManifest {
   ]);
   if (m.schema !== 1 || m.kind !== 'bot')
     throw new Error('Unsupported Bot package');
+  // The market validates display names as JS strings. Binary content still
+  // uses byte budgets, independently of this character limit.
+  if (typeof m.name !== 'string' || !m.name.trim() || /[\0\r\n]/.test(m.name))
+    throw new Error('Invalid Bot package name');
+  if (m.name.length > 60) throw new Error('Bot package name exceeds 60 characters');
   for (const [k, max] of [
-    ['name', 60],
     ['license', 128],
     ['version', 128],
   ] as const) {
@@ -231,6 +235,7 @@ export async function prepareBotPackage(
   stagingRoot: string,
 ): Promise<PreparedBotPackage> {
   exact(selection, [
+    ...(selection && Object.hasOwn(selection, 'publicName') ? ['publicName'] : []),
     'botId',
     'expectedRevision',
     'version',
@@ -240,6 +245,7 @@ export async function prepareBotPackage(
     'resources',
     'examples',
   ]);
+  if (selection.publicName !== undefined && typeof selection.publicName !== 'string') throw new Error('Invalid Bot package name');
   const bot = store.get(selection.botId);
   if (bot.revision !== selection.expectedRevision)
     throw new Error('Bot changed; review its latest revision before exporting');
@@ -282,7 +288,7 @@ export async function prepareBotPackage(
   const manifest = validateBotManifest({
     schema: 1,
     kind: 'bot',
-    name: bot.name,
+    name: selection.publicName === undefined ? bot.name : selection.publicName.trim(),
     version: selection.version,
     license: selection.license,
     licenseFile: 'LICENSE',

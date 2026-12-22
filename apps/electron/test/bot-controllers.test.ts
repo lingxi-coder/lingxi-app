@@ -257,12 +257,23 @@ test('a conflict is shown as "changed elsewhere", keeps the edits until the owne
   assert.equal(reloaded.draft.persona, 'old persona');
 });
 
+test('a combined edit sends the previous persona with its staged skill and retains both on conflict', async () => {
+  const { api, state } = editorApi(bot(), { update: () => ipc('The persona has changed.') });
+  const editor = new BotEditorController(api, 'b1', () => {});
+  await editor.load();
+  editor.setDraft({ persona: 'new persona' });
+  editor.addSkill({ name: 'weekly' }, 'Write a summary');
+  await editor.save();
+  assert.deepEqual(state.updates[0]?.[1].personaEdit, { previous: 'old persona', text: 'new persona' });
+  assert.equal(editor.getSnapshot().draft.pendingSkills?.length, 1);
+  assert.deepEqual(state.personaWrites, []);
+});
+
 test('when the record was written but the persona was not, trying again writes only the persona', async () => {
   const { api, state } = editorApi(bot(), { personaSet: ipc('The persona could not be written.') });
   const editor = new BotEditorController(api, 'b1', () => undefined);
   await editor.load();
   editor.setDraft({ name: 'Renamed', persona: 'new persona' });
-  editor.addSkill({ name: 'already-committed' }, 'Only write once');
   await editor.save();
   const failed = editor.getSnapshot();
   assert.equal(failed.draft.pendingSkills, undefined);

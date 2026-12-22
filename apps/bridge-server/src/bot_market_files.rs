@@ -24,6 +24,8 @@ const JOURNAL: &str = ".market-upgrade.json";
 const PROGRESS: &str = ".market-upgrade-progress.json";
 const MAX_TEXT: usize = 1024 * 1024;
 const MAX_FILES: usize = 203;
+// One host-owned provenance marker may accompany each replaced skill.
+const MAX_EDITS: usize = MAX_FILES + 200;
 // Match BotStore's independent 64 KiB record and 1 MiB skill budgets.
 // Decode up to the largest possible field, then enforce the per-path limit.
 const MAX_RECORD: usize = MAX_TEXT + 64 * 1024;
@@ -35,7 +37,7 @@ fn text_limit(path: &str) -> usize {
         MAX_TEXT
     }
 }
-const MAX_JOURNAL: usize = MAX_FILES * (2 * MAX_ENCODED_TEXT + 1024);
+const MAX_JOURNAL: usize = MAX_EDITS * (2 * MAX_ENCODED_TEXT + 1024);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +155,7 @@ fn file_path(path: &str) -> bool {
 fn checked_edits(edits: &[Edit]) -> Result<()> {
     let mut paths = HashSet::new();
     ensure!(
-        edits.len() <= MAX_FILES
+        edits.len() <= MAX_EDITS
             && edits.last().is_some_and(|edit| edit.path == RECORD
                 && edit.before.is_some()
                 && edit.after.is_some()
@@ -162,7 +164,16 @@ fn checked_edits(edits: &[Edit]) -> Result<()> {
     );
     for edit in edits {
         ensure!(
-            file_path(&edit.path)
+            (file_path(&edit.path)
+                || (edit.after.is_none()
+                    && edit.before.is_some()
+                    && edit
+                        .path
+                        .strip_suffix("/.bot-skill-source.json")
+                        .is_some_and(|dir| {
+                            let entry = format!("{dir}/SKILL.md");
+                            file_path(&entry) && edits.iter().any(|other| other.path == entry)
+                        })))
                 && paths.insert(edit.path.as_str())
                 && edit
                     .before
@@ -474,6 +485,7 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
             && edit.after.is_none()
             && edit.before.is_some()
             && edit.path.starts_with("home/skills/")
+            && edit.path.ends_with("/SKILL.md")
         {
             let skill = edit.path.trim_end_matches("/SKILL.md");
             if let Ok(Some((parent, name))) = parent(bot, skill, false) {
@@ -488,7 +500,27 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
     Ok(committed)
 }
 
-fn apply(bot: &platform::Directory, edits: Vec<Edit>) -> Result<()> {
+fn apply(bot: &platform::Directory, mut edits: Vec<Edit>) -> Result<()> {
+    ensure!(
+        edits.len() <= MAX_FILES && edits.iter().all(|edit| file_path(&edit.path)),
+        "INVALID_BOT_UPGRADE_JOURNAL"
+    );
+    // Capture marker removals under the same lock and journal as the content.
+    // Never accept a marker path from the release or the IPC caller.
+    let mut markers = Vec::new();
+    for edit in &edits {
+        if let Some(dir) = edit.path.strip_suffix("/SKILL.md") {
+            let path = format!("{dir}/.bot-skill-source.json");
+            if let Some(previous) = read(bot, &path, MAX_TEXT)? {
+                markers.push(Edit {
+                    path,
+                    before: Some(previous),
+                    after: None,
+                });
+            }
+        }
+    }
+    edits.splice(0..0, markers);
     checked_edits(&edits)?;
     for edit in &edits {
         ensure!(

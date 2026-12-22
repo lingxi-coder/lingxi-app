@@ -88,6 +88,16 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
   });
   return { ...f, bot, selection, prepared, service };
 }
+test('public names follow the market character limit independently of the local name', async t => {
+  const f = await fixture(t);
+  const bot = f.store.update(f.bot.bot_id, f.bot.revision, { name: '文'.repeat(60) });
+  const selection = { ...f.selection, expectedRevision: bot.revision };
+  const prepare = (publicName?: string) => prepareBotPackage(f.store, { ...selection, publicName }, join(f.root, 'exports'));
+  assert.equal((await prepare()).preview.manifest.name, bot.name);
+  await assert.rejects(prepare('文'.repeat(61)), /60 characters/);
+  assert.equal((await prepare('测试')).preview.manifest.name, '测试');
+});
+
 test('export contains exactly reviewed public text; private Bot state and credentials are never read', async (t) => {
   const f = await fixture(t);
   const p = f.prepared;

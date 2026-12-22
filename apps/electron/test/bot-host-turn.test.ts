@@ -115,6 +115,35 @@ async function fixture(t: TestContext, options: { notifier?: HostNotifier } = {}
   };
 }
 
+test('stopping during Bot admission prevents both direct and slash dispatch', { timeout: 10000 }, async t => {
+  const h = await fixture(t);
+  const calls: string[] = [];
+  h.internal.client.sendCommand = (command: { type: string }) => { calls.push(command.type); };
+  h.internal.client.sendPrompt = () => { calls.push('send_prompt'); };
+  h.internal.client.cancel = () => { calls.push('cancel'); };
+  for (const slash of [true, false]) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    h.internal.adoptedPid = Number.MAX_SAFE_INTEGER;
+    h.internal.adoptedProcessOwned = true;
+    h.internal.connectedBotLaunchKey = null;
+    h.runtime.setBotAdmissionCheck(async () => {
+      started.resolve();
+      await release.promise;
+      h.internal.connectedBotLaunchKey = 'checked';
+    });
+    const sent = slash
+      ? h.runtime.dispatchCommand({ type: 'run_slash_command', raw: '/weekly', images: [], turn_id: 81 })
+      : h.runtime.sendPrompt('notes', [], 81);
+    await started.promise;
+    h.runtime.cancelTurn(81);
+    release.resolve();
+    await assert.rejects(Promise.resolve(sent), /cancelled before dispatch/);
+    h.internal.adoptedPid = null;
+  }
+  assert.deepEqual(calls, ['cancel', 'cancel']);
+});
+
 test('a host prompt is still subject to its pre-dispatch authorization', async t => {
   const h = await fixture(t);
   const hydration = Promise.withResolvers<void>();

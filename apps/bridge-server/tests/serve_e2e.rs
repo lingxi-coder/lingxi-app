@@ -178,8 +178,8 @@ async fn serve_path_handshakes_streams_turn_and_reaps_lockfile() {
             .expect("endpoint must bind a loopback port");
 
     // (2) Publish the discovery lockfile into a sandbox dir (no real $HOME) via
-    //     the SAME library helper `main.rs` calls. This writes the file, enforces
-    //     its token on the endpoint, and arms the Drop-guard.
+    //     the SAME library helper `main.rs` calls. This arms the token before
+    //     publishing the file, then installs the Drop-guard.
     let tmp = tempfile::tempdir().expect("tempdir");
     let workspace = tmp.path().to_path_buf();
     let served =

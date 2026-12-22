@@ -29,6 +29,7 @@ export interface BotPackageManifest {
   files: BotPackageFile[];
 }
 export interface BotExportSelection {
+  publicName?: string;
   botId: string;
   expectedRevision: number;
   version: string;

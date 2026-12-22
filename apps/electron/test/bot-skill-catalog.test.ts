@@ -264,3 +264,30 @@ test('account notifications share the in-flight file list after a Bot import', a
   assert.deepEqual(controller.getSnapshot().available, []);
   assert.equal(calls, 2);
 });
+
+test('the preview owns invocation metadata when live sessions disagree', async () => {
+  const current = { ...entry('report', true), manualOnly: false, description: 'current' };
+  const stale = { ...entry('report', false), manualOnly: true, description: 'stale' };
+  for (const live of [[read(current), read(stale)], [read(stale), read(current)]]) {
+    const { entries } = await collectBotSkills(read(current), live);
+    assert.equal(entries[0]?.description, 'current');
+    assert.equal(entries[0]?.loaded, 1);
+    assert.ok(!entries[0]?.manualOnly);
+  }
+});
+
+test('an open chooser no longer offers a skill imported in a sibling editor', async () => {
+  const item = { name: 'weekly', importKey: 'weekly' };
+  let files: typeof item[] = [];
+  const controller = new BotSkillsController({
+    create: async () => item, delete: async () => {}, importFromUser: async () => item,
+    listImportable: async () => [item], list: async () => files,
+    catalog: async () => ({ entries: [], sessions: 0, incomplete: false }),
+  }, 'bot');
+  await controller.load();
+  await controller.openImport();
+  assert.equal(controller.getSnapshot().importing?.candidates?.length, 1);
+  files = [item];
+  await controller.load(true);
+  assert.deepEqual(controller.getSnapshot().importing?.candidates, []);
+});

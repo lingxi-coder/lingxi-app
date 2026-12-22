@@ -981,14 +981,20 @@ test('Skill Search uses the actual user request after an intervening Skill expan
   for (const topic of ['orchardforecast', 'wildfloweralmanac']) {
     for (let i = 1; i <= 90; i++) writeSkill(home, topic + '-' + i, 'Quarterly reporting presentation template. '.repeat(11));
   }
+  fixtureFile(join(home, 'skills/custom-phrases/SKILL.md'),
+    '---\ndescription: Fruit trees\ntriggers: [specificfruit]\n---\nExpert.');
+  fixtureFile(join(home, 'skills/no-automatic-search/SKILL.md'),
+    '---\ndescription: Private plans\nauto_search: false\n---\nPersonal.');
   const { requests } = await localModel(t, f, home, 'Skill', false, 'greeting', 'after-skill');
   const ref = await f.service.openSession(id);
-  const turn = await f.manager.get(ref.sessionId)!.runHostTurn('Show the directory, then prepare orchardforecast-78',
+  const turn = await f.manager.get(ref.sessionId)!.runHostTurn('Show the directory, then prepare orchardforecast-78 with specificfruit and no-automatic-search',
     { signal: AbortSignal.timeout(45_000) });
   assert.equal(turn.status, 'completed', turn.error);
   assert.ok(requests[1]!.includes('Example only: wildfloweralmanac-56'));
   const found = searchResults(requests[2]!);
   assert.ok(found.includes('orchardforecast-78'));
+  assert.ok(found.includes('custom-phrases'));
+  assert.ok(!found.includes('no-automatic-search'));
   assert.ok(!found.some(name => name.startsWith('wildfloweralmanac')));
 });
 

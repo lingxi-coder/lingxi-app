@@ -163,10 +163,15 @@ test('when the owner stops the Bot in its chat, the task is canceled, and says s
 });
 
 test('a task that is not done by its deadline fails with that reason, and the Bot is interrupted', async (t) => {
-  const s = await started(t, { minuteMs: 40 });
+  // Delegate persists the task before starting its turn. Slow filesystem
+  // writes must not change this case into expiry before dispatch.
+  const clock = { time: 1_800_000_000_000 };
+  const s = await started(t, { minuteMs: 40, clock });
   const [first] = [s.task];
   const quick = await s.tasks.delegate(s.caller, delegation(s.Bob, 'Quick', { deadlineMinutes: 1 }));
   assert.equal(s.record(quick.task_id).deadline_at - s.record(quick.task_id).created_at, 40);
+  assert.equal(s.sessionOf(quick.task_id).last.options!.signal!.aborted, false);
+  clock.time = s.record(quick.task_id).deadline_at;
   await eventually(() => s.record(quick.task_id).state === 'failed', 'the deadline');
   const view = await s.tasks.getTask(s.caller, quick.task_id, 0, nobody());
   assert.equal(view.status.message, 'deadline');
@@ -177,10 +182,12 @@ test('a task that is not done by its deadline fails with that reason, and the Bo
 });
 
 test('a task that finishes in time is not failed by its deadline later', async (t) => {
-  const s = await started(t, { minuteMs: 30 });
+  const clock = { time: 1_800_000_000_000 };
+  const s = await started(t, { minuteMs: 30, clock });
   const quick = await s.tasks.delegate(s.caller, delegation(s.Bob, 'Quick', { deadlineMinutes: 2 }));
   s.sessionOf(quick.task_id).last.finish({ status: 'completed', text: 'in time' });
   await eventually(() => s.record(quick.task_id).state === 'completed', 'completion');
+  clock.time = s.record(quick.task_id).deadline_at + 1;
   await sleep(120);
   assert.equal(s.record(quick.task_id).state, 'completed');
   assert.equal(s.sessionOf(quick.task_id).last.options!.signal!.aborted, false);

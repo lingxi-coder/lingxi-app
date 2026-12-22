@@ -100,6 +100,13 @@ fn skill_id(command: &SlashCommand, name: &str) -> String {
 // Existing custom profiles used one key for every project workflow of a
 // given name. Keep their selection until the editor saves individual IDs.
 fn previous_id(command: &SlashCommand, name: &str) -> Option<String> {
+    if command.source == command_api::CommandSource::Plugin {
+        return command
+            .unqualified_name
+            .as_ref()?
+            .string_at("")
+            .map(|full| format!("{}/{full}", source(command)));
+    }
     if command.unqualified_name.is_some() {
         if let Some(file) = project_file(command) {
             return Some(format!("{}/{}/{name}", source(command), path_key(file)));
@@ -164,13 +171,21 @@ impl Profile {
 /// an extra root of a single registry would shadow same-named project skills.
 pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Result<String> {
     let mut skills = BTreeMap::new();
-    let batch = DesktopSkillPreviewBatch::default();
+    let batch = DesktopSkillPreviewBatch::for_bot();
     let mut plugins = imports::PreviewPlugins::default();
     let mut reserved = std::collections::BTreeSet::new();
     let mut managed_only = false;
     let mut incomplete = false;
-    for root in std::iter::once(cwd).chain(folders.iter().map(PathBuf::as_path)) {
-        let mut sources = batch.sources(home, root).await?;
+    use futures_util::StreamExt;
+    let mut seen = HashSet::new();
+    let roots = std::iter::once(cwd)
+        .chain(folders.iter().map(PathBuf::as_path))
+        .filter(|root| seen.insert(*root));
+    // Bound concurrent filesystem work and preserve binding order for collisions.
+    let mut workspaces =
+        futures_util::stream::iter(roots.map(|root| batch.sources(home, root))).buffered(4);
+    while let Some(result) = workspaces.next().await {
+        let mut sources = result?;
         managed_only |= sources.managed_only;
         incomplete |= sources.incomplete;
         incomplete |= !imports::preview_plugins(&mut sources, &mut plugins).await;

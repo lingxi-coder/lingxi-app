@@ -280,7 +280,10 @@ pub(super) async fn preview_plugins(
             .into_iter()
             .map(|prompt| {
                 let mut cmd = prompt.base;
-                cmd.name = format!("{}:{}", manifest.name, prompt.name).into();
+                let full = format!("{}:{}", manifest.name, prompt.name);
+                let canonical = command_api::markdown_loader::bounded_command_name(full.clone());
+                cmd.unqualified_name = (canonical != full).then(|| full.into());
+                cmd.name = canonical.into();
                 cmd.loaded_from = Some("plugin".into());
                 cmd.plugin_name = Some(manifest.name.as_str().into());
                 cmd

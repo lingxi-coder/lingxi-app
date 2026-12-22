@@ -930,6 +930,16 @@ export class BotStore {
       revision: current.revision + 1,
       updated_at: Math.max(this.now(), current.updated_at),
     };
+    if (current.skillProfile?.mode === 'custom') {
+      const removed = new Set<string>();
+      for (const file of files) {
+        const name = /^home\/skills\/([^/]+)\/SKILL\.md$/.exec(file.path)?.[1]?.toLowerCase();
+        if (!name || (file.after !== null && file.before !== null)) continue;
+        removed.add(name);
+        removed.add('user/' + name);
+      }
+      next.skillProfile = { mode: 'custom', enabled: current.skillProfile.enabled.filter(id => !removed.has(id.toLowerCase())) };
+    }
     for (const file of files) if (file.path === 'home/LINGXI.md' && file.after !== null) personaText(file.after);
     this.assertMarketIdle(botId);
     beforeCommit?.();

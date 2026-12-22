@@ -651,6 +651,20 @@ export class SessionRuntime {
   }
 
   private readonly pendingPromptHydrations = new Map<symbol, number | undefined>();
+  private readonly preparingTurns = new Set<{ id?: number; cancelled: boolean }>();
+
+  private async prepareTurn<T>(id: number | undefined, dispatch: (check: () => void) => Promise<T>): Promise<T> {
+    const request = { id, cancelled: false };
+    this.preparingTurns.add(request);
+    try {
+      return await dispatch(() => {
+        if (request.cancelled) throw new Error('Turn cancelled before dispatch.');
+      });
+    } finally {
+      this.preparingTurns.delete(request);
+    }
+  }
+
   private readonly preparingComposerPrompts = new Map<number, { withdrawn: boolean }>();
   private verifiedRealtimeAudio = false;
   get realtimeAudioSupported(): boolean { return this.verifiedRealtimeAudio && this.connectionState.status === 'connected'; }
@@ -2547,11 +2561,14 @@ export class SessionRuntime {
   }
 
   private readonly sideChatRecovery = new SideChatRecovery();
+  private sideOwnerEpoch = 0;
+  private admittedSideOwner?: string;
   private savedSidesOwner?: string;
   private savedSidesFailed = false;
   private savedSidesLoading?: Promise<void>;
 
   private clearSavedSides(): void {
+    this.sideOwnerEpoch++;
     this.savedSidesLoading = undefined;
     this.savedSidesOwner = undefined;
     this.savedSidesFailed = false;
@@ -4265,8 +4282,13 @@ export class SessionRuntime {
   }
 
   sendPrompt(text: unknown, images: unknown = [], turnId?: unknown, visualizationContext?: unknown, source?: PromptSource, admission?: PromptAdmission): void | Promise<void> {
-    if (this.reconcileBot && this.needsBotReconciliation)
-      return this.verifyBotAdmission().then(() => this.sendPrompt(text, images, turnId, visualizationContext, source, admission));
+    if (this.reconcileBot && this.needsBotReconciliation) {
+      return this.prepareTurn(validateOptionalTurnId(turnId), async check => {
+        await this.verifyBotAdmission();
+        check();
+        return this.sendPrompt(text, images, turnId, visualizationContext, source, admission);
+      });
+    }
     if (this.pendingPlanSwitch) throw new Error('Wait for the Plan change to finish.');
     if (this.accountDeliveryPending) this.refreshAccountSkills();
     const id = validateOptionalTurnId(turnId);
@@ -4432,6 +4454,9 @@ export class SessionRuntime {
 
   cancelTurn(turnId: unknown): void {
     const id = validateOptionalTurnId(turnId);
+    for (const request of this.preparingTurns) {
+      if (id === undefined || request.id === id) request.cancelled = true;
+    }
     for (const [key, entry] of this.preparingComposerPrompts) {
       if (id === undefined || id === key) entry.withdrawn = true;
     }
@@ -4740,12 +4765,32 @@ export class SessionRuntime {
     if (this.archiving) throw new Error('This chat is being archived.');
     const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
     const usesSkills = ['run_slash_command', 'side_chat_create', 'side_chat_submit', 'task_message', 'send_prompt', 'send_audio_prompt', 'force_compact'].includes(input.type);
+    if (usesSkills && this.reconcileBot && this.needsBotReconciliation) {
+      return this.prepareTurn('turn_id' in input ? validateOptionalTurnId(input.turn_id) : undefined, check =>
+        this.dispatchPreparedCommand(input, usesSkills, source, authorize, check));
+    }
+    return this.dispatchPreparedCommand(input, usesSkills, source, authorize);
+  }
+
+  private async dispatchPreparedCommand(input: ReturnType<typeof validateClientCommand>, usesSkills: boolean,
+    source?: PromptSource, authorize?: () => void, checkCancellation?: () => void): Promise<void> {
+    const sideRequest = input.type.startsWith('side_chat_') && input.type !== 'side_chat_list';
+    const owner = sideRequest ? this.opts.sideChatStorage?.account() : undefined;
+    if (sideRequest) this.admittedSideOwner = owner;
+    const ownerEpoch = this.sideOwnerEpoch;
+    const checkOwner = () => {
+      if (sideRequest && (ownerEpoch !== this.sideOwnerEpoch || owner !== this.opts.sideChatStorage?.account())) {
+        throw new Error('Side Chat account changed. Reopen this conversation.');
+      }
+    };
     const checkSkills = () => {
+      checkCancellation?.();
       if (!usesSkills) return;
       if (this.accountDeliveryPending) this.refreshAccountSkills();
       if (this.reconcileBot && this.needsBotReconciliation) throw new Error('Bot settings changed while preparing the command.');
     };
-    if (usesSkills && this.reconcileBot && this.needsBotReconciliation) await this.verifyBotAdmission();
+    if (checkCancellation) await this.verifyBotAdmission();
+    checkOwner();
     checkSkills();
     const checkDesktop = () => {
       if (this.desktopTurn && ['run_slash_command', 'set_permission_mode', 'side_chat_submit', 'side_chat_create', 'task_message', 'start_realtime_audio'].includes(input.type))
@@ -4776,6 +4821,7 @@ export class SessionRuntime {
       if ((!this.ownedTranscriptPath || this.sessionHasHistory || this.recoveredLiveConnection) &&
         !this.needsSessionResume && !this.resumeOperationInProgress &&
         (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) await this.openSavedSides();
+      checkOwner();
       checkDesktop();
       checkSkills();
       if (this.savedSidesOwner !== undefined && this.opts.sideChatStorage?.account() !== this.savedSidesOwner)
@@ -5315,6 +5361,11 @@ export class SessionRuntime {
   private accountRetryDelay = 1000;
   private accountDeliveryPending = false;
   refreshAccountSkills(): void {
+    const owner = this.opts.sideChatStorage?.account();
+    if (this.admittedSideOwner !== owner) {
+      this.sideOwnerEpoch++;
+      this.admittedSideOwner = owner;
+    }
     clearTimeout(this.accountRetry);
     const client = this.state.status === 'connected' ? this.client ?? undefined : undefined;
     try {

@@ -364,6 +364,25 @@ test('a Bot cannot be made with its sandbox on where the computer has none, and 
 
 // The mode, the activity and the skills to import
 
+test('a persona conflict cannot publish or enable a staged skill', async t => {
+  const s = setup(t);
+  const { botId } = await s.call(CH_BOTS_CREATE, { name: 'Conflict' });
+  const previous = await s.call(CH_BOTS_PERSONA_GET, botId);
+  await s.call(CH_BOTS_PERSONA_SET, botId, 'New role', 1, previous);
+  const patch = { personaEdit: { previous, text: 'My role' },
+    skillAdditions: [{ name: 'notes', description: 'Notes', instructions: 'Write notes' }],
+    skillProfile: { mode: 'custom', enabled: ['user/notes'] } };
+  await assert.rejects(s.call(CH_BOTS_UPDATE, botId, 1, patch), BotConflictError);
+  assert.equal(s.store.get(botId).revision, 1);
+  assert.equal(s.store.get(botId).skillProfile, undefined);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, botId), []);
+  assert.equal(await s.call(CH_BOTS_PERSONA_GET, botId), 'New role');
+  patch.personaEdit.previous = 'New role';
+  await s.call(CH_BOTS_UPDATE, botId, 1, patch);
+  assert.equal(await s.call(CH_BOTS_PERSONA_GET, botId), 'My role');
+  assert.deepEqual(s.store.get(botId).skillProfile, patch.skillProfile);
+});
+
 test('a stale or partially failed skill save leaves both the profile and existing files intact', async t => {
   const s = setup(t);
   const { botId } = await s.call(CH_BOTS_CREATE, { name: 'Atomic' });

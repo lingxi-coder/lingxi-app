@@ -698,6 +698,11 @@ fn desktop_provider_catalog_anthropic_models(
         structured_output: true,
     };
     let mut ids: Vec<String> = vec![
+        "claude-sonnet-5-6".to_string(),
+        "claude-opus-5-6".to_string(),
+        "claude-opus-5-5".to_string(),
+        "claude-haiku-5-5".to_string(),
+        "claude-fable-5-2".to_string(),
         "claude-opus-5".to_string(),
         "claude-opus-4-8".to_string(),
         "claude-opus-4-6".to_string(),

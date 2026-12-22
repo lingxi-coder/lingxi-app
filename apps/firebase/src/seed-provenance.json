@@ -1,9 +1,9 @@
 {
   "source": "llm-client/data/providers",
-  "revision": "79898f2483337cd1588f4370055de3dbd04c9001",
+  "revision": "83dd93f3385478b4b92afee7220d0aff1ddff3f8",
   "workingTreeChanges": false,
-  "sourceSha256": "ba1053bcd576615a356a6daec867c3fde504c1e9538c5f3915044d16e3569d85",
-  "seedSha256": "d0726c61182121a9030f082cb33be4c48ee4dcda9a63d05acb4a927959f45e3c",
+  "sourceSha256": "7c52443c920d4710ba60952f72ae191d8a1d51681e9ca8934ba6370b95ae8522",
+  "seedSha256": "c534585229fca2a282c80d81551955c18b2e1c63ec8dc3698056e5bacf0d7057",
   "providers": 12,
-  "models": 36
+  "models": 46
 }

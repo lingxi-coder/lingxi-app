@@ -155,8 +155,11 @@ test('summarizes shared model capabilities for provider settings', () => {
   assert.equal(modelCapabilitySummary({ context_window_tokens: 1_000_000 } as never), '1M context');
 });
 
-test('defaults Kimi Code to the model available on every membership tier', () => {
-  assert.equal(providerById('kimi-code')?.defaultModel, 'kimi-code/k3');
+test('keeps local recommendations aligned with the official catalog', () => {
+  assert.equal(providerById('kimi-code')?.defaultModel, 'kimi-code/k3.2-flash');
+  assert.equal(providerById('kimi')?.defaultModel, 'kimi/kimi-k3.1-pro');
+  assert.equal(providerById('gemini')?.defaultModel, 'gemini/gemini-helium');
+  assert.equal(providerById('anthropic')?.defaultModel, 'claude-sonnet-5-6');
 });
 
 test('routes an unconfigured known provider to its settings while preserving the model', () => {

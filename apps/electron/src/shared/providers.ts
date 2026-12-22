@@ -44,7 +44,7 @@ export const PROVIDERS: readonly ProviderDefinition[] = [
     authMethod: 'api_key', authMethods: ['api_key'], keyLabel: 'Anthropic API key', keyPlaceholder: 'sk-ant-…',
     defaultApiBase: 'https://api.anthropic.com',
     credentialManagementUrl: 'https://console.anthropic.com/settings/keys',
-    defaultModel: 'claude-sonnet-5', available: true,
+    defaultModel: 'claude-sonnet-5-6', available: true,
     // Anthropic's public API surface is chat/messages only — no audio input,
     // no transcription operation of any kind.
     transcriptionCapable: false,
@@ -77,7 +77,7 @@ export const PROVIDERS: readonly ProviderDefinition[] = [
     authMethod: 'api_key', authMethods: ['api_key'], keyLabel: 'Kimi API key', keyPlaceholder: 'sk-…',
     defaultApiBase: 'https://api.moonshot.cn/v1',
     credentialManagementUrl: 'https://platform.kimi.com/console/api-keys',
-    defaultModel: 'kimi/kimi-k3', available: true,
+    defaultModel: 'kimi/kimi-k3.1-pro', available: true,
     // Moonshot's hosted chat-completions API does not accept audio input.
     // Moonshot has published an open-weight "Kimi-Audio" ASR-capable model,
     // but it ships only as downloadable weights (Hugging Face / GitHub) —
@@ -90,7 +90,7 @@ export const PROVIDERS: readonly ProviderDefinition[] = [
     authMethod: 'api_key', authMethods: ['api_key'], keyLabel: 'Kimi Code API key', keyPlaceholder: 'sk-…',
     defaultApiBase: 'https://api.kimi.com/coding/v1',
     credentialManagementUrl: 'https://www.kimi.com/code/console',
-    defaultModel: 'kimi-code/k3', available: true,
+    defaultModel: 'kimi-code/k3.2-flash', available: true,
     // Same hosted Moonshot platform as `kimi`, scoped further to a coding
     // membership; the same absence of a hosted transcription endpoint
     // applies, and the narrower scope only reduces access further.
@@ -101,7 +101,7 @@ export const PROVIDERS: readonly ProviderDefinition[] = [
     authMethod: 'api_key', authMethods: ['api_key'], keyLabel: 'Gemini API key', keyPlaceholder: 'AIza…',
     defaultApiBase: 'https://generativelanguage.googleapis.com/v1beta',
     credentialManagementUrl: 'https://aistudio.google.com/app/apikey',
-    defaultModel: 'gemini/gemini-3.7-flash', available: true,
+    defaultModel: 'gemini/gemini-helium', available: true,
     // Google documents first-party audio transcription in the Gemini API
     // (ai.google.dev/gemini-api/docs/transcribe and .../docs/audio):
     // `generateContent` accepts an audio input part and returns a

@@ -9,8 +9,16 @@
       "hosts": [
         "api.anthropic.com"
       ],
-      "defaultModel": "claude-sonnet-5",
+      "defaultModel": "claude-sonnet-5-6",
       "models": [
+        {
+          "id": "claude-sonnet-5-6",
+          "name": "Claude Sonnet 5.6"
+        },
+        {
+          "id": "claude-opus-5-6",
+          "name": "Claude Opus 5.6"
+        },
         {
           "id": "claude-sonnet-5",
           "name": "Claude Sonnet 5"
@@ -115,15 +123,15 @@
       "hosts": [
         "generativelanguage.googleapis.com"
       ],
-      "defaultModel": "gemini-3.8-flash",
+      "defaultModel": "gemini-helium",
       "models": [
-        {
-          "id": "gemini-3.8-flash",
-          "name": "Gemini 3.8 Flash"
-        },
         {
           "id": "gemini-helium",
           "name": "Gemini Helium"
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash"
         },
         {
           "id": "gemini-4-neon",
@@ -136,10 +144,6 @@
         {
           "id": "gemini-4-carbon",
           "name": "Gemini 4 Carbon"
-        },
-        {
-          "id": "gemini-4-argon",
-          "name": "Gemini 4 Argon"
         },
         {
           "id": "gemini-3.1-pro-preview",
@@ -159,8 +163,16 @@
       "hosts": [
         "api.moonshot.cn"
       ],
-      "defaultModel": "kimi-k3",
+      "defaultModel": "kimi-k3.1-pro",
       "models": [
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro"
+        },
+        {
+          "id": "kimi-k3.1-pro-highspeed",
+          "name": "Kimi K3.1 Pro Highspeed"
+        },
         {
           "id": "kimi-k3",
           "name": "Kimi K3"
@@ -179,8 +191,20 @@
       "hosts": [
         "api.kimi.com"
       ],
-      "defaultModel": "k3",
+      "defaultModel": "k3.2-flash",
       "models": [
+        {
+          "id": "k3.2-flash",
+          "name": "Kimi K3.2 Flash"
+        },
+        {
+          "id": "k3.1-pro",
+          "name": "Kimi K3.1 Pro"
+        },
+        {
+          "id": "k3.1-pro-highspeed",
+          "name": "Kimi K3.1 Pro Highspeed"
+        },
         {
           "id": "k3",
           "name": "Kimi K3"
@@ -289,8 +313,20 @@
       "hosts": [
         "api.minimaxi.com"
       ],
-      "defaultModel": "MiniMax-M3",
+      "defaultModel": "MiniMax-M4",
       "models": [
+        {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4"
+        },
+        {
+          "id": "MiniMax-M4-Highspeed",
+          "name": "MiniMax M4 Highspeed"
+        },
+        {
+          "id": "MiniMax-M3.1-Flash",
+          "name": "MiniMax M3.1 Flash"
+        },
         {
           "id": "MiniMax-M3",
           "name": "MiniMax M3"

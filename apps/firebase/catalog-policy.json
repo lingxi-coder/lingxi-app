@@ -1,5 +1,7 @@
 {
   "anthropic": [
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
     "claude-sonnet-5",
     "claude-fable-5-2",
     "claude-opus-5-5",
@@ -20,18 +22,22 @@
     "deepseek-v4-pro"
   ],
   "gemini": [
-    "gemini-3.8-flash",
     "gemini-helium",
+    "gemini-3.8-flash",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
-    "gemini-4-argon",
     "gemini-3.1-pro-preview"
   ],
   "kimi": [
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
     "kimi-k3"
   ],
   "kimi-code": [
+    "k3.2-flash",
+    "k3.1-pro",
+    "k3.1-pro-highspeed",
     "k3",
     "k3-256k"
   ],
@@ -51,6 +57,9 @@
     "qwen3.8-flash"
   ],
   "minimax": [
+    "MiniMax-M4",
+    "MiniMax-M4-Highspeed",
+    "MiniMax-M3.1-Flash",
     "MiniMax-M3"
   ],
   "openrouter": [

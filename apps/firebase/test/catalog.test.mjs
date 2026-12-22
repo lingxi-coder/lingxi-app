@@ -13,12 +13,13 @@ const admin = async () => ({ uid: 'admin', model_catalog_admin: true, email_veri
 const request = (path, init) => new Request(`https://api.test${path}${path.includes('schemaVersion=') ? capabilitiesQuery : ''}`, init);
 
 test('SDK seed preserves all provider/model identities and fits bounded payload size', () => {
-  const c = validateCatalog(seed); assert.equal(c.providers.length, 12); assert.equal(c.models.length, 46);
+  const c = validateCatalog(seed); assert.equal(c.providers.length, 12); assert.equal(c.models.length, 45);
   assert.equal(c.models.filter(m => m.status === 'active').length, 45);
   const argon = c.models.find(m => m.providerId === 'gemini' && m.id === 'gemini-4-argon');
-  assert.equal(argon.status, 'deprecated');
+  assert.equal(argon, undefined);
+  assert.ok(!c.providers.find(p => p.id === 'gemini').executionDefinition.source.includes('gemini-4-argon'));
   const vault = JSON.parse(readFileSync(new URL('../src/llm-presets.json', import.meta.url), 'utf8'));
-  assert.ok(!vault.presets.find(p => p.id === 'gemini').models.some(m => m.id === argon.id));
+  assert.ok(!vault.presets.find(p => p.id === 'gemini').models.some(m => m.id === 'gemini-4-argon'));
   for (const [provider, id, context, output] of [
     ['anthropic', 'claude-opus-5-6', 1000000, 128000],
     ['anthropic', 'claude-sonnet-5-6', 1000000, 128000],

@@ -6,7 +6,7 @@ Desktop、Android、iOS（以及 CLI）使用 Harness `provider-config::StartupC
 
 只接受 `schemaVersion: 2`。不读取或转换旧版目录、缓存和云端草稿。Firebase 使用 `catalogV2State`、`catalogV2Payloads`、`catalogV2Parts`、`catalogV2Releases`；客户端缓存位于 `cache/provider-catalog-v2`。旧目录数据不删除。
 
-`apps/firebase/catalog-policy.json` 明确列出初始精选模型，首个模型为 provider 默认推荐。`generate-seed.py` 从 SDK 提取这些型号的完整 TOML 执行定义，生成 Firebase seed 及 Harness 内置目录。当前为 12 个 provider、45 个活跃模型。已弃用的 Gemini 4 Argon 仅保留旧会话路由。新连接默认推荐 Claude Sonnet 5.6、Gemini Helium、Kimi K3.1 Pro、Kimi Code K3.2 Flash 和 MiniMax M4。K3.2 Flash 仅在 Kimi Code 会员连接中提供。
+`apps/firebase/catalog-policy.json` 明确列出初始精选模型，首个模型为 provider 默认推荐。`generate-seed.py` 从 SDK 提取这些型号的完整 TOML 执行定义，生成 Firebase seed 及 Harness 内置目录。当前为 12 个 provider、45 个活跃模型。新连接默认推荐 Claude Sonnet 5.6、Gemini Helium、Kimi K3.1 Pro、Kimi Code K3.2 Flash 和 MiniMax M4。K3.2 Flash 仅在 Kimi Code 会员连接中提供。
 
 后台保存、预览、发布互相独立。发布生成不可变快照并原子切换当前指针。历史恢复只恢复草稿，重新发布后才对客户端生效。新版命名空间第一次使用需先保存 seed 草稿再发布；没有已发布目录时客户端继续使用有效缓存或内置目录。
 

@@ -15,8 +15,6 @@ args = parser.parse_args()
 source = args.source.resolve()
 providers, models = [], []
 policy = json.loads((Path(__file__).resolve().parents[1] / 'catalog-policy.json').read_text())
-# Keep historical selections routable without offering them for new sessions.
-deprecated = {('gemini', 'gemini-4-argon')}
 digest = hashlib.sha256()
 for provider_id in policy:
     path = source / 'data/providers' / f'{provider_id}.toml'
@@ -64,7 +62,7 @@ for provider_id in policy:
                     price[new] = original[old]
         context = entry.get('context_window', 128000)
         models.append(dict(providerId=identity, id=entry['id'].strip(), name=entry.get('name', entry['id']).strip(),
-            description=entry.get('description', '')[:8000], status='deprecated' if (identity, entry['id']) in deprecated else 'active', requiredCapabilities=[],
+            description=entry.get('description', '')[:8000], status='active', requiredCapabilities=[],
             order=len(models), platforms=['desktop', 'android', 'ios', 'cli'], minAppVersion='0.0.0', maxAppVersion=None,
             contextWindow=context, maxOutputTokens=min(entry.get('max_output', 8192), context),
             capabilities=dict(tools=entry.get('tool_call', False), vision='image' in entry.get('input_modalities', []),

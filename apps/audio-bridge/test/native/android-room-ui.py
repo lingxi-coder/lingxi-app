@@ -7,8 +7,43 @@ os.environ.update(HOME=str(home.parent), ANDROID_EMULATOR_HOME=str(home), ANDROI
 adb=[os.environ['ROOM_ADB'],'-P','25107','-s','emulator-5590']
 def run(*args):
     return subprocess.check_output(adb+list(args),timeout=12)
-if run('emu','avd','name').splitlines()[0]!=b'LingXiVoice10':
+if (run('emu','avd','name').splitlines()[0] != b'LingXiVoice10' or
+        run('shell', 'getprop', 'ro.kernel.qemu').strip() != b'1'):
     raise RuntimeError("Not the room test emulator")
+# Each invocation shares only the runner's private results directory.
+# Save the mappings there so even a timed-out browser can be cleaned up.
+results = Path(os.environ['TMPDIR'])
+relay_marker = results / 'room-relay.ports'
+room_marker = results / 'room-client.port'
+
+
+def remove_reverse(guest, endpoint):
+    rows = [line.split()[-2:] for line in run('reverse', '--list').splitlines()]
+    if [guest.encode(), endpoint.encode()] not in rows:
+        raise RuntimeError('Fixture reverse mapping changed')
+    run('reverse', '--remove', guest)
+
+
+def close_relay():
+    local, remote = relay_marker.read_text().split()
+    guest = 'tcp:28747'
+    mapping = ('emulator-5590 ' + local + ' ' + guest).encode()
+    if mapping not in run('forward', '--list').splitlines():
+        raise RuntimeError('Fixture forward mapping changed')
+    run('forward', '--remove', local)
+    remove_reverse(guest, remote)
+    relay_marker.unlink()
+
+
+if sys.argv[1] == 'cleanup':
+    if room_marker.exists():
+        remove_reverse('tcp:28746', 'tcp:28746')
+        room_marker.unlink()
+    if relay_marker.exists():
+        close_relay()
+    sys.exit()
+
+
 # Route the isolated host WSS stream through the guest's own network
 # namespace. adb never sees plaintext. The host port is assigned atomically.
 if sys.argv[1] in ('relay-open', 'relay-close'):
@@ -20,21 +55,35 @@ if sys.argv[1] in ('relay-open', 'relay-close'):
     if sys.argv[1] == 'relay-open':
         run('reverse', '--no-rebind', guest, endpoint)
         try:
-            local = int(run('forward', '--no-rebind', 'tcp:0', guest))
+            bind = int(sys.argv[3]) if len(sys.argv) == 4 else 0
+            if len(sys.argv) == 4 and not 1024 <= bind <= 65535:
+                raise ValueError('Invalid local fixture port')
+            run_args = ('forward', '--no-rebind', 'tcp:' + str(bind), guest)
+            assigned = run(*run_args).strip()
+            local = bind or int(assigned)
+            try:
+                with relay_marker.open('x') as marker:
+                    marker.write(f'tcp:{local} {endpoint}')
+            except Exception:
+                run('forward', '--remove', 'tcp:' + str(local))
+                raise
             print(local)
         except Exception:
-            run('reverse', '--remove', guest)
+            remove_reverse(guest, endpoint)
             raise
     else:
-        mapping = ('emulator-5590 ' + endpoint + ' ' + guest).encode()
-        if mapping not in run('forward', '--list').splitlines():
-            raise RuntimeError('Relay port is no longer owned by this fixture')
-        run('forward', '--remove', endpoint)
-        run('reverse', '--remove', guest)
+        if relay_marker.read_text().split()[0] != endpoint:
+            raise RuntimeError('Unexpected relay endpoint')
+        close_relay()
     sys.exit()
 pkg='com.lingxi.code.roomsim'
 if sys.argv[1]=='start':
-    run('reverse','tcp:28746','tcp:28746')
+    run('reverse', '--no-rebind', 'tcp:28746', 'tcp:28746')
+    try:
+        room_marker.touch(exist_ok=False)
+    except Exception:
+        remove_reverse('tcp:28746', 'tcp:28746')
+        raise
     run('shell','am','start','-S','-W','-n',pkg+'/com.lingxi.code.teams.RoomFixtureActivity')
     sys.exit()
 if sys.argv[1] == 'capture-room':

@@ -27,6 +27,13 @@ test('helper mono PCM becomes a canonical Team voice message without silently cl
   for (const bad of [NaN, 44100.5, 7999, 48001]) await assert.rejects(teamVoiceWave(pcm, bad));
 });
 
+test('16 kHz Bot playback preserves every signed PCM16 value through WAV conversion', async () => {
+  const input = Buffer.alloc(65536 * 2);
+  for (let i = 0; i < 65536; i++) input.writeInt16LE(i - 32768, i * 2);
+  const wave = Buffer.from(await teamVoiceWave(input.toString('base64'), 16000), 'base64');
+  assert.deepEqual(wave.subarray(44), input);
+});
+
 function localFixture() {
   const global = audioConfigurationDefaults();
   const snapshot = defaultNativeAudioSnapshot();

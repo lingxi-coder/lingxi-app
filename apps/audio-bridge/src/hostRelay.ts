@@ -44,14 +44,21 @@ function send(link: Link, body: object) {
   if (link.socket.readyState !== 1 || link.socket.bufferedAmount > 131072) throw Error('HOST_OFFLINE');
   link.socket.send(JSON.stringify(body));
 }
+function cancelJob(link: Link, id: string) {
+  try {
+    send(link, { type: 'cancel', id });
+  } catch {
+    // A stalled channel cannot reliably deliver a withdrawal. Disconnect
+    // so the owner cancels its pending native prompts immediately.
+    link.socket.terminate();
+  }
+}
 function ask(link: Link, id: string, body: object, signal: AbortSignal) {
   signal.throwIfAborted();
   if (link.calls.size >= 8 || link.calls.has(id)) throw Error('HOST_BUSY');
   return new Promise<unknown>((resolve, reject) => {
     const cancel = () => {
-      try {
-        send(link, { type: 'cancel', id });
-      } catch {}
+      cancelJob(link, id);
       finish();
     };
     const timer = setTimeout(cancel, 40000);
@@ -68,7 +75,8 @@ function ask(link: Link, id: string, body: object, signal: AbortSignal) {
     try {
       send(link, body);
     } catch {
-      finish();
+      // A failed speak request may still have an outstanding host bid.
+      cancel();
     }
   });
 }
@@ -230,10 +238,7 @@ export function installVoiceRelay(
             map.set(bot, { id, link, hold: vote.hold, ready: false });
             jobs.set(signal, map);
             const cancel = () => {
-              if (map.delete(bot))
-                try {
-                  send(link, { type: 'cancel', id });
-                } catch {}
+              if (map.delete(bot)) cancelJob(link, id);
             };
             signal.addEventListener('abort', cancel, { once: true });
             return vote;

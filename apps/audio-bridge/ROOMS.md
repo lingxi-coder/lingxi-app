@@ -29,7 +29,7 @@
 | 混音与停止 | [房间桥](src/teamBridge.ts)按团队和会话创建一个 [TeamRoom](src/teamRoom.ts)，通过本机管道调用 Runtime 的 `lingxi-room-pcm`。上行 16 kHz，服务端转换为 48 kHz 单声道 PCM16，每帧 20 毫秒。每人听见扣除自身输入后的混音。人数上限 32，未完成容量压测。 |
 | 主动回复 | [宿主判断](../electron/src/main/teams/callReply.ts)从 Bot 实例读取现有 `autoReply`，与文字路径共用设置。沿用目标范围、点名、关键词、静默、冷却、Decision、排序和审批。独立的 `permit` 在发声前核验配额、策略和必要审批。语音同意不提供工具许可。 |
 
-安全心跳每 4 秒一次，服务端占用在 15 秒无心跳后停止转发。20 毫秒时钟只负责音频播放。授权变更来自订阅。原设备未确认收音和播放都已关闭时，不开放新席位。约 6.5 秒未收到完整回执，界面显示停止未确认。客户端可以重试。断线后可用只对原连接签发的临时凭据补交关闭回执，团队房间在原进程中保留该能力 120 秒。补交操作无法加入房间或恢复收听。恢复窗口过期、宿主进程崩溃或凭据丢失后，账号可能仍被占用。超时不会自动授予另一设备控制权。
+安全心跳每 4 秒一次，服务端占用在 15 秒无心跳后停止转发。20 毫秒时钟只负责音频播放。授权变更来自订阅。已激活设备未确认收音和播放都已关闭时，不开放新席位。入会未激活时断线，服务只对该次预留重试释放，连续失败时在同一账号下次通过认证后或服务退出时重试。退出时仍失败会报告未确认，进程崩溃后不会自动恢复此能力。约 6.5 秒未收到完整回执，界面显示停止未确认。客户端可以重试。断线后可用只对原连接签发的临时凭据补交关闭回执，团队房间在原进程中保留该能力 120 秒。补交操作无法加入房间或恢复收听。恢复窗口过期、宿主进程崩溃或凭据丢失后，账号可能仍被占用。超时不会自动授予另一设备控制权。
 
 ## 启动独立服务
 
@@ -155,16 +155,33 @@ python3 apps/audio-bridge/test/native/run-four.py
 
 [本地驱动](test/electron/driver.mjs) 只监听回环地址。每轮生成短期测试证书，仅测试进程信任，私钥文件读取后立刻移除。宿主的 WSS 链路经专用 Android 模拟器的 28747 端口往返，TLS 在独立的房间进程结束。模拟器不持有证书私钥。测试代理暂停下行 1.8 秒，并在另一次审批中切断连接。看到 `PACKAGED_IPC_OK`、`HOST_WSS_VIA_EMULATOR`、`LINK_LOSS_DISMISSED_APPROVAL`、`HOST_RECOVERED_NO_REPLAY`、`PACKAGED_APPROVAL_OK` 和 `FOUR_OK` 后仍需检查脚本退出成功及原生设备收播证明。完成后移除测试端口并销毁临时模拟器。
 
-| 本轮验证 | 覆盖范围 |
+### 使用本地 Firebase 和独立混音虚拟机
+
+[隔离部署脚本](test/stage/deploy.py) 固定使用 `demo-lingxi-voice`，为每次运行创建独立目录和端口，加载仓库的 Firestore 默认规则、索引与 `teamsApi`。Hosting 只提供团队语音测试页，保留项目的路由与语音入口，收紧 CSP，禁止访问线上服务。浏览器将测试域名映射到回环地址，通过同源请求获取参会票据。[启动检查](test/stage/check.mjs) 验证未登录拒绝、本人状态可读、跨用户拒绝、无法直接修改席位或读取和写入服务端票据。
+
+完成上文的原生和 Electron 测试包准备。将 `ROOM_FIREBASE`、`ROOM_FIRESTORE_JAR` 指向已有的 Firebase CLI 和 Firestore 模拟器 1.22.0 缓存，使用 Node 22、Java 21 和已配置好的项目依赖。设置 `ROOM_ARTIFACTS` 为专用输出目录。另行启动全新的 ARM64 模拟器 `LingXiMixer19`，使用独立 ADB 端口 25109 和设备 `emulator-5588`。将 `ROOM_GUEST_HOME` 指向该专用目录，其下应有 `.android/avd/LingXiMixer19.ini`。将 `ROOM_GUEST_BINARY` 指向与项目 Runtime 版本一致的 ARM64 Android 目标 `lingxi-room-pcm`。
+
+```sh
+set -e
+LINGXI_TEST_MIXER="$(python3 apps/audio-bridge/test/stage/prepare-mixer.py)"
+export LINGXI_TEST_MIXER
+python3 apps/audio-bridge/test/stage/deploy.py python3 apps/audio-bridge/test/native/run-four.py
+```
+
+[混音准备脚本](test/stage/prepare-mixer.py) 只在专用虚拟机临时目录写入项目程序，逐次核对模拟器名称、虚拟机标识与文件摘要，使用两路不同输入验证混音。每次启动 [语音进程](test/stage/service.mjs) 时使用项目正式服务入口和测试识别器。桌面与移动端的专用测试入口没有登录数据，由本地适配器将限定平台、来源和一次性身份映射为经 Teams API 签发的真实测试票据。独立宿主通过本地测试适配器取得模拟维护者的宿主票据，可以审核，没有参会权限。转写交付前读取最新的参与者、授权、发布状态和剩余额度，实际回复时在事务内再次校验并计数。频道发言名单同时约束人和 Bot。允许回复帖子不会单独授予发起语音发言的权限。离线 Bot 的名字也参与点名匹配。
+
+确认启动输出包含 `HOSTING_OK`、`TEAMS_API_OK`、`FIRESTORE_RULES_OK`。同场日志应包含 `NONPARTICIPANT_REVIEWER_OK`、`NO_TRANSCRIPT_BEFORE_UNANIMOUS_CONSENT`、`FOUR_TRANSCRIPTS_ALL_SEATS_FREE`、`NO_MESSAGES_OR_OUTSTANDING_TICKETS` 和 `FOUR_OK`。还需核对 XCUITest 成功、输出 `APPROVED_BOT_AUDIO_ALL_FOUR`、脚本退出成功。宿主用固定 PCM16 标记代表获批的 Bot 发言。两端原生测试设备核对收到的播放缓冲区，Electron 和 Web 核对交给 Web Audio 播放的采样。人工发言使用不同的波形。测试结束自动停止本地服务，移除专用模拟器时一并销毁测试程序和数据。
+
+| 验证场景 | 覆盖范围 |
 | --- | --- |
 | 一对一 Android API 30 ARM64（前一阶段） | 实际启动 Play Debug 测试整包，加载 JNI 和 UniFFI，模拟输入、静音、播放、打断与转接。操作 Compose 弹窗同意并在就绪前挂断。 |
-| 跨主机 | 两个独立的 Chromium 页面驱动 PeerHost，回环 ICE、真实 WebRTC DataChannel 和 Firestore Emulator。竞争只成功一次，模型启动一次，拒绝不完整回执和过期音频，断线后重新连通补交回执。 |
+| 同机跨进程 | 两个独立的 Chromium 页面驱动 PeerHost，回环 ICE、真实 WebRTC DataChannel 和 Firestore Emulator。竞争只成功一次，模型启动一次，拒绝不完整回执和过期音频，断线后重新连通补交回执。 |
 | 多人房间 | 三名模拟参会者、共享 Bot、Firestore Emulator、WebSocket 与实际 Rust 进程。验证不同成员混音、加入时取消、重复票据、审批、撤权、迟到转写、变更成员代次、断线补交和聊天消息数为零。 |
 | 交互 | 三个 Chromium 页面分别运行桌面和 Web 传输，桌面启用禁止直连的 CSP。验证转接前无新音轨、旧音轨关闭、接听和断线补交回执。 |
 | 原生多人 | iOS StoreDebug 和 Android PlayDebug 的测试整包通过专用入口展示真实通话面板。两端操作加入、静音、解除静音、同意并收到非静音混音。Android 撤权、挂断，iOS 确认转接。 |
-| 四端同场 | 正式依赖更新前，授权加固后连续两轮使用 Electron 测试整包、Web 与两个原生模拟器整包同场。两端每轮均收到新的非静音混音。iOS 向 Web 转接，四个账号均已释放。宿主下行暂停 1.8 秒，两轮从发言至开始合成耗时 1.959 和 1.983 秒，含审批操作。 |
+| 四端同场 | 使用正式 Runtime 依赖和本地 Firebase 栈，授权加固后重新部署两轮。两台独立 ARM64 虚拟机分别执行混音和 Android 客户端，Electron、Web 与 iOS 模拟器在同一台 Mac。检查获批的 Bot 音频能否到达四端，iOS 切至 Web 后席位是否保持唯一，退出后席位和票据是否清空。宿主下行暂停 1.8 秒，`WEAK_LINK_RECOVERED` 记录从模拟发言至开始合成的毫秒数，含审批。 |
 | 真实审批 | 四次原生审批中拒绝一次、允许一次、Android 撤权取消一次、断线取消一次。只合成一次，重连无重放，确认关闭后无重复关闭错误。 |
 | 已发布 Bot | 模拟团队、宿主模型及人员审批，真实 TeamConnector、配额事务、语音预设、音频格式转换和混音。拒绝和撤权没有音频，批准后只有一次回复，没有写入会话消息。 |
-| 授权变更时序 | 在事务开始时分别改变频道主动回复版本、宿主账号代次和另一位参会者的成员代次。三种情况下均拒绝旧请求，额度未变。 |
+| 授权变更时序 | 在事务开始时分别改变频道主动回复版本、宿主账号代次和另一位参会者的成员代次。两次检查分别注入这三种变化，均拒绝旧请求，额度未变。 |
 
-测试使用真实 Rust 混音器和本地 Firestore 模拟器。音频、语音识别、模型输出、团队及账户均由测试提供。网络跨进程和模拟器边界，所有进程位于同一物理机。未覆盖正式发行签名、生产登录导航、实体设备、真实模型、异地公网、持续丢包和多分片容灾。服务端未部署。
+测试使用真实 Rust 混音器和本地 Firestore 模拟器。音频、语音识别、模型输出、团队及账户均由测试提供。网络跨进程和模拟器边界，所有进程位于同一物理机。未覆盖正式发行签名、生产登录导航、实体设备、真实模型、异地公网、持续丢包和多分片容灾。服务端和 Hosting 仅部署到本机临时模拟器。

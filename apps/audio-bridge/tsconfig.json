@@ -13,5 +13,5 @@
     "allowJs": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "test/team-room.emulator.test.ts", "test/round.test.ts", "test/room-runtime.ts", "test/hosted-room.ts", "test/electron/main.ts"]
+  "include": ["src/**/*.ts", "test/team-room.emulator.test.ts", "test/round.test.ts", "test/release.test.ts", "test/room-runtime.ts", "test/hosted-room.ts", "test/electron/main.ts"]
 }

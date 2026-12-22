@@ -4,10 +4,11 @@ import { TeamRoom, type RoomHost } from '../src/teamRoom.js';
 import { AudioSeats } from '../src/audioSeats.js';
 import { samples } from '../src/roomMixer.js';
 
-for (const failure of ['approval', 'quota', 'revoke', 'other-muted']) {
+for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 'spent']) {
   test('two selected Bots keep independent decisions on ' + failure, async () => {
     const targets = ['first', 'second'];
     const attempts: string[] = [];
+    const decisions: string[] = [];
     let recognized = 0;
     const host: RoomHost = {
       current: () => true,
@@ -17,20 +18,26 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted']) {
       mentionsPerson: () => false,
       destination: (bot) => bot,
       bots: () => targets.map((sharedBotId) => ({ sharedBotId, name: sharedBotId, description: '' })),
+      addressees: () => [
+        ...targets.map((sharedBotId) => ({ sharedBotId, name: sharedBotId })),
+        { sharedBotId: 'other', name: 'Offline' },
+      ],
+      mayBid: async () => failure !== 'spent',
       conversation: () => ({
         kind: 'group',
-        participants: targets.map((t) => 'shared_bot:' + t),
+        participants: [...targets, 'other'].map((t) => 'shared_bot:' + t),
         autoReply: { targets, maxReplies: 2 },
       }),
       candidate: (bot) => ({
         eligible: true,
         async decide() {
+          decisions.push(bot);
           return { bid: { tier: 'rule', score: bot === 'first' ? 1 : 0 }, hold: true };
         },
       }),
       async transcribe() {
         recognized++;
-        return 'schedule a review';
+        return failure === 'offline' ? 'Offline schedule a review' : 'schedule a review';
       },
       async permit(bot, _, __, hold) {
         attempts.push('permit:' + bot + ':' + hold);
@@ -75,10 +82,13 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted']) {
         close() {},
       },
     );
-    const other = failure === 'other-muted' ? room.join(
-      { uid: 'b', generation: 1, displayName: 'Other', device: 'phone' },
-      { state() {}, audio() {}, cut() {}, close() {} },
-    ) : undefined;
+    const other =
+      failure === 'other-muted'
+        ? room.join(
+            { uid: 'b', generation: 1, displayName: 'Other', device: 'phone' },
+            { state() {}, audio() {}, cut() {}, close() {} },
+          )
+        : undefined;
     for (const bot of targets) {
       session.control({ action: 'invite', bot });
       const { version } = room.view('u').bots.find((b) => b.id === bot)!.consent!;
@@ -90,6 +100,12 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted']) {
     await room.tick();
     room.close();
     assert.equal(recognized, 1);
+    if (failure === 'offline' || failure === 'spent') {
+      assert.deepEqual(decisions, []);
+      assert.deepEqual(attempts, []);
+      assert.deepEqual(heard, [0]);
+      return;
+    }
     assert.deepEqual(attempts, [
       'permit:first:true',
       ...(failure === 'quota' ? [] : ['speak:first']),

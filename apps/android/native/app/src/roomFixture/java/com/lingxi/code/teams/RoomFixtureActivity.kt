@@ -28,6 +28,7 @@ class RoomFixtureActivity : ComponentActivity() {
             Log.i("RoomSimulator","capture open")
             object : RoomMedia {
                 var heard = false
+                var heardBot = false
                 override suspend fun nextInput(): RealtimePcmCaptureFrame {
                     delay(20)
                     return RealtimePcmCaptureFrame(ByteArray(640),0,true)
@@ -36,6 +37,11 @@ class RoomFixtureActivity : ComponentActivity() {
                     if (!heard && bytes.any { it != 0.toByte() }) {
                         heard=true
                         Log.i("RoomSimulator","heard mix")
+                    }
+                    // The approval fixture speaks PCM16 0x0404, unlike peer speech.
+                    if (!heardBot && bytes.size == 1920 && bytes.all { it == 4.toByte() }) {
+                        heardBot = true
+                        Log.i("RoomSimulator", "heard approved Bot")
                     }
                 }
                 override suspend fun flushAudio() {}

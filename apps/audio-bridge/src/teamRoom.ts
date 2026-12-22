@@ -358,7 +358,7 @@ export class TeamRoom {
           transcript = text;
           round = callRound({
             conversation: host.conversation(),
-            bots: host.bots(),
+            bots: host.addressees(),
             text,
             utteranceId: id,
             mentionsPeople: host.mentionsPerson(text),
@@ -371,6 +371,9 @@ export class TeamRoom {
           const config = host.candidate(bot, m.who);
           const identity = host.bots().find((b) => b.sharedBotId === bot);
           if (!target || !config || !identity || !eligible(bot)) return;
+          const audience = Array.from(this.members.values(), (seat) => seat.who);
+          if (!(await host.mayBid(bot, m.who, AbortSignal.any([signal, stop]), audience))) return;
+          if (stop.aborted || !eligible(bot)) return;
           const bid =
             'decide' in config
               ? await config.decide(

@@ -4,6 +4,7 @@ import { activeChannelGeneration, channelGrant } from './team-duties.mjs';
 import { currentHost, hostGates, hash } from './shared-bots.mjs';
 import { publishedInputPermits, sharedBotPermits } from './team-execution-contract.mjs';
 import { voiceSeat } from './voice-seat.mjs';
+import { mayPost } from './channel-settings.mjs';
 
 const segment = z.string().regex(/^[a-zA-Z0-9_-]{8,128}$/);
 const join = z
@@ -19,17 +20,31 @@ const digest = (text) => createHash('sha256').update(text).digest('hex');
 function required(value) {
   if (!value) throw new Error('CALL_NOT_ADMITTED');
 }
+// Bot maintainers may read a conversation for review without joining it.
+// A microphone requires both a current reader and a human participant.
+function readerIn(chat, uid) {
+  return Array.isArray(chat?.memberUids) && chat.memberUids.includes(uid);
+}
+// Speech has no parent channel post. Apply the same standalone sender
+// policy to people and Bots, including on the committed transaction snapshot.
+function maySpeak(chat, principal) {
+  if (!Array.isArray(chat?.participants) || !chat.participants.includes(principal)) return false;
+  if (chat.kind === 'group') return true;
+  if (chat.kind !== 'channel') return false;
+  const rule = chat.posting;
+  if (rule && rule.senders !== 'all' && (rule.senders !== 'selected' || !Array.isArray(rule.selected))) return false;
+  return mayPost(chat, principal);
+}
 function allowed(scope, member, chat) {
-  if (!member || member.generation !== scope.generation || !chat?.participants?.includes('user:' + scope.uid))
-    return false;
-  if (chat.kind === 'group') return scope.channelGeneration === undefined;
   if (
-    chat.kind !== 'channel' ||
-    !scope.channelGeneration ||
-    activeChannelGeneration(chat, scope.uid) !== scope.channelGeneration
+    !member ||
+    member.generation !== scope.generation ||
+    !readerIn(chat, scope.uid) ||
+    !maySpeak(chat, 'user:' + scope.uid)
   )
     return false;
-  return !chat.posting || chat.posting.senders === 'all' || chat.posting.selected?.includes('user:' + scope.uid);
+  if (chat.kind === 'group') return scope.channelGeneration === undefined;
+  return !!scope.channelGeneration && activeChannelGeneration(chat, scope.uid) === scope.channelGeneration;
 }
 function refs(db, scope) {
   const team = db.collection('teams').doc(scope.teamId);
@@ -79,6 +94,7 @@ function channelPolicy(chat) {
   return [
     chat?.kind,
     chat?.participants,
+    chat?.memberUids,
     chat?.channelMemberGenerations,
     chat?.channelGrants,
     chat?.posting,
@@ -273,7 +289,12 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
         const bot = bots.get(id);
         const deployment = currentDeployment(id);
         return [
-          key, bot, grants.get(id), labels.get(id), deploymentPolicy(deployment),
+          key,
+          bot,
+          grants.get(id),
+          labels.get(id),
+          deploymentPolicy(deployment),
+          members.get(bot?.maintainer?.uid)?.generation,
           deployment && provider.destination(id, bot, deployment),
         ];
       }),
@@ -327,7 +348,7 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
   }
   const reader = (uid) => members.get(uid);
   const participant = (uid) =>
-    !stopped && teamPresent && !!reader(uid) && conversation?.participants?.includes('user:' + uid);
+    !stopped && teamPresent && !!reader(uid) && readerIn(conversation, uid) && maySpeak(conversation, 'user:' + uid);
   const identity = (uid) => ({ uid, generation: reader(uid)?.generation });
   const available = (bot) => {
     const b = bots.get(bot);
@@ -336,8 +357,8 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
       b.sharedBotId === bot &&
       b.teamId === scope.teamId &&
       validUntil(bot) > Date.now() &&
-      conversation?.participants?.includes('user:' + b.maintainer.uid) &&
-      conversation?.participants?.includes('shared_bot:' + bot) &&
+      readerIn(conversation, b.maintainer.uid) &&
+      maySpeak(conversation, 'shared_bot:' + bot) &&
       reader(b.maintainer.uid)?.generation === b.maintainer.generation &&
       provider.destination(bot, b, deployments.get(b.activeDeploymentId))
     );
@@ -355,6 +376,77 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
       return false;
     }
   };
+  // Check the committed audience and publication before disclosing a transcript.
+  // Run the same checks again when reserving quota for an actual reply.
+  async function authorize(bot, who, signal, audience, reserve) {
+    if (!host.current(who) || !canUse(who.uid, bot) || signal.aborted) return false;
+    const saved = bots.get(bot),
+      target = host.destination(bot),
+      now = Date.now();
+    if (
+      !target ||
+      !audience.some((m) => m.uid === who.uid) ||
+      audience.some((m) => !host.current(m) || !canUse(m.uid, bot))
+    )
+      return false;
+    const expectedChannel = hash(channelPolicy(conversation));
+    const expectedDeployment = hash(deploymentPolicy(currentDeployment(bot)));
+    const expectedGrants = hash(grants.get(bot));
+    const people = [...new Set([...audience.map((m) => m.uid), saved.maintainer.uid])];
+    const day = new Date(now).toISOString().slice(0, 10);
+    // Exactly the same daily counter as an unasked text reply. No voice
+    // draft, speech or media is written with the reservation.
+    const counter = team.collection('requestQuotas').doc(hash([day, 'auto', bot]));
+    const admitted = await db.runTransaction(
+      async (tx) => {
+        const [botDoc, d, q, channel, root, ...readers] = await tx.getAll(
+          team.collection('sharedBots').doc(bot),
+          team.collection('deployments').doc(saved.activeDeploymentId),
+          counter,
+          chat,
+          team,
+          ...people.map((uid) => team.collection('members').doc(uid)),
+        );
+        const currentMembers = new Map(people.map((uid, index) => [uid, readers[index].data()]));
+        const row = botDoc.data(),
+          deployment = d.data(),
+          limit = row?.autoReply?.daily,
+          used = q.data()?.used ?? 0;
+        if (
+          signal.aborted ||
+          root.data()?.state !== 'active' ||
+          hash(channelPolicy(channel.data())) !== expectedChannel ||
+          hash(deploymentPolicy(deployment)) !== expectedDeployment ||
+          audience.some((m) => !allowed(m, currentMembers.get(m.uid), channel.data())) ||
+          !row ||
+          hash(row.identity) !== hash(saved) ||
+          hash(row.grants) !== expectedGrants ||
+          currentMembers.get(saved.maintainer.uid)?.generation !== saved.maintainer.generation ||
+          !maySpeak(channel.data(), 'shared_bot:' + bot) ||
+          !readerIn(channel.data(), saved.maintainer.uid) ||
+          !channel.data()?.autoReply?.targets?.includes(bot) ||
+          !deployment?.enabled ||
+          !deployment.ready ||
+          deployment.onlineUntil <= Date.now() ||
+          deployment.owner?.uid !== saved.maintainer.uid ||
+          deployment.owner.generation !== saved.maintainer.generation ||
+          deployment.sharedBotId !== bot ||
+          deployment.revision !== saved.revision ||
+          !deployment.hostSession ||
+          !(await hostGates(tx, db, [deployment], Date.now()))[0] ||
+          !Number.isSafeInteger(limit) ||
+          !Number.isSafeInteger(used) ||
+          used < 0 ||
+          used >= limit
+        )
+          return false;
+        if (reserve) tx.set(counter, { day, used: used + 1, limit });
+        return true;
+      },
+      { readOnly: !reserve },
+    );
+    return admitted && !signal.aborted && host.current(who) && target === host.destination(bot) && canUse(who.uid, bot);
+  }
   const host = {
     participant,
     canInvite: canUse,
@@ -382,81 +474,16 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
         : undefined,
     conversation: () => conversation,
     bots: () => [...bots.keys()].filter(available).map((sharedBotId) => ({ sharedBotId, ...labels.get(sharedBotId) })),
+    addressees: () =>
+      [...labels]
+        .filter(([id]) => conversation?.participants?.includes('shared_bot:' + id))
+        .map(([sharedBotId, label]) => ({ sharedBotId, name: label.name })),
     candidate: (bot, speaker) => (canUse(speaker.uid, bot) ? candidate(bot, speaker) : undefined),
+    mayBid: (bot, speaker, signal, audience) => authorize(bot, speaker, signal, audience, false),
     mentionsPerson: (text) => [...members.values()].some((m) => m.displayName && text.includes('@' + m.displayName)),
     transcribe: (...args) => provider.transcribe(...args),
     async permit(bot, who, id, hold, signal, audience) {
-      if (!host.current(who) || !canUse(who.uid, bot) || signal.aborted) return false;
-      const saved = bots.get(bot),
-        target = host.destination(bot),
-        now = Date.now();
-      if (
-        !target ||
-        !audience.some((m) => m.uid === who.uid) ||
-        audience.some((m) => !host.current(m) || !canUse(m.uid, bot))
-      )
-        return false;
-      const expectedChannel = hash(channelPolicy(conversation));
-      const expectedDeployment = hash(deploymentPolicy(currentDeployment(bot)));
-      const expectedGrants = hash(grants.get(bot));
-      const people = [...new Set([...audience.map((m) => m.uid), saved.maintainer.uid])];
-      const day = new Date(now).toISOString().slice(0, 10);
-      // Exactly the same daily counter as an unasked text reply. No voice
-      // draft, speech or media is written with the reservation.
-      const counter = team.collection('requestQuotas').doc(hash([day, 'auto', bot]));
-      const admitted = await db.runTransaction(async (tx) => {
-        const [botDoc, d, q, channel, root, ...readers] = await tx.getAll(
-          team.collection('sharedBots').doc(bot),
-          team.collection('deployments').doc(saved.activeDeploymentId),
-          counter,
-          chat,
-          team,
-          ...people.map((uid) => team.collection('members').doc(uid)),
-        );
-        const currentMembers = new Map(people.map((uid, index) => [uid, readers[index].data()]));
-        const row = botDoc.data(),
-          deployment = d.data(),
-          limit = row?.autoReply?.daily,
-          used = q.data()?.used ?? 0;
-        if (
-          signal.aborted ||
-          root.data()?.state !== 'active' ||
-          hash(channelPolicy(channel.data())) !== expectedChannel ||
-          hash(deploymentPolicy(deployment)) !== expectedDeployment ||
-          audience.some((m) => !allowed(m, currentMembers.get(m.uid), channel.data())) ||
-          !row ||
-          hash(row.identity) !== hash(saved) ||
-          hash(row.grants) !== expectedGrants ||
-          currentMembers.get(saved.maintainer.uid)?.generation !== saved.maintainer.generation ||
-          !channel.data()?.participants?.includes('shared_bot:' + bot) ||
-          !channel.data()?.participants?.includes('user:' + saved.maintainer.uid) ||
-          !channel.data()?.autoReply?.targets?.includes(bot) ||
-          !deployment?.enabled ||
-          !deployment.ready ||
-          deployment.onlineUntil <= Date.now() ||
-          deployment.owner?.uid !== saved.maintainer.uid ||
-          deployment.owner.generation !== saved.maintainer.generation ||
-          deployment.sharedBotId !== bot ||
-          deployment.revision !== saved.revision ||
-          !deployment.hostSession ||
-          !(await hostGates(tx, db, [deployment], Date.now()))[0] ||
-          !Number.isSafeInteger(limit) ||
-          !Number.isSafeInteger(used) ||
-          used < 0 ||
-          used >= limit
-        )
-          return false;
-        tx.set(counter, { day, used: used + 1, limit });
-        return true;
-      });
-      return (
-        admitted &&
-        !signal.aborted &&
-        host.current(who) &&
-        target === host.destination(bot) &&
-        canUse(who.uid, bot) &&
-        provider.permit(bot, who, id, hold, signal)
-      );
+      return (await authorize(bot, who, signal, audience, true)) && provider.permit(bot, who, id, hold, signal);
     },
     speak: (...args) => provider.speak(...args),
     ...(provider.original && { original: (...args) => provider.original(...args) }),

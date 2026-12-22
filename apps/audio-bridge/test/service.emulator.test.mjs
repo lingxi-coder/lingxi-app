@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { installVoiceRelay } from '../src/hostRelay.ts';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -63,6 +65,59 @@ test('service requires a separate local ingress, explicit origins and an offline
     ].map((LINGXI_ROOM_WEB_ORIGINS) => ({ LINGXI_ROOM_WEB_ORIGINS })),
   ])
     assert.throws(() => serviceConfig({ ...env, ...invalid }));
+});
+
+test('a blocked cancellation closes the authenticated host channel', { skip: !local, timeout: 12000 }, async (t) => {
+  const app = initializeApp({ projectId: 'demo-voice-backpressure' });
+  const db = getFirestore(app);
+  const server = createServer();
+  const relay = installVoiceRelay(server, { db, path: '/bots' });
+  let wire;
+  t.after(async () => {
+    wire?.terminate();
+    relay.close();
+    server.close();
+    await db.terminate();
+    await deleteApp(app);
+  });
+  const { teamId, conversationId, bot, owner, auth } = await createRoomData(db);
+  const { ticket } = await issueHostTicket(db, owner.uid, auth, 'wss://test.invalid/bots');
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const accepted = once(server, 'connection');
+  wire = new WebSocket('ws://127.0.0.1:' + server.address().port + '/bots', {
+    origin: 'https://desktop.lingxi.invalid',
+  });
+  const [transport] = await accepted;
+  await once(wire, 'open');
+  wire.send(JSON.stringify({ type: 'register', ticket }));
+  const [ready] = await once(wire, 'message');
+  assert.equal(JSON.parse(ready).type, 'registered');
+  const provider = relay.provider(teamId, conversationId, async () => '');
+  const speaker = { uid: 'Alice', generation: 1, displayName: 'Alice' };
+  const signal = new AbortController();
+  const received = once(wire, 'message');
+  const pending = provider.remoteCandidate(bot, speaker).decide(
+    {
+      id: 'test',
+      bot: { sharedBotId: bot },
+      text: 'test',
+      kind: 'group',
+      addressed: false,
+    },
+    signal.signal,
+  );
+  const [request] = await received;
+  assert.equal(JSON.parse(request).type, 'bid');
+  const closed = once(wire, 'close');
+  // Hold the local write queue above the relay limit. No data reaches the peer.
+  transport.cork();
+  transport.write(Buffer.alloc(131073));
+  const failure = assert.rejects(pending, /HOST_UNAVAILABLE/);
+  signal.abort();
+  await failure;
+  await closed;
+  await until(() => !provider.remoteCandidate(bot, speaker));
 });
 
 test(
@@ -164,8 +219,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       const seen = {};
       socket.on('message', (buf, binary) => {
         if (binary) {
-          // PCM conversion through Float32 and WAV may round the 0x0404 fixture down by one.
-          if (Math.abs(buf.readInt16LE(0) - 0x0404) <= 1) seen.heard = true;
+          if (buf.readInt16LE(0) === 0x0404) seen.heard = true;
           return;
         }
         const msg = JSON.parse(buf.toString());

@@ -7,6 +7,8 @@ const { WebSocket: NodeSocket } = createRequire(
 import { chromium, chrome, electron, buildSync, source } from './environment.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { join as pathJoin } from 'node:path';
 
 import assert from 'node:assert/strict';
 
@@ -14,7 +16,7 @@ assert.ok(
   process.env.LINGXI_TEST_MIXER?.startsWith('/'),
   'Set the absolute path of the local lingxi-room-pcm test build',
 );
-export async function clientHarness(port = 0, packaged) {
+export async function clientHarness(port = 0, packaged, stage) {
   const assets = buildSync({
     absWorkingDir: electron,
     write: false,
@@ -31,7 +33,19 @@ export async function clientHarness(port = 0, packaged) {
   const files = new Map(assets.map((item) => ['/' + item.path.split('/').at(-1), item.contents]));
   files.set('/direct-voice-worklet.js', source('packages/teams/direct-voice-worklet.js'));
   const { policy } = voiceHosting(JSON.parse(source('firebase.json')), 'wss://test.invalid/voice');
+  const html =
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><div id="root"></div><link rel="stylesheet" href="/room.css"><script type="module" src="/room.js"></script>';
+  if (stage) {
+    const web = pathJoin(stage.directory, 'web');
+    for (const [path, data] of files) writeFileSync(pathJoin(web, path), data);
+    writeFileSync(pathJoin(web, 'index.html'), html);
+  }
   const server = createServer((req, res) => {
+    if (stage) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
     if (req.url?.endsWith('?Alice'))
       res.setHeader(
         'Content-Security-Policy',
@@ -40,13 +54,13 @@ export async function clientHarness(port = 0, packaged) {
     else {
       // The Web fixture rewrites the participant socket to this loopback
       // listener only. Retain all other Hosting response restrictions.
-      res.setHeader('Content-Security-Policy', policy.replace('wss://test.invalid', 'ws://127.0.0.1:' + server.address().port));
+      res.setHeader(
+        'Content-Security-Policy',
+        policy.replace('wss://test.invalid', 'ws://127.0.0.1:' + server.address().port),
+      );
     }
     const path = req.url?.split('?')[0];
-    if (path === '/')
-      return res.end(
-        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><div id="root"></div><link rel="stylesheet" href="/room.css"><script type="module" src="/room.js"></script>',
-      );
+    if (path === '/') return res.end(html);
     if (!files.has(path)) {
       res.writeHead(404);
       res.end();
@@ -57,25 +71,39 @@ export async function clientHarness(port = 0, packaged) {
   });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
-  const origin = 'http://127.0.0.1:' + server.address().port;
+  const origin = stage?.origin ?? 'http://127.0.0.1:' + server.address().port;
   const desktop = new DesktopRoomMedia((url) => {
     assert.equal(url, 'wss://test.invalid/voice');
     return new NodeSocket('ws://127.0.0.1:' + server.address().port + '/voice', {
       origin: 'https://desktop.lingxi.invalid',
     });
   });
-  const browser = await chromium.launch({
-    executablePath: chrome,
-    headless: true,
-    args: [
-      '--mute-audio',
-      '--disable-background-networking',
-      '--disable-sync',
-      '--no-first-run',
-      '--disable-extensions',
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-    ],
-  });
+  const browser = await chromium
+    .launch({
+      executablePath: chrome,
+      headless: true,
+      args: [
+        '--mute-audio',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--no-first-run',
+        '--disable-extensions',
+        '--no-proxy-server',
+        ...(stage
+          ? [
+              '--host-resolver-rules=MAP demo-lingxi-voice.web.app 127.0.0.1:' +
+                stage.ports.web +
+                ', MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+              '--ignore-certificate-errors-spki-list=' + stage.pin,
+            ]
+          : ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']),
+      ],
+    })
+    .catch((error) => {
+      desktop.clear();
+      server.close();
+      throw error;
+    });
   const errors = [];
   const btn = (p, name) => p.getByRole('button', { name, exact: typeof name === 'string' });
   const click = (p, name) => btn(p, name).click();
@@ -106,7 +134,16 @@ export async function clientHarness(port = 0, packaged) {
         });
       });
     }
-    if (!actual) await p.goto(origin + '/?' + name);
+    if (stage && !actual) {
+      const token = await stage.identity(name === 'MoveIOS' ? 'iOS' : name);
+      await p.addInitScript((value) => {
+        window.fixtureSession = value;
+      }, token);
+      const response = await p.goto(origin + '/teams?' + name);
+      assert.equal(response.status(), 200);
+      assert.ok(response.headers()['content-security-policy']?.includes('wss://' + stage.local('voice')));
+      console.log('HOSTED_WEB', name);
+    } else if (!actual) await p.goto(origin + '/?' + name);
     await click(p, 'Team call');
     assert.equal(await p.evaluate(() => !!simulation.track), false);
     await click(p, 'Join call');

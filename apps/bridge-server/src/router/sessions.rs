@@ -433,7 +433,7 @@ impl EngineCommandRouter {
                 }
             }
         }
-        agents[1..].sort_by(|left, right| right.updated_at_ms.cmp(&left.updated_at_ms));
+        agents[1..].sort_by_key(|agent| std::cmp::Reverse(agent.updated_at_ms));
         sink.emit(ClientEvent::SessionAgentList {
             session_id: session_id.as_uuid().to_string(),
             agents,

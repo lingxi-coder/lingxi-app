@@ -328,7 +328,7 @@ with tempfile.TemporaryDirectory() as temp:
         repo.mkdir()
         subprocess.run(['git', 'init', '-q', str(repo)], check=True)
         (repo / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\nversion = "1.0.0"\n')
-        (repo / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.94.0"\n')
+        (repo / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.95.0"\n')
         subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
         subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Snapshot fixture', '-c', 'user.email=fixture@example.invalid',
                         '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline'], check=True)

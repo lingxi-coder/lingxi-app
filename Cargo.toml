@@ -30,7 +30,7 @@ default-members = [
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 authors = ["LingXi Code Contributors"]
 repository = "https://github.com/lingxi/lingxi-code"
@@ -123,7 +123,7 @@ async-trait = "0.1"
 # async-compat (the `tokio` feature) — `uniffi_build`/`uniffi_udl`/`cargo_metadata`
 # are NOT pulled (those only matter with the `bindgen`/`cargo-metadata` default
 # feature). MSRV: 0.28.x declares no explicit `rust-version` and compiles under
-# the workspace toolchain `rust-version = "1.94"` (no bump required — verified by
+# the workspace toolchain `rust-version = "1.95"` (no bump required — verified by
 # a clean offline build). `tokio` enables the async foreign-executor scaffolding
 # needed by F3-07. `client-protocol` adds this as an OPTIONAL dep gated behind
 # its `uniffi` feature, so the default (bridge-server) build never pulls it.

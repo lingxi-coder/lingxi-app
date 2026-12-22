@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.95.0
       - name: Install source policy scan dependencies
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Test pinned-source rejection cases
@@ -71,7 +71,7 @@ jobs:
       RUST_MIN_STACK: "16777216"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.95.0
       - name: Resolve locked workspace dependencies
         run: cargo metadata --locked --format-version=1 > /dev/null
       - uses: oven-sh/setup-bun@v2
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
       - name: Install GStreamer development libraries and required plugins
@@ -158,7 +158,7 @@ jobs:
       - name: Validate curated audit snapshots and imports
         run: python3 scripts/check-curated-audits.py
       # Use the workspace toolchain for both builds and dependency metadata.
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.95.0
       - name: Install cargo-deny
         # >= 0.19 required so the bundled `rustsec` parser understands the
         # CVSS-4.0 advisory entries now present in the live RUSTSEC DB.

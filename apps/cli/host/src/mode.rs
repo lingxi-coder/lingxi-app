@@ -5110,7 +5110,7 @@ async fn described_tui_commands(
 
     let registry = registry.read().await;
     let mut commands = registry.palette_commands();
-    commands.sort_by(|left, right| left.name.string_units("").cmp(&right.name.string_units("")));
+    commands.sort_by_key(|command| command.name.string_units(""));
     for command in commands {
         if !tui::fusion::AVAILABLE && command.name.string_at("") == Some("fusion") {
             continue;

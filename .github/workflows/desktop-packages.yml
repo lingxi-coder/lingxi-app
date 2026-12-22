@@ -70,12 +70,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
 
       - name: Report installed Rust components
-        run: rustup component list --installed --toolchain 1.94.0
+        run: rustup component list --installed --toolchain 1.95.0
 
       - name: Restore the pinned Linux GStreamer runtime SDK cache
         if: matrix.platform == 'linux'

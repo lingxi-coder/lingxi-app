@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DecisionConfiguration, DecisionMutation, DecisionRemoteSettings } from './reuse';
+import { DECISION_MODEL_ID, type DecisionConfiguration, type DecisionMutation, type DecisionRemoteSettings } from './reuse';
 import type { Locale } from '../utils/locale';
 import { t } from './strings';
 import type { ViewerConnection } from './viewerConnection';
 
-type Request = { action: 'get' } | Omit<Extract<DecisionMutation, { action: 'save' }>, 'credential'> | Exclude<DecisionMutation, { action: 'save' }>;
+type Request = { action: 'get' } | Omit<Extract<DecisionMutation, { action: 'save' }>, 'credential'> | Exclude<DecisionMutation, { action: 'save' | 'selectModel' }>;
 
 export function DecisionSettings({ connection, locale }: { connection: Pick<ViewerConnection, 'request'>; locale: Locale }) {
   const [settings, setSettings] = useState<DecisionRemoteSettings>();
@@ -77,6 +77,7 @@ export function DecisionSettings({ connection, locale }: { connection: Pick<View
   };
 
   const snapshot = settings?.snapshot;
+  const globalActive = snapshot?.activeProviderId === DECISION_MODEL_ID;
   const selected = snapshot?.providers.find(provider => provider.id === selectedId);
   const active = selected && snapshot?.activeProviderId === selected.id;
   const canClearKey = selected?.credentialConfigured && !draft?.accountId &&
@@ -93,6 +94,13 @@ export function DecisionSettings({ connection, locale }: { connection: Pick<View
     {!snapshot && loading && <p role="status">{t(locale, 'loading')}</p>}
     {settings && snapshot && draft && <>
       <ul className="rc-list">
+        {snapshot.modelBinding && <li>
+          <span>{snapshot.modelBinding.profileId} · {snapshot.modelBinding.model}{globalActive && <> · {t(locale, 'decisionActive')}</>}</span>
+          <button type="button" className="control-chip" disabled={loading}
+            onClick={() => void mutate({ action: 'activate', revision: snapshot.revision, providerId: globalActive ? null : DECISION_MODEL_ID })}>
+            {t(locale, globalActive ? 'decisionDisable' : 'decisionActivate')}
+          </button>
+        </li>}
         {snapshot.providers.map(provider => <li key={provider.id}>
           <button type="button" className="control-chip rc-decision-provider" aria-pressed={provider.id === selectedId} disabled={loading} onClick={() => { if (provider.id !== selectedId) select(provider.id); }}>
             {provider.configuration.name || names[provider.configuration.source]} · {provider.configuration.model}

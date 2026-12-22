@@ -21,9 +21,14 @@ private struct DecisionProvider: Decodable, Identifiable {
 }
 
 private struct DecisionSettingsResponse: Decodable {
+    struct ModelBinding: Decodable {
+        let profileId: String
+        let model: String
+    }
     struct Snapshot: Decodable {
         let revision: String
         let activeProviderId: String?
+        let modelBinding: ModelBinding?
         let providers: [DecisionProvider]
     }
 
@@ -65,6 +70,20 @@ struct RemoteDecisionSettings: View {
     var body: some View {
         Form {
             Section {
+                if let binding = snapshot?.modelBinding {
+                    let active = snapshot?.activeProviderId == "global-model"
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: binding.profileId)
+                            Text(verbatim: binding.model).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if active { Text("remote_decision_active").font(.footnote) }
+                        Button(active ? "remote_decision_disable" : "remote_decision_activate") {
+                            submit("activate", target: "global-model")
+                        }
+                    }
+                }
                 ForEach(snapshot?.providers ?? []) { provider in
                     Button {
                         if provider.id != selectedID { select(provider) }
@@ -180,18 +199,18 @@ struct RemoteDecisionSettings: View {
         clearKey = false
     }
 
-    private func submit(_ action: String) {
+    private func submit(_ action: String, target: String? = nil) {
         guard connected, !busy else { return }
-        operation = Task { await request(action) }
+        operation = Task { await request(action, target: target) }
     }
 
-    private func request(_ action: String) async {
+    private func request(_ action: String, target: String? = nil) async {
         guard connected, !busy else { return }
         busy = true
         failed = false
         defer { busy = false }
         do {
-            let priorID = selectedID
+            let priorID = target ?? selectedID
             var payload: [String: Any] = ["action": action]
             var key: String?
             if action != "get" { payload["revision"] = snapshot?.revision }

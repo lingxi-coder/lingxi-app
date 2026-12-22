@@ -18,6 +18,7 @@ test('Decision settings save, test, cancel and recover from cross-window conflic
     root: fixtureRoot, cacheDir: viteCacheDir, configFile: false, logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
+    optimizeDeps: { entries: ['decision-fixture.html'] },
     resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom'] },
   });
   let child;

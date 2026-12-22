@@ -483,8 +483,8 @@ const api: LingxiApi = {
   decision: {
     snapshot: () => ipcRenderer.invoke(CH_DECISION, { action: 'get' }),
     mutate: command => ipcRenderer.invoke(CH_DECISION, command),
-    evaluate: (operationId, input, providerId) => ipcRenderer.invoke(CH_DECISION, {
-      action: 'evaluate', operationId, input, ...(providerId === undefined ? {} : { providerId }),
+    evaluate: (operationId, input, providerId, revision) => ipcRenderer.invoke(CH_DECISION, {
+      action: 'evaluate', operationId, input, ...(providerId === undefined ? {} : { providerId }), ...(revision === undefined ? {} : { revision }),
     }),
     cancel: operationId => ipcRenderer.invoke(CH_DECISION, { action: 'cancel', operationId }),
     onChanged: listener => {

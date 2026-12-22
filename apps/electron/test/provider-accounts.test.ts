@@ -1,5 +1,6 @@
 import { buildCredentialEnvelope } from '../src/main/host-utils.ts';
-import { parseProviderAccountRouting } from '../src/shared/providerAccounts.ts';
+import { orderedProviderAccounts, parseProviderAccountRouting } from '../src/shared/providerAccounts.ts';
+import { providerById } from '../src/shared/providers.ts';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ function broker() {
   } satisfies ProviderCredentialBroker & { values: Map<string, string>; writes: string[]; failWrites: boolean };
 }
 const fresh = { access_token: 'access-a', refresh_token: 'refresh-a', expires_at: NOW / 1000 + 3600, account_id: 'upstream-a', subject: 'user-a', fedramp: false };
-function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick<ConstructorParameters<typeof DesktopProviderAccounts>[0], 'queryLimits' | 'queryHistory' | 'accountHome'> = {}) {
+function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick<ConstructorParameters<typeof DesktopProviderAccounts>[0], 'queryLimits' | 'queryHistory' | 'accountHome' | 'providerDefinition' | 'configuredApiBinding'> = {}) {
   const storage = broker();
   const accountStorage = storage;
   let publishHook: (versions: readonly import('../src/main/provider-accounts').ProviderAccountCredentialVersion[]) => Promise<void> = async () => {};
@@ -245,6 +246,23 @@ test('status reads do not write Broker credentials and snapshots contain no secr
   const snapshot = await service.snapshot();
   assert.equal(storage.writes.length, 0);
   assert.equal(JSON.stringify(snapshot).includes('private-key-a'), false);
+});
+
+test('Qwen saves and reconnects each regional key in the catalog group while retaining the execution binding', async t => {
+  for (const [binding, group, custom] of [['qwen','qwen-cn',false],['qwen-intl','qwen-sg',false],['qwen','qwen',true]] as const) {
+    const f = fixture(undefined,undefined,{
+      providerDefinition: id => ({...providerById('openai')!, id, available:true}),
+      configuredApiBinding: () => custom,
+    });
+    t.after(() => f.service.dispose());
+    const saved = await f.service.command({action:'add',providerId:binding,executionBindingId:binding,authKind:'api_key',expectedRevision:0}, 'first');
+    const [account] = orderedProviderAccounts(saved, binding);
+    assert.equal(account.providerId,group);
+    assert.equal(account.executionBindingId,binding);
+    await f.service.command({action:'reconnect',accountId:account.accountId,expectedRevision:saved.configRevision},'rotated');
+    const launch = await f.service.launchApiKeyAccount(account.accountId,group,binding);
+    assert.deepEqual(launch.providerAccountCredentials[account.accountId].kind,{kind:'api_key',key:'rotated'});
+  }
 });
 
 test('selected API-key loading never probes or refreshes unrelated accounts', async () => {

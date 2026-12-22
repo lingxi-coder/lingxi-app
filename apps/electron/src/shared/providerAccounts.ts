@@ -116,8 +116,16 @@ export interface HostProviderSettings { raw: Record<string, unknown>; effective:
 export const CH_PROVIDER_ACCOUNTS = 'lingxi:provider-accounts';
 export const CH_PROVIDER_ACCOUNTS_CANCEL = 'lingxi:provider-accounts:cancel';
 export function logicalProviderId(providerId: string): string { return providerId === 'openai-chatgpt' ? 'openai' : providerId; }
+// The built-in catalog owns the credential group. Keep the execution profile
+// intact for region selection, model references and custom profile overrides.
+export function builtinAccountGroup(profile: string): string {
+  if (profile === 'qwen') return 'qwen-cn';
+  if (profile === 'qwen-intl') return 'qwen-sg';
+  return logicalProviderId(profile);
+}
 export function orderedProviderAccounts(snapshot: ProviderAccountSnapshot, providerId: string): ProviderAccountMetadata[] {
-  return snapshot.accounts.filter(account => account.providerId === logicalProviderId(providerId))
+  return snapshot.accounts.filter(account => account.providerId === logicalProviderId(providerId) ||
+    (account.executionBindingId === providerId && account.providerId === builtinAccountGroup(providerId)))
     .sort((a, b) => a.userPriority - b.userPriority || a.accountId.localeCompare(b.accountId));
 }
 

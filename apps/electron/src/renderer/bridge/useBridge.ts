@@ -1546,6 +1546,24 @@ export function useBridge(): UseBridge {
       context ? { id: context.id, revision: context.revision } : undefined, options.recording).then((result) => {
       pendingTrackedDispatches.current.delete(token.clientTurnId);
       cancelledTrackedTokens.current.delete(token.clientTurnId);
+      // A stop before admission has no engine turn_ended. An ordinary
+      // withdrawal still belongs to withdrawPendingPrompt (draft restoration).
+      if (result === 'withdrawn' && cancellingRefs.current.get(sessionId)?.current) {
+        dequeueTrackedTurn(pendingTrackedTurns.current, token);
+        trackedSpeechListeners.current.delete(trackedListenerKey(token));
+        const running = activeTrackedTurns.current.has(sessionId)
+          || Boolean(pendingTrackedTurns.current.get(sessionId)?.length) || slashPendingRefs.current.get(sessionId) === true;
+        turnActiveRefs.current.set(sessionId, running);
+        if (!running) {
+          engineTurnActiveRefs.current.set(sessionId, false);
+          cancellingRefs.current.get(sessionId)!.current = false;
+        }
+        if (!removedRuntimeIds.current.has(sessionId)) updateRuntime(sessionId, state => ({
+          ...state, isCancelling: running && state.isCancelling,
+          conversation: { ...failPendingUserPrompts(state.conversation, new Set([`client-turn:${token.turnId}`])), running },
+          runtimeCenter: rollbackRuntimeResources(state.runtimeCenter, sendToken),
+        }));
+      }
       // A follow-up stays editable in the engine queue until its own turn_started.
       if (result === 'withdrawn' || followup || removedRuntimeIds.current.has(sessionId)) return;
       updateRuntime(sessionId, (state) => ({

@@ -7,7 +7,7 @@
  */
 
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, unlink } from 'node:fs/promises';
-import { constants, lstatSync, readFileSync, renameSync } from 'node:fs';
+import { constants, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory, type ImportRequest } from './skillImports.js';
 import { dirname, join, relative, sep } from 'node:path';
 
@@ -115,10 +115,16 @@ export class BotContent {
   }
 
   async setPersona(botId: string, text: unknown, expected?: number, previous?: string): Promise<void> {
+    this.publishPersona(botId, text, expected, previous);
+  }
+
+  /** Called synchronously inside the same revision check as staged skills. */
+  publishPersona(botId: string, text: unknown, expected?: number, previous?: string): () => void {
     this.store.assertMarketIdle(botId);
     const record = this.store.get(botId);
     const home = this.store.homeDir(botId);
     const file = join(home, 'LINGXI.md');
+    let original: string | undefined;
     if (!lstatSync(home).isDirectory()) throw new Error('Unsafe Bot home');
     if (expected !== undefined) {
       if (record.revision !== expected) throw new BotConflictError();
@@ -126,13 +132,14 @@ export class BotContent {
       try {
         const info = lstatSync(file);
         if (!info.isFile() || info.size > MAX_PERSONA_BYTES) throw new BotConflictError();
-        current = readFileSync(file, 'utf8');
+        original = current = readFileSync(file, 'utf8');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
       if (current !== previous) throw new BotConflictError();
     }
     writeFileAtomic(file, personaText(text));
+    return () => { if (original === undefined) unlinkSync(file); else writeFileAtomic(file, original); };
   }
 
   // Memory
@@ -234,7 +241,9 @@ export class BotContent {
     const skills: BotSkillUi[] = [];
     for (const dirent of dirents) {
       if (!dirent.isDirectory() || !SKILL_NAME.test(dirent.name) || dirent.name.includes('..')) continue;
-      const fields = frontMatter(await readHead(join(directory, dirent.name, 'SKILL.md')));
+      const entry = join(directory, dirent.name, 'SKILL.md');
+      if (!lstatSync(entry, { throwIfNoEntry: false })?.isFile()) continue;
+      const fields = frontMatter(await readHead(entry));
       skills.push({ name: dirent.name, ...await readSkillSource(join(directory, dirent.name)), ...(fields['description'] ? { description: fields['description'] } : {}) });
     }
     return skills.sort((left, right) => left.name.localeCompare(right.name));

@@ -197,7 +197,7 @@ fn resources_in(
             {
                 if example || value.trim_start().starts_with('[') && value.contains("](") {
                     examples.push(range);
-                } else if value.contains("${") {
+                } else if value.contains('$') {
                     // Explicit plugin dependencies in runnable snippets matter.
                     // Do not turn unrelated example filenames into attachments.
                     executable.push_str(&value);
@@ -541,6 +541,8 @@ mod tests {
             "${LINGXI_PLUGIN_ROOT}/hooks/hooks.json",
             "${CLAUDE_PLUGIN_DATA}/results",
             "Use $sibling or $ARGUMENTS",
+            "Invoke `$sibling` after setup",
+            "Invoke `$demo:sibling` after setup",
             "Read [missing](assets/missing.md)",
             "Read ${user_config.example}",
             "See ${LINGXI_PLUGIN_ROOT}/missing.md",

@@ -1282,7 +1282,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       const taskChanges = new TaskChangeAnnouncer((botIds) => host?.sendToWindows(CH_BOTS_TASKS_CHANGED, { botIds } satisfies BotTasksChangedUi));
       const tasks = new BotTasks({
         store: botStore,
-        runtimes: { withSession: (ref, empty, model, operation) => manager.withBackgroundSession(ref, empty, model, operation) },
+        runtimes: { withSession: (ref, empty, model, operation) => {
+          if (!bots || !ref.expectedBotId) throw new Error('Bot task owner unavailable');
+          bots.claimSession(ref.expectedBotId, ref.sessionId);
+          return manager.withBackgroundSession(ref, empty, model, operation);
+        } },
         available: () => bots !== null,
         isDeleting: (botId) => bots?.isDeleting(botId) === true,
         warn: botWarn,

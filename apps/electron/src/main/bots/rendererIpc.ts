@@ -193,8 +193,13 @@ function skillAdditions(value: unknown): BotSkillAddition[] {
   });
 }
 
+function parsePersonaEdit(value: unknown) {
+  const edit = plainObject(value, ['previous', 'text']);
+  return { previous: text(edit['previous'], 'persona'), text: text(edit['text'], 'persona') };
+}
+
 function updateRequest(value: unknown): BotUpdateRequest {
-  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'voice', 'autoReply', 'skillProfile', 'skillAdditions']);
+  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'voice', 'autoReply', 'skillProfile', 'skillAdditions', 'personaEdit']);
   const name = optionalText(request['name'], 'name');
   const description = optionalText(request['description'], 'description');
   const model = request['model'] === null ? null : optionalText(request['model'], 'model');
@@ -214,6 +219,7 @@ function updateRequest(value: unknown): BotUpdateRequest {
     ...(accepted !== undefined ? { acceptFrom: accepted } : {}),
     ...(remote !== undefined ? { remote } : {}),
     ...(request['skillProfile'] !== undefined ? { skillProfile: parseSkillProfile(request['skillProfile']) } : {}),
+    ...(request['personaEdit'] !== undefined ? { personaEdit: parsePersonaEdit(request['personaEdit']) } : {}),
     ...(request['skillAdditions'] !== undefined ? { skillAdditions: skillAdditions(request['skillAdditions']) } : {}),
     ...(bound !== undefined ? { workspaces: bound } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
@@ -346,8 +352,15 @@ export class BotsUi {
       [CH_BOTS_UPDATE]: async (id, expectedRevision, patch): Promise<BotUi> => {
         const owner = botId(id);
         const expected = revision(expectedRevision);
-        const { skillAdditions, ...changes } = updateRequest(patch);
-        if (!skillAdditions) return present(await service.update(owner, expected, changes));
+        const { skillAdditions, personaEdit, ...changes } = updateRequest(patch);
+        const publish = (skills?: () => () => void) => !personaEdit ? skills : () => {
+          const undoPersona = content.publishPersona(owner, personaEdit.text, expected, personaEdit.previous);
+          try {
+            const undoSkills = skills?.();
+            return () => { try { undoSkills?.(); } finally { undoPersona(); } };
+          } catch (error) { undoPersona(); throw error; }
+        };
+        if (!skillAdditions) return present(await service.update(owner, expected, changes, publish()));
         const batch = await content.prepareSkills(owner, skillAdditions, changes.workspaces, true);
         try {
           // Older editors omit an unchanged selection. Rebase it onto final
@@ -369,7 +382,7 @@ export class BotsUi {
             for (const item of additions) if (item.on) enabled.add(item.final);
             profile.enabled = [...enabled];
           }
-          return present(await service.update(owner, expected, changes, batch.publish));
+          return present(await service.update(owner, expected, changes, publish(batch.publish)));
         } finally { await batch.dispose(); }
       },
       [CH_BOTS_DELETE]: async (id): Promise<void> => { await service.delete(botId(id)); },

@@ -582,3 +582,41 @@ test('the review says what happens to each file, and cannot be carried out befor
   assert.equal(upgradeReady(plan, { role: 'mine', 'skill:old': 'theirs' }, true), true);
   assert.equal(upgradeReady({ ...plan, expands: false, files: [] }, {}, false), true);
 });
+
+test('overlapping decisions for one upgrade cannot acknowledge opposite changes', async t => {
+  const f = await fixture(t);
+  writeFileSync(join(f.home, 'skills', 'packing', 'SKILL.md'), 'local');
+  f.authorSkill('packing', 'updated');
+  await f.publish('release2', '1.1.0', ['packing', 'budget']);
+  const plan = (await f.upgrader.check(f.installed.bot_id))!;
+  const results = await Promise.allSettled([f.apply(plan, { 'skill:packing': 'mine' }), f.apply(plan, { 'skill:packing': 'theirs' })]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(f.skill('packing'), results[0]?.status === 'fulfilled' ? 'local' : 'updated');
+});
+
+test('a market addition cannot inherit a missing personal selection', async t => {
+  const f = await fixture(t);
+  const id = f.installed.bot_id;
+  await f.service.update(id, f.store.get(id).revision, {skillProfile: { mode: 'custom', enabled: ['user/daily'] }});
+  f.authorSkill('daily', 'new');
+  await f.publish('release2', '1.1.0', ['packing', 'budget', 'daily']);
+  const plan = (await f.upgrader.check(id))!;
+  assert.equal(plan.expands, true);
+  await assert.rejects(f.apply(plan), /APPROVAL_REQUIRED/);
+  await f.apply(plan, {}, true);
+  assert.deepEqual(f.store.get(id).skillProfile, { mode: 'custom', enabled: [] });
+});
+
+test('taking a market version retires the imported source marker with the same transaction', async t => {
+  const f = await fixture(t);
+  const dir = join(f.home, 'skills', 'weekly');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'SKILL.md'), 'private');
+  const source = join(dir, '.bot-skill-source.json');
+  writeFileSync(source, JSON.stringify({ originalName: 'weekly', importKey: 'weekly' }));
+  f.authorSkill('weekly', 'market');
+  await f.publish('release2', '1.1.0', ['packing', 'budget', 'weekly']);
+  await f.apply((await f.upgrader.check(f.installed.bot_id))!, { 'skill:weekly': 'theirs' }, true);
+  assert.equal(f.skill('weekly'), 'market');
+  assert.equal(existsSync(source), false);
+});

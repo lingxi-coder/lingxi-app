@@ -232,7 +232,7 @@ export class BotMarketHost {
       ].includes(request.metadata.category)
     )
       throw new Error('Invalid publication category');
-    return this.publications.run(
+    return this.publications.exclusive(
       `${owner}:${prepared.sourceBotId}`,
       async () => {
         const writer = new MarketApiClient(

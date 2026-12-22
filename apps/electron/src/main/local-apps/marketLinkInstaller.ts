@@ -34,6 +34,11 @@ export class MarketLinkInstaller {
 /** Shared duplicate-click guard; persistent identity remains the destination store's responsibility. */
 export class MarketInstallGuard<T> {
   private readonly pending = new Map<string, Promise<T>>();
+  /** Distinct decisions for one destination must never share a receipt. */
+  exclusive(key: string, operation: () => Promise<T>): Promise<T> {
+    if (this.pending.has(key)) return Promise.reject(new Error('BOT_UPGRADE_BUSY'));
+    return this.run(key, () => Promise.resolve().then(operation));
+  }
   run(key: string, operation: () => Promise<T>): Promise<T> {
     const prior = this.pending.get(key); if (prior) return prior;
     const next = operation().finally(() => this.pending.delete(key)); this.pending.set(key,next); return next;

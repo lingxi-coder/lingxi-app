@@ -24,6 +24,7 @@ export function BotMarketPanel({
   const [copyIntent, setCopyIntent] = useState(() => crypto.randomUUID());
   const [skills, setSkills] = useState<BotSkillUi[]>(),
     [selected, setSelected] = useState<string[]>([]);
+  const [publicName, setPublicName] = useState(bot.name);
   const [version, setVersion] = useState('1.0.0'),
     [license, setLicense] = useState(''),
     [licenseText, setLicenseText] = useState('');
@@ -46,6 +47,7 @@ export function BotMarketPanel({
   }, [reviewing]);
   useEffect(() => {
     let live = true;
+    setPublicName(bot.name);
     setPreview(undefined);
     setConfirmed(false);
     setUpgrade(undefined);
@@ -86,6 +88,7 @@ export function BotMarketPanel({
         selection: {
           botId: bot.botId,
           expectedRevision: bot.revision,
+          ...(publicName !== bot.name ? { publicName } : {}),
           version,
           license,
           licenseText,
@@ -268,6 +271,11 @@ export function BotMarketPanel({
           <div className="bots-market-grid">
             <section className="bots-market-section" aria-labelledby={`${id}-details`}>
               <h3 ref={stepHeading} tabIndex={-1} id={`${id}-details`}>{tr('bots_market_license')}</h3>
+              <label className="bots-field">
+                <span className="bots-label">{tr('bots_field_name')} · {publicName.length}/60</span>
+                <input name="publicName" required maxLength={60} value={publicName}
+                  onChange={event => setPublicName(event.target.value)} disabled={busy} />
+              </label>
               <label className="bots-field">
                 <span className="bots-label">{tr('bots_market_version')}</span>
                 <input name="version" required spellCheck={false} value={version} onChange={(event) => setVersion(event.target.value)} disabled={busy} />

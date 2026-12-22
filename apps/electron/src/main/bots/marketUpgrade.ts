@@ -173,7 +173,7 @@ export class BotMarketUpgrader {
     )
       throw new Error('Invalid Bot upgrade request');
     const choices = input.choices as Record<string, 'mine' | 'theirs'>;
-    return this.guard.run(record.bot_id, async () => {
+    return this.guard.exclusive(record.bot_id, async () => {
       const { plan, items, checked, base, manifestText } = await this.plan(
         record.bot_id,
         account,
@@ -346,6 +346,14 @@ export class BotMarketUpgrader {
         ...(i.state === 'conflict' ? { mine: i.mine, theirs: i.theirs } : {}),
       }));
     const access = accessChange(base, next);
+    if (record.skillProfile?.mode === 'custom') {
+      const enabled = new Set(record.skillProfile.enabled.map(id => id.toLowerCase()));
+      // A missing personal skill may still have a persisted selection.
+      if (items.some(item => item.kind === 'skill' && item.state === 'add'
+        && (enabled.has('user/' + item.name.toLowerCase()) || enabled.has(item.name.toLowerCase())))) {
+        access.expands = true;
+      }
+    }
     const digest = sha256(
       Buffer.from(
         canonical({

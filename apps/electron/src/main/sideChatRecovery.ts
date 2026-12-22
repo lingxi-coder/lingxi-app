@@ -71,18 +71,17 @@ export class SideChatRecovery {
       };
       if (generation !== this.generation) return;
       if (this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
-      if (id !== storedId) this.store.replaces?.(id, storedId);
+      if (id !== storedId) {
+        this.predecessors.set(id, storedId);
+        this.store.replaces?.(id, storedId);
+      }
       this.checkpoints.set(id, checkpoint);
       try {
         await this.restore(send, [[id, checkpoint]]);
         if (generation === this.generation && id !== storedId && this.store) {
           const current = this.checkpoints.get(id);
           if (current && !this.store.save(id, current)) this.schedule(id);
-          else if (current && !this.store.remove(storedId)) {
-            this.failedRemovals.add(storedId);
-            this.retries = 0;
-            this.scheduleFlush();
-          }
+          else if (current) this.retirePredecessor(id);
         }
       } catch (error) {
         if (this.checkpoints.get(id) === checkpoint) this.checkpoints.delete(id);
@@ -90,6 +89,20 @@ export class SideChatRecovery {
         warn(message === 'Side Chat recovery timed out.' ? 'timeout'
           : message === 'invalid appended system prompt' ? 'append_prompt' : 'restore');
       }
+    }
+  }
+
+  // A replacement is durable only after a successful save, including a retry.
+  private readonly predecessors = new Map<string, string>();
+
+  private retirePredecessor(id: string): void {
+    const previous = this.predecessors.get(id);
+    if (!previous || !this.store) return;
+    this.predecessors.delete(id);
+    if (!this.store.remove(previous)) {
+      this.failedRemovals.add(previous);
+      this.retries = 0;
+      this.scheduleFlush();
     }
   }
 
@@ -117,11 +130,12 @@ export class SideChatRecovery {
       if (this.store?.remove(id)) this.failedRemovals.delete(id);
     }
     for (const [id, checkpoint] of this.expired) {
-      if (this.store?.save(id, checkpoint)) this.expired.delete(id);
+      if (this.store?.save(id, checkpoint)) { this.retirePredecessor(id); this.expired.delete(id); }
     }
     for (const id of this.dirty) {
       const checkpoint = this.checkpoints.get(id);
       if (checkpoint && this.store && !this.store.save(id, checkpoint)) continue;
+      if (checkpoint) this.retirePredecessor(id);
       this.dirty.delete(id);
       this.changed.delete(id);
     }
@@ -171,6 +185,7 @@ export class SideChatRecovery {
       // The engine also emits ended on idle expiry. Only an acknowledged
       // user action deletes the durable copy, never an idle eviction.
       if (this.ending.delete(event.side_id)) {
+        this.retirePredecessor(event.side_id);
         this.expired.delete(event.side_id);
         if (this.store && !this.store.remove(event.side_id)) {
           this.failedRemovals.add(event.side_id);
@@ -262,6 +277,7 @@ export class SideChatRecovery {
     for (const id of this.changed) this.dirty.add(id);
     this.flush(true);
     this.failedRemovals.clear();
+    this.predecessors.clear();
     this.expired.clear();
     this.retries = 0;
     this.store = undefined;

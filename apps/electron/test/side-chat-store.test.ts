@@ -64,7 +64,9 @@ test('quit flushes a pending save, cold startup restores only the same owner, ex
   first.clear();
   assert.equal(first.size, 0);
   const folder = join(storage.root, readdirSync(storage.root)[0]!);
-  assert.equal(readFileSync(join(folder, readdirSync(folder)[0]!), 'utf8'), '0');
+  const ciphertext = readFileSync(join(folder, readdirSync(folder)[0]!));
+  assert.ok(!ciphertext.includes('private reply'));
+  assert.equal(JSON.parse(storage.vault.decryptString(ciphertext)).events.at(-1), '{"type":"text_delta","text":"tail"}');
   assert.equal((await store('foreign').load()).size, 0);
   assert.equal((await store(session, '/other').load()).size, 0);
   assert.equal((await store(session, '/project', 'chat').load()).size, 0);
@@ -308,4 +310,52 @@ test('clearing a session while encrypted files are loading cannot restore the ol
   recovery.clear();
   await pending;
   assert.equal(recovery.size, 0);
+});
+
+test('retrying a remapped checkpoint retires the old file before the user ends the replacement', async t => {
+  const { store } = environment(t);
+  const disk = store();
+  const row = checkpoint() as Extract<ClientEvent, { type: 'side_chat_checkpoint' }>;
+  assert.ok(disk.save(child, { context: row.checkpoint_json, events: row.events_json }));
+  const recovery = new SideChatRecovery();
+  const save = disk.save.bind(disk);
+  let first = true;
+  disk.save = (id, cp) => { if (first) { first = false; return false; } return save(id, cp); };
+  recovery.attach(disk);
+  let replacement = '';
+  await recovery.resumeSaved(command => {
+    if (command.type !== 'side_chat_restore') throw new Error('Expected restore');
+    replacement = command.side_id;
+    recovery.observe({ type: 'side_chat_snapshot', side_id: replacement, events_json: command.events_json });
+  }, () => assert.fail('unexpected recovery failure'), await disk.load(), new Set([child]));
+  assert.notEqual(replacement, child);
+  recovery.flush();
+  assert.deepEqual([...(await store().load()).keys()], [replacement]);
+  recovery.requestEnd(replacement);
+  recovery.observe({ type: 'side_chat_ended', side_id: replacement });
+  recovery.clear();
+  assert.equal((await store().load()).size, 0);
+});
+
+test('a side chat created before a change of owner never sends its initial text', { timeout: 10000 }, async t => {
+  const { storage } = environment(t);
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  storage.ready = async () => { started.resolve(); await gate.promise; };
+  const runtime = new SessionRuntime({
+    sessionId: session, expectedSessionMode: 'code', projectPath: '/project',
+    sideChatStorage: storage, launchConfig: () => ({ workspace: '/project', trusted: true }),
+    accessState: () => ({ workspace: '/project', trusted: true }),
+  });
+  const sent: ClientCommand[] = [];
+  const host = runtime as any;
+  host.activeWorkspace = '/project';
+  host.client = { sendCommand: (c: ClientCommand) => sent.push(c) };
+  const sending = runtime.dispatchCommand({ type: 'side_chat_create', request_id: 'first', initial_input: 'private' });
+  await started.promise;
+  storage.account = () => 'bob';
+  gate.resolve();
+  await assert.rejects(sending, /account changed/);
+  assert.ok(!sent.some(command => command.type === 'side_chat_create'));
+  host.sideChatRecovery.clear();
 });

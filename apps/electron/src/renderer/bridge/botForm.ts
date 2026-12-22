@@ -435,21 +435,23 @@ export async function createBot(api: Pick<BotsApi, 'create'>, draft: BotDraft): 
 /**
  * Save what changed in a Bot that was read at `bot.revision` with `persona`.
  * A Bot that changed elsewhere meanwhile is a conflict: nothing is overwritten,
- * and the owner is asked to reload. The persona is written after the record, so
- * that a conflict never leaves it half saved.
+ * and the owner is asked to reload. Skill and persona changes share a single commit so
+ * a stale persona cannot leave newly installed skills behind.
  */
 export async function saveBot(api: Pick<BotsApi, 'update' | 'persona'>, bot: BotUi, persona: string, draft: BotDraft, peers?: BotPeers): Promise<BotSave> {
   if (hasBotDraftProblems(botDraftProblems(draft, peers))) return { ok: false, conflict: false, message: '' };
   const { patch, personaChanged } = botChanges(bot, persona, draft, peers);
   let saved = bot;
+  const combined = personaChanged && (patch.skillAdditions !== undefined || patch.skillProfile !== undefined);
   try {
-    if (!isEmptyPatch(patch)) saved = await api.update(bot.botId, bot.revision, patch);
+    if (!isEmptyPatch(patch)) saved = await api.update(bot.botId, bot.revision, combined
+      ? { ...patch, personaEdit: { previous: persona, text: draft.persona } } : patch);
   } catch (error) {
     if (isBotConflict(error)) return { ok: false, conflict: true };
     return { ok: false, conflict: false, message: ipcErrorMessage(error) };
   }
   try {
-    if (personaChanged) await api.persona.set(bot.botId, draft.persona, saved.revision, persona);
+    if (personaChanged && !combined) await api.persona.set(bot.botId, draft.persona, saved.revision, persona);
   } catch (error) {
     if (isBotConflict(error)) return { ok: false, conflict: true };
     return { ok: false, conflict: false, message: ipcErrorMessage(error), ...(saved !== bot ? { saved } : {}) };

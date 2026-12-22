@@ -248,9 +248,11 @@ export class BotService {
   constructor(private readonly options: BotServiceOptions) {
     this.store = options.store;
     options.runtimes.onSkillCatalogChanged?.(sessionId => {
-      const owner = this.claims.get(sessionId.toLowerCase());
-      if (!owner) return;
       const live = options.runtimes.get?.(sessionId);
+      const owner = this.claims.get(sessionId.toLowerCase())
+        ?? (live?.projectPath ? this.botIdForSession({ projectPath: live.projectPath, sessionId }) : undefined);
+      if (!owner) return;
+      this.claimSession(owner, sessionId);
       // On adoption the process may predate both the saved profile and this
       // host's pending-restart queue. Reconcile even with no settings UI.
       if (live?.needsBotReconciliation) {

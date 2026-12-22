@@ -157,7 +157,7 @@ export interface NativeAudioOperationTrace {
   fallbackReason?: string;
 }
 
-export interface NativeProviderAudioModel { id: string | null; label?: string; voices: Array<{ id: string; label?: string }> }
+export interface NativeProviderAudioModel { id: string | null; label?: string; requiredInteraction?: 'interruptible' | 'turn_based'; voices: Array<{ id: string; label?: string }> }
 
 export interface NativeAudioSnapshot {
   usageLedger?: AudioUsageRecord[];
@@ -278,6 +278,7 @@ export type NativeAudioHelperCommandEnvelope =
       configuration: AudioConfigurationV4;
       configurationRevision: number;
       streamPcm?: boolean;
+      duplexCaptureHandle?: string;
       closeContext?: NativeAudioCloseContext;
     };
 

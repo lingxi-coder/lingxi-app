@@ -121,6 +121,59 @@ private func closeTestWait(_ output: CloseTestOutput, id: String) async throws -
     continuation.finish(); await dispatcher.value
 }
 
+@Test(arguments: [false, true])
+func silentListenRequiresDrainedCallbacksAndExactOwnerBeforeRetry(stopped: Bool) async throws {
+    let output = CloseTestOutput()
+    let started = AsyncStream<Void>.makeStream()
+    let hold = CloseTestHold()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("audio-silent-\(UUID().uuidString)")
+    let state = HelperStateStore(storageRoot: root, writer: LineWriter(emit: { output.append($0) })) { _, _ in
+        started.continuation.yield(())
+        await hold.wait()
+        throw HelperError.noSpeech("no speech was recognized")
+    }
+    let snapshot = await state.snapshot(message: nil)
+    let identity = HelperAudioOperationIdentity(id: UUID().uuidString.lowercased(), generation: 1,
+        serviceEpoch: try #require(snapshot.capabilities?.serviceEpoch))
+    let owner = HelperAudioOwner(type: "ui", instanceID: "7")
+    let context = HelperAudioCloseContext(helperInstance: try #require(snapshot.helper.instanceId), connectionID: UUID().uuidString.lowercased(),
+        resourceIncarnation: UUID().uuidString.lowercased(), flightID: UUID().uuidString.lowercased())
+    let listen = Task {
+        await state.handleEngineRequest(id: "silent", identity: identity, owner: owner,
+            operation: ["type": "listen"], configuration: AudioConfigurationNormalizer.defaults, configurationRevision: 7,
+            maxPayloadBytes: 1024, closeContext: context)
+    }
+    var iterator = started.stream.makeAsyncIterator()
+    _ = await iterator.next()
+    let session = await MainActor.run {
+        ListeningSession(owner: owner.helperOwner, languageIdentifier: "zh-CN", route: .captureOnly,
+            outputSampleRate: 16_000, maximumSampleCount: 1024, cancellation: AudioCancellationFlag(),
+            onPartial: { _ in }, onLevel: { _ in }, onSilence: {}, onLimit: {})
+    }
+    await state.trackListenSession(session, identity: identity)
+    if stopped { _ = await session.stop() }
+    await hold.release()
+    await listen.value
+    let command: [String: Any] = ["identity": ["id": identity.id, "generation": identity.generation, "service_epoch": identity.serviceEpoch],
+        "owner": ["type": "ui", "instance_id": "7"],
+        "closeContext": ["helper_instance": context.helperInstance, "connection_id": context.connectionID,
+                         "resource_incarnation": context.resourceIncarnation, "flight_id": context.flightID]]
+    var other = command
+    other["owner"] = ["type": "ui", "instance_id": "8"]
+    await state.beginVerifiedCancellation(other)
+    #expect(await state.verifiedCancellationReceipt(other)?.disposition == "unknown")
+    await state.beginVerifiedCancellation(command)
+    let receipt = try #require(await state.verifiedCancellationReceipt(command))
+    #expect(receipt.disposition == (stopped ? "closed" : "unknown"))
+    if stopped {
+        #expect(await state.acknowledgeVerifiedCancellation(command))
+        await state.beginVerifiedCancellation(command)
+        #expect(await state.verifiedCancellationReceipt(command)?.disposition == "unknown")
+    } else {
+        _ = await session.stop()
+    }
+}
+
 @Test func helperProvesNotAdmittedForARecordingRejectedBeforeNativeSetup() async throws {
     let output = CloseTestOutput()
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("audio-not-admitted-\(UUID().uuidString)")
@@ -153,6 +206,20 @@ private func closeTestWait(_ output: CloseTestOutput, id: String) async throws -
     #expect(await state.acknowledgeVerifiedCancellation(command))
     await state.beginVerifiedCancellation(command)
     #expect(await state.verifiedCancellationReceipt(command)?.disposition == "unknown")
+}
+
+@Test func duplexPlaybackOnlySharesTheExactRealtimeSessionCapture() {
+    let owner = HelperAudioOwner(type: "session", sessionID: "s")
+    let other = HelperAudioOwner(type: "session", sessionID: "other")
+    let ui = HelperAudioOwner(type: "ui", instanceID: "s")
+    let attached = HelperAudioOwner(type: "attached", attachmentHostID: "host", attachmentGeneration: 1,
+                                    logicalKind: "session", logicalOwnerID: "s")
+    #expect(matchesDuplexCapture(handle: "h", owner: owner, recordingHandle: "h", recordingOwner: owner, streamsPCM: true))
+    #expect(!matchesDuplexCapture(handle: "h", owner: owner, recordingHandle: "h", recordingOwner: owner, streamsPCM: false))
+    #expect(!matchesDuplexCapture(handle: "old", owner: owner, recordingHandle: "h", recordingOwner: owner, streamsPCM: true))
+    #expect(!matchesDuplexCapture(handle: "h", owner: owner, recordingHandle: "h", recordingOwner: other, streamsPCM: true))
+    #expect(!matchesDuplexCapture(handle: "h", owner: owner, recordingHandle: "h", recordingOwner: attached, streamsPCM: true))
+    #expect(!matchesDuplexCapture(handle: "h", owner: ui, recordingHandle: "h", recordingOwner: ui, streamsPCM: true))
 }
 
 @Test func cancellingAnOldStopCannotRollBackANewerRecordingForTheSameOwner() {

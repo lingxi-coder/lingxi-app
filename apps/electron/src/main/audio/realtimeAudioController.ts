@@ -14,6 +14,14 @@ export interface RealtimeAudioRuntime {
   realtimeAudioInput(inputJson: string): void;
   stopRealtimeAudio(): void;
 }
+// The WebRTC decoder also emits +/-1 samples when the far end is silent.
+function isSilentPcm16(base64: string): boolean {
+  const pcm = Buffer.from(base64, 'base64');
+  for (let i = 0; i < pcm.length; i += 2) {
+    if (Math.abs(pcm.readInt16LE(i)) > 1) return false;
+  }
+  return true;
+}
 interface AudioDelta { bytes: number; audioBase64: string; sampleRateHz: number; itemId?: string }
 interface CaptureAttempt {
   runtime: RealtimeAudioRuntime;
@@ -47,6 +55,7 @@ export class RealtimeAudioController {
   private queue: AudioDelta[] = [];
   private queueHead = 0;
   private queuedBytes = 0;
+  private trailingSilenceMs = 0;
   private recording?: RecordedTurn;
   private explicit = false;
   private isolatedRecording = false;
@@ -64,6 +73,8 @@ export class RealtimeAudioController {
     return { bytes: this.queuedBytes, chunks: this.queue.length - this.queueHead, durationMs };
   }
   private duplex = false;
+  private continuous = false;
+  private captureReady = false;
   private outputAbort?: AbortController;
   private playback?: Promise<void>;
   private completedTurn = false;
@@ -113,7 +124,18 @@ export class RealtimeAudioController {
     this.usageContext = usageContext;
     this.offRuntime = runtime.onRealtimeAudioEvent((eventJson) => {
       if (!this.current(generation)) return;
-      try { this.receive(JSON.parse(eventJson), generation); }
+      try {
+        const event = JSON.parse(eventJson);
+        if (event.operationId === this.operationId && event.type === 'session_ready' && !recording) {
+          const { cloud } = frozen.conversation;
+          if ((cloud.modelId && event.model !== cloud.modelId) ||
+              (cloud.binding === 'explicit_profile' && cloud.profileId !== (event.requestedProfileId ?? event.profileId)) ||
+              (event.continuousAudio && (!this.duplex || event.isolated !== true))) {
+            throw new Error('实时语音连接与所选账号、模型或对话方式不一致。');
+          }
+        }
+        this.receive(event, generation);
+      }
       catch (error) { void this.fail(error instanceof Error ? error.message : '实时事件无效'); }
     });
     this.offDevice = this.options.audio.onEvent((event) => this.deviceEvent(event, generation));
@@ -163,6 +185,7 @@ export class RealtimeAudioController {
         }
         break;
       case 'session_ready':
+        this.continuous = this.duplex && event.continuousAudio === true;
         {
           const format = event.inputFormat && typeof event.inputFormat === 'object' ? event.inputFormat as Record<string, unknown> : {};
           if (format.encoding !== 'pcm16' || format.channels !== 1 || typeof format.sampleRateHz !== 'number' || !Number.isInteger(format.sampleRateHz) || format.sampleRateHz < 8_000 || format.sampleRateHz > 768_000) throw new Error('实时音频输入格式不受支持。');
@@ -195,7 +218,7 @@ export class RealtimeAudioController {
       case 'interrupted':
         if (this.duplex) {
           this.outputAbort?.abort();
-          this.queue = []; this.queueHead = 0; this.queuedBytes = 0;
+          this.queue = []; this.queueHead = 0; this.queuedBytes = 0; this.trailingSilenceMs = 0;
           this.completedTurn = false; this.playedItems.clear();
           this.publish('listening', '正在聆听…');
         }
@@ -205,6 +228,15 @@ export class RealtimeAudioController {
           || event.encoding !== 'pcm16' || event.channels !== 1 || typeof event.sampleRateHz !== 'number' || !Number.isInteger(event.sampleRateHz) || event.sampleRateHz < 8_000 || event.sampleRateHz > 768_000) throw new Error('实时音频输出格式无效。');
         const bytes = Buffer.byteLength(event.audioBase64, 'base64');
         if (!bytes || bytes % 2 || event.audioBase64.length % 4) throw new Error('实时音频帧长度无效。');
+        // A continuous peer keeps sending silence after it finishes speaking.
+        // Keep short pauses, but don't let a busy player accumulate seconds
+        // of empty output or delay the next reply. Never gate the microphone.
+        if (this.continuous && isSilentPcm16(event.audioBase64)) {
+          if ((!this.playback && this.queueHead === this.queue.length) || this.trailingSilenceMs >= 200) break;
+          this.trailingSilenceMs += bytes * 500 / event.sampleRateHz;
+        } else {
+          this.trailingSilenceMs = 0;
+        }
         if (this.queue.length - this.queueHead >= 128 || this.queuedBytes + bytes > 8 * 1024 * 1024) throw new Error('实时音频输出队列已满，请重新开始。');
         this.receivedAudio = true;
         this.queue.push({ bytes, audioBase64: event.audioBase64, sampleRateHz: event.sampleRateHz, ...(typeof event.itemId === 'string' ? { itemId: event.itemId } : {}) });
@@ -249,7 +281,9 @@ export class RealtimeAudioController {
         await this.fail(result.error.message); return;
       }
       if (result.type !== 'recording_started') { await this.fail('麦克风采集返回无效结果'); return; }
+      this.captureReady = true;
       this.publish('listening', this.duplex ? '正在聆听 · 可随时说话打断' : '正在聆听 · 说完后轻点 Orb 发送');
+      if (this.duplex && (this.queueHead < this.queue.length || this.completedTurn)) this.drain(generation);
     } catch (error) {
       if (this.current(generation) && this.capturing && this.captureAttempt === attempt) {
         await this.fail(error instanceof Error ? error.message : '麦克风采集失败');
@@ -353,14 +387,33 @@ export class RealtimeAudioController {
     return delta;
   }
 
+  // Combine adjacent short PCM packets that arrived during a native play call.
+  // A bounded batch keeps interruption responsive and preserves item boundaries.
+  private playbackBatch(): AudioDelta {
+    const first = this.dequeuePlayback();
+    if (!this.continuous || this.queueHead === this.queue.length) return first;
+    const chunks = [first];
+    let bytes = first.bytes;
+    while (this.queueHead < this.queue.length) {
+      const next = this.queue[this.queueHead]!;
+      if (next.sampleRateHz !== first.sampleRateHz || next.itemId !== first.itemId ||
+          bytes + next.bytes > first.sampleRateHz * 0.4) break;
+      chunks.push(this.dequeuePlayback());
+      bytes += next.bytes;
+    }
+    if (chunks.length === 1) return first;
+    const pcm = Buffer.concat(chunks.map(item => Buffer.from(item.audioBase64, 'base64')));
+    return { ...first, bytes, audioBase64: pcm.toString('base64') };
+  }
+
   private drain(generation: number) {
-    if (this.playback) return;
+    if (this.playback || (this.duplex && !this.captureReady)) return;
     const output = this.duplex ? new AbortController() : undefined;
     this.outputAbort = output;
     let closeAfterDrain = false;
     const task = (async () => {
       while (this.current(generation) && this.queueHead < this.queue.length) {
-        const delta = this.dequeuePlayback(); this.queuedBytes -= delta.bytes;
+        const delta = this.playbackBatch(); this.queuedBytes -= delta.bytes;
         const result = await this.options.audio.playRealtimeAudio(this.runtime!.sessionId, delta.audioBase64, delta.sampleRateHz, output?.signal).catch(error => {
           if (!output?.signal.aborted) throw error;
           return undefined;
@@ -369,6 +422,10 @@ export class RealtimeAudioController {
         if (!this.current(generation)) return;
         if (result.type === 'failed' || result.type === 'failed_without_resource') throw new Error(result.error.message);
         if (delta.itemId) this.playedItems.add(delta.itemId);
+      }
+      if (this.current(generation) && this.continuous && !this.completedTurn && this.queueHead >= this.queue.length) {
+        // GPT-Live has a continuous timeline with no response.done marker.
+        this.publish('listening', '正在聆听…');
       }
       if (this.current(generation) && this.completedTurn && this.queueHead >= this.queue.length) {
         this.completedTurn = false;
@@ -407,11 +464,12 @@ export class RealtimeAudioController {
     const release = this.releaseRuntime; this.releaseRuntime = undefined;
     this.offRuntime?.(); this.offRuntime = undefined; this.offDevice?.(); this.offDevice = undefined;
     this.outputAbort?.abort(); this.duplex = false;
+    this.continuous = false; this.captureReady = false;
     this.recording = undefined; this.singleTurn = false;
     clearTimeout(this.replyTimer);
     this.replyTimer = undefined;
     this.isolatedRecording = false;
-    this.capturing = false; this.queue = []; this.queueHead = 0; this.queuedBytes = 0; this.completedTurn = false; this.playedItems.clear(); this.playback = undefined;
+    this.capturing = false; this.queue = []; this.queueHead = 0; this.queuedBytes = 0; this.trailingSilenceMs = 0; this.completedTurn = false; this.playedItems.clear(); this.playback = undefined;
     if (runtime) {
       try { runtime.stopRealtimeAudio(); } catch { /* A disconnected runtime still needs device capture released. */ }
     }

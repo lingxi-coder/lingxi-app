@@ -88,7 +88,7 @@ pub(super) async fn start<F: Send + 'static>(
             let req = build_request(&model, pcm, request.question.as_deref())?;
             let options = sdk::RequestOptions {
                 protocol: Some(ProtocolFamily::OpenAiChat),
-                credential: Some(selected.credential.clone()),
+                credential: Some(selected.credential.service_token().ok_or(())?),
                 ..Default::default()
             };
             let mut encoded = String::new();

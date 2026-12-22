@@ -55,6 +55,47 @@ async function main() {
 
     webContents.debugger.attach('1.3');
     await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (new URL(url).searchParams.has('flow-retry')) {
+      const run = expression => webContents.executeJavaScript(expression);
+      const fixture = 'window.__composerDraftTest';
+      const panel = 'document.querySelector(\'[role="group"][aria-label="Flow Mode"]\')';
+      const retry = `[...${panel}.querySelectorAll('button')].find(b => b.textContent === 'Retry')`;
+      const choose = async (mode, ready) => {
+        await run(`${fixture}.savedMode('${mode}', ${ready})`);
+        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      };
+      await run(`document.querySelector('[aria-label="Turn On Flow Mode"]').click()`);
+      await waitFor(webContents, `${fixture}.audioOperationTypes().length === 1`);
+      await run(`${fixture}.failSilentListen()`);
+      await waitFor(webContents, `!!${retry} && document.body.textContent.includes('No speech recognized')`);
+      await run(`${retry}.click(); ${retry}?.click()`);
+      await waitFor(webContents, `${fixture}.audioOperationTypes().length === 2`);
+      assert.equal(await run(`document.body.textContent.includes('No speech recognized')`), false);
+      await run(`${fixture}.failSilentListen()`);
+      await waitFor(webContents, `!!${retry}`);
+      await choose('realtime', false);
+      await run(`${retry}.click()`);
+      await waitFor(webContents, `document.body.textContent.includes('Realtime voice is unavailable')`);
+      await choose('realtime', true);
+      assert.deepEqual(await run(`${fixture}.realtimeCommands()`), []);
+      assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), ['listen', 'listen']);
+      await run(`${panel}.querySelector('[aria-label="Retry Flow mode"]').click()`);
+      await waitFor(webContents, `${fixture}.realtimeCommands().length === 1 && ${panel}?.textContent.includes('Native realtime conversation')`);
+      await choose('agent', true);
+      await run(`${retry}.click()`);
+      await waitFor(webContents, `${fixture}.audioOperationTypes().length === 3 && ${panel}?.textContent.includes('Current Agent conversation')`);
+      assert.deepEqual(await run(`${fixture}.realtimeCommands()`), ['start', 'stop']);
+      await run(`${fixture}.failSilentListen()`);
+      await waitFor(webContents, `!!${retry}`);
+      await choose('realtime', true);
+      await run(`${fixture}.holdClose(); ${retry}.click()`);
+      await run(`${panel}.querySelector('[aria-label="Close Flow Mode"]').click(); ${fixture}.releaseClose()`);
+      await waitFor(webContents, `!${panel}`);
+      assert.deepEqual(await run(`${fixture}.realtimeCommands()`), ['start', 'stop'], 'Close during Retry revokes the pending microphone start');
+      assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), ['listen', 'listen', 'listen']);
+      process.stdout.write(JSON.stringify({ flowRetry: true }) + '\n');
+      return;
+    }
     const emptyState = await webContents.executeJavaScript(`(() => {
       const prompt = document.querySelector('[aria-label="Prompt"]');
       prompt.focus();

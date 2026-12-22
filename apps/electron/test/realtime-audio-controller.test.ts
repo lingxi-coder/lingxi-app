@@ -449,3 +449,86 @@ test('ordinary Chat voice binds the reviewed question without starting a microph
     await f.controller.stop();
   }
 });
+
+test('continuous playback waits for the pinned microphone and combines small frames without a turn commit', async () => {
+  const started = deferred<any>();
+  const f = setup({ startCapture: () => started.promise });
+  const config = audioConfigurationDefaults();
+  config.conversation.mode = 'realtime';
+  config.conversation.interaction = 'interruptible';
+  config.conversation.cloud = { binding: 'explicit_profile', profileId: 'openai-chatgpt', modelId: 'gpt-live-1.1-codex' };
+  await f.controller.start(config);
+  const live = { ...ready, continuousAudio: true, isolated: true, requestedProfileId: 'openai-chatgpt', model: 'gpt-live-1.1-codex' };
+  f.send(live); f.send(delta);
+  f.send({ ...delta, audioBase64: 'AQI=' }); f.send({ ...delta, audioBase64: 'AwQ=' });
+  assert.equal(f.captures(), 1);
+  assert.deepEqual(f.played, []);
+  started.resolve({ type: 'recording_started', handle: 'microphone' });
+  await tick();
+  assert.deepEqual(f.played, ['AQIDBA==']);
+  f.capture(chunk); await f.controller.commit();
+  assert.deepEqual(f.inputs.map(i => i.type), ['audio']);
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+  await tick(); await tick();
+  assert.equal(f.captures(), 1);
+  assert.equal(f.states.at(-1)?.phase, 'listening');
+  await f.controller.stop();
+  assert.equal(f.stops(), 1);
+});
+
+test('a different negotiated profile or model cannot start capture or change the explicit preference', async () => {
+  for (const mismatch of [{ model: 'gpt-realtime-2.1' }, { requestedProfileId: 'openai' }, { isolated: false }]) {
+    const f = setup(); const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    config.conversation.interaction = 'interruptible';
+    config.conversation.cloud = { binding: 'explicit_profile', profileId: 'gemini', modelId: 'gemini-live-duplex-1' };
+    await f.controller.start(config);
+    f.send({ ...ready, continuousAudio: true, isolated: true, model: 'gemini-live-duplex-1', requestedProfileId: 'gemini', ...mismatch });
+    await tick(); await tick();
+    assert.equal(f.captures(), 0);
+    assert.equal(f.states.at(-1)?.phase, 'failed');
+    assert.equal(f.starts.length, 1);
+    assert.deepEqual(f.starts[0].cloud, config.conversation.cloud);
+  }
+});
+
+test('continuous silence cannot fill the playback queue while a native play request is pending', async () => {
+  const f = setup();
+  const config = audioConfigurationDefaults();
+  config.conversation.interaction = 'interruptible';
+  await f.controller.start(config);
+  f.send({ ...ready, continuousAudio: true, isolated: true });
+  await tick();
+  const silent = { ...delta, audioBase64: Buffer.alloc(960, Buffer.from([1, 0, 255, 255])).toString('base64') };
+  f.send(silent);
+  assert.equal(f.played.length, 0);
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  for (let i = 0; i < 180; ++i) f.send(silent);
+  assert.equal(f.controller.pendingPlayback.durationMs, 200);
+  f.capture(chunk);
+  assert.equal(f.inputs[0].type, 'audio');
+  f.send({ ...delta, audioBase64: 'AwQ=' });
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+  await tick(); await tick();
+  assert.equal(f.played.at(-1), 'AwQ=');
+  assert.equal(f.states.at(-1)?.phase, 'listening');
+  assert.equal(f.stops(), 0);
+  await f.controller.stop();
+});
+
+test('an interruptible greeting waits for the microphone handle even on a turn-oriented provider', async () => {
+  const started = deferred<any>();
+  const f = setup({ startCapture: () => started.promise });
+  const config = audioConfigurationDefaults();
+  config.conversation.interaction = 'interruptible';
+  await f.controller.start(config);
+  f.send(ready);
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  assert.deepEqual(f.played, []);
+  started.resolve({ type: 'recording_started', handle: 'admitted' });
+  await tick();
+  assert.deepEqual(f.played, ['AQI=']);
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+  await f.controller.stop();
+  assert.equal(f.stops(), 1);
+});

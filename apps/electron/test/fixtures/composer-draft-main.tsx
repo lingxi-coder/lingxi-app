@@ -10,6 +10,7 @@ import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
 import { emptyRuntimeCenterState } from '../../src/renderer/bridge/runtimeCenterState';
 import { emptyConversation } from '../../src/renderer/bridge/conversation';
+import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
 import type { AudioOperationDto, AudioOperationResultDto } from '@lingxi/bridge-client';
 import {
   defaultNativeAudioSnapshot,
@@ -25,6 +26,7 @@ const projectPath = '/tmp/composer-draft-project';
 const openaiOAuthFixture = new URLSearchParams(location.search).has('openai-oauth');
 const mentionsFixture = new URLSearchParams(location.search).has('mentions');
 const slashHintsFixture = new URLSearchParams(location.search).has('slash-hints');
+const flowRetryFixture = new URLSearchParams(location.search).has('flow-retry');
 const suggestionFeedback: Array<{ sessionId: string; uuid: string; action: string }> = [];
 const suggestionContexts: Array<Record<string, unknown>> = [];
 const openedSettings: string[] = [];
@@ -46,6 +48,9 @@ let audioCancelCount = 0;
 let audioFinishCount = 0;
 const audioLeases = new Map<string, string>();
 const audioOwnerEvents: Array<{ action: string; sessionId?: string; leaseId?: string }> = [];
+const realtimeCommands: string[] = [];
+let heldClose: Promise<void> | undefined;
+let resumeClose: (() => void) | undefined;
 type AudioOwner = { sessionId: string; leaseId: string };
 
 function supportedAudioSnapshot() {
@@ -84,7 +89,7 @@ function cancelAudioOperation(owner?: AudioOwner): Promise<void> {
   if (owner) audioOwnerEvents.push({ action: 'cancel', ...owner });
   audioCancelCount += 1;
   settlePendingAudioListen?.({ type: 'failed', error: { kind: 'cancelled', message: 'fixture audio was cancelled' } });
-  return Promise.resolve();
+  return heldClose ?? Promise.resolve();
 }
 
 function finishAudioListen(owner?: AudioOwner): Promise<void> {
@@ -264,6 +269,9 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
 }
 
 function Fixture() {
+  const [voice, setVoice] = useState(audioConfigurationDefaults);
+  const [voiceRevision, setVoiceRevision] = useState(0);
+  const [realtimeReady, setRealtimeReady] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   const [planActive, setPlanActive] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -307,6 +315,15 @@ function Fixture() {
       audioCancelCount: () => audioCancelCount,
       audioFinishCount: () => audioFinishCount,
       audioOwnerEvents: () => [...audioOwnerEvents],
+      failSilentListen: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } }),
+      savedMode: (mode, ready) => {
+        setVoice(current => ({ ...current, conversation: { ...current.conversation, mode } }));
+        setVoiceRevision(current => current + 1);
+        setRealtimeReady(ready);
+      },
+      holdClose: () => { heldClose = new Promise(resolve => { resumeClose = resolve; }); },
+      releaseClose: () => { resumeClose?.(); heldClose = undefined; resumeClose = undefined; },
+      realtimeCommands: () => [...realtimeCommands],
       setModels: (next) => setModels(next === 'all' ? ALL_MODELS : next),
       modelRefreshCount: () => modelRefreshCount,
       setReady,
@@ -318,6 +335,19 @@ function Fixture() {
     return () => { delete window.__composerDraftTest; };
   }, []);
 
+  const bridge = bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive);
+  if (flowRetryFixture) {
+    Object.assign(bridge.bootstrap.settings, { voice, voiceRevision });
+    bridge.audioSnapshot.realtimeReadiness = { supported: true, ready: realtimeReady };
+    Object.assign(bridge, {
+      audioRequest: async (command: NativeAudioCommand) => audioResponse(command),
+      audioRealtimeState: { phase: 'failed', detail: 'test connection closed' },
+      audioRealtimeCommand: async (command: string) => {
+        if (audioLeases.size) throw new Error('The old Agent microphone is still retained');
+        realtimeCommands.push(command);
+      },
+    });
+  }
   return (
     <Theme.Provider value={tokens(theme === 'dark')}>
       {/*
@@ -331,7 +361,7 @@ function Fixture() {
         <aside data-testid="fixture-sidebar" style={{ width: sidebarWidth, flexShrink: 0, background: '#101014' }} />
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
           <BetaComposer
-            bridge={{ ...bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive),
+            bridge={{ ...bridge,
               fusionCatalogEvent: { type: 'fusion_catalog', catalog_json: JSON.stringify({
                 scopes: (['user', 'project', 'local'] as const).map((scope) => ({ scope, admitted: fusionAdmission[scope], path: `/fixture/${scope}/settings.json`, revision: 'r1',
                   strategies: [{ id: 'shared', name: '代码审查', config: {} }], default_strategy_id: null, globals: {}, diagnostic: null })),
@@ -386,6 +416,11 @@ declare global {
       audioCancelCount(): number;
       audioFinishCount(): number;
       audioOwnerEvents(): Array<{ action: string; sessionId?: string; leaseId?: string }>;
+      failSilentListen(): void;
+      savedMode(mode: 'agent' | 'realtime', ready: boolean): void;
+      holdClose(): void;
+      releaseClose(): void;
+      realtimeCommands(): string[];
       setModels(models: string[] | 'all'): void;
       modelRefreshCount(): number;
       setReady(ready: boolean): void;

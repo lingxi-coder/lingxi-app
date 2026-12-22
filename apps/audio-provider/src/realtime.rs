@@ -128,6 +128,7 @@ impl Drop for CompletionGuard {
 }
 
 mod chat_reply;
+mod continuous;
 /// One native capture/playback owner. Dropping it cancels tools and closes transport.
 pub struct NativeRealtimeSession {
     input: mpsc::Sender<RealtimeAgentInput>,
@@ -174,6 +175,32 @@ pub(crate) async fn prepare_provider_realtime(
         .audio()
         .capabilities(&route)
         .map_err(|_| failure("unsupported", "selected audio profile is unavailable"))?;
+    let model_descriptor = caps
+        .model(
+            sdk::audio::AudioOperation::NativeRealtime,
+            request.cloud.model_id.as_deref(),
+        )
+        .map_err(|_| {
+            failure(
+                "unsupported",
+                "selected native realtime audio model is unavailable",
+            )
+        })?;
+    let model_id = model_descriptor
+        .id
+        .as_deref()
+        .ok_or_else(|| failure("unsupported", "missing realtime model"))?;
+    let duplex = request.interaction.as_deref() == Some("interruptible");
+    if !supports_voice_interaction(model_id, duplex) {
+        return Err(failure(
+            "needs_configuration",
+            if duplex {
+                "this model requires turn-based conversation"
+            } else {
+                "this model requires interruptible conversation"
+            },
+        ));
+    }
     // The media-attachment route is always Agent-owned. Only native hosts can
     // create a standalone session; never reinterpret a failed Agent request.
     let isolated = allow_standalone
@@ -182,21 +209,18 @@ pub(crate) async fn prepare_provider_realtime(
                 request.interaction.as_deref(),
                 Some("isolated" | "interruptible")
             )
-            || matches!(caps.provider_id.as_str(), "zhipu" | "qwen"));
+            || !supports_agent_audio(model_id));
     if isolated {
-        if caps.native_realtime_contract.is_none()
-            || (request.interaction.as_deref() == Some("interruptible")
-                && caps.provider_id == "google")
-        {
+        if caps.native_realtime_contract.is_none() {
             return Err(failure(
                 "unsupported",
-                "standalone audio requires manual turns",
+                "this profile has no standalone realtime adapter",
             ));
         }
         prepared.history.clear();
         prepared.instructions.clear();
         prepared.tools.clear();
-    } else if !caps.agent_conversation {
+    } else if !caps.agent_conversation || !supports_agent_audio(model_id) {
         return Err(failure(
             "unsupported",
             "selected profile lacks the native Agent realtime contract",
@@ -213,17 +237,7 @@ pub(crate) async fn prepare_provider_realtime(
             "this provider requires turn-based capture because audio truncation is unavailable",
         ));
     }
-    let model_descriptor = caps
-        .model(
-            sdk::audio::AudioOperation::NativeRealtime,
-            request.cloud.model_id.as_deref(),
-        )
-        .map_err(|_| {
-            failure(
-                "unsupported",
-                "selected native realtime audio model is unavailable",
-            )
-        })?;
+
     if let Some(voice) = request.voice.as_deref() {
         if !model_descriptor
             .voices
@@ -304,7 +318,44 @@ pub(crate) async fn prepare_provider_realtime(
             voice: request.voice.clone(),
             instructions: (!isolated).then_some(instructions),
         };
-        if isolated {
+        let credential = match credential {
+            llm_runtime::services::AudioCredential::Codex(login)
+                if isolated && model_id == sdk::providers::openai::codex_voice::MODEL =>
+            {
+                let peer = crate::voice_peer::Peer::create().await?;
+                // The remote identity is conversation-local, unrelated to the project or file path.
+                return sdk::providers::openai::codex_voice::connect(
+                    &snapshot,
+                    &route,
+                    login,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &uuid::Uuid::new_v4().to_string(),
+                    &uuid::Uuid::new_v4().to_string(),
+                    Box::new(peer),
+                    transport.as_ref(),
+                    RealtimeLimits::default(),
+                )
+                .await;
+            }
+            llm_runtime::services::AudioCredential::Codex(_) => {
+                return Err(RealtimeError::InvalidConfig {
+                    message: "wrong voice binding".into(),
+                })
+            }
+            llm_runtime::services::AudioCredential::Service(key) => key,
+        };
+        if isolated && caps.provider_id == "xai" {
+            connect_grok_audio(
+                &snapshot,
+                &route,
+                config,
+                credential,
+                transport,
+                RealtimeLimits::default(),
+                duplex,
+            )
+            .await
+        } else if isolated {
             connect_isolated_audio_in(
                 &snapshot,
                 &route,
@@ -340,7 +391,8 @@ pub(crate) async fn prepare_provider_realtime(
     let output_format_json = format_json(&connected.output_format)?;
     let model_id = connected.model.clone();
     let completion_boundary = match (caps.provider_id.as_str(), model_id.as_str()) {
-        ("zhipu" | "qwen", _) if isolated => RealtimeCompletionBoundary::ExplicitResponse,
+        // Standalone calls use their own driver, never the Agent completion parser.
+        (_, _) if isolated => RealtimeCompletionBoundary::ExplicitResponse,
         ("openai", _) => RealtimeCompletionBoundary::ExplicitResponse,
         ("google", "gemini-3.8-live") => RealtimeCompletionBoundary::Gemini38,
         _ => {
@@ -354,6 +406,7 @@ pub(crate) async fn prepare_provider_realtime(
         "type":"session_ready","isolated":isolated,
         "requestedProfileId":prepared.audio_profile_name,
         "model":model_id,
+        "continuousAudio":duplex && (requires_continuous_audio(&model_id) || caps.provider_id=="xai"),
         "profileId":route.profile_name,
         "accountScope":route.account_scope,
         "inputFormat":input_format_json,
@@ -419,6 +472,9 @@ async fn run_isolated(
 ) -> Result<orchestrator::RealtimeAgentEnd, orchestrator::OrchestratorError> {
     use orchestrator::{OrchestratorError, RealtimeAgentEnd as End};
     let invalid = || OrchestratorError::Internal("standalone audio protocol error".into());
+    if duplex && (requires_continuous_audio(model) || model.starts_with("grok-voice-")) {
+        return continuous::run(run, model).await;
+    }
     let mut ready = false;
     let mut current: Option<String> = None;
     use crate::duplex::{Action, Detector};
@@ -1483,7 +1539,7 @@ mod tests {
         assert_eq!(body["messages"][0]["content"][1]["text"], "describe");
         assert_eq!(body["audio"]["format"], "pcm16");
     }
-    fn prepared() -> orchestrator::RealtimeAgentContext {
+    pub(super) fn prepared() -> orchestrator::RealtimeAgentContext {
         orchestrator::RealtimeAgentContext {
             session_id: "current-session".into(),
             attachment_id: None,

@@ -4325,31 +4325,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "指定服务或使用 GLM、Qwen 实时模型时，将开启独立会话。只发送本次语音，不带原聊天、项目或工具。模型直接回复语音，可能计费。"
+            "value": "指定语音服务、选择“随时打断”或使用 GLM、千问、Grok 时将开启独立会话。语音会发送给所选服务，可能计费。不会发送原聊天、项目或工具。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "指定服務或使用 GLM、Qwen 即時模型時，將開啟獨立對話。只傳送本次語音，不含原對話、專案或工具。模型直接語音回覆，可能收費。"
+            "value": "指定語音服務、選擇「隨時打斷」或使用 GLM、千問、Grok 時會開啟獨立對話。語音會傳送至所選服務，可能收費。原對話、專案和工具不會傳送。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choosing a specific profile or using GLM or Qwen realtime starts a separate voice chat. No chat history, project or tools are shared. The model replies in audio. Charges may apply."
+            "value": "Choosing a specific voice provider, Interruptible mode, GLM, Qwen, or Grok starts a separate conversation. Audio goes to the selected service and may incur charges. Chat history, projects, and tools stay private."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "サービスを指定するか GLM または Qwen のリアルタイムモデルを使うと、独立した会話を開始します。履歴、プロジェクト、ツールは共有しません。モデルが音声で応答し、料金が発生する場合があります。"
+            "value": "音声サービスを指定するか、割り込み可能なモード、GLM、Qwen、Grok を選ぶと、独立した会話が始まります。音声は選択したサービスに送信され、料金が発生する場合があります。元の履歴、プロジェクト、ツールは共有されません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "서비스를 지정하거나 GLM 또는 Qwen 실시간 모델을 사용하면 별도 대화를 시작합니다. 기록, 프로젝트, 도구는 공유하지 않습니다. 모델이 음성으로 응답하며 요금이 부과될 수 있습니다."
+            "value": "음성 서비스를 지정하거나 중단 가능 모드, GLM, Qwen, Grok을 선택하면 별도 대화가 시작됩니다. 음성은 선택한 서비스로 전송되며 요금이 부과될 수 있습니다. 기존 대화, 프로젝트, 도구는 공유되지 않습니다."
           }
         }
       }
@@ -5345,31 +5345,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "轮流对话会在回复播放期间暂停输入；随时打断要求提供商支持音频历史截断。"
+            "value": "轮流对话会在播放时暂停麦克风。选择“随时打断”后，麦克风在播放期间保持开启。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "輪流對話會在回覆播放期間暫停輸入；隨時打斷要求提供商支援音訊歷史截斷。"
+            "value": "輪流對話會在播放時暫停麥克風。選擇「隨時打斷」後，播放時麥克風會保持開啟。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Turn-based conversation pauses input during playback. Interruptible conversation requires provider audio history truncation."
+            "value": "Turn-based mode pauses the microphone during playback. Interruptible mode keeps it on while the model speaks."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "交互の会話では再生中に入力を停止します。割り込みには音声履歴の切り詰めが必要です。"
+            "value": "交互の会話では再生中にマイクが一時停止します。割り込み可能なモードでは再生中もマイクがオンになります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "차례 대화에서는 재생 중 입력이 일시 중지됩니다. 중단 가능한 대화에는 음성 기록 자르기가 필요합니다."
+            "value": "차례 대화는 재생 중에 마이크를 일시 중지합니다. 중단 가능 모드는 모델이 말하는 동안에도 마이크가 켜져 있습니다."
           }
         }
       }

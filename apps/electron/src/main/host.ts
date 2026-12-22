@@ -2221,7 +2221,9 @@ export class HostController {
           throw new Error('another conversation owns realtime audio');
         }
         const configuration = this.settings.getPublic().voice;
-        if (!configuration) throw new Error('configure realtime audio before starting');
+        if (!configuration || (!recording && configuration.conversation.mode !== 'realtime')) {
+          throw new Error('configure realtime audio before starting');
+        }
         const revision = this.settings.getPublic().voiceRevision ?? 0;
         if (recording && (this.realtimeAudioController.sessionId || this.audioFlowLeases.has(event.sender) ||
             (!recording.chatVoice && (configuration.conversation.mode !== 'realtime' || recording.revision !== revision)) ||

@@ -131,7 +131,7 @@ struct PinnedCredentialSource {
 
 struct SelectedCredentialSource {
     authority: llm_runtime::services::ProviderServices,
-    selected: tokio::sync::Mutex<llm_runtime::services::SelectedServiceAccount>,
+    selected: tokio::sync::Mutex<llm_runtime::services::SelectedAudioAccount>,
     scheduled_guard: Option<ScheduledRouteGuard>,
 }
 #[async_trait]
@@ -154,7 +154,12 @@ impl CloudAudioCredentialSource for SelectedCredentialSource {
             ));
         }
         Ok(sdk::RequestOptions {
-            credential: Some(selected.credential.clone()),
+            credential: Some(selected.credential.service_token().ok_or_else(|| {
+                AudioError::new(
+                    AudioErrorKind::Unavailable,
+                    "account does not authorize this audio operation",
+                )
+            })?),
             account_scope: Some(selected.account_scope.clone()),
             total_timeout: context
                 .timeout_budget_ms

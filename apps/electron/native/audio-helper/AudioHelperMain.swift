@@ -1230,7 +1230,7 @@ func recognizerAvailability(for language: String) -> Bool {
     return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
 }
 
-func availableVoices(root: URL) -> [HelperVoiceOption] {
+func availableVoices(root: URL, systemVoices: [AVSpeechSynthesisVoice]) -> [HelperVoiceOption] {
     var voices: [HelperVoiceOption] = [
         HelperVoiceOption(
             id: "system:default",
@@ -1242,7 +1242,7 @@ func availableVoices(root: URL) -> [HelperVoiceOption] {
             networkRequired: false
         ),
     ]
-    voices.append(contentsOf: AVSpeechSynthesisVoice.speechVoices().map { voice in
+    voices.append(contentsOf: systemVoices.map { voice in
         HelperVoiceOption(
             id: "system:\(voice.identifier)",
             label: voice.name,
@@ -2580,6 +2580,11 @@ actor ModelStore {
 
 typealias HelperAudioOperationExecutor = @Sendable (_ operation: String, _ cancellation: AudioCancellationFlag) async throws -> HelperEngineResult?
 
+func matchesDuplexCapture(handle: String, owner: HelperAudioOwner, recordingHandle: String?,
+                          recordingOwner: HelperAudioOwner?, streamsPCM: Bool) -> Bool {
+    streamsPCM && owner.type == "session" && owner == recordingOwner && !handle.isEmpty && handle == recordingHandle
+}
+
 func allowsAutomaticSpeechFallback(_ route: AudioRouteResolution) -> Bool {
     route.requested.source == .automatic && route.requested.voice == nil
 }
@@ -2652,6 +2657,7 @@ actor HelperStateStore {
         let closeContext: HelperAudioCloseContext?
         let targetRecordingOrigin: HelperAudioOperationIdentity?
         let targetRecordingHandle: String?
+        var listenSession: ListeningSession?
     }
 
     private struct ActiveListenContext {
@@ -2703,6 +2709,9 @@ actor HelperStateStore {
     // A not-admitted outcome is not a close receipt until the scheduler has
     // joined the task which produced it. Preserve its exact identity for that join.
     private var archivedNotAdmitted: [String: ActiveAudioOperation] = [:]
+    // The host may request the exact close after receiving a failed listen.
+    // Keep only its identity and ownership metadata, never the recorded samples.
+    private var archivedClosedListens: [String: ActiveAudioOperation] = [:]
     private var acknowledgedCaptures = Set<String>()
     private var archivedStopOperations: [String: ActiveAudioOperation] = [:]
     private var completedCloseReceipts: [String: HelperAudioCloseReceipt] = [:]
@@ -2751,6 +2760,10 @@ actor HelperStateStore {
             mediaCaptureActive = false
             mediaPlaybackActive = false
         }
+        // Publishing a result is part of operation teardown. Query macOS once per
+        // snapshot so bursts of audio responses do not repeat expensive probes.
+        let systemVoices = AVSpeechSynthesisVoice.speechVoices()
+        let recognizerReady = recognizerAvailability(for: resolvedLanguage(nil, configuration: configuration))
         return HelperSnapshot(
             helper: .init(state: "running", message: message ?? helperMessage, instanceId: helperInstance),
             permissions: .init(
@@ -2760,12 +2773,15 @@ actor HelperStateStore {
             owner: owner,
             activity: activity,
             localeTag: currentLocaleTag(),
-            recognizerAvailable: recognizerAvailability(for: resolvedLanguage(nil, configuration: configuration)),
+            recognizerAvailable: recognizerReady,
             recognition: recognitionSnapshot,
             playback: playbackSnapshot,
-            voices: availableVoices(root: storageRoot),
+            voices: availableVoices(root: storageRoot, systemVoices: systemVoices),
             models: await models.snapshots(),
-            capabilities: await audioCapabilities(speechStatus: speechStatus, configuration: configuration),
+            capabilities: await audioCapabilities(
+                speechStatus: speechStatus, configuration: configuration,
+                recognizerReady: recognizerReady, systemVoiceIDs: systemVoices.map(\.identifier)
+            ),
             configurationRevision: revision ?? audioConfigurationRevision,
             currentOperation: activeRequestIdentity.flatMap { identity in
                 activeRequestOwner.map { HelperAudioCurrentOperation(identity: identity, owner: $0) }
@@ -3033,18 +3049,25 @@ actor HelperStateStore {
         return true
     }
 
-    private func audioCapabilities(speechStatus: SFSpeechRecognizerAuthorizationStatus, configuration: AudioConfigurationV4) async -> HelperAudioCapabilities {
+    private func audioCapabilities(
+        speechStatus: SFSpeechRecognizerAuthorizationStatus,
+        configuration: AudioConfigurationV4,
+        recognizerReady: Bool,
+        systemVoiceIDs: [String]
+    ) async -> HelperAudioCapabilities {
         let microphone = Self.microphonePermissionState()
         let language = resolvedLanguage(nil, configuration: configuration)
         let recognitionRoute = await resolveRecognitionRoute(
             configuration: configuration,
             language: language,
-            speechStatus: speechStatus
+            speechStatus: speechStatus,
+            recognizerReady: recognizerReady
         )
         let speechRoute = await resolveSpeechRoute(
             configuration: configuration,
             language: language,
-            voiceOverride: nil
+            voiceOverride: nil,
+            systemVoiceIDs: systemVoiceIDs
         )
         func readinessState(for route: AudioRouteResolution) -> String {
             switch route.status {
@@ -3285,14 +3308,7 @@ actor HelperStateStore {
             speechTask?.cancel()
             let cancelledSpeech = activeSpeech
             if let cancelledSpeech { await MainActor.run { cancelledSpeech.stop() } }
-            if speechIdentity == identity, activeSpeech === cancelledSpeech {
-                self.activeSpeech = nil
-                self.speechIdentity = nil
-                if self.owner == activeOperations[key]?.owner.helperOwner {
-                    self.owner = nil
-                    self.activity = "idle"
-                }
-            }
+            if speechIdentity == identity, activeSpeech === cancelledSpeech { clearPhysicalLease(identity: identity) }
         }
         if activeRequestIdentity == identity {
             self.activeRequestIdentity = nil
@@ -3312,7 +3328,7 @@ actor HelperStateStore {
         let key = helperAudioIdentityKey(identity)
         if verifiedCancellations[context.flightID] != nil { return }
         guard verifiedCancellations.count < 512 else { return }
-        let active = activeOperations[key] ?? archivedStopOperations[key] ?? archivedNotAdmitted[key]
+        let active = activeOperations[key] ?? archivedStopOperations[key] ?? archivedNotAdmitted[key] ?? archivedClosedListens[key]
         let isRecording = recordingOriginIdentity == identity && recordingOwner == requestOwner && recordingCloseContext == context
         let archived = archivedCaptures[key]
         let hasArchive = archived?.owner == requestOwner && archived?.context == context
@@ -3348,6 +3364,9 @@ actor HelperStateStore {
             let rejected = archivedNotAdmitted[key]
             if settled, rejected?.identity == identity, rejected?.owner == requestOwner, rejected?.closeContext == context {
                 disposition = "not_admitted"
+            } else if settled, flight.operation == "listen", let closed = archivedClosedListens[key],
+                      closed.identity == identity, closed.owner == requestOwner, closed.closeContext == context {
+                disposition = "closed"
             } else if settled && flight.operation == "start_recording", let session = flight.session,
                       await session.closeCallbacksDrained(), listeningIdentity != identity,
                       recordingOriginIdentity != identity {
@@ -3381,6 +3400,9 @@ actor HelperStateStore {
         let key = helperAudioIdentityKey(identity)
         if let rejected = archivedNotAdmitted[key], rejected.owner == owner, rejected.closeContext == context {
             archivedNotAdmitted.removeValue(forKey: key)
+        }
+        if let closed = archivedClosedListens[key], closed.owner == owner, closed.closeContext == context {
+            archivedClosedListens.removeValue(forKey: key)
         }
         if let stop = archivedStopOperations[key], stop.owner == owner, stop.closeContext == context {
             archivedStopOperations.removeValue(forKey: key)
@@ -3582,6 +3604,16 @@ actor HelperStateStore {
             result = .failed(kind: Self.errorKind(for: failure), message: failure.message)
             failureToPublish = failure
         }
+        // Finalization can release the input before offline decoding discovers
+        // that there is no transcript. Verify the actual stopped session even
+        // if another capture has since taken its place.
+        if operationName == "listen", failureToPublish != nil, var operation = activeOperations[identityKey],
+           operation.closeContext != nil, let session = operation.listenSession,
+           await session.closeCallbacksDrained(), listeningIdentity != identity,
+           reservedPhysicalIdentity != identity, archivedClosedListens.count < 512 {
+            operation.listenSession = nil
+            archivedClosedListens[identityKey] = operation
+        }
         finishingOperations.insert(identityKey)
         let finishedOperation = activeOperations.removeValue(forKey: identityKey)
         if operationName == "stop_recording", completedCloseReceipts[identityKey] == nil,
@@ -3592,7 +3624,7 @@ actor HelperStateStore {
             activeRequestIdentity = recordingOriginIdentity
             activeRequestOwner = recordingOriginIdentity == nil ? nil : recordingOwner
         }
-        if (operationName == "start_recording" || operationName == "play"), failureToPublish != nil,
+        if (operationName == "start_recording" || operationName == "play" || operationName == "listen"), failureToPublish != nil,
            operationExecutor == nil, !nativeResourceAdmissions.contains(identityKey),
            let finishedOperation, finishedOperation.closeContext != nil, archivedNotAdmitted.count < 512 {
             archivedNotAdmitted[identityKey] = finishedOperation
@@ -3864,7 +3896,8 @@ actor HelperStateStore {
                   let rate = operation["sample_rate_hz"] as? NSNumber, (8_000...768_000).contains(rate.intValue) else {
                 throw HelperError.invalidRequest("play requires bounded mono PCM16 and a valid sample rate")
             }
-            let session = try await startPhysicalPlayback(identity: identity, owner: requestOwner)
+            let session = try await startPhysicalPlayback(identity: identity, owner: requestOwner,
+                                                          duplexCaptureHandle: operation["duplex_capture_handle"] as? String)
             let startedAt = Date()
             do {
                 try cancellation.check()
@@ -3978,32 +4011,30 @@ actor HelperStateStore {
 
     private func recognitionSystemReadiness(
         language: String,
-        status: SFSpeechRecognizerAuthorizationStatus? = nil
+        status: SFSpeechRecognizerAuthorizationStatus? = nil,
+        recognizerReady: Bool? = nil
     ) -> AudioReadiness {
         switch status ?? SFSpeechRecognizer.authorizationStatus() {
         case .notDetermined: return .permissionRequired
         case .denied, .restricted: return .denied
         case .authorized:
-            return recognizerAvailability(for: language) ? .available : .unavailable
+            return (recognizerReady ?? recognizerAvailability(for: language)) ? .available : .unavailable
         @unknown default: return .unavailable
         }
-    }
-
-    private func speechSystemReadiness() -> AudioReadiness {
-        AVSpeechSynthesisVoice.speechVoices().isEmpty ? .unavailable : .available
     }
 
     private func resolveRecognitionRoute(
         configuration: AudioConfigurationV4,
         language: String,
-        speechStatus: SFSpeechRecognizerAuthorizationStatus? = nil
+        speechStatus: SFSpeechRecognizerAuthorizationStatus? = nil,
+        recognizerReady: Bool? = nil
     ) async -> AudioRouteResolution {
         let models = await offlineModelAvailability()
         return resolveAudioRoute(AudioRouteRequest(
             kind: .recognition,
             preference: configuration.recognition,
             language: language,
-            systemStatus: recognitionSystemReadiness(language: language, status: speechStatus),
+            systemStatus: recognitionSystemReadiness(language: language, status: speechStatus, recognizerReady: recognizerReady),
             offlineModels: models
         ))
     }
@@ -4011,10 +4042,11 @@ actor HelperStateStore {
     private func resolveSpeechRoute(
         configuration: AudioConfigurationV4,
         language: String,
-        voiceOverride: AudioVoiceSelection?
+        voiceOverride: AudioVoiceSelection?,
+        systemVoiceIDs: [String]? = nil
     ) async -> AudioRouteResolution {
         let models = await offlineModelAvailability()
-        let systemVoices = AVSpeechSynthesisVoice.speechVoices()
+        let voiceIDs = systemVoiceIDs ?? AVSpeechSynthesisVoice.speechVoices().map(\.identifier)
         let preference = AudioSpeechPreference(
             source: configuration.speech.source,
             offlineModelId: configuration.speech.offlineModelId,
@@ -4024,9 +4056,9 @@ actor HelperStateStore {
             kind: .speech,
             preference: preference,
             language: language,
-            systemStatus: speechSystemReadiness(),
+            systemStatus: voiceIDs.isEmpty ? .unavailable : .available,
             offlineModels: models,
-            systemVoiceIds: systemVoices.map(\.identifier),
+            systemVoiceIds: voiceIDs,
             voiceOverride: voiceOverride
         ))
     }
@@ -4139,6 +4171,14 @@ actor HelperStateStore {
         }
     }
 
+    // Keep the capture tied to the request through off-device or offline
+    // finalization, even after the physical microphone lease is released.
+    func trackListenSession(_ session: ListeningSession, identity: HelperAudioOperationIdentity) {
+        let key = helperAudioIdentityKey(identity)
+        guard activeOperations[key]?.operation == "listen", activeOperations[key]?.listenSession == nil else { return }
+        activeOperations[key]?.listenSession = session
+    }
+
     private func startCapture(
         identity: HelperAudioOperationIdentity,
         owner requestOwner: HelperAudioOwner,
@@ -4206,6 +4246,8 @@ actor HelperStateStore {
         if recordingOriginIdentity == identity, let context = recordingCloseContext, let handle = recordingHandle {
             archivedCaptures[helperAudioIdentityKey(identity)] = ArchivedCapture(identity: identity, owner: requestOwner,
                                                                                  context: context, handle: handle, session: session)
+        } else {
+            trackListenSession(session, identity: identity)
         }
         // Publish the provisional capture lease before starting the engine: AVAudioEngine
         // may deliver an oversized first buffer before `start()` returns to this actor.
@@ -4370,7 +4412,7 @@ actor HelperStateStore {
             await publishOwnerChanged()
             await publishSnapshotChanged()
             if let error = captured.4 { throw error }
-            return .status(recording: false, playing: false)
+            return .status(recording: false, playing: speechIdentity != nil)
         }
         let payload = try finalizeStoppedRecording(
             ownsCurrentLease: stillOwnsRecording,
@@ -4481,10 +4523,11 @@ actor HelperStateStore {
         } catch {
             listenWaiters.removeValue(forKey: key)
             activeListenContexts.removeValue(forKey: key)
-            listenFinalizers.removeValue(forKey: key)
+            let finalizer = listenFinalizers.removeValue(forKey: key)
             removePendingListenFinish(key)
-            if let selectedModel { await models.release(modelID: selectedModel) }
             await stopCaptureIfCurrent(identity: identity)
+            _ = await finalizer?.result
+            if let selectedModel { await models.release(modelID: selectedModel) }
             throw error
         }
     }
@@ -4575,11 +4618,23 @@ actor HelperStateStore {
         activeOperations[helperAudioIdentityKey(identity)]?.cancellation
     }
 
-    private func startPhysicalPlayback(identity: HelperAudioOperationIdentity, owner requestOwner: HelperAudioOwner) async throws -> PlaybackSession {
-        try ensureCurrent(identity)
-        try reservePhysical(identity: identity, owner: requestOwner.helperOwner, activity: "speaking")
-        nativeResourceAdmissions.insert(helperAudioIdentityKey(identity))
+    private func startPhysicalPlayback(identity: HelperAudioOperationIdentity, owner requestOwner: HelperAudioOwner,
+                                       duplexCaptureHandle: String? = nil) async throws -> PlaybackSession {
         let session = await MainActor.run { PlaybackSession() }
+        try ensureCurrent(identity)
+        if let duplexCaptureHandle {
+            // Keep the original input reservation intact. A second output,
+            // a stale recording, or another owner must never use this path.
+            guard matchesDuplexCapture(handle: duplexCaptureHandle, owner: requestOwner, recordingHandle: recordingHandle,
+                                       recordingOwner: recordingOwner, streamsPCM: recordingStreamsPCM),
+                  let origin = recordingOriginIdentity, listeningIdentity == origin, reservedPhysicalIdentity == origin,
+                  activeSession != nil, owner == requestOwner.helperOwner, speechIdentity == nil, systemRenderIdentity == nil else {
+                throw HelperError.busy("the realtime microphone no longer belongs to this playback")
+            }
+        } else {
+            try reservePhysical(identity: identity, owner: requestOwner.helperOwner, activity: "speaking")
+        }
+        nativeResourceAdmissions.insert(helperAudioIdentityKey(identity))
         activeSpeech = session
         speechIdentity = identity
         speechRenderOwner = requestOwner
@@ -4923,7 +4978,7 @@ actor HelperStateStore {
             reservedPhysicalIdentity = nil
             reservedPhysicalOwner = nil
         }
-        if owner == expectedOwner {
+        if owner == expectedOwner && speechIdentity == nil {
             owner = nil
             activity = "idle"
         }
@@ -5385,6 +5440,7 @@ func handleHelperInputEnvelope(_ parsed: [String: Any], state: HelperStateStore)
         return
     }
     var operation = request["operation"] as? [String: Any] ?? [:]
+    operation["duplex_capture_handle"] = parsed["duplexCaptureHandle"] as? String
     operation["dictation"] = parsed["dictation"] as? Bool == true
     if parsed["streamPcm"] as? Bool == true, operation["type"] as? String == "start_recording" { operation["stream_pcm"] = true }
     let configuration = AudioConfigurationNormalizer.normalize(parsed["configuration"])

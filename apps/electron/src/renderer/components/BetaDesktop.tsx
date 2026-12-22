@@ -1923,6 +1923,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   const flowControllerRef = useRef<VoiceFlowController | null>(null);
   const flowOwnerSessionId = useRef<string | null>(null);
   const flowOwnerMode = useRef<'realtime' | 'standard' | null>(null);
+  const flowDuplex = useRef(false);
   const closingAudio = useRef(false);
   const flowLeaseId = useRef<string | null>(null);
   const flowStartGeneration = useRef(0);
@@ -2641,16 +2642,16 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   };
 
   const stopFlowMode = useCallback(async () => {
+    const generation = ++flowStartGeneration.current;
     if (closingAudio.current) return;
     closingAudio.current = true;
-    flowStartGeneration.current += 1;
     const ownerMode = flowOwnerMode.current;
     const ownerSessionId = flowOwnerSessionId.current;
     const leaseId = flowLeaseId.current;
     try {
       if (ownerMode === 'realtime') await bridge.audioRealtimeCommand('stop');
       else if (ownerMode === 'standard') {
-        await flowControllerRef.current?.stop();
+        if (flowControllerRef.current && !await flowControllerRef.current.stop()) return;
         if (ownerSessionId && leaseId) await bridge.audioRetainFlow(ownerSessionId, leaseId, false);
       }
       if (flowOwnerSessionId.current === ownerSessionId && flowLeaseId.current === leaseId) {
@@ -2658,6 +2659,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
         flowOwnerMode.current = null;
         flowLeaseId.current = null;
         setFlowMode(false);
+        return generation;
       }
     } catch {
       // Retain the UI owner so another call cannot start on a missing close acknowledgement.
@@ -2667,7 +2669,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
 
   const startFlowMode = useCallback(async (recording?: RecordedTurn) => {
     const sessionId = activeAudioSessionId.current;
-    if (!sessionId) return;
+    if (!sessionId || closingAudio.current) return;
     if (botSpeaking || flowOwnerSessionId.current || standardListeningRef.current || dictationLease.current || autoplayOwner.current) {
       setAudioGuidance(audioSetupGuidance('unavailable', 'Another conversation owns the audio session.'));
       return;
@@ -2679,6 +2681,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     let retained = false;
     flowOwnerSessionId.current = sessionId;
     flowOwnerMode.current = realtime ? 'realtime' : 'standard';
+    flowDuplex.current = !recording && realtime && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible';
     flowLeaseId.current = realtime ? null : leaseId;
     setRecordedTurn(!!recording);
     setFlowMode(true);
@@ -2698,11 +2701,22 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     }
   }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow]);
 
-  const retryFlowMode = useCallback(() => {
-    if (!flowModeRef.current) { void startFlowMode(); return; }
-    if (flowOwnerMode.current === 'realtime') void bridge.audioRealtimeCommand('start').catch(() => undefined);
-    else void flowControllerRef.current?.retry();
-  }, [bridge.audioRealtimeCommand, startFlowMode]);
+  const retryFlowMode = async () => {
+    const sessionId = flowOwnerSessionId.current;
+    if (recordedTurn || closingAudio.current || !sessionId || sessionId !== activeAudioSessionId.current) return;
+    const { revision } = voicePrefsRef.current;
+    if (!canStartAudio(conversationAudioGate)) {
+      setAudioGuidance(blockedAudioGuidance(conversationAudioGate, () => bridge.audioRequest({ type: 'get_snapshot' })));
+      return;
+    }
+    setAudioGuidance(null);
+    // Resolve the saved route only after the old owner has confirmed close.
+    // Another Stop, navigation or a settings edit revokes this gesture.
+    const generation = await stopFlowMode();
+    if (generation !== flowStartGeneration.current || flowOwnerSessionId.current || document.hidden ||
+        sessionId !== activeAudioSessionId.current || voicePrefsRef.current.revision !== revision) return;
+    await startFlowMode();
+  };
 
   useEffect(() => {
     if (!audio) {
@@ -2755,11 +2769,11 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
 
   useEffect(() => {
     const state = bridge.audioRealtimeState;
-    if (flowMode && voicePrefs.conversation.mode === 'realtime'
+    if (flowMode && flowOwnerMode.current === 'realtime'
       && (state.phase === 'failed' || state.phase === 'configurationRequired')) {
       setAudioGuidance(audioSetupGuidance('unavailable', state.detail));
     }
-  }, [flowMode, voicePrefs.conversation.mode, bridge.audioRealtimeState?.phase, bridge.audioRealtimeState?.detail]);
+  }, [flowMode, bridge.audioRealtimeState?.phase, bridge.audioRealtimeState?.detail]);
 
   useEffect(() => {
     if (!audio) {
@@ -2772,6 +2786,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   const previousAudioSessionId = useRef(activeSessionId);
   useEffect(() => {
     if (previousAudioSessionId.current === activeSessionId) return;
+    if (closingAudio.current) flowStartGeneration.current += 1;
     previousAudioSessionId.current = activeSessionId;
     setVoiceState(standardListeningRef.current && dictationSessionId.current === activeSessionId ? 'listening' : 'idle');
     setFlowMode(activeSessionId !== null && flowOwnerSessionId.current === activeSessionId);
@@ -2789,6 +2804,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   }, [cancelAutoplay, cancelStandardListening, stopFlowMode]);
 
   useEffect(() => () => {
+    flowStartGeneration.current += 1;
     if (standardListeningRef.current) void cancelStandardListening();
     void cancelAutoplay();
     flowControllerRef.current?.dispose();
@@ -3816,15 +3832,15 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       {flowMode && (
         <VoiceFlowPanel
           state={flowOwnerMode.current === 'realtime' ? bridge.audioRealtimeState : flowState}
-          duplex={!recordedTurn && flowOwnerMode.current === 'realtime' && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible'}
+          duplex={flowDuplex.current}
           realtimeTurnBased={flowOwnerMode.current === 'realtime'}
           recordedTurn={recordedTurn}
           onOrb={() => {
-            if (flowOwnerMode.current === 'realtime') {
-              const phase = bridge.audioRealtimeState.phase;
-              if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
-              else if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void bridge.audioRealtimeCommand('start').catch(() => undefined);
-            } else void flowControllerRef.current?.orb();
+            const realtime = flowOwnerMode.current === 'realtime';
+            const phase = realtime ? bridge.audioRealtimeState.phase : flowState.phase;
+            if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void retryFlowMode();
+            else if (!realtime) void flowControllerRef.current?.orb();
+            else if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
           }}
           onRetry={retryFlowMode}
           onOpenSettings={() => onOpenSettingsPage('voice')}

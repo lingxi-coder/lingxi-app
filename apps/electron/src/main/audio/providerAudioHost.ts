@@ -19,7 +19,7 @@ interface ProviderAudioCapabilityResponse {
   credentialId?: string;
   modelId?: string | null;
   maxDurationSeconds?: number | null;
-  models: Array<{ id: string | null; label?: string; voices: Array<{ id: string; label?: string }> }>;
+  models: Array<{ id: string | null; label?: string; requiredInteraction?: 'interruptible' | 'turn_based'; voices: Array<{ id: string; label?: string }> }>;
   streaming: boolean;
   realtime: boolean;
 }
@@ -148,7 +148,7 @@ export class ProviderAudioHost {
     let realtimeReadiness: NonNullable<NativeAudioSnapshot['realtimeReadiness']> = { supported: false, ready: false, reason: '实时会话需要当前 Agent 的已验证历史、工具与权限契约。' };
     if (session && this.options.realtimeSupported?.()) {
       try {
-        const request = { ...this.request('realtime', configuration.conversation.cloud, session), interaction: configuration.conversation.interaction, language: configuration.language, ...(configuration.conversation.voice ? { voice: configuration.conversation.voice.id } : {}) };
+        const request = { ...this.request('realtime', configuration.conversation.cloud, session), interaction: configuration.conversation.interaction, language: configuration.language, rate: configuration.rate, ...(configuration.conversation.voice ? { voice: configuration.conversation.voice.id } : {}) };
         let result = parseCapability(await this.run('capabilities', request));
         realtimeReadiness = { supported: result.supported, ready: result.readiness === 'ready', reason: result.reason,
           ...(result.profileId ? { profileId: result.profileId } : {}), ...(result.providerId ? { providerId: result.providerId } : {}), ...(result.modelId ? { defaultModelId: result.modelId } : {}), modelIds: result.models.map((entry) => entry.id), models: result.models };

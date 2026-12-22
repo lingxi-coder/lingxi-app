@@ -520,6 +520,7 @@ export class NativeAudioManager {
   private readonly streamCaptureIdentities = new Map<string, AudioOperationIdDto>();
   private streamGeneration = 0;
   private readonly realtimeRecordingHandles = new Map<string, string>();
+  private readonly duplexPlaybackHandles = new Map<string, string>();
   // Hold the original slot after an uncertain stop so an old native command
   // cannot overlap a new stream for the same owner through this manager.
   private readonly mediaCaptureSlots = new Map<string, MediaCaptureSlot>();
@@ -772,15 +773,24 @@ export class NativeAudioManager {
 
   async playRealtimeAudio(sessionId: string, pcmBase64: string, sampleRateHz: number, signal?: AbortSignal): Promise<AudioOperationResultDto> {
     if (!signal) return this.playMediaAudio({ type: 'session', session_id: sessionId }, pcmBase64, sampleRateHz);
+    const ownerKey = `session:${sessionId}`;
+    const handle = this.realtimeRecordingHandles.get(ownerKey);
+    if (!handle || !this.streamCaptureOwners.has(ownerKey)) return failedWithoutResource('cancelled', 'the realtime input is no longer active');
     await this.ensureCapabilities();
     signal.throwIfAborted();
     const identity = { id: randomUUID(), generation: ++this.streamGeneration, service_epoch: this.getCapabilities().service_epoch };
+    // Only controller-initiated interruptible playback can share the input.
+    // Never infer permission from a renderer operation or a session ID alone.
+    this.duplexPlaybackHandles.set(audioIdentityKey(identity), handle);
     const abort = () => { void this.cancelOwnedAudioRequest(identity).catch(() => undefined); };
     signal.addEventListener('abort', abort, { once: true });
     try {
       return await this.executeAudioRequest({ identity, owner: { type: 'session', session_id: sessionId },
         operation: { type: 'play', pcm_base64: pcmBase64, sample_rate_hz: sampleRateHz }, max_payload_bytes: this.getCapabilities().max_payload_bytes });
-    } finally { signal.removeEventListener('abort', abort); }
+    } finally {
+      this.duplexPlaybackHandles.delete(audioIdentityKey(identity));
+      signal.removeEventListener('abort', abort);
+    }
   }
 
   getCapabilities(): NonNullable<NativeAudioSnapshot['capabilities']> {
@@ -1372,6 +1382,7 @@ export class NativeAudioManager {
           this.audioCloseBindings.set(key, { request, helper: inFlight.helper!, context: inFlight.closeContext, inFlight, verified: false, onExactClose });
         }
         const uiListen = !!uiIdentities && request.operation.type === 'listen';
+        const duplexCaptureHandle = this.duplexPlaybackHandles.get(key);
         const responseTimeoutMs = uiListen ? UI_LISTEN_TIMEOUT_MS
           : request.operation.type === 'speak' ? SPEAK_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
         const responsePromise = this.sendHelperEnvelope({
@@ -1384,6 +1395,7 @@ export class NativeAudioManager {
             [...this.uiHostedAudioParents.values()].some(parent => parent.identities === uiIdentities))
             ? { dictation: true } : {}),
           ...(request.operation.type === 'start_recording' && this.streamCaptureOwners.has(audioOwnerKey(request.owner)) ? { streamPcm: true } : {}),
+          ...(duplexCaptureHandle ? { duplexCaptureHandle } : {}),
           ...(inFlight.closeContext ? { closeContext: inFlight.closeContext } : {}),
         }, null, helperBudget === undefined ? responseTimeoutMs : Math.min(helperBudget, responseTimeoutMs));
         if (onNativeAdmission) {
@@ -1480,7 +1492,12 @@ export class NativeAudioManager {
       if (result.type === 'failed' && inFlight.helperId && !inFlight.closeVerified
         && ['start_recording', 'stop_recording', 'listen', 'play', 'speak', 'synthesize', 'end_owner'].includes(request.operation.type)) {
         this.uncertainAudioRequests.set(key, request);
-        if (!inFlight.cancelled && (request.operation.type === 'start_recording' || request.operation.type === 'stop_recording' || request.operation.type === 'play')) {
+        if (!inFlight.cancelled && !inFlight.timedOut && request.operation.type === 'listen' && result.error.kind === 'no_speech') {
+          // A silent listen still opened the microphone. Do not offer Retry
+          // until the exact captured operation and its callbacks have closed.
+          try { await this.submitNativeClose(key, 'native listen cleanup'); }
+          catch { return failedAudio('unavailable', 'previous audio cleanup for this owner remains unconfirmed'); }
+        } else if (!inFlight.cancelled && (request.operation.type === 'start_recording' || request.operation.type === 'stop_recording' || request.operation.type === 'play')) {
           void this.submitNativeClose(key, 'native failed audio cleanup').catch(() => undefined);
         }
         if (request.operation.type === 'stop_recording') {
@@ -1764,10 +1781,11 @@ export class NativeAudioManager {
       if (uiOperations?.size || hasActiveOwner) {
         await this.endAudioOwner({ type: 'ui', instance_id: instanceId });
       } else {
-        // A timed-out speak can have left the UI queue before its close
-        // receipt arrived. Retry only identities still owned by this UI.
+        // A failed listen or speak can leave the UI queue before its close
+        // receipt arrives. Retry only native identities still owned by this UI.
         for (const pending of [...this.uncertainAudioRequests.values()]) {
-          if (pending.operation.type === 'speak' && audioOwnerKey(pending.owner) === ownerKey) {
+          if ((pending.operation.type === 'speak' || (pending.operation.type === 'listen' &&
+              this.audioCloseBindings.has(audioIdentityKey(pending.identity)))) && audioOwnerKey(pending.owner) === ownerKey) {
             await this.cancelAudioRequest(pending.identity);
           }
         }

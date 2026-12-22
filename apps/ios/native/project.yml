@@ -39,6 +39,9 @@ settings:
       - ko
 
 packages:
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift.git
+    exactVersion: 2.21.0
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
     exactVersion: 0.9.20
@@ -84,6 +87,8 @@ targets:
       - path: ../../../resources/team-visualization/assets/team-visualization.html
         buildPhase: resources
     dependencies:
+      - package: LiveKit
+        product: LiveKit
       - package: ZIPFoundation
       - package: Firebase
         product: FirebaseAuth

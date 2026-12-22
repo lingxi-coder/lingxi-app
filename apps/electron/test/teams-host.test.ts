@@ -4577,10 +4577,6 @@ test('live room uses the published model, host review and the current voice pres
  assert.equal(audio.length,4800);
  assert.deepEqual(said,['Synthetic answer']);
  assert.equal(reviews.length,3);
- if(process.env.LINGXI_TEST_MIXER && process.env.FIRESTORE_EMULATOR_HOST){
-   const {exerciseHostedRoom}=await import('../../audio-bridge/test/hosted-room');
-   await exerciseHostedRoom(f.connector,teamId,conversationId,sharedBotId,binding.deploymentId,value=>{approved=value},reviews,said);
- }
  assert.ok(paths.every(path=>!existsSync(path)));
  assert.equal(f.mock.commands.some(cmd=>['completeTask','holdReply','submit'].includes(cmd.action)),false);
 });

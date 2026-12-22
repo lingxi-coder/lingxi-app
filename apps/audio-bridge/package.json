@@ -5,5 +5,9 @@
   "scripts": {
     "start": "node --import ../../packages/bridge-client/node_modules/tsx/dist/loader.mjs src/run.ts",
     "test": "node --import ../../packages/bridge-client/node_modules/tsx/dist/loader.mjs --test --test-concurrency=1 test/*.test.ts test/*.test.mjs"
+  },
+  "dependencies": {
+    "@livekit/rtc-node": "1.2.4",
+    "livekit-server-sdk": "2.21.0"
   }
 }

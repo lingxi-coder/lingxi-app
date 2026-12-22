@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TeamRoom, type RoomHost } from '../src/teamRoom.js';
 import { AudioSeats } from '../src/audioSeats.js';
-import { samples } from '../src/roomMixer.js';
+import { samples } from '../src/livekitRoom.js';
 
 for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 'spent']) {
   test('two selected Bots keep independent decisions on ' + failure, async () => {
@@ -64,30 +64,28 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
         return new Int16Array(samples).fill(600);
       },
     };
-    const room = new TeamRoom('meeting', host, new AudioSeats(), {
-      async mix(_frames, speech) {
-        return _frames.map(() => speech.slice());
-      },
-      close() {},
-    });
     const heard: number[] = [];
+    const room = new TeamRoom('meeting', host, new AudioSeats(), {
+      seat() {
+        throw Error('unexpected admission');
+      },
+      listen() {},
+      cut() {},
+      async close() {},
+      async play(pcm) {
+        heard.push(pcm[0]!);
+      },
+    });
     const session = room.join(
       { uid: 'u', generation: 1, displayName: 'Participant', device: 'test' },
       {
         state() {},
-        audio(pcm) {
-          heard.push(pcm[0]!);
-        },
-        cut() {},
         close() {},
       },
     );
     const other =
       failure === 'other-muted'
-        ? room.join(
-            { uid: 'b', generation: 1, displayName: 'Other', device: 'phone' },
-            { state() {}, audio() {}, cut() {}, close() {} },
-          )
+        ? room.join({ uid: 'b', generation: 1, displayName: 'Other', device: 'phone' }, { state() {}, close() {} })
         : undefined;
     for (const bot of targets) {
       session.control({ action: 'invite', bot });
@@ -95,7 +93,7 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
       session.control({ action: 'consent', scope: 'text', allow: true, bot, version });
       other?.control({ action: 'consent', scope: 'text', allow: true, bot, version });
     }
-    for (let i = 0; i < 23; i++) session.input(i, new Int16Array(samples).fill(i < 5 ? 3500 : 0));
+    for (let i = 0; i < 23; i++) session.input(new Int16Array(samples).fill(i < 5 ? 3500 : 0));
     await new Promise((resolve) => setImmediate(resolve));
     await room.tick();
     room.close();
@@ -103,7 +101,7 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
     if (failure === 'offline' || failure === 'spent') {
       assert.deepEqual(decisions, []);
       assert.deepEqual(attempts, []);
-      assert.deepEqual(heard, [0]);
+      assert.deepEqual(heard, []);
       return;
     }
     assert.deepEqual(attempts, [
@@ -111,6 +109,6 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
       ...(failure === 'quota' ? [] : ['speak:first']),
       ...(failure === 'revoke' ? [] : ['permit:second:true', 'speak:second']),
     ]);
-    assert.deepEqual(heard, [failure === 'revoke' ? 0 : 600]);
+    assert.deepEqual(heard, failure === 'revoke' ? [] : [600]);
   });
 }

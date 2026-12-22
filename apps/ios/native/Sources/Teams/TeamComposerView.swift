@@ -447,14 +447,18 @@ struct TeamComposerView: View {
                              onAddData: onAddData, onAddVisualization: onAddVisualization)
                 .id(conversationID)
             Spacer(minLength: 4)
+            // Group meetings are independent of attachment support. The parent
+            // has already checked channel posting rights for this composer.
+            let membership = conversation.channelGeneration(for: context.uid)
+            if !listening, !answeringWait, editing == nil, !postReply,
+               !model.offline, !model.revoked, model.selected == conversation.id,
+               conversation.participants.contains("user:" + context.uid),
+               conversation.kind == "group" || (conversation.kind == "channel" && membership > 0) {
+                TeamRoomButton(enabled: !busy && !voiceBusy && !preparingFiles) { join in
+                    try await model.roomRequest(conversation.id, channel: conversation.kind == "channel" ? membership : nil, join: join)
+                }.id("\(context.uid):\(model.cache?.teamId ?? ""):\(model.cache?.generation ?? 0):\(conversation.id):\(membership)")
+            }
             if canSendMedia && !listening {
-                if ["group","channel"].contains(conversation.kind), !model.offline, !model.revoked,
-                   availabilityBlock == nil, model.selected == conversation.id {
-                    let member = conversation.channelMemberGenerations["user:" + context.uid]
-                    TeamRoomButton(enabled: !busy && !voiceBusy && !preparingFiles) { join in
-                        try await model.roomRequest(conversation.id, channel: conversation.kind == "channel" ? member : nil, join: join)
-                    }.id("\(context.uid):\(model.cache?.teamId ?? ""):\(model.cache?.generation ?? 0):\(conversation.id):\(member ?? 0)")
-                }
                 let targets = TeamBotSelection.targets(in: conversation, selected: Set(draft.targets))
                 if targets.count == 1, let target = targets.first, let card = context.bots.first(where: { $0.sharedBotId == target && $0.selectable }),
                    !model.offline, !model.revoked, availabilityBlock == nil, model.selected == conversation.id {

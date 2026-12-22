@@ -8,38 +8,25 @@ export function desktopRoomSocket(
   uid: string,
   handle: string,
 ): TeamSocket {
-  let state: number = WebSocket.CONNECTING,
-    queued = 0;
+  let state: number = WebSocket.CONNECTING;
   const channel = crypto.randomUUID();
-  const command = (action: RoomMedia['action'], data?: string | ArrayBuffer) => {
-    const size = typeof data === 'string' ? data.length : (data?.byteLength ?? 0);
-    queued += size;
-    void desktop
-      .roomMedia(uid, { action, data, handle, channel })
-      .catch(() => {
-        if (state === WebSocket.CLOSED) return;
-        if (action !== 'close') command('close');
-        finish();
-      })
-      .finally(() => {
-        queued -= size;
-      });
+  const command = (action: RoomMedia['action'], data?: string) => {
+    void desktop.roomMedia(uid, { action, data, handle, channel }).catch(() => {
+      if (state === WebSocket.CLOSED) return;
+      if (action !== 'close') command('close');
+      finish();
+    });
   };
   const wire: TeamSocket = {
-    binaryType: 'arraybuffer',
     get readyState() {
       return state;
-    },
-    get bufferedAmount() {
-      return queued;
     },
     onopen: null,
     onmessage: null,
     onerror: null,
     onclose: null,
     send(data) {
-      if (state !== WebSocket.OPEN || !(typeof data === 'string' || data instanceof ArrayBuffer))
-        throw Error('CALL_NOT_ADMITTED');
+      if (state !== WebSocket.OPEN || typeof data !== 'string') throw Error('CALL_NOT_ADMITTED');
       command('send', data);
     },
     close() {

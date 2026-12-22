@@ -17,6 +17,7 @@
     "baseUrl": ".",
     "paths": {
       "@lingxi/bridge-client/remote": ["./node_modules/@lingxi/bridge-client/dist/remote.d.ts"],
+      "livekit-client": ["./node_modules/livekit-client"],
       "firebase/*": [
         "./node_modules/firebase/*"
       ]

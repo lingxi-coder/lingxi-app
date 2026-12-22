@@ -12,6 +12,10 @@ interface Seat {
 
 export class AudioSeats {
   private readonly seats = new Map<string, Seat>();
+  /** Active and fenced leases stay occupied until both shutdown receipts arrive. */
+  get occupied(): number {
+    return this.seats.size;
+  }
   private sequence = 0;
   private readonly now: () => number;
   private readonly lifetime: number;

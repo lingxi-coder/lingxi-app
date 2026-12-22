@@ -65,7 +65,7 @@ const sharedSources = [
 
 export default defineConfig({
   plugins: [react(), compilerDocumentation(), firebaseHosting()],
-  resolve: { alias: sharedSources, dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator'] },
+  resolve: { alias: sharedSources, dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'] },
   define: { __LINGXI_WEB_VERSION__: JSON.stringify(version) },
   // The dev server only serves files under the app by default; the shared sources are two directories up.
   server: { fs: {

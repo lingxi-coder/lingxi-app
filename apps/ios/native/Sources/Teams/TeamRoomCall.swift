@@ -1,6 +1,6 @@
 import SwiftUI
 import Foundation
-@preconcurrency import AVFoundation
+import LiveKit
 
 struct RoomState: Decodable {
     struct Participant: Decodable { let name: String; let muted: Bool }
@@ -25,23 +25,65 @@ private final class RoomRedirectPolicy: NSObject, URLSessionTaskDelegate {
 }
 
 @MainActor
-final class TeamRoomCall: ObservableObject {
+final class TeamRoomCall: NSObject, ObservableObject, RoomDelegate {
     @Published var phase = "idle"
     @Published var state: RoomState?
     @Published var offer: (id: String, platform: String)?
     @Published var failed = false
     @Published var localClosed = false
     var live: Bool { phase == "muted" || phase == "listening" }
-    #if LINGXI_ROOM_FIXTURE && DEBUG && targetEnvironment(simulator)
-    private let device = SimulatedRoomDevice()
-    #else
-    private let device = IOSRealtimeAudioDevice()
-    #endif
-    private let session = URLSession(configuration: .ephemeral, delegate: RoomRedirectPolicy(), delegateQueue: nil)
-    private let connect: (URLSession, URLRequest) -> URLSessionWebSocketTask
-    init(connect: @escaping (URLSession, URLRequest) -> URLSessionWebSocketTask = { $0.webSocketTask(with: $1) }) {
-        self.connect = connect
+    private var media: LiveKit.Room?
+    private var enabled = false
+    private var confirmedSid: String?
+    private var admission: Task<Void, Never>?
+    private var connected = false
+
+    // LiveKit assigns the participant SID during signaling. Waiting for
+    // connect() to finish first can stall a zero-privilege publisher. Send
+    // only the SID here. Capture still requires both transport and admission.
+    private func confirmIdentity(_ room: LiveKit.Room) {
+        guard media === room, !stopping, let sid = room.localParticipant.sid?.stringValue, !sid.isEmpty else { return }
+        if let confirmedSid {
+            if confirmedSid != sid { stop(true) }
+            return
+        }
+        confirmedSid = sid
+        admission = nil
+        send("joined", ["sid": sid])
     }
+    private var inputReady = false
+    private var releasing = false
+    private var microphone: Task<Void, Never>?
+    nonisolated func room(_ room: LiveKit.Room, didUpdateConnectionState state: LiveKit.ConnectionState, from old: LiveKit.ConnectionState) {
+        Task { @MainActor [weak self, weak room] in
+            guard let self, let room, self.media === room, !self.stopping else { return }
+            switch state {
+            case .disconnected: self.stop(true)
+            case .connecting:
+                guard self.admission == nil, self.confirmedSid == nil else { return }
+                self.admission = Task { @MainActor [weak self, weak room] in
+                    guard let room else { return }
+                    do {
+                        // The SDK resolves this after applying the join response
+                        // (including localParticipant.sid), before media is ready.
+                        _ = try await room.sid()
+                        if !Task.isCancelled { self?.confirmIdentity(room) }
+                    } catch {
+                        // connect() also reports failures and validates the SID.
+                    }
+                }
+            case .reconnecting: self.phase = "connecting"
+            case .connected where self.confirmedSid != nil:
+                guard room.localParticipant.sid?.stringValue == self.confirmedSid else { self.stop(true); return }
+                if self.enabled && self.inputReady {
+                    self.deadline?.cancel()
+                    self.phase = self.muted ? "muted" : "listening"
+                }
+            default: break
+            }
+        }
+    }
+    private let session = URLSession(configuration: .ephemeral, delegate: RoomRedirectPolicy(), delegateQueue: nil)
     private var wire: URLSessionWebSocketTask?
     private var address: URL?
     private var proof: String?
@@ -51,7 +93,6 @@ final class TeamRoomCall: ObservableObject {
     private var stopping = false
     private var asked = false
     private var muted = false
-    private var partial = Data()
 
     func join(_ authorize: @escaping () async throws -> Data) {
         guard phase == "idle" else { return }
@@ -77,7 +118,7 @@ final class TeamRoomCall: ObservableObject {
     private func open(_ url: URL, first: [String:Any]) {
         var request = URLRequest(url: url)
         request.setValue("https://ios.lingxi.invalid", forHTTPHeaderField: "Origin")
-        let socket = connect(session, request)
+        let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 65536
         wire = socket
         let (stream, sink) = AsyncStream<URLSessionWebSocketTask.Message>.makeStream(bufferingPolicy: .bufferingOldest(36))
@@ -98,11 +139,7 @@ final class TeamRoomCall: ObservableObject {
                     guard socket === wire else { return }
                     switch packet {
                     case let .string(text): try receive(Data(text.utf8))
-                    case let .data(pcm):
-                        if live && !stopping && (muted || device.botVoiceProcessing) {
-                            guard pcm.count == 1920 else { throw URLError(.badServerResponse) }
-                            _ = try device.enqueueMediaOutput(pcm16le: pcm, sampleRateHz: 48000, channels: 1)
-                        }
+                    case .data: throw URLError(.badServerResponse)
                     @unknown default: throw URLError(.badServerResponse)
                     }
                 }
@@ -119,11 +156,17 @@ final class TeamRoomCall: ObservableObject {
         sender?.cancel()
         old?.cancel(with: .goingAway, reason: nil)
     }
+    // If the acknowledgement is lost, replay only the closure proof. A
+    // failed recovery stays visible and needs an explicit retry.
+    private var recoveringReceipt = false
     private func disconnected(_ socket: URLSessionWebSocketTask) {
         guard socket === wire else { return }
         disconnect()
         if !stopping { stop(true) }
-        else if localClosed { phase = "unconfirmed" }
+        else if localClosed {
+            if recoveringReceipt || proof == nil { phase = "unconfirmed" }
+            else { receipt() }
+        }
     }
 
     private func push(_ packet: URLSessionWebSocketTask.Message) {
@@ -166,7 +209,6 @@ final class TeamRoomCall: ObservableObject {
             case "withdrawn": offer = nil
             case "denied": failed = true
             case "alive": last = .now
-            case "cut": _ = device.interruptMediaOutput()
             case "state":
                 state = try JSONDecoder().decode(RoomState.self, from: data)
                 failed = false
@@ -186,47 +228,51 @@ final class TeamRoomCall: ObservableObject {
                         send("beat")
                     }
                 }
-                listen()
+                guard let grant = e["livekit"] as? [String:String], let address = grant["url"],
+                      let endpoint = URL(string: address), endpoint.scheme == "wss", endpoint.host != nil,
+                      endpoint.user == nil, endpoint.password == nil, endpoint.query == nil, endpoint.fragment == nil,
+                      endpoint.path.isEmpty || endpoint.path == "/",
+                      let token = grant["token"], !token.isEmpty else { throw URLError(.badServerResponse) }
+                let room = LiveKit.Room(delegate: self)
+                media = room
+                listener = Task {
+                    do {
+                        try await room.connect(url: address, token: token)
+                        guard !stopping else { return }
+                        confirmIdentity(room)
+                        guard !stopping, confirmedSid != nil else { stop(true); return }
+                        connected = true
+                        if enabled { mute(muted) }
+                    } catch { if !stopping { stop(true) } }
+                }
+            case "enabled":
+                guard let confirmedSid, media?.localParticipant.sid?.stringValue == confirmedSid, !enabled else { throw URLError(.badServerResponse) }
+                enabled = true
+                if connected { mute(muted) }
             default: break
             }
         }
     }
-    private func listen() {
-        listener = Task {
-            let changes = await VoiceAudioSessionCoordinator.shared.invalidationEvents()
-            guard !stopping else { return }
+    func mute(_ value: Bool) {
+        guard !stopping, enabled, connected, let room = media else { return }
+        inputReady = false
+        muted = value
+        if value { send("mute", ["muted": true]) }
+        let previous = microphone
+        microphone = Task {
+            await previous?.value
+            guard !stopping, muted == value else { return }
             do {
-                let stream = try await device.startTimestamped(inputSampleRateHz: 16000, outputSampleRateHz: 48000)
-                guard !stopping, !Task.isCancelled else { return }
+                try await room.localParticipant.setMicrophone(enabled: !value)
+                guard !stopping, muted == value else { return }
+                if !value { send("mute", ["muted": false]) }
+                inputReady = true
+                guard room.connectionState == .connected else { return }
+                guard room.localParticipant.sid?.stringValue == confirmedSid else { stop(true); return }
                 deadline?.cancel()
-                mute(muted || !device.botVoiceProcessing)
-                let observe = Task {
-                    for await change in changes where await device.owns(change) { stop(true); return }
-                }
-                defer { observe.cancel() }
-                for try await frame in stream {
-                    guard !stopping, !Task.isCancelled else { return }
-                    if !muted && device.admitsBotInput(frame) {
-                        partial.append(frame.pcm16le)
-                        while partial.count >= 640 && !stopping {
-                            let packet = Data(partial.prefix(640))
-                            partial.removeFirst(640)
-                            push(.data(packet))
-                        }
-                    }
-                }
-                if !stopping { stop(true) }
+                phase = value ? "muted" : "listening"
             } catch { if !stopping { stop(true) } }
         }
-    }
-    func mute(_ value: Bool) {
-        guard !stopping else { return }
-        partial.removeAll()
-        muted = value
-        if !value && !device.botVoiceProcessing { _ = device.interruptMediaOutput() }
-        device.setBotInputEnabled(!value)
-        phase = value ? "muted" : "listening"
-        send("mute", ["muted":value])
     }
 
     func stop(_ error: Bool = false) {
@@ -234,26 +280,38 @@ final class TeamRoomCall: ObservableObject {
         stopping = true
         failed = error
         phase = "stopping"
-        partial.removeAll()
+        admission?.cancel()
+        admission = nil
         heartbeat?.cancel()
         deadline?.cancel()
         listener?.cancel()
-        device.setBotInputEnabled(false)
-        _ = device.interruptMediaOutput()
+        microphone?.cancel()
         if !asked { write(["action":"stop"]) }
         deadline = Task {
             do { try await Task.sleep(for: .milliseconds(6500)) } catch { return }
             if phase == "stopping" { phase = "unconfirmed" }
         }
+        if localClosed { receipt(); return }
+        guard !releasing else { return }
+        releasing = true
         Task {
-            guard await device.stop() else { phase = "unconfirmed"; return }
+            defer { releasing = false }
+            await listener?.value
+            await microphone?.value
+            if let media {
+                await media.disconnect()
+                guard media.connectionState == .disconnected else { phase = "unconfirmed"; return }
+                self.media = nil
+            }
             localClosed = true
             receipt()
         }
     }
     private func receipt() {
         if proof == nil && !asked { finish(); return }
-        if wire == nil, let proof, let address {
+        if wire == nil {
+            guard let proof, let address else { phase = "unconfirmed"; return }
+            recoveringReceipt = true
             open(address, first: ["action":"finish","captureClosed":true,"playbackClosed":true,"proof":proof])
         } else if asked {
             write(["action":"released","captureClosed":true,"playbackClosed":true])
@@ -290,11 +348,7 @@ struct TeamRoomButton: View {
 
 private struct TeamRoomPanel: View {
     let auth: (Bool) async throws -> Data
-    #if LINGXI_ROOM_FIXTURE && DEBUG && targetEnvironment(simulator)
-    @StateObject private var call = TeamRoomCall(connect: SimulatedRoomDevice.loopback)
-    #else
     @StateObject private var call = TeamRoomCall()
-    #endif
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     private var dismissible: Bool {

@@ -23,6 +23,14 @@ dependencyResolutionManagement {
             forRepository { maven { url = uri("build/mobileLinuxSdk/maven") } }
             filter { includeGroup("io.github.lingxi-coder") }
         }
+        // LiveKit pins its AudioSwitch fork to this commit on JitPack.
+        // Keep all other dependencies on the existing repositories.
+        exclusiveContent {
+            forRepository { maven { url = uri("https://jitpack.io") } }
+            filter {
+                includeVersion("com.github.davidliu", "audioswitch", "039a35aefab7747c557242fa216c9ea11743b604")
+            }
+        }
         google()
         mavenCentral()
         // Vendored sherpa-onnx AAR (offline voice runtime) — no Maven publication

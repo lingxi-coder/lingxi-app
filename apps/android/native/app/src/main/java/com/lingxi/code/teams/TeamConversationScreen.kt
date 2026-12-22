@@ -904,7 +904,7 @@ private fun ConversationBody(
             conversation = conversation, label = label, uid = uid, messaging = messaging, draft = draft, members = members,
             replyTo = replyTo, editing = editing, replyAuthor = replyTo?.let(::authorOf).orEmpty(),
             onDraft = ::setDraft, onCancelReply = { setDraft(draft.cancelReply()) }, onCancelEdit = { editingId = null },
-            speechModel = workspace.messagingModel,
+            speechModel = workspace.messagingModel, postReply = postId != null,
             voiceTarget = "$fileKey:${draft.answer?.waitId.orEmpty()}", answerAvailable = answerAvailable,
             readDraft = { workspace.draft(conversationId) },
             modifier = Modifier.widthIn(max = ConversationContentWidth),

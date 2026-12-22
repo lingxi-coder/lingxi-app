@@ -59,11 +59,20 @@ export default defineConfig({
       },
     },
     resolve: {
-      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator'],
+      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'],
       alias: {
         '@renderer': resolve(__dirname, 'src/renderer'),
       },
     },
-    plugins: [react()],
+    plugins: [react(),{
+      name:'livekit-signaling-origin',
+      transformIndexHtml(html,ctx) {
+        if(ctx.path!=='/index.html'||!process.env.LIVEKIT_URL)return html;
+        const endpoint=new URL(process.env.LIVEKIT_URL);
+        if(endpoint.protocol!=='wss:'||endpoint.username||endpoint.password||endpoint.pathname!=='/'||
+          endpoint.search||endpoint.hash||!/^[a-z0-9.-]+$/.test(endpoint.hostname))throw Error('Invalid LiveKit origin');
+        return html.replace("connect-src 'none'",'connect-src '+endpoint.origin+' '+endpoint.origin.replace(/^wss:/,'https:'));
+      },
+    }],
   },
 });

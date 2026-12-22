@@ -87,6 +87,7 @@ internal fun TeamComposer(
     /** What the unsent message belongs to (the workspace's draft key). Words spoken into the box are for it alone. Null: no microphone here. */
     voiceTarget: String? = null,
     speechModel: TeamMessagingModel? = null,
+    postReply: Boolean = false,
     readDraft: () -> ComposerDraft = { draft },
     onAddData: (() -> Unit)? = null,
     onAddVisualization: (() -> Unit)? = null,
@@ -423,16 +424,21 @@ internal fun TeamComposer(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (allowMedia && voice?.listening != true && speechModel != null && !answeringWait && editing == null
-                    && blockedBots.isEmpty() && !messaging.offline && !messaging.revoked && messaging.selected == conversation.id) {
-                    if (conversation.kind in listOf("group", "channel")) {
-                        val channel = if (conversation.kind == "channel") conversation.channelMemberGenerations["user:$uid"] else null
-                        androidx.compose.runtime.key(speechModel, uid, messaging.cache?.teamId, messaging.cache?.generation, conversation.id, channel) {
-                            TeamRoomButton(!voiceBusy && !preparingFiles && !messaging.submitting) {
-                                speechModel.roomRequest(conversation.id, channel, it)
-                            }
+                // The parent checks channel posting rights. Group calls do not
+                // depend on whether a file can be attached to this conversation.
+                val membership = conversation.channelGeneration("user:$uid")
+                if (voice?.listening != true && speechModel != null && !answeringWait && editing == null &&
+                    !postReply && !messaging.offline && !messaging.revoked && messaging.selected == conversation.id &&
+                    "user:$uid" in conversation.participants &&
+                    (conversation.kind == "group" || (conversation.kind == "channel" && membership > 0))) {
+                    androidx.compose.runtime.key(speechModel, uid, messaging.cache?.teamId, messaging.cache?.generation, conversation.id, membership) {
+                        TeamRoomButton(!voiceBusy && !preparingFiles && !messaging.submitting) { join ->
+                            speechModel.roomRequest(conversation.id, membership.takeIf { conversation.kind == "channel" }, join)
                         }
                     }
+                }
+                if (allowMedia && voice?.listening != true && speechModel != null && !answeringWait && editing == null
+                    && blockedBots.isEmpty() && !messaging.offline && !messaging.revoked && messaging.selected == conversation.id) {
                     val bot = bots.singleOrNull { it.sharedBotId == requestTargets.singleOrNull() && it.selectable }
                     if (bot != null) androidx.compose.runtime.key(voiceTarget, uid, messaging.cache?.generation, conversation.id, bot.sharedBotId) {
                         BotSpeechButton(bot.name, !voiceBusy && !preparingFiles && !messaging.submitting,

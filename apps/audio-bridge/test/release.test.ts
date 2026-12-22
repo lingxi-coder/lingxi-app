@@ -22,7 +22,7 @@ for (const failures of [1, 5, Infinity]) {
     const dispose = installTeamBridge(server, {
       path: '/voice',
       origins: [origin],
-      mixer: '',
+      livekit: {url:'ws://127.0.0.1:38960',key:'devkey',secret:'secret'},
       async redeem(ticket) {
         if (ticket !== 'test') throw Error('Denied');
         return { uid: 'test', displayName: 'Guest', generation: 1, device: 'Web', teamId: 't', conversationId: 'c' };

@@ -218,6 +218,7 @@ export interface LingxiApi {
     theme?: 'dark' | 'light' | 'system';
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
+    pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
     audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
@@ -288,6 +289,7 @@ export interface LingxiApi {
   command(sessionId: string, command: AllowedClientCommand): Promise<void>;
   connectionState(sessionId: string): Promise<ConnectionState>;
   onEvent(cb: (event: SequencedRuntimeEventEnvelope<ClientEvent>) => void): Unsubscribe;
+  onPromptIncorporated(cb: (payload: { sessionId: string; turnId: number }) => void): Unsubscribe;
   onPermission(cb: (request: RuntimeEventEnvelope<HostPermissionRequest>) => void): Unsubscribe;
   onComputerAccess(cb: (request: RuntimeEventEnvelope<ComputerAccessRequestDto>) => void): Unsubscribe;
   onConnectionStateChanged(cb: (state: RuntimeEventEnvelope<ConnectionState>) => void): Unsubscribe;

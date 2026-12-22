@@ -27,6 +27,29 @@ function wireClient(reply: (frame: Extract<Frame, { type: 'request' }>, deliver:
   return { client, internal };
 }
 
+test('priority travels with a tracked text prompt and only the matching Next receipt is accepted once', () => {
+  const requests: any[] = [], consumed: number[] = [];
+  let receive!: (frame: Frame) => void;
+  const { client } = wireClient((frame, deliver) => { requests.push(frame.payload); receive = deliver; });
+  client.on('promptIncorporated', id => consumed.push(id));
+  for (const [i, queuePriority] of (['next', 'now', 'later', 'next'] as const).entries()) {
+    client.sendPrompt('again', { queuePriority, turnId: 31 + i });
+  }
+  client.sendPrompt('chart', { turnId: 35, visualizationContext: { id: 'chart', revision: 1 }, queuePriority: 'next' });
+  client.sendPrompt('image', { turnId: 36, images: [{media_type:'image/png',base64:'AAAA'}], queuePriority: 'now' });
+  assert.deepEqual(requests.map(row => row.params.queue_priority), ['next', 'now', 'later', 'next', undefined, undefined]);
+  assert.ok(requests.every(row => row.method === 'send_prompt'));
+  const receipt = (id: number, turnId: number) =>
+    receive({ type: 'response', payload: { id, result: { incorporated_turn_id: turnId } } });
+  receipt(requests[1].id, 31);
+  receipt(requests[1].id, 32);
+  receipt(requests[0].id, 31);
+  receipt(requests[0].id, 31);
+  receive({ type: 'event', payload: { type: 'turn_started', turn_id: 34 } });
+  receipt(requests[3].id, 34);
+  assert.deepEqual(consumed, [31]);
+});
+
 test('queued prompt withdrawal waits for its own explicit result and never sends cancel', async () => {
   for (const result of [true, false, 'true']) {
     const { client, internal } = wireClient((frame, deliver) => {

@@ -43,7 +43,7 @@ import type {
 import type { NotificationPreferences } from '../../shared/notificationPreferences.js';
 import type { HostPermissionRequest } from '../../shared/permission.js';
 import type { ScheduledContext, ScheduledScope } from '../../shared/scheduled.js';
-import type { ModelPickerVisibilitySettings } from '../../shared/settings.js';
+import type { ModelPickerVisibilitySettings, PendingMessagePriority } from '../../shared/settings.js';
 import type { SessionCatalogScope, SessionOpenSelection, SessionMetadataSelection, SessionWorkspaceOperation } from '../../shared/sessionWorkspace.js';
 import type { VoicePreferences } from '../../shared/voicePreferences.js';
 import type { VisualizationContextChip, VisualizationFollowup } from '../model/runItem.js';
@@ -105,10 +105,10 @@ export interface DesktopTurnToken {
   readonly turnId?: number;
 }
 
-export type TrackedSpeechTerminal = 'turn_ended' | 'stale';
+export type TrackedSpeechTerminal = 'turn_ended' | 'stale' | 'withdrawn' | 'incorporated' | 'cancelled';
 
 export interface TrackedSpeechEvent {
-  readonly type: 'delta' | 'message' | 'completion';
+  readonly type: 'started' | 'delta' | 'message' | 'completion';
   readonly token: DesktopTurnToken;
   readonly text: string;
   readonly sequence: number;
@@ -252,6 +252,7 @@ export interface UseBridge {
   clearPluginSecret(pluginId: string, key: string): Promise<PluginSecretMetadata>;
   cleanupPluginSecretsAfterUninstall?(pluginId: string, lastScopeRemoved: true): Promise<PluginSecretCleanupResult>;
   setThemePreference(theme: 'dark' | 'light' | 'system'): Promise<void>;
+  setPendingMessagePriority(priority: PendingMessagePriority): Promise<void>;
   setCollapseThoughtsByDefault(collapseThoughtsByDefault: boolean): Promise<void>;
   /** Keep this computer awake while Bots work; the host holds the preference and acts on it. */
   setAudioDurationSeconds(seconds: number): Promise<void>;

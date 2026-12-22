@@ -75,6 +75,48 @@ export const desktopCatalog: Record<string, Record<string, string>> = {
     "ja": "詳細設定",
     "ko": "고급"
   },
+  "desktop_pending_messages": {
+    "zh-Hans": "待发送消息",
+    "zh-Hant": "待傳送訊息",
+    "en": "Pending messages",
+    "ja": "送信待ちのメッセージ",
+    "ko": "대기 중인 메시지"
+  },
+  "desktop_pending_priority": {
+    "zh-Hans": "Agent 正在回复时",
+    "zh-Hant": "Agent 正在回覆時",
+    "en": "While the agent is responding",
+    "ja": "エージェントの応答中",
+    "ko": "에이전트가 응답하는 동안"
+  },
+  "desktop_pending_description": {
+    "zh-Hans": "适用于主对话中新发的文字和语音转写。已排队的消息保持原来的优先级。",
+    "zh-Hant": "適用於主對話中新送出的文字和語音轉錄。已排隊的訊息保留原本的優先順序。",
+    "en": "Applies to new text and voice transcripts in the main chat. Messages already queued keep their priority.",
+    "ja": "メインのチャットで新しく送信するテキストと音声の文字起こしに適用されます。送信待ちのメッセージの優先度は変わりません。",
+    "ko": "기본 대화에서 새로 보내는 텍스트와 음성 변환 메시지에 적용됩니다. 이미 대기 중인 메시지의 우선순위는 유지됩니다."
+  },
+  "desktop_pending_now": {
+    "zh-Hans": "Now · 中断当前任务，立即处理",
+    "zh-Hant": "Now · 中斷目前任務，立即處理",
+    "en": "Now · Interrupt the current task",
+    "ja": "Now · 現在のタスクを中断して処理",
+    "ko": "Now · 현재 작업을 중단하고 처리"
+  },
+  "desktop_pending_next": {
+    "zh-Hans": "Next · 下一步补充，不中断任务",
+    "zh-Hant": "Next · 下一步補充，不中斷任務",
+    "en": "Next · Add at the next available step",
+    "ja": "Next · 次の処理ステップで追加",
+    "ko": "Next · 다음 가능한 단계에서 추가"
+  },
+  "desktop_pending_later": {
+    "zh-Hans": "Later · 当前轮结束后发送",
+    "zh-Hant": "Later · 目前回合結束後傳送",
+    "en": "Later · Wait for the turn to finish",
+    "ja": "Later · ターン終了後に送信",
+    "ko": "Later · 현재 응답이 끝난 후 전송"
+  },
   "desktop_quick_links": {
     "zh-Hans": "快速入口",
     "zh-Hant": "快速入口",

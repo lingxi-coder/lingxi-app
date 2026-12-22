@@ -158,6 +158,8 @@ export interface BridgeClientOptions {
 export interface BridgeClientEvents {
   /** Never journal or forward this private snapshot to a remote chat. */
   desktopStatus: (update: DesktopStatus | undefined) => void;
+  /** A Next prompt was consumed by the current turn and will never start its own. */
+  promptIncorporated: (turnId: number) => void;
   event: (event: ClientEvent) => void;
   permission: (request: PermissionRequest) => void;
   computerAccess: (request: ComputerAccessRequestDto) => void;
@@ -226,6 +228,7 @@ export class BridgeClient extends EventEmitter {
   private ws: WebSocket | null = null;
   private desktopSocket?: WebSocket | null;
   private withdrawalSocket?: WebSocket;
+  private readonly nextPromptRequests = new Map<number, number>();
   private lockfile: Lockfile | null = null;
   private serverHello: ServerHello | null = null;
 
@@ -446,6 +449,7 @@ export class BridgeClient extends EventEmitter {
     }
     this.desktopSocket = undefined;
     this.withdrawalSocket = undefined;
+    this.nextPromptRequests.clear();
     this.ws = ws;
 
     await new Promise<void>((resolve, reject) => {
@@ -849,7 +853,8 @@ export class BridgeClient extends EventEmitter {
   /** Submit a user prompt to drive a turn ({@link ClientCommand} `send_prompt`). */
   sendPrompt(
     text: string,
-    opts: { images?: ImageRefDto[]; turnId?: number; visualizationContext?: VisualizationRefDto; traceContext?: BridgeTraceContext } = {},
+    opts: { images?: ImageRefDto[]; turnId?: number; visualizationContext?: VisualizationRefDto; traceContext?: BridgeTraceContext;
+      queuePriority?: 'now' | 'next' | 'later' } = {},
   ): void {
     const command: ClientCommand = {
       type: 'send_prompt',
@@ -862,7 +867,17 @@ export class BridgeClient extends EventEmitter {
     if (opts.visualizationContext !== undefined) {
       command.visualization_context = opts.visualizationContext;
     }
-    this.sendCommand(command, opts.traceContext);
+    // Desktop-only scheduling metadata accompanies a tracked text command.
+    // Keep the default wire form for other clients and structured prompts.
+    if (opts.turnId && !command.images.length && !opts.visualizationContext &&
+        (opts.queuePriority === 'now' || opts.queuePriority === 'next' || opts.queuePriority === 'later')) {
+      const id = this.nextRequestId++;
+      this.sendFrame({ type: 'request', payload: { id, method: command.type,
+        params: { ...command, queue_priority: opts.queuePriority }, ...this.traceFields(opts.traceContext) } });
+      if (opts.queuePriority === 'next') this.nextPromptRequests.set(opts.turnId, id);
+    } else {
+      this.sendCommand(command, opts.traceContext);
+    }
   }
 
   // ── Inline visualization host (correlated `visualization` requests) ─────────
@@ -971,6 +986,7 @@ export class BridgeClient extends EventEmitter {
     // until the receipt arrives or onClose retires this socket's requests.
     const removed = await this.request('withdraw_queued_prompt', { turn_id: turnId }, null);
     if (typeof removed !== 'boolean') throw new Error('invalid queued prompt withdrawal response');
+    if (removed && socket === this.ws) this.nextPromptRequests.delete(turnId);
     return removed;
   }
 
@@ -1057,6 +1073,8 @@ export class BridgeClient extends EventEmitter {
             this.emit('mediaControlRequest', event.request);
             break;
           }
+          if (event.type === 'turn_started' && event.turn_id !== undefined) this.nextPromptRequests.delete(event.turn_id);
+          if (event.type === 'session_ended') this.nextPromptRequests.clear();
           this.pushEvent(event);
           this.emit('event', event);
         } catch (error) {
@@ -1083,6 +1101,13 @@ export class BridgeClient extends EventEmitter {
         break;
       case 'response': {
         const { id, result, error } = frame.payload;
+        const incorporated = (result as { incorporated_turn_id?: unknown } | null)?.incorporated_turn_id;
+        if (!error && typeof incorporated === 'number' && Number.isSafeInteger(id)
+            && this.nextPromptRequests.get(incorporated) === id) {
+          this.nextPromptRequests.delete(incorporated);
+          this.emit('promptIncorporated', incorporated);
+          break;
+        }
         const pending = this.pendingResponses.get(id);
         if (!pending || pending.socket !== socket) {
           break;
@@ -1103,6 +1128,7 @@ export class BridgeClient extends EventEmitter {
   }
 
   private onClose(code: number, reason: string, socket = this.ws): void {
+    if (this.ws === socket) this.nextPromptRequests.clear();
     if (this.desktopSocket === socket) this.desktopSocket = undefined;
     if (this.withdrawalSocket === socket) this.withdrawalSocket = undefined;
     for (const [id, pending] of this.pendingResponses) {

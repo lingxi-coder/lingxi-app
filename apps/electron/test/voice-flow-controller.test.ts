@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_VOICE_FLOW_STATE,
   VoiceFlowController,
+  type VoiceFlowAudio,
   type VoiceFlowTrackedSpeechEvent,
   type VoiceFlowTurnToken,
 } from '../src/renderer/audio/flow/controller';
@@ -52,13 +53,15 @@ class FakeTimers {
 }
 
 class FakeAudio {
+  observe?: Parameters<VoiceFlowAudio['execute']>[3];
   readonly operations: Array<{ operation: AudioOperationDto; revision: number }> = [];
   readonly cancellations: number[] = [];
   readonly finishRequests: number[] = [];
   private readonly results: Array<AudioOperationResultDto | Promise<AudioOperationResultDto>> = [];
   finishResult: Promise<void> | null = null;
   queue(...results: Array<AudioOperationResultDto | Promise<AudioOperationResultDto>>): void { this.results.push(...results); }
-  async execute(operation: AudioOperationDto, revision: number): Promise<{ result: AudioOperationResultDto }> {
+  async execute(operation: AudioOperationDto, revision: number, _local?: boolean, observe?: Parameters<VoiceFlowAudio['execute']>[3]): Promise<{ result: AudioOperationResultDto }> {
+    if (operation.type === 'listen') this.observe = observe;
     this.operations.push({ operation, revision });
     const queued = this.results.shift();
     if (!queued) throw new Error(`missing audio result for ${operation.type}`);
@@ -115,6 +118,153 @@ function deferred<T>() {
   const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
   return { promise, resolve };
 }
+
+function offlineAgent(afterListen: AudioOperationResultDto | Promise<AudioOperationResultDto> = { type: 'playback_completed', duration_ms: 20 }) {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  const config = audioConfigurationDefaults();
+  config.recognition.source = 'offline';
+  config.recognition.offlineModelId = 'sherpa.zipformer-zh-14m-mobile';
+  config.conversation.mode = 'agent';
+  const listen = deferred<AudioOperationResultDto>();
+  audio.queue(listen.promise, afterListen);
+  const controller = new VoiceFlowController({ audio, bridge, timers,
+    getPreferences: () => preferences(8, config), onStateChange: () => {} });
+  const done = controller.start();
+  assert.ok(audio.observe);
+  return { audio, bridge, timers, controller, listen, done, observe: audio.observe, config };
+}
+
+test('offline Agent keeps one microphone while replies run and sends only new final endpoints', async () => {
+  const h = offlineAgent();
+  h.observe({ sequence: 0, text: '第一', isFinal: false });
+  assert.equal(h.bridge.sent.length, 0);
+  h.observe({ sequence: 0, text: '同一句', isFinal: true });
+  h.observe({ sequence: 0, text: '同一句', isFinal: true });
+  h.observe({ sequence: 1, text: '同一句', isFinal: true });
+  assert.deepEqual(h.bridge.sent.map(s => s.text), ['同一句', '同一句']);
+  assert.ok(h.bridge.sent.every(s => s.token.purpose === 'flow'));
+  assert.equal(h.controller.getState().phase, 'listening');
+  assert.deepEqual(h.bridge.cancelCalls, []);
+  h.bridge.emit(h.bridge.sent[1]!.token, { type: 'completion', text: '', terminal: 'incorporated' });
+  h.bridge.emit(h.bridge.sent[0]!.token, { type: 'completion', text: '合并后的答复。', terminal: 'turn_ended' });
+  h.timers.advance(600);
+  h.controller.noteInputActivity();
+  h.timers.advance(600);
+  assert.equal(h.audio.finishRequests.length, 0);
+  h.observe({ sequence: 2, text: '还在说', isFinal: false });
+  h.timers.advance(5000);
+  assert.equal(h.audio.finishRequests.length, 0);
+  assert.equal(h.audio.operations.length, 1);
+  h.observe({ sequence: 2, text: '第三句', isFinal: true });
+  h.bridge.emit(h.bridge.sent[2]!.token, { type: 'completion', text: '', terminal: 'withdrawn' });
+  h.timers.advance(1100);
+  assert.equal(h.audio.finishRequests.length, 1);
+  h.listen.resolve({ type: 'transcript', text: '同一句\n同一句\n第三句' });
+  await h.done; await flush();
+  assert.equal(h.bridge.sent.length, 3);
+  assert.deepEqual(h.audio.operations.map(row => row.operation.type), ['listen', 'speak']);
+  assert.equal((h.audio.operations[1]!.operation as any).text, '合并后的答复。');
+  h.controller.dispose();
+});
+
+test('manual finish submits only the unsent tail and ignores cancelled reply text', async () => {
+  const h = offlineAgent();
+  h.observe({ sequence: 0, text: '第一句', isFinal: true });
+  h.bridge.emit(h.bridge.sent[0]!.token, { type: 'completion', text: '旧答复', terminal: 'cancelled' });
+  await h.controller.orb();
+  h.listen.resolve({ type: 'transcript', text: '第一句\n第二句' });
+  await h.done;
+  assert.deepEqual(h.bridge.sent.map(s => s.text), ['第一句', '第二句']);
+  h.bridge.emit(h.bridge.sent[1]!.token, { type: 'completion', text: '新的答复。', terminal: 'turn_ended' });
+  await flush();
+  assert.equal((h.audio.operations[1]!.operation as any).text, '新的答复。');
+  assert.deepEqual(h.bridge.cancelCalls, []);
+  h.controller.dispose();
+});
+
+test('explicit replacement after manual finish cancels only the active streamed turn, never queued followers', async () => {
+  for (const successorStarted of [false, true]) {
+    const answer = deferred<AudioOperationResultDto>();
+    const h = offlineAgent(answer.promise);
+    h.observe({ sequence: 0, text: '正在执行', isFinal: true });
+    const first = h.bridge.sent[0]!.token;
+    h.bridge.emit(first, { type: 'started', text: '', turnId: 41 });
+    h.observe({ sequence: 1, text: '正在等待', isFinal: true });
+    await h.controller.orb();
+    h.listen.resolve({ type: 'transcript', text: '正在执行\n正在等待' });
+    await h.done;
+    assert.equal(h.controller.getState().phase, 'thinking');
+    const interrupt = h.controller.orb();
+    await flush();
+    if (successorStarted) {
+      h.bridge.emit(first, { type: 'completion', text: '', terminal: 'turn_ended' });
+      h.bridge.emit(h.bridge.sent[1]!.token, { type: 'started', text: '', turnId: 42 });
+    }
+    answer.resolve({ type: 'transcript', text: '改一下' });
+    await interrupt;
+    assert.deepEqual(h.bridge.cancelledTokens, successorStarted ? [] : [first]);
+    assert.equal(h.bridge.sent[2]?.text, '改一下');
+    h.controller.dispose();
+  }
+});
+
+test('playback waits for the latest microphone activity with a deadline for constant noise', async () => {
+  const h = offlineAgent();
+  h.observe({ sequence: 0, text: '第一句', isFinal: true });
+  h.bridge.emit(h.bridge.sent[0]!.token, { type: 'completion', text: '答复。', terminal: 'turn_ended' });
+  for (let i = 0; i < 6; ++i) {
+    h.timers.advance(600);
+    assert.equal(h.audio.finishRequests.length, 0);
+    h.controller.noteInputActivity();
+  }
+  h.timers.advance(400);
+  assert.equal(h.audio.finishRequests.length, 1);
+  h.listen.resolve({ type: 'transcript', text: '第一句' });
+  await h.done;
+  h.controller.dispose();
+});
+
+test('a delayed first endpoint is recovered once from the aggregate, with the same ownership as live endpoints', async () => {
+  const h = offlineAgent();
+  await h.controller.orb();
+  h.listen.resolve({ type: 'transcript', text: '第一句\n第二句' });
+  await h.done;
+  assert.deepEqual(h.bridge.sent.map(s => s.text), ['第一句', '第二句']);
+  await h.controller.stop();
+  assert.deepEqual(h.bridge.cancelCalls, []);
+});
+
+test('stopping offline Flow fences late recognition events without cancelling submitted work', async () => {
+  const h = offlineAgent();
+  h.observe({ sequence: 0, text: '第一句', isFinal: true });
+  await h.controller.stop();
+  h.observe({ sequence: 1, text: '已停止', isFinal: true });
+  h.listen.resolve({ type: 'transcript', text: '第一句\n已停止' });
+  await h.done;
+  h.bridge.emit(h.bridge.sent[0]!.token, { type: 'completion', text: '旧答复', terminal: 'turn_ended' });
+  h.timers.advance(5000);
+  assert.equal(h.bridge.sent.length, 1);
+  assert.equal(h.audio.operations.length, 1);
+  assert.deepEqual(h.bridge.cancelCalls, []);
+  assert.equal(h.controller.getState().phase, 'paused');
+});
+
+test('passive navigation or unmount releases single-turn audio without cancelling the Agent', async () => {
+  for (const cleanup of ['stop', 'dispose'] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: '继续执行任务' });
+    const controller = new VoiceFlowController({
+      audio, bridge, timers, getPreferences: () => preferences(3), onStateChange: () => {},
+    });
+    await controller.start();
+    await controller[cleanup]('detach');
+    bridge.emit(bridge.sent[0]!.token, { type: 'completion', terminal: 'turn_ended', text: '完成' });
+    timers.advance(4000);
+    assert.deepEqual(bridge.cancelCalls, []);
+    assert.equal(audio.cancellations.length, 1);
+    assert.equal(audio.operations.length, 1);
+  }
+});
 
 test('Flow pins the saved audio revision through each spoken reply and refreshes on the next listen', async () => {
   const timers = new FakeTimers();

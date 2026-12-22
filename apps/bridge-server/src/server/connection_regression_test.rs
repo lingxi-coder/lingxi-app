@@ -404,6 +404,107 @@ pub(super) fn images() -> Vec<ImageRefDto> {
     }]
 }
 
+fn composer_request(id: u64, priority: &str) -> Frame {
+    Frame::Request(BridgeRequest {
+        trace_context: None,
+        id: id + 100,
+        method: "send_prompt".into(),
+        params: serialize_source(&serde_json::json!({
+            "type":"send_prompt", "turn_id":id, "text":"same phrase", "images":[],
+            "queue_priority": priority,
+        }))
+        .unwrap(),
+    })
+}
+
+#[tokio::test]
+async fn composer_priority_next_is_claimed_once_and_preserves_later_and_withdrawal() {
+    use orchestrator::prompt::mid_turn_input::MidTurnInputSource;
+    let (_endpoint, mut socket, sink) = captured_sink().await;
+    let (connection, driver, mut entries) = input_connection();
+    connection.handshaken.store(true, Ordering::SeqCst);
+    connection
+        .handle_send_prompt("seed".into(), vec![], Some(1))
+        .await;
+    let (_, _, seed_cancel) = input_started(&mut entries).await;
+    for (id, priority) in [(2, "later"), (3, "next"), (4, "next"), (5, "next")] {
+        connection
+            .on_frame(composer_request(id, priority), sink.clone())
+            .await;
+    }
+    assert!(connection.remove_queued_prompt(4).await);
+    let adapter = crate::driver::MsgQueueMidTurnInput::new(connection.queue_handle())
+        .with_claims(connection.mid_turn_claims());
+    let batch = adapter.take_mid_turn_batch().await.unwrap().unwrap();
+    assert_eq!(batch.len(), 2);
+    assert!(
+        !connection.remove_queued_prompt(3).await,
+        "a claimed message cannot be edited"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), socket.next())
+            .await
+            .is_err(),
+        "dequeue alone is not a delivery receipt"
+    );
+    adapter.input_consumed(&batch).await.unwrap();
+    assert!(adapter.take_mid_turn_batch().await.unwrap().is_none());
+    for id in [3, 5] {
+        let Frame::Response(receipt) = next_frame(&mut socket).await else {
+            panic!("expected receipt")
+        };
+        assert_eq!(receipt.id, id + 100);
+        assert!(receipt.result.unwrap().semantically_eq(
+            &serialize_source(&serde_json::json!({"incorporated_turn_id": id})).unwrap()
+        ));
+        assert!(!connection.remove_queued_prompt(id).await);
+        connection.cancel_active_turn(Some(id)).await;
+    }
+    assert!(!seed_cancel.is_cancelled());
+    assert_eq!(connection.queued_prompt_payloads.lock().await.len(), 1);
+    driver.release_seed.notify_one();
+    let (_, _, later) = input_started(&mut entries).await;
+    assert_eq!(connection.active_turn.turn_id(), Some(2));
+    later.cancel();
+    join_turn(&connection).await;
+    assert!(connection.queued_prompt_payloads.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn composer_priority_now_interrupts_and_next_falls_back_to_its_own_turn() {
+    use orchestrator::prompt::mid_turn_input::MidTurnInputSource;
+    let (_endpoint, _socket, sink) = captured_sink().await;
+    let (connection, driver, mut entries) = input_connection();
+    connection.handshaken.store(true, Ordering::SeqCst);
+    connection
+        .handle_send_prompt("seed".into(), vec![], Some(1))
+        .await;
+    let (_, _, seed_cancel) = input_started(&mut entries).await;
+    for (id, priority) in [(2, "later"), (3, "next"), (4, "invalid")] {
+        connection
+            .on_frame(composer_request(id, priority), sink.clone())
+            .await;
+    }
+    assert!(!seed_cancel.is_cancelled());
+    connection.on_frame(composer_request(5, "now"), sink).await;
+    assert!(seed_cancel.is_cancelled());
+    let adapter = crate::driver::MsgQueueMidTurnInput::new(connection.queue_handle())
+        .with_claims(connection.mid_turn_claims());
+    assert!(
+        adapter.take_mid_turn_batch().await.unwrap().is_none(),
+        "a cancelled owner cannot claim Next"
+    );
+    driver.release_seed.notify_one();
+    for id in [5, 3, 2, 4] {
+        let (_, _, cancel) = input_started(&mut entries).await;
+        assert_eq!(connection.active_turn.turn_id(), Some(id));
+        assert!(!cancel.is_cancelled());
+        cancel.cancel();
+    }
+    join_turn(&connection).await;
+    assert!(connection.queued_prompt_payloads.lock().await.is_empty());
+}
+
 #[tokio::test]
 async fn queued_images_and_turn_id_survive_mid_turn_drain_and_targeted_cancel() {
     let (connection, driver, mut entries) = input_connection();

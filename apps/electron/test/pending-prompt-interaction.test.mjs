@@ -18,7 +18,7 @@ test('Electron protects newer drafts and retires pending prompts on withdrawal a
     server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [resolve(root, '../..'), join(root, 'node_modules')] } },
     optimizeDeps: { entries: ['side-chat-fixture.html'] },
     plugins: [react()],
-    resolve: { dedupe: ['react', 'react-dom'], alias: {
+    resolve: { dedupe: ['react', 'react-dom', 'livekit-client'], alias: {
       'qrcode-generator': join(root, 'node_modules/qrcode-generator'), '@renderer': join(root, 'src/renderer'),
     } },
   });

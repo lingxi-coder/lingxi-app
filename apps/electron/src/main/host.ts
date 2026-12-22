@@ -1056,6 +1056,9 @@ export class HostController {
           if (webContents.isDestroyed()) continue;
           if (audioEvent.type === 'input_level' && audioEvent.owner.kind === 'ui'
               && audioEvent.owner.id !== String(webContents.id)) continue;
+          if (audioEvent.type === 'recognition_state' && audioEvent.progress.owner.kind === 'ui'
+              && audioEvent.progress.owner.id !== String(webContents.id)
+              && audioEvent.progress.owner.id !== `settings-${webContents.id}`) continue;
           webContents.send(CH_NATIVE_AUDIO_EVENT, audioEvent);
         }
       });
@@ -1156,7 +1159,7 @@ export class HostController {
       this.assertSender(event);
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('invalid settings patch');
       const keys = Object.keys(patch);
-      if (keys.some((key) => key !== 'telemetryEnabled' && key !== 'theme' && key !== 'collapseThoughtsByDefault' && key !== 'botsKeepAwake' && key !== 'audioDurationSeconds' && key !== 'model' && key !== 'apiBaseUrl' && key !== 'voice' && key !== 'voiceRevision' && key !== 'notifications' && key !== 'modelPickerVisibility' && key !== 'sidebar')) throw new Error('unsupported setting');
+      if (keys.some((key) => key !== 'telemetryEnabled' && key !== 'theme' && key !== 'collapseThoughtsByDefault' && key !== 'botsKeepAwake' && key !== 'pendingMessagePriority' && key !== 'audioDurationSeconds' && key !== 'model' && key !== 'apiBaseUrl' && key !== 'voice' && key !== 'voiceRevision' && key !== 'notifications' && key !== 'modelPickerVisibility' && key !== 'sidebar')) throw new Error('unsupported setting');
       const restartsBridge = 'apiBaseUrl' in patch || ('telemetryEnabled' in patch && patch.telemetryEnabled === true);
       if (restartsBridge) this.assertNoActiveTurn();
       // `model` is applied to a live session through `set_model`, then mirrored
@@ -1172,6 +1175,7 @@ export class HostController {
         theme?: 'dark' | 'light' | 'system';
         collapseThoughtsByDefault?: boolean;
         botsKeepAwake?: boolean;
+        pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
         audioDurationSeconds?: number;
         model?: string | null;
         apiBaseUrl?: string | null;
@@ -2172,6 +2176,11 @@ export class HostController {
         throw new Error('invalid audio settings operation');
       }
       const owner = this.requireAudioFlowAccess(event.sender, preview ? undefined : flow);
+      const streamID = owner && (flow as { flowStreamID?: unknown }).flowStreamID;
+      if (streamID !== undefined && (!isSessionId(streamID) || configurationOverride !== undefined ||
+          !operation || typeof operation !== 'object' || !('type' in operation) || operation.type !== 'listen')) {
+        throw new Error('Invalid offline Flow listen');
+      }
       const sessionId = owner?.sessionId ?? this.settings.getPublic().activeSession?.sessionId;
       const runtime = owner?.runtime ?? (sessionId ? this.bridge.get(sessionId) : undefined);
       if (owner && !runtime) throw new Error('audio flow session is unavailable');
@@ -2185,6 +2194,7 @@ export class HostController {
         {
           session: session ? { ...session } : undefined,
           ...(owner && (flow as { localSpeechOnly?: unknown }).localSpeechOnly === true ? { localSpeechOnly: true } : {}),
+          ...(streamID ? { flowStreamID: streamID } : {}),
         },
         owner ? release : undefined,
       );

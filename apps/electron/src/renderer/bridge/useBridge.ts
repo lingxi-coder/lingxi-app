@@ -187,6 +187,8 @@ import {
   retractTrackedMessage,
   bindTrackedTurn,
   clearTrackedTurnState,
+  incorporateTrackedPrompt,
+  settlePendingSpeech,
   completeTrackedTurn,
   createDesktopTurnToken,
   dequeueTrackedTurn,
@@ -353,14 +355,16 @@ export function useBridge(): UseBridge {
     ])) {
       const tracked = completeTrackedTurn(activeTrackedTurns.current, sessionId);
       if (tracked) {
+        const speechToken = tracked.speechToken ?? tracked.token;
         emitTrackedSpeech(trackedSpeechListeners.current, {
           type: 'completion',
-          token: tracked.token,
-          text: tracked.text,
+          token: speechToken,
+          text: '',
           sequence: tracked.sequence,
           turnId: tracked.turnId,
           terminal: 'stale',
         });
+        trackedSpeechListeners.current.delete(trackedListenerKey(speechToken));
       }
       clearTrackedTurnState(pendingTrackedTurns.current, activeTrackedTurns.current, trackedSpeechListeners.current, sessionId);
     }
@@ -470,15 +474,16 @@ export function useBridge(): UseBridge {
       }
       return;
     }
+    const speechToken = tracked.speechToken ?? tracked.token;
     emitTrackedSpeech(trackedSpeechListeners.current, {
       type: 'completion',
-      token: tracked.token,
-      text: tracked.text,
+      token: speechToken,
+      text: terminal === 'turn_ended' ? tracked.text : '',
       sequence: tracked.sequence,
       turnId: tracked.turnId,
       terminal,
     });
-    trackedSpeechListeners.current.delete(trackedListenerKey(tracked.token));
+    trackedSpeechListeners.current.delete(trackedListenerKey(speechToken));
     if (terminal === 'stale') {
       clearTrackedTurnState(
         pendingTrackedTurns.current,
@@ -942,6 +947,18 @@ export function useBridge(): UseBridge {
 
     let disposed = false;
     let bootstrapRequest = 0;
+    const offIncorporated = host.onPromptIncorporated?.(({ sessionId, turnId }) => {
+      if (disposed || removedRuntimeIds.current.has(sessionId)) return;
+      const token = incorporateTrackedPrompt(pendingTrackedTurns.current, activeTrackedTurns.current,
+        trackedSpeechListeners.current, sessionId, turnId);
+      if (!token) return;
+      updateRuntime(sessionId, state => ({
+        ...state,
+        conversation: acknowledgePromptDispatch(state.conversation, state.conversation.items.find(item =>
+          item.type === 'narration' && item.role === 'user' && item.transcriptRowToken === `client-turn:${turnId}`)),
+        runtimeCenter: commitRuntimeResources(state.runtimeCenter, token.clientTurnId),
+      }));
+    });
     const offEvent = host.onEvent((envelope: SequencedRuntimeEventEnvelope<ClientEvent>) => {
       const sessionId = envelope.sessionId;
       if (removedRuntimeIds.current.has(sessionId)) return;
@@ -1004,6 +1021,11 @@ export function useBridge(): UseBridge {
       if (event.type === 'turn_started') {
         if (activeTrackedTurns.current.has(sessionId)) completeTrackedSpeech(sessionId, 'stale');
         startedPrompt = bindTrackedTurn(pendingTrackedTurns.current, activeTrackedTurns.current, sessionId, event)?.token;
+        if (startedPrompt?.purpose === 'flow') {
+          emitTrackedSpeech(trackedSpeechListeners.current, {
+            type: 'started', token: startedPrompt, text: '', sequence: 0, turnId: event.turn_id,
+          });
+        }
         clearSlashTurnClaim(slashPendingRefs.current, sessionId);
       }
       // The reducer resets `pendingSlashName` to null on every one of these
@@ -1080,7 +1102,8 @@ export function useBridge(): UseBridge {
         }
       }
       if (event.type === 'turn_ended' || event.type === 'session_ended' || event.type === 'session_started' || event.type === 'session_resumed') {
-        completeTrackedSpeech(sessionId, event.type === 'turn_ended' ? 'turn_ended' : 'stale');
+        completeTrackedSpeech(sessionId, event.type !== 'turn_ended' ? 'stale'
+          : event.outcome?.type === 'cancelled' ? 'cancelled' : 'turn_ended');
       }
       updateRuntime(sessionId, (state) => {
         const overviewEvent = event.type === 'session_resumed' && envelope.historyOverview
@@ -1286,7 +1309,7 @@ export function useBridge(): UseBridge {
       const cachedDesktop = stateProjectPath ? sharedDesktopCacheRef.current.get(stateProjectPath) : undefined;
       // Capture ownership before completeTrackedSpeech clears the tracking maps.
       const interrupted = shouldClearPendingPermissions(state)
-        ? pendingTrackedTurns.current.get(sessionId)?.filter(token => token.purpose === 'composer')
+        ? pendingTrackedTurns.current.get(sessionId)?.slice()
         : undefined;
       updateRuntime(sessionId, (current) => {
         const next: RuntimeState = {
@@ -1447,6 +1470,7 @@ export function useBridge(): UseBridge {
     return () => {
       disposed = true;
       offEvent();
+      offIncorporated?.();
       slashCommandTerminals.current.clear();
       goalClearTerminals.current.clear();
       offState();
@@ -1514,7 +1538,9 @@ export function useBridge(): UseBridge {
     const sessionId = boundFlow ? options.sessionId : activeSessionIdRef.current;
     if ((!boundFlow && sessionLoadingRef.current) || !trimmed || !host || !sessionId
       || removedRuntimeIds.current.has(sessionId)) return null;
-    const followup = options.purpose !== 'flow' && !options.recording &&
+    // A finalized Flow transcript is a normal composer prompt. The engine
+    // owns admission, batching and interruption, including while busy.
+    const followup = !options.recording &&
       (turnActiveRefs.current.get(sessionId) === true || Boolean(pendingTrackedTurns.current.get(sessionId)?.length));
     const waitingForSlash = followup && slashPendingRefs.current.get(sessionId) === true;
     turnActiveRefs.current.set(sessionId, true);
@@ -1558,7 +1584,7 @@ export function useBridge(): UseBridge {
       // withdrawal still belongs to withdrawPendingPrompt (draft restoration).
       if (result === 'withdrawn' && cancellingRefs.current.get(sessionId)?.current) {
         dequeueTrackedTurn(pendingTrackedTurns.current, token);
-        trackedSpeechListeners.current.delete(trackedListenerKey(token));
+        settlePendingSpeech(trackedSpeechListeners.current, token, 'withdrawn');
         const running = activeTrackedTurns.current.has(sessionId)
           || Boolean(pendingTrackedTurns.current.get(sessionId)?.length) || slashPendingRefs.current.get(sessionId) === true;
         turnActiveRefs.current.set(sessionId, running);
@@ -1572,7 +1598,7 @@ export function useBridge(): UseBridge {
           runtimeCenter: rollbackRuntimeResources(state.runtimeCenter, sendToken),
         }));
       }
-      // A follow-up stays editable in the engine queue until its own turn_started.
+      // A follow-up stays editable until its own turn_started or a Next receipt.
       if (result === 'withdrawn' || followup || removedRuntimeIds.current.has(sessionId)) return;
       updateRuntime(sessionId, (state) => ({
         ...state,
@@ -1607,20 +1633,19 @@ export function useBridge(): UseBridge {
   }, [capture, host, submittedSessionFor, updateRuntime]);
 
   const pendingComposerToken = useCallback((sessionId: string, rowToken: string) =>
-    pendingTrackedTurns.current.get(sessionId)?.find(entry => entry.purpose === 'composer'
-      && entry.turnId !== undefined && rowToken === `client-turn:${entry.turnId}`), []);
+    pendingTrackedTurns.current.get(sessionId)?.find(entry =>
+      entry.turnId !== undefined && rowToken === `client-turn:${entry.turnId}`), []);
 
-  const withdrawPendingPrompt = useCallback<UseBridge['withdrawPendingPrompt']>(async (sessionId, prompt, canRestore) => {
-    if (!host || sessionLoadingRef.current || sessionId !== activeSessionIdRef.current
-      || prompt.type !== 'narration' || prompt.role !== 'user' || prompt.delivery !== 'pending'
-      || !prompt.transcriptRowToken || !runtimeStatesRef.current.get(sessionId)?.conversation.items.includes(prompt)) return null;
-    const token = pendingComposerToken(sessionId, prompt.transcriptRowToken);
-    if (!token?.turnId) return null;
+  const withdrawTrackedPrompt = useCallback(async (token: DesktopTurnToken, restoreDraft?: {
+    prompt: ConversationState['items'][number]; canRestore: () => boolean;
+  }) => {
+    if (!host || !token.turnId) return null;
+    const { sessionId } = token;
     const receipt = await host.withdrawPendingPrompt(sessionId, token.turnId);
     if (!receipt) return null;
     dequeueTrackedTurn(pendingTrackedTurns.current, token);
-    trackedSpeechListeners.current.delete(trackedListenerKey(token));
-    if (removedRuntimeIds.current.has(sessionId)) return null;
+    settlePendingSpeech(trackedSpeechListeners.current, token, 'withdrawn');
+    if (removedRuntimeIds.current.has(sessionId)) return { restored: false };
     // A bootstrap may have counted this very prompt's preparation as active.
     // The receipt reports the foreground owner after removing the prompt.
     const foreground = receipt.foregroundActive || activeTrackedTurns.current.has(sessionId);
@@ -1628,19 +1653,28 @@ export function useBridge(): UseBridge {
     const running = foreground
       || Boolean(pendingTrackedTurns.current.get(sessionId)?.length) || slashPendingRefs.current.get(sessionId) === true;
     turnActiveRefs.current.set(sessionId, running);
-    const restore = canRestore();
-    const rowToken = prompt.transcriptRowToken;
+    const restore = restoreDraft?.canRestore() === true;
+    const rowToken = `client-turn:${token.turnId}`;
     updateRuntime(sessionId, state => {
-      const conversation = restore ? removePendingUserPrompt(state.conversation, prompt)
+      const conversation = restore && restoreDraft ? removePendingUserPrompt(state.conversation, restoreDraft.prompt)
         : failPendingUserPrompts(state.conversation, new Set([rowToken]));
-      if (conversation === state.conversation) return state;
       return { ...state, conversation: { ...conversation, running },
         submittedSession: conversation.items.some(item => item.type === 'narration' && item.role === 'user')
           ? state.submittedSession : undefined,
         runtimeCenter: rollbackRuntimeResources(state.runtimeCenter, token.clientTurnId) };
     });
-    return restore ? token : null;
-  }, [host, pendingComposerToken, updateRuntime]);
+    return { restored: restore };
+  }, [host, updateRuntime]);
+
+  const withdrawPendingPrompt = useCallback<UseBridge['withdrawPendingPrompt']>(async (sessionId, prompt, canRestore) => {
+    if (!host || sessionLoadingRef.current || sessionId !== activeSessionIdRef.current
+      || prompt.type !== 'narration' || prompt.role !== 'user' || prompt.delivery !== 'pending'
+      || !prompt.transcriptRowToken || !runtimeStatesRef.current.get(sessionId)?.conversation.items.includes(prompt)) return null;
+    const token = pendingComposerToken(sessionId, prompt.transcriptRowToken);
+    if (!token) return null;
+    const receipt = await withdrawTrackedPrompt(token, { prompt, canRestore });
+    return receipt?.restored ? token : null;
+  }, [host, pendingComposerToken, withdrawTrackedPrompt]);
 
   const offerVisualizationFollowup = useCallback((followup: VisualizationFollowup) => {
     const sessionId = activeSessionIdRef.current;
@@ -1682,12 +1716,18 @@ export function useBridge(): UseBridge {
     const active = activeTrackedTurns.current.get(token.sessionId)?.token.clientTurnId === token.clientTurnId;
     if (!pending && !active) return;
     if (pendingTrackedDispatches.current.has(token.clientTurnId)) cancelledTrackedTokens.current.add(token.clientTurnId);
-    try { await host.cancel(token.sessionId, token.turnId); }
+    try {
+      // Pending turns have no terminal event on cancellation. Retire the
+      // journal and pending row using the same receipt as composer editing.
+      if (pending && await withdrawTrackedPrompt(token)) return;
+      if (removedRuntimeIds.current.has(token.sessionId)) return;
+      await host.cancel(token.sessionId, token.turnId);
+    }
     catch (cause) {
       cancelledTrackedTokens.current.delete(token.clientTurnId);
       throw cause;
     }
-    if (pending) {
+    if (pending && pendingTrackedTurns.current.get(token.sessionId)?.includes(token)) {
       dequeueTrackedTurn(pendingTrackedTurns.current, token);
       trackedSpeechListeners.current.delete(trackedListenerKey(token));
       if (!activeTrackedTurns.current.has(token.sessionId) && !(pendingTrackedTurns.current.get(token.sessionId)?.length)
@@ -1696,7 +1736,7 @@ export function useBridge(): UseBridge {
         updateRuntime(token.sessionId, (state) => ({ ...state, conversation: { ...state.conversation, running: false } }));
       }
     }
-  }, [host, updateRuntime]);
+  }, [host, updateRuntime, withdrawTrackedPrompt]);
 
   const runSlashCommand = useCallback(async (raw: string, images: ImageRefDto[], onTerminal?: (result: SlashCommandTerminalResult) => void): Promise<boolean> => {
     const command = raw.trim();
@@ -2384,6 +2424,12 @@ export function useBridge(): UseBridge {
     if (!host) return;
     try { patchBootstrap({ settings: await host.updateSettings({ collapseThoughtsByDefault }) }); } catch (cause) { capture(cause); }
   }, [capture, host, patchBootstrap]);
+
+  const setPendingMessagePriority = useCallback<UseBridge['setPendingMessagePriority']>(async (pendingMessagePriority) => {
+    if (!host) return;
+    try { patchBootstrap({ settings: await host.updateSettings({ pendingMessagePriority }) }); }
+    catch (cause) { capture(cause); }
+  }, [host, patchBootstrap, capture]);
 
   const setAudioDurationSeconds = useCallback(async (audioDurationSeconds: number) => {
     if (!host) return;
@@ -3280,6 +3326,7 @@ export function useBridge(): UseBridge {
     clearPluginSecret,
     cleanupPluginSecretsAfterUninstall,
     setThemePreference,
+    setPendingMessagePriority,
     setCollapseThoughtsByDefault,
     setAudioDurationSeconds,
     setBotsKeepAwake,

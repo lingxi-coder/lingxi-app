@@ -87,6 +87,19 @@ const DISPLAY: ToolResultDisplayDto = {
 
 const firstTool = (s: ConversationState): Tool => s.items.find((i) => i.type === 'tool') as Tool;
 
+test('resumed Next text hides only the complete human injection envelope and preserves multiline input', () => {
+  const first = 'The user sent a new message while you were working:\n';
+  const last = '\n\nThis is how LingXi surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.';
+  const words = '第一行\n第二行\n再补一句';
+  const whole = first + words + last;
+  const restored = conversationFromMessages([
+    { role: 'user', blocks: [{ type: 'text', text: whole }] },
+    { role: 'assistant', blocks: [{ type: 'text', text: whole }] },
+    { role: 'user', blocks: [{ type: 'text', text: first + words }] },
+  ]);
+  assert.deepEqual(restored.items.map(row => row.type === 'narration' && row.text), [words, whole, first + words]);
+});
+
 test('empty conversation is not running and has no items', () => {
   const s = emptyConversation();
   assert.equal(s.running, false);

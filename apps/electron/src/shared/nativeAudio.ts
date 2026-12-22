@@ -53,7 +53,7 @@ export interface NativeBotReplyLease {
   profileId?: string;
 }
 
-export interface NativeAudioFlowLease { sessionId: string; leaseId: string; localSpeechOnly?: true }
+export interface NativeAudioFlowLease { sessionId: string; leaseId: string; localSpeechOnly?: true; flowStreamID?: string }
 
 export type SpeechPermissionStatus =
   | 'authorized'
@@ -199,6 +199,8 @@ export interface NativeAudioRecognitionProgress {
   owner: NativeAudioOwner;
   text: string;
   isFinal: boolean;
+  flowStreamID?: string;
+  sequence?: number;
 }
 
 export type NativeAudioEvent =
@@ -278,6 +280,7 @@ export type NativeAudioHelperCommandEnvelope =
       configuration: AudioConfigurationV4;
       configurationRevision: number;
       streamPcm?: boolean;
+      flowStreamID?: string;
       duplexCaptureHandle?: string;
       closeContext?: NativeAudioCloseContext;
     };
@@ -964,7 +967,11 @@ export function validateNativeAudioEvent(value: unknown): NativeAudioEvent {
       return { type, snapshot, owner: input['owner'] === null || input['owner'] === undefined ? null : validateOwner(input['owner']) };
     case 'recognition_state': {
       const progress = object(input['progress'], 'audio recognition progress');
-      exactKeys(progress, ['owner', 'text', 'isFinal'], 'audio recognition progress');
+      exactKeys(progress, ['owner', 'text', 'isFinal', 'flowStreamID', 'sequence'], 'audio recognition progress');
+      const stream = progress['flowStreamID'] !== undefined || progress['sequence'] !== undefined
+        ? { flowStreamID: boundedString(progress['flowStreamID'], 'Flow stream identity', 64),
+            sequence: boundedInteger(progress['sequence'], 'Flow segment sequence', 0, Number.MAX_SAFE_INTEGER) }
+        : undefined;
       return {
         type,
         snapshot,
@@ -972,6 +979,7 @@ export function validateNativeAudioEvent(value: unknown): NativeAudioEvent {
           owner: validateOwner(progress['owner']),
           text: boundedString(progress['text'], 'audio recognition text', MAX_TEXT_LENGTH),
           isFinal: progress['isFinal'] === true,
+          ...stream,
         },
       };
     }

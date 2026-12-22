@@ -69,6 +69,7 @@ use crate::server::TurnDriver;
 /// snapshot+`joinPromptValues`+inject path.
 pub struct MsgQueueMidTurnInput {
     queue: Arc<msgqueue::MessageQueueManager>,
+    claims: Option<crate::server::MidTurnClaims>,
     /// How many mid-turn prompts a human has folded into turns on this
     /// connection (see [`Self::foreign_input_counter`]).
     foreign_inputs: Arc<std::sync::atomic::AtomicU32>,
@@ -80,8 +81,24 @@ impl MsgQueueMidTurnInput {
     pub fn new(queue: Arc<msgqueue::MessageQueueManager>) -> Self {
         Self {
             queue,
+            claims: None,
             foreign_inputs: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         }
+    }
+
+    pub(crate) fn with_claims(mut self, claims: crate::server::MidTurnClaims) -> Self {
+        self.claims = Some(claims);
+        self
+    }
+
+    async fn take_commands(&self) -> Option<Vec<msgqueue::QueuedCommand>> {
+        let batch = match &self.claims {
+            Some(claims) => claims.take(&self.queue).await,
+            None => self.queue.take_mid_turn_commands().await,
+        }?;
+        self.foreign_inputs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(batch)
     }
 }
 
@@ -136,22 +153,30 @@ impl orchestrator::prompt::mid_turn_input::MidTurnInputSource for MsgQueueMidTur
     }
 
     async fn take_mid_turn_input(&self) -> Option<Utf16JsonProjection> {
-        let taken = self.queue.take_mid_turn_prompt().await;
-        if taken.is_some() {
-            self.foreign_inputs
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let batch = self.take_commands().await?;
+        let (text, _) = msgqueue::join_prompt_values(&batch)?;
+        if let Some(claims) = &self.claims {
+            claims.acknowledge().await;
         }
-        taken
+        Some(text)
+    }
+
+    async fn input_consumed(
+        &self,
+        _inputs: &[orchestrator::prompt::mid_turn_input::MidTurnInput],
+    ) -> Result<(), String> {
+        if let Some(claims) = &self.claims {
+            claims.acknowledge().await;
+        }
+        Ok(())
     }
 
     async fn take_mid_turn_batch(
         &self,
     ) -> Result<Option<Vec<orchestrator::prompt::mid_turn_input::MidTurnInput>>, String> {
-        let Some(batch) = self.queue.take_mid_turn_commands().await else {
+        let Some(batch) = self.take_commands().await else {
             return Ok(None);
         };
-        self.foreign_inputs
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(Some(
             batch
                 .into_iter()
@@ -160,10 +185,8 @@ impl orchestrator::prompt::mid_turn_input::MidTurnInputSource for MsgQueueMidTur
                     Some(orchestrator::prompt::mid_turn_input::MidTurnInput {
                         text: text.clone(),
                         // The bridge mid-turn queue stores text-only user
-                        // commands. Image-bearing and turn-correlated prompts
-                        // are held with their separate queued payload and are
-                        // drained as whole turns; this command has no durable
-                        // mobile prompt identity to propagate.
+                        // commands. input_consumed acknowledges Desktop Next
+                        // claims. They have no durable Mobile identity.
                         images: Vec::new(),
                         origin_kind: match command.source {
                             msgqueue::QueueSource::AgentSendMessage => Some("peer"),
@@ -943,7 +966,11 @@ impl OrchestratorTurnDriver {
         // enqueue aborts it, and RESET the abort-reason flag to `UserInterrupt`
         // so a stale `QueueNowCommand` from the previous turn can't mislabel this
         // one. Both no-ops when no queue is wired (the test drivers).
-        if let Some(reason) = self.cancel_reason.as_ref() {
+        if let Some(reason) = self
+            .cancel_reason
+            .as_ref()
+            .filter(|_| !cancel.is_cancelled())
+        {
             reason.reset();
         }
         // Fresh `/loop` fold span. Reset for EVERY turn, not just loop ticks —
@@ -1103,6 +1130,9 @@ impl OrchestratorTurnDriver {
         if let Some(queue) = self.queue.as_ref() {
             queue.clear_active_turn().await;
         }
+        if let Some(reason) = &self.cancel_reason {
+            reason.reset();
+        }
         match result {
             // Success / cancellation / max-turns all already produced their
             // terminal events through the orchestrator's output stream
@@ -1166,6 +1196,13 @@ impl OrchestratorTurnDriver {
 
 #[async_trait]
 impl TurnDriver for OrchestratorTurnDriver {
+    fn interrupt_for_queued_prompt(&self, cancel: &CancellationToken) {
+        if let Some(reason) = &self.cancel_reason {
+            reason.set(orchestrator::prompt::mid_turn_input::CancelReason::QueueNowCommand);
+        }
+        cancel.cancel();
+    }
+
     fn desktop_assistance(&self) -> Option<&orchestrator::desktop_assistance::DesktopAssistance> {
         Some(self.orchestrator.desktop_assistance())
     }

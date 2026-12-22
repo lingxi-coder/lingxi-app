@@ -134,6 +134,10 @@ pub trait TurnDriver: Send + Sync + 'static {
     /// parked permission `check()`); the implementation streams its events out
     /// through the connection's [`ClientEventSink`] as a side effect.
     async fn run_turn(&self, prompt: Utf16JsonProjection);
+    /// Only needed if a Now prompt arrived before msgqueue registered the owner.
+    fn interrupt_for_queued_prompt(&self, cancel: &CancellationToken) {
+        cancel.cancel();
+    }
     async fn record_prompt_suggestion_submission(&self, _text: &str) {}
     /// Claim an internal Goal proposal in this connection's owned turn slot.
     async fn claim_goal_proposal(&self, _id: &str) -> bool {
@@ -328,12 +332,12 @@ type SharedAskUserQuestionBroker = Arc<StdMutex<Option<Weak<AskUserQuestionBroke
 type QueuedPromptPayloads = Arc<Mutex<HashMap<String, QueuedPromptPayload>>>;
 type QuestionRejections = Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>;
 
-/// The SDK queue intentionally stores text only. Inputs carrying attachments
-/// or a client turn identity stay whole until a distinct follow-up turn owns
-/// them; they must never be folded into another turn's text-only input.
+/// Attachments and structured input require a separate turn. A tracked plain
+/// text prompt may be folded only if its sender opted into a Next receipt.
 struct QueuedPromptPayload {
     images: Vec<ImageRefDto>,
     turn_id: Option<u64>,
+    mid_turn_request: Option<u64>,
     prompt_inputs: Option<Vec<orchestrator::QueuedPromptInput>>,
     trace_context: Option<telemetry::otel::SerializedTraceContext>,
 }
@@ -342,6 +346,73 @@ impl QueuedPromptPayload {
     /// Trace metadata must never change which user inputs can be batched.
     fn requires_distinct_turn(&self) -> bool {
         !self.images.is_empty() || self.turn_id.is_some() || self.prompt_inputs.is_some()
+    }
+}
+
+/// Desktop delivery metadata lives on the existing send_prompt request.
+/// Absence preserves the SDK's routing, including untracked Next input.
+#[derive(Clone, Copy)]
+struct ComposerPriority {
+    priority: QueuePriority,
+    request_id: u64,
+}
+
+/// Serialize the engine's mid-turn claim with withdrawal and between-turn
+/// promotion. Once claimed, the original turn id must never be cancellable.
+pub(crate) struct MidTurnClaims {
+    handoff: Arc<Mutex<()>>,
+    owner: ActiveTurnControl,
+    payloads: QueuedPromptPayloads,
+    out: SharedFrameSink,
+    /// Only correlation IDs for the single batch being injected. The SDK
+    /// calls input_consumed once it has appended the batch to session history.
+    receipts: StdMutex<Vec<(u64, u64)>>,
+}
+
+impl MidTurnClaims {
+    pub(crate) async fn take(&self, queue: &MessageQueueManager) -> Option<Vec<QueuedCommand>> {
+        // A session transition can already own the handoff while running
+        // driver work. Leave the input queued for the next available step.
+        let _handoff = self.handoff.try_lock().ok()?;
+        if self
+            .owner
+            .cancellation_target(None)
+            .is_some_and(|(_, cancel)| cancel.is_cancelled())
+        {
+            return None;
+        }
+        let batch = queue.take_mid_turn_commands().await?;
+        let receipts = {
+            let mut payloads = self.payloads.lock().await;
+            batch
+                .iter()
+                .filter_map(|command| {
+                    let payload = payloads.remove(&command.uuid)?;
+                    Some((payload.mid_turn_request?, payload.turn_id?))
+                })
+                .collect::<Vec<_>>()
+        };
+        *self.receipts.lock().unwrap() = receipts;
+        Some(batch)
+    }
+
+    pub(crate) async fn acknowledge(&self) {
+        let receipts = std::mem::take(&mut *self.receipts.lock().unwrap());
+        if receipts.is_empty() {
+            return;
+        }
+        if let Some(out) = self.out.lock().await.as_ref() {
+            for (id, turn_id) in receipts {
+                let _ = out.send(Frame::Response(BridgeResponse {
+                    id,
+                    result: Some(
+                        serialize_source(&serde_json::json!({"incorporated_turn_id":turn_id}))
+                            .expect("numeric prompt receipt"),
+                    ),
+                    error: None,
+                }));
+            }
+        }
     }
 }
 
@@ -3765,6 +3836,16 @@ impl BridgeConnection {
         self.queue.clone()
     }
 
+    pub(crate) fn mid_turn_claims(&self) -> MidTurnClaims {
+        MidTurnClaims {
+            handoff: self.turn_handoff.clone(),
+            owner: self.active_turn.clone(),
+            payloads: self.queued_prompt_payloads.clone(),
+            out: self.out.clone(),
+            receipts: StdMutex::default(),
+        }
+    }
+
     /// Queue adapter bound to the desktop Mod catalog after the connection is
     /// assembled. It shares this connection's queue and result correlation.
     pub(crate) fn mod_command_queue(&self) -> Arc<dyn command_api::ModCommandQueue> {
@@ -4207,7 +4288,16 @@ impl BridgeConnection {
         true
     }
 
+    #[cfg(test)]
     async fn dispatch(&self, command: ClientCommand) {
+        self.dispatch_with_priority(command, None).await;
+    }
+
+    async fn dispatch_with_priority(
+        &self,
+        command: ClientCommand,
+        priority: Option<ComposerPriority>,
+    ) {
         if matches!(&command, ClientCommand::RequestExit) && self.resume_interactions.cancel(None) {
             self.drain_parked_interactions().await;
         }
@@ -4455,7 +4545,24 @@ impl BridgeConnection {
                 if let Some(router) = &self.router {
                     router.stop_realtime_audio().await;
                 }
-                self.handle_send_prompt(text, images, turn_id).await;
+                if let Some(priority) = priority.filter(|_| {
+                    turn_id.is_some_and(|id| id > 0)
+                        && images.is_empty()
+                        && visualization_context.is_none()
+                }) {
+                    self.handle_prompt_seed_with_batch(
+                        text,
+                        images,
+                        turn_id,
+                        None,
+                        None,
+                        None,
+                        Some(priority),
+                    )
+                    .await;
+                } else {
+                    self.handle_send_prompt(text, images, turn_id).await;
+                }
             }
             ClientCommand::ScheduledRunTurn {
                 run_id,
@@ -4709,6 +4816,7 @@ impl BridgeConnection {
                             QueuedPromptPayload {
                                 images: images.clone(),
                                 turn_id,
+                                mid_turn_request: None,
                                 prompt_inputs: None,
                                 trace_context: telemetry::otel::capture_current_trace_context(),
                             },
@@ -5098,7 +5206,7 @@ impl BridgeConnection {
             client::protocol::controls::ReasoningSelectionDto,
         )>,
     ) {
-        self.handle_prompt_seed_with_batch(text, images, turn_id, scheduled, None, None)
+        self.handle_prompt_seed_with_batch(text, images, turn_id, scheduled, None, None, None)
             .await;
     }
 
@@ -5114,10 +5222,12 @@ impl BridgeConnection {
             None,
             Some(inputs),
             None,
+            None,
         )
         .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_prompt_seed_with_batch(
         &self,
         text: Utf16JsonProjection,
@@ -5130,6 +5240,7 @@ impl BridgeConnection {
         )>,
         queued_inputs: Option<Vec<orchestrator::QueuedPromptInput>>,
         reserved_owner: Option<desktop_assistance::ReservedDesktop>,
+        priority: Option<ComposerPriority>,
     ) {
         let Some(driver) = self.driver.clone() else {
             return;
@@ -5211,14 +5322,19 @@ impl BridgeConnection {
                     let distinct_turn =
                         !images.is_empty() || turn_id.is_some() || prompt_inputs.is_some();
                     if distinct_turn {
-                        queue_command.priority = QueuePriority::Later;
+                        queue_command.priority =
+                            priority.map_or(QueuePriority::Later, |p| p.priority);
                     }
+                    let mid_turn_request = priority
+                        .filter(|p| p.priority == QueuePriority::Next)
+                        .map(|p| p.request_id);
                     if distinct_turn || trace_context.is_some() {
                         payloads.insert(
                             queue_command.uuid.clone(),
                             QueuedPromptPayload {
                                 images,
                                 turn_id,
+                                mid_turn_request,
                                 prompt_inputs,
                                 trace_context,
                             },
@@ -5237,7 +5353,21 @@ impl BridgeConnection {
                 PromptSeedAdmission::Owned(owner) => owner,
                 PromptSeedAdmission::Queued(command) => {
                     let queued_uuid = command.uuid.clone();
+                    // The connection owns a token before the spawned driver
+                    // registers it. A burst of submissions can hit that gap.
+                    let interrupt = (command.priority == QueuePriority::Now)
+                        .then(|| self.active_turn.cancellation_target(None))
+                        .flatten();
                     self.queue.enqueue(command).await;
+                    if let Some((generation, cancel)) = interrupt {
+                        if !cancel.is_cancelled() {
+                            driver.interrupt_for_queued_prompt(&cancel);
+                        }
+                        // A permission or question can outlive the token. Close
+                        // only the interrupted owner's interactions before the
+                        // handoff can promote this prompt.
+                        self.drain_cancelled_turn(generation).await;
+                    }
                     if self
                         .policy_helper_refusal
                         .as_ref()
@@ -5513,6 +5643,11 @@ impl BridgeConnection {
         // bypasses an ordinary control. Cleanup shares owner retirement and
         // admission: none of these awaited broker drains can reach a successor.
         let _handoff = self.turn_handoff.lock().await;
+        self.drain_cancelled_turn(generation).await;
+    }
+
+    /// Caller holds turn_handoff, including when msgqueue fired the token.
+    async fn drain_cancelled_turn(&self, generation: u64) {
         if self
             .active_turn
             .cancellation_target(None)
@@ -6382,6 +6517,22 @@ impl FramePump for BridgeConnection {
                 }
                 match deserialize_source::<ClientCommand>(&params) {
                     Ok(command) => {
+                        let priority = if method == "send_prompt"
+                            && matches!(&command, ClientCommand::SendPrompt { .. })
+                        {
+                            match params.string_at("/queue_priority") {
+                                Some("now") => Some(QueuePriority::Now),
+                                Some("next") => Some(QueuePriority::Next),
+                                Some("later") => Some(QueuePriority::Later),
+                                _ => None,
+                            }
+                            .map(|priority| ComposerPriority {
+                                priority,
+                                request_id: id,
+                            })
+                        } else {
+                            None
+                        };
                         let kind = match &command {
                             ClientCommand::SendPrompt { .. } => "send_prompt",
                             ClientCommand::RunSlashCommand { .. } => "slash",
@@ -6399,7 +6550,7 @@ impl FramePump for BridgeConnection {
                                 // lifetime of the asynchronously spawned turn.
                                 "lingxi.bridge.admission",
                                 attributes,
-                                self.dispatch(command),
+                                self.dispatch_with_priority(command, priority),
                             ),
                         )
                         .await;

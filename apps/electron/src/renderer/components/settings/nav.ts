@@ -24,7 +24,8 @@ export interface NavPage {
 }
 
 const settingsPages: NavPage[] = [
-  { id: 'general', label: '通用', group: '个人', icon: 'cog', needsEngine: false, layered: false, searchKeys: ['general', '通用'], implemented: true },
+  { id: 'general', label: '通用', group: '个人', icon: 'cog', needsEngine: false, layered: false,
+    searchKeys: ['general', '通用', 'pending messages', 'pendingMessagePriority', 'queue', '待发送消息', '消息优先级', '排队', '中断', 'Now', 'Next', 'Later'], implemented: true },
   { id: 'account', label: '账户', group: '个人', icon: 'key', needsEngine: false, layered: false, searchKeys: ['account', 'auth', 'login', 'logout', 'credential', '凭据', 'secure storage'], implemented: true },
   { id: 'usage', label: '用量', group: '个人', icon: 'activity', needsEngine: false, layered: false, searchKeys: ['usage', '用量', '配额', '额度', 'limit', 'quota', 'token', 'cache', '缓存', 'API key'], implemented: true },
   { id: 'appearance', label: '外观', group: '个人', icon: 'sun', needsEngine: false, layered: false, searchKeys: ['theme', '主题', '外观', 'appearance', 'dark', 'light', 'system'], implemented: true },
@@ -68,6 +69,7 @@ export function searchNav(query: string): NavPage[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   return SETTINGS_NAV.filter((page) =>
+    (page.id === 'general' && tr('desktop_pending_messages').toLowerCase().includes(needle)) ||
     page.label.toLowerCase().includes(needle) ||
     navPageLabel(page).toLowerCase().includes(needle) ||
     page.id.includes(needle) ||

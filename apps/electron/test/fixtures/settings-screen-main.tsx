@@ -58,7 +58,9 @@ function Fixture() {
   const [providerSettings, setProviderSettings] = useState<Record<string, unknown>>({ providers: {}, routing: {} });
   const [providerSettingsApplyPending, setProviderSettingsApplyPending] = useState(false);
   const failProviderApply = useRef(false);
-  const [providerAccountSnapshot, setProviderAccountSnapshot] = useState(() => fixtureAccountSnapshot([]));
+  const [providerAccountSnapshot, setProviderAccountSnapshot] = useState(() => fixtureAccountSnapshot(
+    new URLSearchParams(location.search).get('scenario') === 'usage' ? ['openai', 'anthropic'] : [],
+  ));
   const [credentialWrites, setCredentialWrites] = useState<string[]>([]);
   const [projectList, setProjectList] = useState<string[]>([]);
   const [projectCatalogs, setProjectCatalogs] = useState<Record<string, { sessions: Array<{ uuid: string; title: string; modified_rfc3339: string; message_count: number }> }>>({});
@@ -87,6 +89,7 @@ function Fixture() {
       files_json: JSON.stringify([{ layer: 'project', path: path + '/.lingxi/settings.json' }]), layers_json: '{"project":{}}' }];
   }, []);
   const navCalls = useRef<string[]>([]);
+  const [pendingMessagePriority, setPendingMessagePriority] = useState<'now' | 'next' | 'later'>();
   const extensionCalls = useRef<Array<{ domain: string; command: Record<string, unknown> }>>([]);
   const [hookOperation, setHookOperation] = useState<ConfigurationOperationEvent>();
   const [extensionCatalogs, setExtensionCatalogs] = useState<{ plugins?: object | null; skills?: object; document?: object; mcp?: object }>({});
@@ -181,25 +184,16 @@ function Fixture() {
   const providerAccounts = useMemo(() => ({ ...providerAccountsMock({ changed: setProviderAccountSnapshot, write: async providerId => {
     if (failNextCredential.current) { failNextCredential.current = false; throw new Error('Simulated credential storage failure'); }
     setCredentialWrites(values => [...values, providerId]);
-  } }), queryUsage: async (query: import('../../../../packages/usage/model').ReportQuery) => {
-    if (query.provider !== 'anthropic' || query.managementCredential !== 'usage-test' || query.apiKeyId !== 'key_fixture') throw new Error('Unexpected report request');
-    return { state: 'available' as const, scope: 'api_key' as const, scopeId: query.apiKeyId, observedAt: Date.now(),
-      days: [{day: new Date().toISOString().slice(0,10), provider: query.provider, input: 881, output: 12, cacheRead: 51, cacheWrite: 7}] };
+  } }), dailyUsage: async ({ id, generation, scope }: import('../../../../packages/usage/model').UsageAccountKey) => {
+    const row = fixtureAccountSnapshot(['openai', 'anthropic']).accounts.find(a => a.accountId === id);
+    if (!row || row.identityGeneration !== generation || scope !== 'renderer-fixture') throw new Error('Wrong usage account');
+    return [0, 10].map(offset => ({
+      day: new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10),
+      provider: row.providerId, input: row.providerId === 'openai' ? 100 : 200, output: 11, cacheRead: 0, cacheWrite: 0,
+    }));
   }, usage: async () => {
     const now = Date.now(), day = 86_400_000;
-    const providers = ['openai', 'anthropic', 'local'].map((id, p) => ({
-      id, name: ['OpenAI', 'Anthropic', 'Local'][p]!, reporting: p < 2 ? 'admin' as const : null,
-      ...(p < 2 ? { history: { state: 'available' as const, scope: 'organization' as const, observedAt: now,
-        days: Array.from({ length: 12 }, (_, i) => {
-          const n = (1 + (i * 7 + p * 3) % 11) * 1000;
-          return { day: new Date(now - i * day).toISOString().slice(0, 10), provider: id,
-            input: n * 4, output: n / 2, cacheRead: n * 2, cacheWrite: p ? n / 4 : null };
-        }) } } : {}),
-    }));
-    return { observedAt: now, providers: [...providers, { id:'archive', name:'Archived report', reporting:null,
-      history:{state:'available' as const,scope:'project' as const,observedAt:now-12*day,coveredFrom:now-25*day,coveredUntil:now-12*day,
-        days:[{day:new Date(now-13*day).toISOString().slice(0,10),provider:'archive',input:null,output:731,cacheRead:null,cacheWrite:null}]}
-    }],
+    return { observedAt: now, providers: [],
       accounts: [{ id: 'pro', provider: 'OpenAI', name: 'ChatGPT Pro', state: 'ready' as const,
         week: { usedPercent: 68, resetsAt: now + 2 * day }, month: { usedPercent: 31, resetsAt: now + 12 * day } }],
     };
@@ -214,7 +208,7 @@ function Fixture() {
       // "general" (default) and "diagnostics" page ids in these scenarios
       // now render for real instead of a placeholder — a bootstrap this
       // thin would otherwise throw reading `.settings.theme` etc.
-      settings: { version: 1 as const, projects: projectList, pinnedSessions: [] as never[] },
+      settings: { version: 1 as const, projects: projectList, pinnedSessions: [] as never[], pendingMessagePriority },
       conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: projectList,
         selectedProject: hasProject ? '/test/project' : null, activeSession: { projectPath: '/test/project', sessionId: activeSessionId } }),
       projectCatalogs,
@@ -344,6 +338,7 @@ function Fixture() {
     newSession: async (path?: string) => { navCalls.current.push(`new:${path ?? ''}`); return 'new-session'; },
     listProjectSessions: async (path: string) => { navCalls.current.push(`list:${path}`); return projectCatalogs[path] ?? { sessions: [] }; },
     setThemePreference: noopAsyncVoid,
+    setPendingMessagePriority: async (priority: 'now' | 'next' | 'later') => setPendingMessagePriority(priority),
     // `voice` (Task 9 of the desktop-audio-capability plan) joined the
     // `page-content` scenario's list alongside the Task 18 pages — same
     // reasoning as the "write-side commands" block below: no scenario here

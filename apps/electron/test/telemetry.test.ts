@@ -207,10 +207,12 @@ test('withdrawing a queued prompt retires its span without closing the active tu
   telemetry.beginTurn(11);
   telemetry.onEvent({ type: 'turn_started', turn_id: 11 });
   const second = telemetry.beginTurn(12)!;
-  telemetry.withdrawTurn(12);
+  telemetry.settleQueuedTurn(12, 'cancelled');
+  telemetry.beginTurn(13);
+  telemetry.settleQueuedTurn(13, 'completed');
   telemetry.onEvent({ type: 'turn_ended', outcome: { type: 'end_turn' }, cost: {} } as never);
   await telemetry.forceFlush();
-  assert.deepEqual(output.spans.map(span => span.attributes.outcome), ['cancelled', 'completed']);
+  assert.deepEqual(output.spans.map(span => span.attributes.outcome), ['cancelled', 'completed', 'completed']);
   assert.equal(output.spans[0]!.spanContext().spanId, second.traceparent.split('-')[2]);
   await telemetry.shutdown();
 });

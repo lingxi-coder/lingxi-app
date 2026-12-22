@@ -142,6 +142,7 @@ export type {
 
 const CH_SEND_PROMPT = 'lingxi:sendPrompt';
 const CH_WITHDRAW_PROMPT = 'lingxi:withdrawPendingPrompt';
+const CH_PROMPT_INCORPORATED = 'lingxi:promptIncorporated';
 const CH_APPROVE = 'lingxi:approve';
 const CH_DENY = 'lingxi:deny';
 const CH_APPROVE_COMPUTER_ACCESS = 'lingxi:approveComputerAccess';
@@ -325,6 +326,7 @@ export interface LingxiApi {
     theme?: 'dark' | 'light' | 'system';
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
+    pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
     audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
@@ -403,6 +405,7 @@ export interface LingxiApi {
   command(sessionId: string, command: AllowedClientCommand): Promise<void>;
   connectionState(sessionId: string): Promise<ConnectionState>;
   onEvent(cb: (event: SequencedRuntimeEventEnvelope<ClientEvent>) => void): Unsubscribe;
+  onPromptIncorporated(cb: (payload: { sessionId: string; turnId: number }) => void): Unsubscribe;
   onPermission(cb: (request: RuntimeEventEnvelope<HostPermissionRequest>) => void): Unsubscribe;
   onComputerAccess(cb: (request: RuntimeEventEnvelope<ComputerAccessRequestDto>) => void): Unsubscribe;
   onConnectionStateChanged(cb: (state: RuntimeEventEnvelope<ConnectionState>) => void): Unsubscribe;
@@ -840,6 +843,7 @@ const api: LingxiApi = {
   command: (sessionId, command) => ipcRenderer.invoke(CH_COMMAND, sessionId, command) as Promise<void>,
   connectionState: (sessionId) => ipcRenderer.invoke(CH_CONNECTION_STATE, sessionId) as Promise<ConnectionState>,
   onEvent: (callback) => subscribeRuntimeEvents(callback),
+  onPromptIncorporated: (callback) => subscribe(CH_PROMPT_INCORPORATED, callback),
   onPermission: (callback) => subscribe(CH_PERMISSION, callback),
   onComputerAccess: (callback) => subscribe(CH_COMPUTER_ACCESS, callback),
   onConnectionStateChanged: (callback) => subscribe(CH_STATE_CHANGED, callback),

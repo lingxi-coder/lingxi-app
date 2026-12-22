@@ -461,6 +461,8 @@ struct HelperRecognitionProgress: Encodable, Sendable {
     let owner: HelperOwner
     let text: String
     let isFinal: Bool
+    var flowStreamID: String? = nil
+    var sequence: Int? = nil
 }
 
 struct HelperEvent: Encodable, Sendable {
@@ -1397,6 +1399,31 @@ final class SherpaRuntime {
         return tts
     }
 
+    static func makeTransducer(directory: URL, sampleRate: Int, endpoints: Bool) -> SherpaOnnxRecognizer {
+        let encoder = directory.appending(path: "encoder-epoch-99-avg-1.int8.onnx").path
+        let decoder = directory.appending(path: "decoder-epoch-99-avg-1.onnx").path
+        let joiner = directory.appending(path: "joiner-epoch-99-avg-1.int8.onnx").path
+        let tokens = directory.appending(path: "tokens.txt").path
+        let modelConfig = sherpaOnnxOnlineModelConfig(
+            tokens: tokens,
+            transducer: sherpaOnnxOnlineTransducerModelConfig(
+                encoder: encoder,
+                decoder: decoder,
+                joiner: joiner
+            ),
+            numThreads: 2,
+            provider: "cpu"
+        )
+        var config = sherpaOnnxOnlineRecognizerConfig(
+            featConfig: sherpaOnnxFeatureConfig(sampleRate: sampleRate, featureDim: 80),
+            modelConfig: modelConfig,
+            enableEndpoint: endpoints,
+            rule3MinUtteranceLength: .greatestFiniteMagnitude,
+            decodingMethod: "greedy_search"
+        )
+        return withUnsafePointer(to: &config) { SherpaOnnxRecognizer(config: $0) }
+    }
+
     static func transcribe(samples: [Float], sampleRate: Int, languageIdentifier: String, modelID: String? = nil, root: URL) throws -> HelperTranscript {
         guard let model = recognitionModel(for: languageIdentifier, modelID: modelID, root: root),
               let directory = modelDirectory(for: model, root: root) else {
@@ -1405,27 +1432,7 @@ final class SherpaRuntime {
         let text: String
         switch model.runtimeParams {
         case .asrOnlineTransducer:
-            let encoder = directory.appending(path: "encoder-epoch-99-avg-1.int8.onnx").path
-            let decoder = directory.appending(path: "decoder-epoch-99-avg-1.onnx").path
-            let joiner = directory.appending(path: "joiner-epoch-99-avg-1.int8.onnx").path
-            let tokens = directory.appending(path: "tokens.txt").path
-            let modelConfig = sherpaOnnxOnlineModelConfig(
-                tokens: tokens,
-                transducer: sherpaOnnxOnlineTransducerModelConfig(
-                    encoder: encoder,
-                    decoder: decoder,
-                    joiner: joiner
-                ),
-                numThreads: 2,
-                provider: "cpu"
-            )
-            var config = sherpaOnnxOnlineRecognizerConfig(
-                featConfig: sherpaOnnxFeatureConfig(sampleRate: sampleRate, featureDim: 80),
-                modelConfig: modelConfig,
-                enableEndpoint: false,
-                decodingMethod: "greedy_search"
-            )
-            let recognizer = withUnsafePointer(to: &config) { SherpaOnnxRecognizer(config: $0) }
+            let recognizer = makeTransducer(directory: directory, sampleRate: sampleRate, endpoints: false)
             recognizer.acceptWaveform(samples: samples, sampleRate: sampleRate)
             while recognizer.isReady() { recognizer.decode() }
             recognizer.inputFinished()
@@ -1642,6 +1649,14 @@ final class CaptureAdmissionGate {
     }
 }
 
+/// Give a last-moment onset time to reach the recognizer, while bounding
+/// how long noise alone can hold an empty Flow listen open.
+func flowInitialSilenceExpired(elapsed: TimeInterval, sinceSpeech: TimeInterval, decoderBehind: Bool) -> Bool {
+    guard elapsed >= noSpeechTimeout else { return false }
+    if elapsed >= noSpeechTimeout + 2 { return true }
+    return sinceSpeech >= silenceDuration && !decoderBehind
+}
+
 func listeningMonitorOutcome(
     hasHeardSpeech: Bool,
     elapsedSinceStart: TimeInterval,
@@ -1728,6 +1743,12 @@ final class ListeningSession {
     private let onPartial: @Sendable (HelperTranscript) async -> Void
     private let onLevel: @Sendable (Double) async -> Void
     private let onPCM: (@Sendable (Data) async -> Void)?
+    private let flowTranscriber: FlowTranscriber?
+    private let onFlowUpdate: (@Sendable (FlowTranscriber.Update) async -> Void)?
+    private var flowQueue: [[Float]] = []
+    private var flowTask: Task<Void, Never>?
+    private var flowSampleCount = 0
+    private var flowHasText = false
     private var pcmQueue: [Data] = []
     private var pcmPublishTask: Task<Void, Never>?
     private let onSilence: @Sendable () async -> Void
@@ -1769,6 +1790,8 @@ final class ListeningSession {
         onPartial: @escaping @Sendable (HelperTranscript) async -> Void,
         onLevel: @escaping @Sendable (Double) async -> Void,
         onPCM: (@Sendable (Data) async -> Void)? = nil,
+        flowTranscriber: FlowTranscriber? = nil,
+        onFlowUpdate: (@Sendable (FlowTranscriber.Update) async -> Void)? = nil,
         onSilence: @escaping @Sendable () async -> Void,
         onNoSpeech: @escaping @Sendable () async -> Void = {},
         onLimit: @escaping @Sendable () async -> Void
@@ -1782,6 +1805,8 @@ final class ListeningSession {
         self.onPartial = onPartial
         self.onLevel = onLevel
         self.onPCM = onPCM
+        self.flowTranscriber = flowTranscriber
+        self.onFlowUpdate = onFlowUpdate
         self.onSilence = onSilence
         self.onNoSpeech = onNoSpeech
         self.onLimit = onLimit
@@ -1862,6 +1887,19 @@ final class ListeningSession {
     private func monitoringTick() async -> Bool {
         guard engine.isRunning else { return false }
         let now = Date()
+        if flowTranscriber != nil {
+            // The streaming decoder owns endpoints. An initial empty listen
+            // still has the same timeout as a regular Flow listen.
+            if !flowHasText && flowInitialSilenceExpired(
+                elapsed: now.timeIntervalSince(startedAt), sinceSpeech: now.timeIntervalSince(lastSpeechAt),
+                decoderBehind: flowQueue.count > 2
+            ) {
+                // Flush the decoder before deciding that no words were heard.
+                submitNotification(onSilence)
+                return false
+            }
+            return !Task.isCancelled
+        }
         switch listeningMonitorOutcome(
             hasHeardSpeech: hasHeardSpeech,
             elapsedSinceStart: now.timeIntervalSince(startedAt),
@@ -1897,7 +1935,7 @@ final class ListeningSession {
         }
         guard let channelData = buffer.floatChannelData?.pointee else { return }
         let sourceRate = Int(buffer.format.sampleRate.rounded())
-        let remaining = maximumSampleCount - samples.count
+        let remaining = maximumSampleCount - samples.count - flowSampleCount
         let outputCount = sourceRate == outputSampleRate
             ? frameCount
             : max(1, Int((Double(frameCount) * Double(outputSampleRate) / Double(sourceRate)).rounded()))
@@ -1911,7 +1949,29 @@ final class ListeningSession {
         let converted = sourceRate == outputSampleRate
             ? Array(source)
             : resample(Array(source), from: sourceRate, to: outputSampleRate, outputCount: outputCount)
-        if let onPCM {
+        if let flowTranscriber, let onFlowUpdate {
+            guard flowQueue.count < 128 else {
+                captureFailure = .native("the offline speech decoder could not keep up with the microphone")
+                signalCaptureLimit()
+                return
+            }
+            flowSampleCount += converted.count
+            flowQueue.append(converted)
+            if flowTask == nil {
+                flowTask = Task { [weak self] in
+                    guard let self else { return }
+                    while !self.flowQueue.isEmpty && !self.cancellation.isCancelled {
+                        let updates = await flowTranscriber.accept(self.flowQueue.removeFirst())
+                        for update in updates where !self.cancellation.isCancelled {
+                            self.flowHasText = true
+                            await onFlowUpdate(update)
+                        }
+                    }
+                    self.flowQueue.removeAll()
+                    self.flowTask = nil
+                }
+            }
+        } else if let onPCM {
             guard pcmQueue.count < 32 else {
                 captureFailure = .mediaTooLarge("the realtime input stream exceeded its bounded queue")
                 signalCaptureLimit()
@@ -1985,6 +2045,10 @@ final class ListeningSession {
         engine.stop()
         let callbacksDrained = await callbackFence.join()
         await pcmPublishTask?.value
+        await flowTask?.value
+        if let flowTranscriber, !cancellation.isCancelled, captureFailure == nil {
+            transcriptText = await flowTranscriber.finish()
+        }
         request?.endAudio()
         if route == .system, request != nil, task != nil {
             _ = await finalResultGate.waitForFinalResult(timeoutNanoseconds: speechFinalResultTimeoutNanoseconds)
@@ -3121,7 +3185,9 @@ actor HelperStateStore {
         ))
     }
 
-    private func publishRecognitionProgress(owner: HelperOwner, text: String, isFinal: Bool) async {
+    private func publishRecognitionProgress(
+        owner: HelperOwner, text: String, isFinal: Bool, flowStreamID: String? = nil, sequence: Int? = nil
+    ) async {
         await writer.writeEnvelope(OutputEnvelope(
             id: nil,
             type: "event",
@@ -3130,7 +3196,7 @@ actor HelperStateStore {
                 type: "recognition_state",
                 snapshot: await snapshot(message: nil),
                 owner: nil,
-                progress: .init(owner: owner, text: text, isFinal: isFinal),
+                progress: .init(owner: owner, text: text, isFinal: isFinal, flowStreamID: flowStreamID, sequence: sequence),
                 model: nil,
                 state: nil,
                 error: nil,
@@ -4190,7 +4256,9 @@ actor HelperStateStore {
         onSilence: @escaping @Sendable () async -> Void,
         onNoSpeech: @escaping @Sendable () async -> Void,
         onLimit: @escaping @Sendable () async -> Void,
-        streamPCM: Bool = false
+        streamPCM: Bool = false,
+        flowTranscriber: FlowTranscriber? = nil,
+        flowStreamID: String? = nil
     ) async throws {
         try ensureCurrent(identity)
         guard (8_000...768_000).contains(sampleRate) else {
@@ -4238,6 +4306,14 @@ actor HelperStateStore {
                     await self?.publishInputLevel(owner: requestOwner.helperOwner, level: level)
                 },
                 onPCM: pcmCallback,
+                flowTranscriber: flowTranscriber,
+                onFlowUpdate: { [weak self] update in
+                    guard let flowStreamID, !cancellation.isCancelled else { return }
+                    await self?.publishRecognitionProgress(
+                        owner: requestOwner.helperOwner, text: update.text, isFinal: update.isFinal,
+                        flowStreamID: flowStreamID, sequence: update.sequence
+                    )
+                },
                 onSilence: onSilence,
                 onNoSpeech: onNoSpeech,
                 onLimit: onLimit
@@ -4466,6 +4542,17 @@ actor HelperStateStore {
         let payloadBytes = try payloadLimit(maxPayloadBytes)
         let selectedModel = effective.modelId
         if let selectedModel { _ = try await models.retain(modelID: selectedModel) }
+        let flowStreamID = operation["flow_stream_id"] as? String
+        let flowTranscriber: FlowTranscriber?
+        if requestOwner.type == "ui", let flowStreamID, UUID(uuidString: flowStreamID) != nil,
+           effective.source == .offline, let selectedModel,
+           let model = GeneratedVoiceModelCatalog.byID(selectedModel),
+           case .asrOnlineTransducer = model.runtimeParams,
+           let directory = SherpaRuntime.modelDirectory(for: model, root: storageRoot) {
+            flowTranscriber = FlowTranscriber(directory: directory)
+        } else {
+            flowTranscriber = nil
+        }
         let key = helperAudioIdentityKey(identity)
         let waiter = AudioListenWaiter()
         listenWaiters[key] = waiter
@@ -4506,8 +4593,12 @@ actor HelperStateStore {
                     }
                 },
                 onLimit: { [weak self] in
-                    Task { await self?.failListen(identity: identity, error: .mediaTooLarge("captured audio exceeds the configured payload limit")) }
-                }
+                    // Finalization returns the exact capture failure, including
+                    // decoder backpressure, without misreporting a size limit.
+                    Task { _ = try? await self?.finishListen(context: context) }
+                },
+                flowTranscriber: flowTranscriber,
+                flowStreamID: flowStreamID
             )
             activeListenContexts[key] = context
             if consumePendingListenFinish(context) {
@@ -4553,12 +4644,13 @@ actor HelperStateStore {
             try context.cancellation.check()
             releaseCaptureLease(identity: context.identity, owner: context.owner.helperOwner)
             if let captureFailure = captured.4 { throw captureFailure }
-            guard !captured.0.isEmpty else { throw HelperError.noSpeech("no speech was captured") }
+            guard !captured.0.isEmpty || captured.1 != nil else { throw HelperError.noSpeech("no speech was captured") }
             let effective = try requireRoute(context.route)
             let transcript: HelperTranscript
-            if effective.source == .system {
-                if let liveTranscript = captured.1 { transcript = liveTranscript }
-                else if let failure = captured.3 {
+            if let liveTranscript = captured.1 {
+                transcript = liveTranscript
+            } else if effective.source == .system {
+                if let failure = captured.3 {
                     throw HelperError.unavailable("system Speech failed after listening began: \(failure)")
                 } else {
                     throw HelperError.noSpeech("no speech was recognized")
@@ -5442,6 +5534,7 @@ func handleHelperInputEnvelope(_ parsed: [String: Any], state: HelperStateStore)
     var operation = request["operation"] as? [String: Any] ?? [:]
     operation["duplex_capture_handle"] = parsed["duplexCaptureHandle"] as? String
     operation["dictation"] = parsed["dictation"] as? Bool == true
+    operation["flow_stream_id"] = parsed["flowStreamID"] as? String
     if parsed["streamPcm"] as? Bool == true, operation["type"] as? String == "start_recording" { operation["stream_pcm"] = true }
     let configuration = AudioConfigurationNormalizer.normalize(parsed["configuration"])
     let revision = (parsed["configurationRevision"] as? NSNumber)?.uint64Value ?? 0

@@ -76,14 +76,18 @@ export interface SidebarPreferences {
   teamsDrawerWidth?: number;
 }
 
-/**
- * The subset of the persisted device settings that leaves the main process.
- * Everything in `PersistedSettings` that is NOT here (today:
- * `trustedWorkspaces`) is deliberately withheld.
- */
 export interface ArchivedSessionRecord extends SessionRef { title?: string; archivedAt?: string }
 
+export type PendingMessagePriority = 'now' | 'next' | 'later';
+
+export function isPendingMessagePriority(value: unknown): value is PendingMessagePriority {
+  return value === 'now' || value === 'next' || value === 'later';
+}
+
+/** Device settings exposed to the renderer. Workspace trust remains private to the host. */
 export interface PublicSettings {
+  /** Applied by the Desktop host to new main-chat messages. Unset preserves Later. */
+  pendingMessagePriority?: PendingMessagePriority;
   /** Consent for performance diagnostics; separate from crash reporting. */
   telemetryEnabled?: boolean;
   archivedSessions?: ArchivedSessionRecord[];

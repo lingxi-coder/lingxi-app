@@ -101,6 +101,7 @@ import {
 import {
   CH_COMPUTER_ACCESS,
   CH_EVENT,
+  CH_PROMPT_INCORPORATED,
   CH_MOD_UI_FRAME,
   CH_MOD_UI_INVALIDATE,
   CH_PERMISSION,
@@ -3903,6 +3904,17 @@ export class SessionRuntime {
       // background gates after that boundary using the existing permission IPC.
       if (event.type === 'turn_ended') this.replayBackgroundPermissions();
     };
+    client.on('promptIncorporated', turnId => {
+      if (client !== this.client || this.generation !== generation) return;
+      const prompt = [...this.unconsumedReplayPrompts].find(([, entry]) => entry.composer && entry.turnId === turnId);
+      // A long turn can outlive the bounded replay journal. BridgeClient
+      // already correlated the receipt with this socket, request and turn.
+      if (prompt) this.unconsumedReplayPrompts.delete(prompt[0]);
+      else if (!this.replayPromptOverflow) return;
+      this.telemetry?.settleQueuedTurn(turnId, 'completed');
+      this.broadcast(CH_PROMPT_INCORPORATED, { sessionId: this.sessionId, turnId });
+      this.queueReplayCheckpoint();
+    });
     client.on('desktopStatus', update => {
       const owner = this.desktopTurn;
       if (!owner || owner.client !== client || client !== this.client || this.generation !== generation
@@ -4230,6 +4242,7 @@ export class SessionRuntime {
       await ready;
       return this.sendPrompt(text, images, turnId, context);
     }
+    const queuePriority = this.opts.getPendingMessagePriority?.();
     const pending = { withdrawn: false };
     const release = () => {
       if (this.preparingComposerPrompts.get(turnId) === pending) this.preparingComposerPrompts.delete(turnId);
@@ -4242,7 +4255,7 @@ export class SessionRuntime {
       if (pending.withdrawn) return 'withdrawn';
       // authorize runs immediately before the synchronous bridge send. After
       // that point only the engine can confirm that this turn is still queued.
-      await this.sendPrompt(text, images, turnId, context, undefined, { composer: true, authorize: () => {
+      await this.sendPrompt(text, images, turnId, context, undefined, { composer: true, queuePriority, authorize: () => {
         if (pending.withdrawn) throw new Error('Prompt was withdrawn.');
         release();
       } });
@@ -4277,7 +4290,7 @@ export class SessionRuntime {
       this.notifyActivityChanged();
     }
     this.removeJournalPrompts(new Set([entry.sequence]));
-    this.telemetry?.withdrawTurn(id);
+    this.telemetry?.settleQueuedTurn(id, 'cancelled');
     return true;
   }
 
@@ -4430,6 +4443,8 @@ export class SessionRuntime {
         });
       } else this.requireClient().sendPrompt(prompt, {
         images: validatedImages,
+        ...(admission?.composer && admission.queuePriority && !validatedImages.length && !visualizationContext
+          ? { queuePriority: admission.queuePriority } : {}),
         ...(traceContext ? { traceContext } : {}),
         ...(turnId !== undefined ? { turnId } : {}),
         ...(visualizationContext !== undefined ? { visualizationContext } : {}),

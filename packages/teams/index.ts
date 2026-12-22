@@ -45,8 +45,8 @@ export function teamCommandPath(command: TeamCommand): string {
   return command.action === 'updateProfile' ? `/${encodeURIComponent(command.teamId)}/profile` : '';
 }
 export type VoiceAdmission = {action:'capabilities'} | {action:'joinRoom';teamId:string;conversationId:string;generation:number;channelGeneration?:number};
-export type RoomMedia = {handle:string;channel:string;action:'open'|'send'|'close';data?:string|ArrayBuffer};
-export type RoomFrame = {channel:string;type:'open'|'close'}|{channel:string;type:'data';data:string|ArrayBuffer};
+export type RoomMedia = {handle:string;channel:string;action:'open'|'send'|'close';data?:string};
+export type RoomFrame = {channel:string;type:'open'|'close'}|{channel:string;type:'data';data:string};
 export type VoiceResponse = {rooms:boolean}|{ticket:string;url:string};
 export interface TeamsApi extends MessageApi {
   teamVoice?(request:VoiceAdmission):Promise<VoiceResponse>;

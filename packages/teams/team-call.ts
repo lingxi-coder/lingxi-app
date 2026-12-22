@@ -1,10 +1,9 @@
 import type { VoiceResponse } from './index';
-import { openCallMicrophone, CaptureCleanupRequired } from './call-microphone';
-import type { CallMicrophone } from './direct-voice';
+import { Room, RoomEvent, Track, ConnectionState, type RemoteTrack } from 'livekit-client';
 
 export type TeamSocket = Pick<
   WebSocket,
-  'send' | 'close' | 'readyState' | 'binaryType' | 'bufferedAmount' | 'onclose' | 'onopen' | 'onerror' | 'onmessage'
+  'send' | 'close' | 'readyState' | 'onclose' | 'onopen' | 'onerror' | 'onmessage'
 >;
 export interface RoomState {
   members: Array<{ name: string; me: boolean; muted: boolean }>;
@@ -40,8 +39,13 @@ export type CallView = {
 export class TeamCall {
   private view: CallView = { phase: 'connecting' };
   private socket?: TeamSocket;
-  private mic?: CallMicrophone;
-  private speaker?: AudioContext;
+  private room?: Room;
+  private enabled = false;
+  private admittedSid?: string;
+  private inputReady = false;
+  private releasing = false;
+  private muted = false;
+  private readonly outputs = new Map<RemoteTrack, HTMLMediaElement>();
   private opening?: Promise<void>;
   private stopping = false;
   private admitted = false;
@@ -52,9 +56,6 @@ export class TeamCall {
   private asked = false;
   private closed = false;
   private confirmed = false;
-  private until = 0;
-  private readonly nodes = new Set<AudioBufferSourceNode>();
-  private readonly signal = new AbortController();
   private timer?: ReturnType<typeof setInterval>;
   private deadline?: ReturnType<typeof setTimeout>;
   private ack = 0;
@@ -66,57 +67,87 @@ export class TeamCall {
     this.view = { ...this.view, ...value };
     this.render(this.view);
   }
-  private cut() {
-    for (const node of this.nodes) {
-      node.onended = null;
-      try {
-        node.stop();
-      } catch {
-        /* drained */
-      }
-      node.disconnect();
-    }
-    this.nodes.clear();
-    this.until = 0;
+  private detach(track: RemoteTrack) {
+    const element = this.outputs.get(track);
+    if (!element) return;
+    element.pause();
+    track.detach(element);
+    element.remove();
+    this.outputs.delete(track);
   }
-  private audio(bytes: ArrayBuffer) {
-    const speaker = this.speaker;
-    if (!speaker || this.stopping || !this.mic || (!this.mic.duplex && this.view.phase === 'listening')) return;
-    if (bytes.byteLength !== 1920 || this.until - speaker.currentTime > 1) throw Error('Audio backlog');
-    const pcm = new Int16Array(bytes);
-    const buffer = speaker.createBuffer(1, pcm.length, 48000);
-    const samples = buffer.getChannelData(0);
-    for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i]! / 32768;
-    pcm.fill(0);
-    const node = speaker.createBufferSource();
-    node.buffer = buffer;
-    node.connect(speaker.destination);
-    this.nodes.add(node);
-    node.onended = () => {
-      node.disconnect();
-      this.nodes.delete(node);
-    };
-    this.until = Math.max(speaker.currentTime, this.until);
-    node.start(this.until);
-    this.until += buffer.duration;
+  private async connectAudio(livekit: { url: string; token: string }) {
+    const url = new URL(livekit.url);
+    if (
+      url.protocol !== 'wss:' ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== '/' ||
+      !livekit.token
+    )
+      throw Error('Invalid media service');
+    const room = (this.room = new Room({
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    }));
+    room.on(RoomEvent.Disconnected, () => {
+      if (!this.stopping) this.stop(true);
+    });
+    room.on(RoomEvent.Reconnecting, () => {
+      if (!this.stopping) this.patch({ phase: 'connecting' });
+    });
+    room.on(RoomEvent.Reconnected, () => {
+      if (this.stopping) return;
+      if (!this.admittedSid || room.localParticipant.sid !== this.admittedSid) return this.stop(true);
+      if (this.enabled && this.inputReady) {
+        clearTimeout(this.deadline);
+        this.patch({ phase: this.muted ? 'muted' : 'listening' });
+      }
+    });
+    room.on(RoomEvent.TrackSubscribed, (track) => {
+      if (this.stopping || track.kind !== Track.Kind.Audio || this.outputs.has(track)) return;
+      const element = track.attach();
+      this.outputs.set(track, element);
+      void element.play().catch(() => {
+        if (!this.stopping && this.outputs.has(track)) this.stop(true);
+      });
+    });
+    room.on(RoomEvent.TrackUnsubscribed, (track) => this.detach(track));
+    await room.connect(url.origin, livekit.token, { autoSubscribe: true });
+    if (this.stopping) return;
+    const sid = room.localParticipant.sid;
+    if (!sid) throw Error('No LiveKit participant');
+    this.admittedSid = sid;
+    this.control({ action: 'joined', sid });
   }
   control(body: Record<string, unknown>) {
     if (this.socket?.readyState !== WebSocket.OPEN || this.stopping) return;
     this.socket.send(JSON.stringify(body));
   }
   mute(muted: boolean) {
-    if (this.stopping || !this.mic) return;
-    if (!muted && !this.mic.duplex) this.cut();
-    this.mic.mute(muted);
-    this.control({ action: 'mute', muted });
-    this.patch({ phase: muted ? 'muted' : 'listening' });
+    if (this.stopping || !this.room || !this.enabled) return;
+    this.inputReady = false;
+    this.muted = muted;
+    const room = this.room;
+    if (muted) this.control({ action: 'mute', muted: true });
+    this.opening = Promise.resolve(this.opening)
+      .then(async () => {
+        if (this.stopping || this.muted !== muted) return;
+        await room.localParticipant.setMicrophoneEnabled(!muted);
+        if (this.stopping || this.muted !== muted) return;
+        if (!muted) this.control({ action: 'mute', muted: false });
+        this.inputReady = true;
+        if (room.state !== ConnectionState.Connected) return;
+        if (room.localParticipant.sid !== this.admittedSid) return this.stop(true);
+        clearTimeout(this.deadline);
+        this.patch({ phase: muted ? 'muted' : 'listening' });
+      })
+      .catch(() => this.stop(true));
   }
   async start(ticket: () => Promise<VoiceResponse>) {
     this.patch({ phase: 'connecting' });
     this.deadline = setTimeout(() => this.stop(true), 24000);
     try {
-      this.speaker = new AudioContext();
-      await this.speaker.resume();
       if (this.stopping) return;
       const result = await ticket();
       if (this.stopping) return;
@@ -126,13 +157,12 @@ export class TeamCall {
         throw Error('Invalid room address');
       this.connect = () => (this.desktop ? this.desktop(result.ticket) : new WebSocket(result.url));
       const socket = (this.socket = this.connect());
-      socket.binaryType = 'arraybuffer';
       socket.onopen = () =>
         this.control({ action: 'join', ticket: result.ticket, platform: this.desktop ? 'Desktop' : 'Web' });
       socket.onmessage = ({ data }) => {
         try {
-          if (data instanceof ArrayBuffer) this.audio(data);
-          else this.receive(JSON.parse(data));
+          if (typeof data !== 'string') throw Error('Expected control event');
+          this.receive(JSON.parse(data));
         } catch {
           this.stop(true);
         }
@@ -148,7 +178,14 @@ export class TeamCall {
     }
   }
   private receive(
-    data: RoomState & { type: string; proof?: string; request?: string; platform?: string; muted?: boolean },
+    data: RoomState & {
+      type: string;
+      proof?: string;
+      request?: string;
+      platform?: string;
+      muted?: boolean;
+      livekit?: { url: string; token: string };
+    },
   ) {
     if (data.type === 'ended' && this.stopping && this.closed) {
       clearTimeout(this.deadline);
@@ -200,10 +237,7 @@ export class TeamCall {
       this.ack = performance.now();
       return;
     }
-    if (data.type === 'cut') {
-      this.cut();
-      return;
-    }
+
     if (data.type === 'ready' && !this.admitted) {
       if (!this.connect || typeof data.proof !== 'string' || data.proof.length !== 36)
         throw Error('Missing release proof');
@@ -214,39 +248,20 @@ export class TeamCall {
       this.control({ action: 'activate' });
       return;
     }
+    if (data.type === 'enabled' && this.room && !this.enabled) {
+      if (!this.admittedSid || this.room.localParticipant.sid !== this.admittedSid) return this.stop(true);
+      this.enabled = true;
+      this.mute(this.initialMute);
+      return;
+    }
     if (data.type !== 'active' || !this.admitted || this.opening) return;
-    clearTimeout(this.deadline);
+    if (!data.livekit) throw Error('Missing LiveKit grant');
     this.ack = performance.now();
     this.timer = setInterval(() => {
       if (performance.now() - this.ack > 12000) this.stop(true);
       else this.control({ action: 'beat' });
     }, 4000);
-    this.opening = openCallMicrophone(
-      this.signal.signal,
-      (frame) => {
-        const socket = this.socket;
-        if (this.view.phase !== 'listening' || this.stopping || socket?.readyState !== WebSocket.OPEN) return;
-        if (socket.bufferedAmount > 32000) {
-          this.stop(true);
-          return;
-        }
-        socket.send(frame.slice().buffer);
-      },
-      () => this.stop(true),
-    )
-      .then((mic) => {
-        this.mic = mic;
-        if (!this.stopping) {
-          // Without verified echo cancellation start muted, and require a
-          // deliberate unmute. Incoming sound is suppressed while transmitting.
-          if (!mic.duplex || this.initialMute) this.mute(true);
-          else this.patch({ phase: 'listening' });
-        }
-      })
-      .catch((error) => {
-        if (error instanceof CaptureCleanupRequired) this.mic = error.capture;
-        if (!this.stopping) this.stop(true);
-      });
+    this.opening = this.connectAudio(data.livekit).catch(() => this.stop(true));
   }
   private receipt() {
     if (!this.closed || this.confirmed) return;
@@ -296,8 +311,8 @@ export class TeamCall {
     clearTimeout(this.deadline);
     this.stopping = true;
     this.patch({ phase: 'stopping', denied, state: undefined });
-    this.signal.abort();
-    this.cut();
+    for (const track of this.outputs.keys()) this.detach(track);
+    for (const pub of this.room?.localParticipant.audioTrackPublications.values() ?? []) pub.track?.stop();
     if (!this.asked && this.socket?.readyState === WebSocket.OPEN) {
       try {
         this.socket.send(JSON.stringify({ action: 'stop' }));
@@ -311,11 +326,19 @@ export class TeamCall {
         this.patch({ phase: 'unconfirmed', localClosed: this.closed });
       }
     }, 6500);
+    if (this.closed) return this.receipt();
+    if (this.releasing) return;
+    this.releasing = true;
     void (async () => {
       await this.opening;
-      await Promise.all([this.mic?.close(), this.speaker?.state === 'closed' ? undefined : this.speaker?.close()]);
-      if (this.speaker && this.speaker.state !== 'closed') throw Error('Speaker still active');
-      this.mic = undefined;
+      const room = this.room;
+      if (room) {
+        const audio = [...room.localParticipant.audioTrackPublications.values()].map((p) => p.track?.mediaStreamTrack);
+        await room.disconnect(true);
+        if (room.state !== ConnectionState.Disconnected || audio.some((t) => t && t.readyState !== 'ended'))
+          throw Error('LiveKit media still active');
+        this.room = undefined;
+      }
       this.closed = true;
       if (this.view.phase === 'unconfirmed') this.patch({ localClosed: true });
       if (!this.admitted && !this.asked) {
@@ -324,6 +347,10 @@ export class TeamCall {
         this.socket?.close();
         this.patch({ phase: 'ended' });
       } else this.receipt();
-    })().catch(() => this.patch({ phase: 'unconfirmed' }));
+    })()
+      .catch(() => this.patch({ phase: 'unconfirmed' }))
+      .finally(() => {
+        this.releasing = false;
+      });
   }
 }

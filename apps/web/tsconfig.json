@@ -57,6 +57,7 @@
         "./node_modules/react/jsx-dev-runtime"
       ],
       "qrcode-generator": ["./node_modules/qrcode-generator"],
+      "livekit-client": ["./node_modules/livekit-client"],
       "firebase/*": [
         "./node_modules/firebase/*"
       ]

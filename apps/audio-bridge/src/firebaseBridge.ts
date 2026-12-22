@@ -1,3 +1,4 @@
+import type {LiveKitConfig} from './livekitRoom.js';
 import type { Server } from 'node:http';
 import type { TeamConnector } from '../../electron/src/main/teams/connector.js';
 import type { NativeAudioManager } from '../../electron/src/main/audio/nativeAudioManager.js';
@@ -59,14 +60,14 @@ export function installFirebaseBridge(
   server: Server,
   options: {
     db: Parameters<typeof redeemRoomTicket>[0];
-    mixer: string;
+    livekit: LiveKitConfig;
     path: string;
     origins: readonly string[];
     provider(team: string, conversation: string): TeamVoiceProvider | ForwardedProvider;
   },
 ) {
   return installTeamBridge(server, {
-    mixer: options.mixer,
+    livekit: options.livekit,
     path: options.path,
     origins: options.origins,
     redeem: (ticket) => redeemRoomTicket(options.db, ticket),

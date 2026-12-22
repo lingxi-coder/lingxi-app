@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { AudioSeats } from './audioSeats.js';
-import { NativeRoomMixer, samples } from './roomMixer.js';
+import { LiveKitRoom, type LiveKitConfig, type SeatMedia } from './livekitRoom.js';
 import { TeamRoom, type RoomHost, type Member, type RoomControl, type Listener } from './teamRoom.js';
 import type { Server } from 'node:http';
 
@@ -14,7 +14,7 @@ interface Admission extends Member {
   channelGeneration?: number;
 }
 interface Options {
-  mixer: string;
+  livekit: LiveKitConfig;
   path: string;
   origins: readonly string[];
   redeem(ticket: string): Promise<Admission>;
@@ -23,6 +23,7 @@ interface Options {
 }
 interface BridgeRoom {
   room: TeamRoom;
+  media: LiveKitRoom;
   count: number;
   release(): void;
 }
@@ -44,7 +45,7 @@ interface Socket {
   bufferedAmount: number;
   on(event: 'message', cb: (data: Buffer, binary: boolean) => void): void;
   on(event: 'close' | 'error', cb: () => void): void;
-  send(data: Buffer | string): void;
+  send(data: string): void;
   close(code?: number): void;
   terminate(): void;
 }
@@ -125,18 +126,29 @@ export function installTeamBridge(server: Server, options: Options) {
         throw Error('Call denied');
       }
       try {
-        room = new TeamRoom(randomUUID(), feed.host, seats, new NativeRoomMixer(options.mixer));
+        const id = randomUUID();
+        const media = await LiveKitRoom.open(options.livekit, id, () => {
+          lost = true;
+          room?.close();
+        });
+        if (lost || disposed) {
+          await media.close();
+          throw Error('Call ended');
+        }
+        room = new TeamRoom(id, feed.host, seats, media);
         const timer = setInterval(() => {
           void room!.tick().catch(() => room!.close());
-        }, 20);
+        }, 250);
         timer.unref();
         return {
           room,
+          media,
           count: 0,
           release() {
             if (rooms.get(key) !== opening) return;
             clearInterval(timer);
             room!.close();
+            track(media.close());
             feed.close();
             if (rooms.get(key) === opening) rooms.delete(key);
           },
@@ -159,6 +171,9 @@ export function installTeamBridge(server: Server, options: Options) {
     }
     sockets.add(socket);
     let session: Session | undefined, bridge: BridgeRoom | undefined;
+    let media: SeatMedia | undefined;
+    let enabled = false;
+    let confirming = false;
     let opened = false,
       admitting = false,
       closing = false,
@@ -188,7 +203,8 @@ export function installTeamBridge(server: Server, options: Options) {
     };
     let finishing: Promise<void> | undefined;
     const proof = randomUUID();
-    const finish = () => {
+    const finalize = async () => {
+      await media?.close();
       if (!session || !closing || !release) return Promise.reject(new Error('No close request'));
       const endpoint = session;
       if (
@@ -210,7 +226,7 @@ export function installTeamBridge(server: Server, options: Options) {
           release = undefined;
           bridge = undefined;
           target.ready(current, endpoint, transferred, muted);
-          return (finishing = Promise.resolve());
+          return;
         } catch {
           if (!release) return Promise.reject(Error('Transfer failed'));
           endpoint.disconnect();
@@ -220,15 +236,16 @@ export function installTeamBridge(server: Server, options: Options) {
       endpoint.disconnect();
       if (!release) return Promise.reject(Error('Seat already moved'));
       if (!opened) return cancelAdmission();
-      return (finishing ??= releaseSeat(release)
-        .then(() => {
-          if (!endpoint.released(true, true)) throw Error('No receipt');
-        })
-        .catch((error) => {
-          finishing = undefined;
-          throw error;
-        }));
+      await releaseSeat(release);
+      if (!endpoint.released(true, true)) throw Error('No receipt');
     };
+    // Duplicated receipts and a replacement control channel can race the
+    // server-side revocation. Share the whole operation, including SFU removal.
+    const finish = () =>
+      (finishing ??= finalize().catch((error) => {
+        finishing = undefined;
+        throw error;
+      }));
     let release: (() => Promise<void>) | undefined;
     let expire = setTimeout(() => socket.terminate(), 10000);
     const limit = setTimeout(() => session?.disconnect(), 1800000);
@@ -246,6 +263,7 @@ export function installTeamBridge(server: Server, options: Options) {
       clearTimeout(expire);
       clearTimeout(limit);
       sockets.delete(socket);
+      if (media) track(media.close());
       withdraw?.();
       forget();
       session?.disconnect();
@@ -272,7 +290,7 @@ export function installTeamBridge(server: Server, options: Options) {
       mine = {
         who,
         offer(target) {
-          if (ended || !opened || closing || pending || !session) throw Error('Busy');
+          if (ended || !enabled || closing || pending || !session) throw Error('Busy');
           const item = (pending = { target, request: randomUUID(), until: performance.now() + 20000, accepted: false });
           controls({ type: 'offer', request: item.request, platform: target.platform });
           const cancel = () => {
@@ -290,6 +308,16 @@ export function installTeamBridge(server: Server, options: Options) {
       };
       owners.set(who.uid, mine);
       clearTimeout(expire);
+      media = bridge!.media.seat(
+        who.displayName,
+        (pcm) => {
+          if (enabled && !closing && !ended) session?.input(pcm);
+        },
+        () => {
+          if (!ended && !closing) session?.disconnect();
+        },
+      );
+      media.mute(muted);
       controls({ type: 'ready', proof, muted });
     };
     const admit = async (ticket: string, platform: string) => {
@@ -305,6 +333,7 @@ export function installTeamBridge(server: Server, options: Options) {
       if (owner) {
         const old = owner.who;
         if (
+          old.device === principal.device ||
           old.teamId !== principal.teamId ||
           old.conversationId !== principal.conversationId ||
           old.generation !== principal.generation ||
@@ -354,25 +383,14 @@ export function installTeamBridge(server: Server, options: Options) {
     };
     const listener: Listener = {
       state: (state) => controls({ type: 'state', ...state }),
-      cut: () => controls({ type: 'cut' }),
-      audio: (pcm) => {
-        if (!opened || closing || socket.readyState !== 1) return;
-        if (socket.bufferedAmount > 192000) {
-          socket.terminate();
-          return;
-        }
-        const packet = Buffer.allocUnsafe(samples * 2);
-        for (let i = 0; i < samples; i++) packet.writeInt16LE(pcm[i]!, i * 2);
-        socket.send(packet);
-      },
       close: () => {
         closing = true;
+        if (media) track(media.close());
         controls({ type: 'stopping' });
         const deadline = setTimeout(() => socket.terminate(), 8500);
         deadline.unref();
       },
     };
-    let seq = 0;
     const acknowledge = async (complete: () => Promise<void>) => {
       try {
         await complete();
@@ -385,15 +403,7 @@ export function installTeamBridge(server: Server, options: Options) {
     socket.on('message', (data, binary) => {
       try {
         if (ended || (disposed && !closing)) return;
-        if (binary) {
-          if (closing) return;
-          if (!session || !opened || data.length !== 640) throw Error();
-          const frame = new Int16Array(samples);
-          for (let i = 0; i < 320; i++) frame.fill(data.readInt16LE(i * 2), i * 3, i * 3 + 3);
-          session.input(seq++, frame);
-          frame.fill(0);
-          return;
-        }
+        if (binary) throw Error('Control channel accepts JSON only');
         const body = JSON.parse(data.toString());
         if (!admitting) {
           if (body.action === 'finish') {
@@ -426,6 +436,7 @@ export function installTeamBridge(server: Server, options: Options) {
           track(admit(body.ticket, platform).catch(() => socket.close(4003)));
           return;
         }
+        if (closing && body.action === 'released' && finishing) return;
         if (!session && body.action === 'take' && propose) {
           propose();
           return;
@@ -459,7 +470,31 @@ export function installTeamBridge(server: Server, options: Options) {
         }
         if (body.action === 'activate' && !opened && !closing) {
           opened = true;
-          controls({ type: 'active' });
+          if (!media) throw Error();
+          track(
+            media
+              .ticket()
+              .then((livekit) => {
+                if (!closing && !ended) controls({ type: 'active', livekit });
+              })
+              .catch(() => session?.disconnect()),
+          );
+          return;
+        }
+        if (body.action === 'joined' && opened && !closing && !enabled && !confirming && media) {
+          confirming = true;
+          if (typeof body.sid !== 'string' || Object.keys(body).length !== 2) throw Error();
+          track(
+            media
+              .confirm(body.sid)
+              .then(() => {
+                if (!closing && !ended) {
+                  enabled = true;
+                  controls({ type: 'enabled' });
+                }
+              })
+              .catch(() => session?.disconnect()),
+          );
           return;
         }
         if (!opened && !closing && body.action !== 'stop') throw Error();
@@ -469,7 +504,9 @@ export function installTeamBridge(server: Server, options: Options) {
         }
         if (closing) return;
         try {
+          if (!enabled && !['stop', 'beat'].includes(body.action)) throw Error();
           session.control(body as RoomControl);
+          if (body.action === 'mute') media?.mute(body.muted);
           if (body.action === 'beat') controls({ type: 'alive' });
         } catch {
           controls({ type: 'denied' });
@@ -500,9 +537,13 @@ export function installTeamBridge(server: Server, options: Options) {
     draining = (async () => {
       await empty;
       clearTimeout(deadline);
-      await Promise.allSettled([...drains, ...settling]);
+      await Promise.allSettled(drains);
+      // Releasing a room can enqueue further SFU and reservation cleanup.
+      while (settling.size) await Promise.allSettled([...settling]);
       await Promise.allSettled(Array.from(unused.values(), (retry) => retry()));
       if (unused.size) throw Error('Cancelled room reservation release unconfirmed');
+      // Losing the control socket ends the WebSocket, not the device lease.
+      if (seats.occupied) throw Error('Activated room release unconfirmed');
     })();
     return draining;
   };

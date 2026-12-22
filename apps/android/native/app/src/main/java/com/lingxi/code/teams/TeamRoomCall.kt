@@ -2,7 +2,10 @@ package com.lingxi.code.teams
 
 import android.Manifest
 import android.content.Context
-import android.media.*
+import io.livekit.android.LiveKit
+import io.livekit.android.events.RoomEvent
+import io.livekit.android.events.collect
+import io.livekit.android.room.Room
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,6 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.lingxi.code.theme.LingXiTheme
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -21,17 +27,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lingxi.code.R
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
-import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
-import com.lingxi.code.voice.audio.RealtimePcmCaptureFrame
-import com.lingxi.code.voice.audio.AudioOwnerKey
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.*
 import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.net.URI
-import java.util.UUID
 
 private val roomClient by lazy {
     OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
@@ -42,45 +43,8 @@ private fun JSONObject.rows(key: String): List<JSONObject> {
     return List(list.length()) { list.getJSONObject(it) }
 }
 
-internal interface RoomMedia {
-    suspend fun nextInput(): RealtimePcmCaptureFrame?
-    suspend fun writeAudio(bytes: ByteArray)
-    suspend fun flushAudio()
-    suspend fun interruptAudio()
-    fun setInputEnabled(value: Boolean)
-    suspend fun stop()
-}
-
-private suspend fun androidRoomMedia(context: Context, lost: () -> Unit): RoomMedia {
-        val manager = context.getSystemService(AudioManager::class.java)
-        val devices = manager.getDevices(AudioManager.GET_DEVICES_ALL).map { it.id }.toSet()
-        val callback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { if (added.any { it.id !in devices }) lost() }
-            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { if (removed.isNotEmpty()) lost() }
-        }
-        manager.registerAudioDeviceCallback(callback,null)
-        try {
-            val port = AndroidAudioServiceProvider.openMediaAudioPort(context,AudioOwnerKey.ui("room-"+UUID.randomUUID()),
-                capture = true, playback = true, sampleRateHz = 16000, voiceCall = true)
-            return object : RoomMedia {
-                override suspend fun nextInput() = port.nextInput()
-                override suspend fun writeAudio(bytes: ByteArray) { port.writeAudio(bytes,48000,1) }
-                override suspend fun flushAudio() { port.flushAudio() }
-                override suspend fun interruptAudio() { port.interruptAudio() }
-                override fun setInputEnabled(value: Boolean) { port.setInputEnabled(value) }
-                override suspend fun stop() {
-                    runCatching { manager.unregisterAudioDeviceCallback(callback) }
-                    port.stop()
-                }
-            }
-        } catch (failure: Throwable) {
-            runCatching { manager.unregisterAudioDeviceCallback(callback) }
-            throw failure
-        }
-}
-
 internal class TeamRoomCall(
-    private val openMedia: suspend (() -> Unit) -> RoomMedia,
+    private val context: Context,
     private val sockets: WebSocket.Factory = roomClient,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
@@ -95,7 +59,12 @@ internal class TeamRoomCall(
     private var request: Request? = null
     private var proof: String? = null
     private var permission: (() -> Unit)? = null
-    private var media: RoomMedia? = null
+    private var media: Room? = null
+    private var connection: Job? = null
+    private var enabled = false
+    private var confirmedSid: String? = null
+    private var inputReady = false
+    private var releasing = false
     private var input: Job? = null
     private var deadline: Job? = null
     private var heart: Job? = null
@@ -104,10 +73,6 @@ internal class TeamRoomCall(
     private var asked = false
     private var activated = false
     private var muted = false
-    private var duplex = false
-    private var outputFrames = 0
-    private val partial = ByteArray(640)
-    private var offset = 0
     private val events = Channel<Pair<WebSocket,Any>>(36)
 
     init {
@@ -117,11 +82,6 @@ internal class TeamRoomCall(
                 try {
                     when (event) {
                         is String -> receive(JSONObject(event))
-                        is ByteString -> if (active && !stopping && (muted || duplex)) {
-                            check(event.size == 1920)
-                            media?.writeAudio(event.toByteArray())
-                            if (++outputFrames == 20) { media?.flushAudio(); outputFrames = 0 }
-                        }
                         else -> lost(ws)
                     }
                 } catch (_: Exception) { stop(true) }
@@ -204,7 +164,6 @@ internal class TeamRoomCall(
                 "offer" -> offer = e
                 "withdrawn" -> offer = null
                 "state" -> { room = e; failed = false }
-                "cut" -> { media?.interruptAudio(); outputFrames = 0 }
                 "denied" -> failed = true
                 "ready" -> {
                     check(proof == null)
@@ -225,6 +184,48 @@ internal class TeamRoomCall(
                             send("beat")
                         }
                     }
+                    val grant = e.getJSONObject("livekit")
+                    val address = grant.getString("url")
+                    val url = URI(address)
+                    check(url.scheme == "wss" && url.host != null && url.userInfo == null && url.fragment == null && url.query == null)
+                    check(url.rawPath.isNullOrEmpty() || url.rawPath == "/")
+                    val token = grant.getString("token")
+                    check(token.isNotBlank())
+                    val host = LiveKit.create(context)
+                    media = host
+                    scope.launch {
+                        host.events.collect { event ->
+                            if (!stopping) when (event) {
+                                is RoomEvent.Disconnected -> stop(true)
+                                is RoomEvent.Reconnecting -> phase = R.string.teams_speech_connecting
+                                // SDK signaling and microphone publication can finish
+                                // before ICE. Either event can make this seat ready.
+                                is RoomEvent.Connected, is RoomEvent.Reconnected -> {
+                                    if (confirmedSid != null && host.localParticipant.sid.value != confirmedSid) stop(true)
+                                    else if (enabled && inputReady && host.state == Room.State.CONNECTED) {
+                                        deadline?.cancel()
+                                        phase = if (muted) R.string.teams_speech_muted else R.string.teams_speech_listening
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                    connection = scope.launch {
+                        try {
+                            host.connect(address,token)
+                            if (!stopping) {
+                                val sid = host.localParticipant.sid.value
+                                check(sid.isNotBlank())
+                                confirmedSid = sid
+                                send("joined",JSONObject().put("sid",sid))
+                            }
+                        } catch (_: Exception) { if (!stopping) stop(true) }
+                    }
+                }
+                "enabled" -> {
+                    check(activated && !enabled && confirmedSid != null && media?.localParticipant?.sid?.value == confirmedSid)
+                    enabled = true
                     permission?.invoke()
                     permission = null
                 }
@@ -234,60 +235,34 @@ internal class TeamRoomCall(
     }
 
     fun granted(ok: Boolean) {
-        if (stopping || !activated || input != null) return
+        if (stopping || !enabled || input != null) return
         if (!ok) return stop(true)
-        input = scope.launch {
-            try {
-                val port = withContext(NonCancellable) { openMedia { stop(true) }.also { media = it } }
-                if (stopping) return@launch
-                var initial = true
-                while (isActive && !stopping) {
-                    val frame = port.nextInput() ?: break
-                    if (initial) {
-                        duplex = frame.echoCancelled
-                        initial = false
-                        deadline?.cancel()
-                        mute(muted || !duplex)
-                    }
-                    if (!muted) {
-                        val bytes = frame.pcm16le
-                        var start = 0
-                        while (start < bytes.size && !stopping) {
-                            val length = minOf(bytes.size-start,640-offset)
-                            bytes.copyInto(partial,offset,start,start+length)
-                            offset += length
-                            start += length
-                            if (offset == 640) {
-                                val ws = checkNotNull(socket)
-                                check(ws.queueSize() < 32000 && ws.send(partial.toByteString()))
-                                offset = 0
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) { /* route closed */ }
-            finally {
-                if (!stopping) stop(true)
-            }
-        }
+        mute(muted)
     }
 
     fun mute(value: Boolean) {
-        if (stopping || media == null) return
+        if (stopping || !enabled) return
+        val host = media ?: return
+        inputReady = false
         muted = value
-        partial.fill(0); offset = 0
-        try {
-            if (!value && !duplex) {
-                scope.launch {
-                    try {
-                        media?.interruptAudio()
-                        if (!stopping && !muted) media?.setInputEnabled(true)
-                    } catch (_: Exception) { stop(true) }
+        if (value) send("mute",JSONObject().put("muted",true))
+        val previous = input
+        input = scope.launch {
+            previous?.join()
+            if (stopping || muted != value) return@launch
+            try {
+                if (!value || host.localParticipant.isMicrophoneEnabled) {
+                    check(host.localParticipant.setMicrophoneEnabled(!value))
                 }
-            } else media?.setInputEnabled(!value)
-            phase = if (value) R.string.teams_speech_muted else R.string.teams_speech_listening
-            send("mute",JSONObject().put("muted",value))
-        } catch (_: Exception) { stop(true) }
+                if (stopping || muted != value) return@launch
+                if (!value) send("mute",JSONObject().put("muted",false))
+                inputReady = true
+                if (host.state != Room.State.CONNECTED) return@launch
+                check(host.localParticipant.sid.value == confirmedSid)
+                deadline?.cancel()
+                phase = if (value) R.string.teams_speech_muted else R.string.teams_speech_listening
+            } catch (_: Exception) { if (!stopping) stop(true) }
+        }
     }
 
     fun stop(error: Boolean = false) {
@@ -302,17 +277,25 @@ internal class TeamRoomCall(
             delay(6500)
             if (phase == R.string.teams_speech_stopping) phase = R.string.teams_speech_unconfirmed
         }
-        partial.fill(0)
-        runCatching { media?.setInputEnabled(false) }
+        if (localClosed) return receipt()
+        if (releasing) return
+        releasing = true
+        connection?.cancel()
         input?.cancel()
         scope.launch {
+            connection?.join()
             input?.join()
             try {
-                media?.stop()
+                media?.let { host ->
+                    host.disconnect()
+                    check(host.state == Room.State.DISCONNECTED)
+                    host.release()
+                }
                 media = null
                 localClosed = true
                 receipt()
             } catch (_: Exception) { phase = R.string.teams_speech_unconfirmed }
+            finally { releasing = false }
         }
     }
     private fun receipt() {
@@ -341,19 +324,40 @@ internal class TeamRoomCall(
 @Composable
 internal fun TeamRoomButton(
     enabled: Boolean,
-    simulated: (() -> TeamRoomCall)? = null,
     auth: suspend (Boolean) -> JSONObject,
 ) {
     var available by remember { mutableStateOf(false) }
     var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { available = runCatching { auth(false).optBoolean("rooms") }.getOrDefault(false) }
+    LaunchedEffect(Unit) {
+        // One recovery for a transient transport failure during discovery.
+        // Never replay admission, retry a denial or continue after disposal.
+        suspend fun discover() = auth(false).optBoolean("rooms")
+        available = try {
+            try {
+                discover()
+            } catch (_: java.io.IOException) {
+                delay(1000)
+                discover()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
     if (!available) return
-    IconButton({ shown = true }, enabled = enabled, modifier = Modifier.size(40.dp)) {
-        Icon(Icons.Outlined.Call,contentDescription = stringResource(R.string.teams_room_title),modifier = Modifier.size(20.dp))
+    val title = stringResource(R.string.teams_room_title)
+    IconButton(
+        onClick = { shown = true },
+        enabled = enabled,
+        modifier = Modifier.size(40.dp).semantics { contentDescription = title },
+        colors = IconButtonDefaults.iconButtonColors(contentColor = LingXiTheme.palette.text2),
+    ) {
+        Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(20.dp))
     }
     if (!shown) return
     val context = LocalContext.current
-    val call = remember { simulated?.invoke() ?: TeamRoomCall(openMedia = { lost -> androidRoomMedia(context.applicationContext,lost) }) }
+    val call = remember { TeamRoomCall(context.applicationContext) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(),call::granted)
     DisposableEffect(call,lifecycle) {
@@ -361,10 +365,10 @@ internal fun TeamRoomButton(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); call.dispose() }
     }
+    val canClose = call.phase == 0 || call.phase == R.string.teams_speech_ended ||
+        (call.phase == R.string.teams_speech_unconfirmed && call.localClosed)
     val dismiss = {
-        if (call.phase == 0 || call.phase == R.string.teams_speech_ended ||
-            call.phase == R.string.teams_speech_unconfirmed && call.localClosed) shown = false
-        else call.stop()
+        if (canClose) shown = false else call.stop()
     }
     AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.teams_room_title)) },
         text = {
@@ -409,7 +413,7 @@ internal fun TeamRoomButton(
         },
         confirmButton = {
             if (call.phase == 0) TextButton({ call.join({ auth(true) }) {
-                if (simulated != null) call.granted(true) else permission.launch(Manifest.permission.RECORD_AUDIO)
+                permission.launch(Manifest.permission.RECORD_AUDIO)
             } }) { Text(stringResource(R.string.teams_room_join)) }
             if (call.phase == R.string.teams_speech_take) TextButton({ call.send("take") }) { Text(stringResource(R.string.teams_speech_take)) }
             if (call.active) {
@@ -419,6 +423,6 @@ internal fun TeamRoomButton(
             if (call.phase == R.string.teams_speech_unconfirmed) TextButton({ call.stop() }) { Text(stringResource(R.string.common_retry)) }
         },
         dismissButton = { TextButton(dismiss,enabled = call.phase != R.string.teams_speech_stopping) {
-            Text(stringResource(if (call.phase == 0 || call.phase == R.string.teams_speech_ended || call.phase == R.string.teams_speech_unconfirmed) R.string.common_close else R.string.teams_speech_hangup))
+            Text(stringResource(if (canClose) R.string.common_close else R.string.teams_speech_hangup))
         } })
 }

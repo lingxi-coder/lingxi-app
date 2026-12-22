@@ -3,7 +3,7 @@ import { AudioSeats, type Lease } from './audioSeats.js';
 import { CallConsent } from './consent.js';
 import { callRound } from './replyRound.mjs';
 import { callBid } from '../../electron/src/main/teams/callReply.js';
-import { samples, type RoomMixer } from './roomMixer.js';
+import { samples, type RoomMedia } from './livekitRoom.js';
 
 import type { Member, RoomHost } from './roomContracts.js';
 export type { Member, RoomHost, RoomConversation } from './roomContracts.js';
@@ -14,29 +14,25 @@ export type RoomControl =
   | { action: 'interrupt' | 'beat' | 'stop' };
 export interface Listener {
   state(value: ReturnType<TeamRoom['view']>): void;
-  audio(samples: Int16Array): void;
-  cut(): void;
   close(): void;
 }
 
-type Speech = { bot: string; pcm: Int16Array; offset: number; grant: AbortSignal };
+type Speech = { bot: string; pcm: Int16Array; grant: AbortSignal };
 type Utterance = { deliver: ReturnType<CallConsent['begin']>; frames: Int16Array[]; silence: number };
-type Seat = { who: Member; lease: Lease; listener: Listener; queue: Int16Array[]; seq: number; turn?: Utterance };
+type Seat = { who: Member; lease: Lease; listener: Listener; seq: number; turn?: Utterance };
 function wipe(turn?: Utterance) {
   if (turn) for (const pcm of turn.frames) pcm.fill(0);
 }
 function clearInput(m: Seat) {
   wipe(m.turn);
   m.turn = undefined;
-  for (const pcm of m.queue) pcm.fill(0);
-  m.queue = [];
 }
 function denied(): never {
   throw new Error('CALL_NOT_ADMITTED');
 }
 
 /** One authorized team conversation. Volatile state belongs to a single room
- * owner, with one monotonic 20 ms playout clock and no transcript store. */
+ * owner, with LiveKit delivering media and no transcript store. */
 export class TeamRoom {
   private readonly consent: CallConsent;
   private readonly members = new Map<string, Seat>();
@@ -44,12 +40,11 @@ export class TeamRoom {
   private readonly previous = new Map<string, number>();
   private readonly lastCommands = new Map<Lease, { at: number; count: number }>();
   private revision = 0;
-  private generation = 0;
   private replies = new AbortController();
   private speech?: Speech;
   private pendingSpeech: Speech[] = [];
   private closed = false;
-  private mixing = false;
+  private playing = false;
   private inFlight = 0;
   private readonly rawUntil = new Map<string, number>();
   private readonly receipts = new Map<Lease, number>();
@@ -57,7 +52,7 @@ export class TeamRoom {
     readonly id: string,
     private readonly host: RoomHost,
     private readonly seats: AudioSeats,
-    private readonly mixer: RoomMixer,
+    private readonly media: RoomMedia,
     private readonly now = () => performance.now(),
     private readonly wall = () => Date.now(),
   ) {
@@ -100,19 +95,20 @@ export class TeamRoom {
   }
   private update() {
     this.revision++;
+    this.media.listen(!this.closed && [...this.invited].some((id) => this.consent.status(id)?.listening));
     for (const m of this.members.values()) m.listener.state(this.view(m.who.uid));
   }
   private cut() {
-    this.generation++;
+    this.media.cut();
     this.replies.abort();
     this.replies = new AbortController();
     this.speech?.pcm.fill(0);
     for (const reply of this.pendingSpeech) reply.pcm.fill(0);
     this.pendingSpeech = [];
     this.speech = undefined;
-    for (const m of this.members.values()) m.listener.cut();
   }
   private reset() {
+    this.media.listen(false);
     this.cut();
     for (const m of this.members.values()) clearInput(m);
   }
@@ -149,9 +145,7 @@ export class TeamRoom {
     )
       denied();
     let lease = this.seats.join({ uid: who.uid, call: this.id, device: who.device }, true) ?? denied();
-    const m: Seat = { who, lease, listener, queue: [], seq: 0 };
-    let credit = 50,
-      credited = this.now();
+    const m: Seat = { who, lease, listener, seq: 0 };
     this.members.set(who.uid, m);
     this.reconcile();
     const live = () =>
@@ -180,8 +174,6 @@ export class TeamRoom {
         m.who = who = { ...next };
         m.listener = listener;
         m.seq = 0;
-        credit = 50;
-        credited = this.now();
         // A new microphone always needs a new original-audio grant.
         for (const bot of this.rawUntil.keys()) {
           const grant = this.consent.status(bot);
@@ -205,21 +197,10 @@ export class TeamRoom {
         }
         this.control(m, body);
       },
-      input: (seq: number, pcm: Int16Array) => {
-        if (!live() || !this.seats.capture(lease, this.id) || seq !== m.seq || pcm.length !== samples) denied();
-        // Scheduling jitter can deliver a batch of otherwise valid frames.
-        // Cap sustained input independently of the 240 ms playout queue.
-        const now = this.now();
-        credit = Math.min(50, credit + Math.max(0, now - credited) / 19);
-        credited = now;
-        if (credit < 1) denied();
-        credit--;
-        // Segment on the authorized input sequence. A slow playout clock
-        // may shed late packets but must never erase a complete utterance.
+      input: (pcm: Int16Array) => {
+        if (!live() || !this.seats.capture(lease, this.id) || pcm.length !== samples) return;
         m.seq++;
         this.collect(m, pcm);
-        if (m.queue.length >= 12) m.queue.shift()!.fill(0);
-        m.queue.push(pcm.slice());
       },
       disconnect: () => this.leave(m),
       released: (captureClosed: boolean, playbackClosed: boolean) => {
@@ -248,9 +229,6 @@ export class TeamRoom {
         if ((this.seats.status(m.lease) === 'muted') === msg.muted) return;
         this.seats.mute(m.lease, msg.muted);
         if (msg.muted) {
-          // Discard a mix already submitted with this source. Do not cancel
-          // other speakers' turns, approval prompts or queued Bot speech.
-          if (this.mixing) this.generation++;
           clearInput(m);
         }
         this.update();
@@ -288,7 +266,6 @@ export class TeamRoom {
     const request = this.seats.hangup(m.lease);
     if (request !== undefined) this.receipts.set(m.lease, request);
     clearInput(m);
-    m.listener.cut();
     m.listener.close();
   }
   private leave(m: Seat) {
@@ -302,7 +279,7 @@ export class TeamRoom {
     this.consent.close();
     this.reset();
     for (const m of [...this.members.values()]) this.drop(m);
-    this.mixer.close();
+    void this.media.close().catch(() => {});
   }
   private collect(m: Seat, frame: Int16Array) {
     let energy = 0;
@@ -431,10 +408,11 @@ export class TeamRoom {
         audio.fill(0);
         continue;
       }
-      const item = { bot, pcm: audio, offset: 0, grant };
+      const item = { bot, pcm: audio, grant };
       if (this.speech) this.pendingSpeech.push(item);
       else this.speech = item;
       this.previous.set(bot, this.wall());
+      void this.publish();
       this.update();
     }
   }
@@ -452,48 +430,28 @@ export class TeamRoom {
         this.reset();
         this.update();
       }
-    if (this.closed || this.mixing) return;
-    const audience = [...this.members.values()];
-    const frames = audience.map((m) => {
-      const frame = m.queue.shift();
-      if (frame) return frame;
-      const silence = new Int16Array(samples);
-      if (m.turn) this.collect(m, silence);
-      return silence;
-    });
-    // The authority subscription invalidates the grant and resets the
-    // generation. Do not reread bot.json for every 20 ms audio frame.
-    if (this.speech?.grant.aborted) {
-      this.cut();
-      this.update();
-    }
-    const generation = this.generation;
-    const floor = new Int16Array(samples);
-    const voice = this.speech;
-    if (voice && !voice.grant.aborted) {
-      floor.set(voice.pcm.subarray(voice.offset, voice.offset + samples));
-      voice.offset += samples;
-      if (voice.offset >= voice.pcm.length) {
-        voice.pcm.fill(0);
-        this.speech = this.pendingSpeech.shift();
-        this.update();
-      }
-    }
-    this.mixing = true;
+  }
+
+  private async publish() {
+    if (this.playing || this.closed) return;
+    this.playing = true;
     try {
-      const mixed = await this.mixer.mix(frames, floor);
-      if (this.generation === generation && !this.closed && !voice?.grant.aborted) {
-        audience.forEach((m, i) => {
-          if (this.host.current(m.who)) m.listener.audio(mixed[i]!);
-        });
+      while (this.speech && !this.closed) {
+        const item = this.speech;
+        try {
+          if (!item.grant.aborted) await this.media.play(item.pcm, item.grant);
+        } finally {
+          item.pcm.fill(0);
+          if (this.speech === item) {
+            this.speech = this.pendingSpeech.shift();
+            this.update();
+          }
+        }
       }
-      mixed.forEach((pcm) => pcm.fill(0));
     } catch {
       this.close();
     } finally {
-      this.mixing = false;
-      floor.fill(0);
-      frames.forEach((pcm) => pcm.fill(0));
+      this.playing = false;
     }
   }
 }

@@ -65,7 +65,7 @@ export async function roomRuntime(t: TestContext) {
     server.close();
     server.closeAllConnections();
     rmSync(home, { recursive: true, force: true });
-    const expected = process.env.LINGXI_TEST_MIXER && process.env.FIRESTORE_EMULATOR_HOST ? 5 : 3;
+    const expected = 3;
     t.diagnostic('Private worker requests over loopback: ' + attempts.length);
     assert.ok(
       attempts.length === expected && attempts.every(Boolean),

@@ -20,7 +20,7 @@ function denied(): never {
   throw Error('CALL_NOT_ADMITTED');
 }
 
-/** Electron's main renderer has connect-src 'none'. Keep admission, endpoint
+/** Keep control-plane admission, endpoint
  * selection and the bounded WSS stream in main. Only the originating top-level
  * window may send typed room frames using its private session handle. */
 export class DesktopRoomMedia {
@@ -99,11 +99,7 @@ export class DesktopRoomMedia {
       socket.on('message', (raw, binary) => {
         if (item.socket !== socket || !item.joined || !Buffer.isBuffer(raw) || (!recovery && !item.current()))
           return socket.terminate();
-        if (binary) {
-          if (raw.length !== 1920 || recovery) return socket.terminate();
-          send({ channel, type: 'data', data: Uint8Array.from(raw).buffer });
-          return;
-        }
+        if(binary)return socket.terminate();
         try {
           const text = raw.toString('utf8');
           const message = JSON.parse(text);
@@ -134,11 +130,6 @@ export class DesktopRoomMedia {
     }
     if (command.action !== 'send' || socket.readyState !== 1 || socket.bufferedAmount > 32000) denied();
     const { data } = command;
-    if (data instanceof ArrayBuffer) {
-      if (!item.joined || !item.current() || data.byteLength !== 640) denied();
-      socket.send(Buffer.from(data));
-      return;
-    }
     if (typeof data !== 'string' || data.length > 2048) denied();
     const packet = JSON.parse(data);
     if (!item.current() && packet.action !== 'finish') denied();
@@ -163,6 +154,7 @@ export class DesktopRoomMedia {
         'transfer',
         'decline',
         'activate',
+        'joined',
         'beat',
         'mute',
         'interrupt',

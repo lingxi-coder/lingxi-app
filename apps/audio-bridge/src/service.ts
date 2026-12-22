@@ -7,7 +7,7 @@ import { NativeAudioManager } from '../../electron/src/main/audio/nativeAudioMan
 import { audioConfigurationDefaults } from '../../electron/src/shared/generatedAudioConfiguration.js';
 import { offlineVoiceModelById } from '../../electron/src/shared/voiceModelCatalog.js';
 import { installForwardedTeamBridge } from './firebaseBridge.js';
-import { NativeRoomMixer, samples } from './roomMixer.js';
+import { liveKitConfig } from './livekitRoom.js';
 
 const fromFirebase = createRequire(new URL('../../firebase/package.json', import.meta.url));
 const { initializeApp, deleteApp } = fromFirebase('firebase-admin/app');
@@ -58,7 +58,7 @@ export function serviceConfig(env: NodeJS.ProcessEnv) {
     hostPort,
     origins,
     model,
-    mixer: local('LINGXI_ROOM_MIXER'),
+    livekit: liveKitConfig(env, !!emulator),
     helper: local('LINGXI_AUDIO_HELPER_BIN'),
     data: local('LINGXI_ROOM_DATA', true),
   };
@@ -118,13 +118,6 @@ export async function startService() {
       }
     })());
   try {
-    const probe = new NativeRoomMixer(config.mixer);
-    try {
-      const [test] = await probe.mix([new Int16Array(samples).fill(1)], new Int16Array(samples).fill(2));
-      if (!test?.every((x) => x === 2)) throw Error('Mixer probe failed');
-    } finally {
-      probe.close();
-    }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
@@ -144,7 +137,7 @@ export async function startService() {
     app = initializeApp({ projectId: config.projectId }, 'lingxi-voice-rooms');
     close = installForwardedTeamBridge(server, {
       db: getFirestore(app),
-      mixer: config.mixer,
+      livekit: config.livekit,
       path: '/voice',
       hostServer,
       hostPath: '/bots',

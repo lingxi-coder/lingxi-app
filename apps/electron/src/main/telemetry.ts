@@ -95,10 +95,10 @@ export class DesktopTelemetry {
     if (spanId) this.finishSpan(spanId, outcome);
   }
 
-  /** A withdrawn prompt never emits a turn_ended event. */
-  withdrawTurn(turnId: number): void {
+  /** A withdrawn or incorporated prompt never emits its own turn_ended. */
+  settleQueuedTurn(turnId: number, outcome: 'cancelled' | 'completed'): void {
     for (const [id, turn] of this.turns) {
-      if (turn.turnId === turnId) return this.finishSpan(id, 'cancelled');
+      if (turn.turnId === turnId) return this.finishSpan(id, outcome);
     }
   }
 

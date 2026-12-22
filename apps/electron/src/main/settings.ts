@@ -1,3 +1,4 @@
+import { isPendingMessagePriority } from '../shared/settings.js';
 import { isAudioDuration } from '../shared/audioDuration.js';
 import { mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -501,6 +502,7 @@ export class SettingsStore {
     theme?: 'dark' | 'light' | 'system';
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
+    pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
     audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
@@ -514,6 +516,15 @@ export class SettingsStore {
       if (typeof patch.telemetryEnabled !== 'boolean' || Object.keys(patch).length !== 1) throw new Error('diagnostics consent must be saved separately as a boolean');
       const previous = this.settings;
       this.settings = { ...previous, telemetryEnabled: patch.telemetryEnabled };
+      try { this.persist(); } catch (error) { this.settings = previous; throw error; }
+      return this.getPublic();
+    }
+    if ('pendingMessagePriority' in patch) {
+      if (Object.keys(patch).length !== 1 || !isPendingMessagePriority(patch.pendingMessagePriority)) {
+        throw new Error('invalid pending message priority');
+      }
+      const previous = this.settings;
+      this.settings = { ...previous, pendingMessagePriority: patch.pendingMessagePriority };
       try { this.persist(); } catch (error) { this.settings = previous; throw error; }
       return this.getPublic();
     }

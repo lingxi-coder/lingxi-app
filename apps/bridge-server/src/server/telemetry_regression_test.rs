@@ -126,6 +126,7 @@ async fn telemetry_metadata_preserves_text_batching_and_is_retired_with_input() 
         (
             first.uuid.clone(),
             QueuedPromptPayload {
+                mid_turn_request: None,
                 images: Vec::new(),
                 turn_id: None,
                 prompt_inputs: None,
@@ -135,6 +136,7 @@ async fn telemetry_metadata_preserves_text_batching_and_is_retired_with_input() 
         (
             "already-consumed".into(),
             QueuedPromptPayload {
+                mid_turn_request: None,
                 images: Vec::new(),
                 turn_id: None,
                 prompt_inputs: None,

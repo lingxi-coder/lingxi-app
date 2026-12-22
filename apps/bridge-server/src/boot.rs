@@ -2648,7 +2648,7 @@ pub async fn assemble_with_account_credentials(
 
     // §27 mid-turn drain + Now-abort wiring. The per-connection queue is shared
     // (Arc) across THREE consumers: (1) the orchestrator's mid-turn input source
-    // (injects queued `Next`/`Now` prompts WITHIN a running turn), (2) the turn
+    // (injects queued `Next` prompts WITHIN a running turn), (2) the turn
     // driver (registers each turn's cancel token so a `Now` enqueue aborts it),
     // and (3) the existing between-turn `drain_main_thread` loop. A
     // `CancelReasonFlag` is shared between the orchestrator (reads it to tell a
@@ -2701,7 +2701,8 @@ pub async fn assemble_with_account_credentials(
     }
     let loop_runtime = connection.loop_runtime_handle();
     let cancel_reason = orchestrator::prompt::mid_turn_input::CancelReasonFlag::new();
-    let mid_turn_input = crate::driver::MsgQueueMidTurnInput::new(queue.clone());
+    let mid_turn_input = crate::driver::MsgQueueMidTurnInput::new(queue.clone())
+        .with_claims(connection.mid_turn_claims());
     // The `/loop` fold's `foreign_user_input` veto reads this counter at the
     // turn edge; the source bumps it whenever a human's prompt is folded into a
     // turn already in flight.

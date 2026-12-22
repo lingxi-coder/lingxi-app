@@ -2,6 +2,8 @@ import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
+import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
+import { defaultNativeAudioSnapshot } from '../../src/shared/nativeAudio';
 import '../../src/renderer/global.css';
 const projectPath = '/fixture/LingXi';
 const activeSession = { mode: 'code' as const, projectId: projectPath, projectPath, sessionId: 'parent' };
@@ -27,6 +29,7 @@ if (restoredId && new URLSearchParams(location.search).has('long')) {
 }
 const callbacks = new Set<(envelope: any) => void>();
 const parentQueue = new Map<number, string>();
+const incorporated = new Set<(receipt: { sessionId: string; turnId: number }) => void>();
 const state = { creationInputs: [] as (string | undefined)[], parentPrompts: [] as string[], sequence: 0, creates: 0, submits: 0, promptSubmits: 0, commands: [] as {sideId: string; type: string}[], holdNextTurn: false, busyOnce: false, rejectNext: false, delayAck: false, failCleanup: false };
 const emit = (event: any) => {
   if (event.type === 'turn_started') {
@@ -47,6 +50,10 @@ const refresh = (turnActive: boolean) => {
   shownCallbacks.forEach(callback => callback(structuredClone(snapshot)));
 };
 (window as any).sideFixture = { state, emit, inner, parentQueue, refresh, reconnect: () => connection('connected'),
+  incorporate: (turnId: number) => {
+    parentQueue.delete(turnId);
+    incorporated.forEach(callback => callback({ sessionId: 'parent', turnId }));
+  },
   disconnect: () => { parentQueue.clear(); connection('disconnected'); } };
 const snapshot = {
   revision: 1,
@@ -60,6 +67,7 @@ const snapshot = {
   platform: 'darwin', isElectron: true,
   onEvent: (callback: any) => { callbacks.add(callback); return () => callbacks.delete(callback); }, onConnectionStateChanged: (callback: any) => { connectionCallbacks.add(callback); return () => connectionCallbacks.delete(callback); }, onPermission: () => () => {}, onComputerAccess: () => () => {},
   bootstrap: async () => snapshot,
+  onPromptIncorporated: (callback: any) => { incorporated.add(callback); return () => incorporated.delete(callback); },
   onConversationShown: (callback: (snapshot: unknown) => void) => { shownCallbacks.add(callback); return () => shownCallbacks.delete(callback); },
   sendPrompt: async (_session: string, text: string, _images: unknown, turnId: number) => {
     state.parentPrompts.push(text);
@@ -130,5 +138,38 @@ const snapshot = {
     if (command.type === 'side_chat_end') emit(state.failCleanup ? { type: 'side_chat_error', side_id: command.side_id, message: 'Cleanup is still pending' } : { type: 'side_chat_ended', side_id: command.side_id });
   },
 };
+if (new URLSearchParams(location.search).has('offline-flow')) {
+  const voice = audioConfigurationDefaults();
+  voice.language = 'zh-CN';
+  voice.recognition.source = 'offline';
+  voice.recognition.offlineModelId = 'sherpa.zipformer-zh-14m-mobile';
+  voice.conversation.mode = 'agent';
+  Object.assign(snapshot.settings, { voice, voiceRevision: 4 });
+  const audio = defaultNativeAudioSnapshot();
+  audio.permissions.microphone = 'granted';
+  audio.models = [{ modelId: voice.recognition.offlineModelId, state: { type: 'ready' } }];
+  audio.voices = [{ id: 'system:fixture', label: 'Fixture', languageTag: 'zh-CN', source: 'system', familyId: 'fixture', isDefault: true }];
+  audio.capabilities!.supported_operations = ['listen', 'speak'];
+  const listeners = new Set<(event: unknown) => void>();
+  let release: (() => void) | undefined;
+  const mic = { listens: 0, flowStreamID: '', say(text: string, sequence: number, isFinal: boolean) {
+    listeners.forEach(listener => listener({ type: 'recognition_state', snapshot: audio,
+      progress: { owner: { kind: 'ui', id: 'fixture' }, text, sequence, isFinal, flowStreamID: mic.flowStreamID } }));
+  } };
+  (window as any).sideFixture.mic = mic;
+  (window as any).lingxi.audio = {
+    request: async () => ({ type: 'snapshot', snapshot: audio }),
+    onRealtimeState: () => () => {},
+    onEvent: (cb: any) => { listeners.add(cb); return () => listeners.delete(cb); },
+    retainFlow: async () => {}, cancel: async () => release?.(),
+    execute: async (op: any, revision: number, _override: unknown, lease: any) => {
+      if (op.type !== 'listen' || !lease?.flowStreamID || revision !== 4) throw new Error('Unexpected Flow operation');
+      mic.listens++;
+      mic.flowStreamID = lease.flowStreamID;
+      await new Promise<void>(resolve => { release = resolve; });
+      return { snapshot: audio, result: { type: 'failed', error: { kind: 'cancelled', message: 'closed' } } };
+    },
+  };
+}
 createRoot(document.getElementById('root')!).render(<App />);
 setTimeout(() => { emit({ type: 'session_started', session_id: 'parent' }); emit(models); emit({ type: 'turn_started', turn_id: 1 }); emit({ type: 'text_delta', text: 'The main task is running. This timeline must stay independent of Side Chat.' }); }, 100);

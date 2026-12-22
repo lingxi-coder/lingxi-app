@@ -1227,6 +1227,12 @@ async function runLocalizationScenario(window, webContents) {
     await waitFor(webContents, 'Boolean(document.querySelector(".settings-content-inner select"))');
   };
   await openLanguageSettings();
+  const priority = 'document.querySelector(\'.settings-content-inner select:has(option[value="later"])\')';
+  await waitFor(webContents, `${priority}?.value === 'later'`);
+  for (const value of ['now', 'next', 'later']) {
+    await run(`(() => { const select = ${priority}; select.value = '${value}'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await waitFor(webContents, `${priority}.value === '${value}'`);
+  }
   const rows = [];
   const generalLabels = { en: 'General', ja: '一般', ko: '일반', 'zh-Hant': '一般', 'zh-Hans': '通用' };
   window.setContentSize(760, 600);

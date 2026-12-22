@@ -2733,10 +2733,21 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       ? { sessionId: flowOwnerSessionId.current, leaseId: flowLeaseId.current } : undefined;
     const controller = new VoiceFlowController({
       audio: {
-        execute: (operation, revision, localSpeechOnly) => {
+        execute: async (operation, revision, localSpeechOnly, observe) => {
           const owner = flowLease();
           if (!owner) return Promise.reject(new Error('The audio flow owner is unavailable.'));
-          return bridge.audioExecute(operation, revision, undefined, localSpeechOnly ? { ...owner, localSpeechOnly: true } : owner);
+          if (!observe) return bridge.audioExecute(operation, revision, undefined, localSpeechOnly ? { ...owner, localSpeechOnly: true } : owner);
+          const flowStreamID = crypto.randomUUID();
+          const off = audio.onEvent((event) => {
+            if (flowLeaseId.current !== owner.leaseId || flowOwnerSessionId.current !== owner.sessionId || document.hidden
+                || activeAudioSessionId.current !== owner.sessionId || voicePrefsRef.current.revision !== revision) return;
+            if (event.type === 'input_level' && event.owner.kind === 'ui' && event.level >= 0.015) controller.noteInputActivity();
+            if (event.type === 'recognition_state' && event.progress.flowStreamID === flowStreamID && event.progress.sequence !== undefined) {
+              observe({ sequence: event.progress.sequence, text: event.progress.text, isFinal: event.progress.isFinal });
+            }
+          });
+          try { return await bridge.audioExecute(operation, revision, undefined, { ...owner, flowStreamID }); }
+          finally { off(); }
         },
         cancel: async () => { const owner = flowLease(); if (owner) await bridge.audioCancel(owner); },
         finishListen: async () => { const owner = flowLease(); if (owner) await bridge.audioFinishListen(owner); },
@@ -2782,6 +2793,15 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     }
     return undefined;
   }, [audio]);
+
+  // A continuous microphone has no between-turn restart at which to pick up
+  // changed voice settings. Close the old lease without opening another route.
+  useEffect(() => {
+    const listening = flowControllerRef.current?.listeningRevision;
+    if (listening !== undefined && (listening !== flowPreferences.revision || flowOwnerSessionId.current !== activeSessionId)) {
+      void stopFlowMode();
+    }
+  }, [activeSessionId, flowPreferences.revision, stopFlowMode]);
 
   const previousAudioSessionId = useRef(activeSessionId);
   useEffect(() => {

@@ -27,6 +27,7 @@ let package = Package(
       ],
       sources: [
         "AudioHelperMain.swift",
+        "FlowTranscriber.swift",
         "BotSpeech.swift",
         "MediaDeviceSession.swift",
         "GeneratedAudioConfiguration.swift",

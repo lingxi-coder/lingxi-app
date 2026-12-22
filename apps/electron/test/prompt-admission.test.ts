@@ -32,6 +32,33 @@ test('prompt admission preserves its renderer turn ID before turn_started arrive
   assert.throws(() => h.runtime.sendPrompt('invalid identity', [], -1), /turn id/i);
 });
 
+test('the main composer snapshots priority at submission, and Next consumption retires only that prompt', async t => {
+  const h = fixture(); t.after(() => h.runtime.dispose());
+  const sent: any[] = [], incorporated: number[] = [];
+  let priority = 'next';
+  h.internal.opts.getPendingMessagePriority = () => priority;
+  h.client.sendPrompt = (_, opts) => { sent.push(opts); };
+  h.internal.broadcast = (channel: string, value: any) => {
+    if (channel === 'lingxi:promptIncorporated') incorporated.push(value.turnId);
+  };
+  h.runtime.sendPrompt('other source', [], 20);
+  h.client.emit('event', { type: 'turn_started', turn_id: 20 });
+  const next = h.runtime.sendComposerPrompt(Promise.resolve(), 'repeated', [], 21, undefined);
+  priority = 'now';
+  await next;
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'repeated', [], 22, undefined);
+  priority = 'later';
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'repeated', [], 23, undefined);
+  assert.deepEqual(sent.map(s => s.queuePriority), [undefined, 'next', 'now', 'later']);
+  h.client.emit('promptIncorporated', 21);
+  h.client.emit('promptIncorporated', 21);
+  assert.deepEqual(incorporated, [21]);
+  assert.equal(await h.runtime.withdrawPendingPrompt(21), false);
+  assert.equal(h.internal.activeTurnId, 20);
+  assert.deepEqual([...h.internal.unconsumedReplayPrompts.values()].map(p => p.turnId), [22, 23]);
+  assert.deepEqual(h.cancels, []);
+});
+
 test('targeted cancel during credential hydration drops only the matching prompt', async (t) => {
   let complete!: (value: string | undefined) => void;
   const credentials = new Promise<string | undefined>((resolve) => { complete = resolve; });

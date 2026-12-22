@@ -60,6 +60,39 @@ async function runTests() {
   const pending = 'document.querySelector(\'[data-delivery="pending"]\')';
   const busy = 'document.querySelector(\'[aria-label="Send pending message"]\')';
 
+  await window.loadURL(process.argv.find(arg => arg.startsWith('http://')) + '?offline-flow');
+  await wait("document.body.innerText.includes('The main task is running')");
+  await run(end);
+  const flow = 'document.querySelector(\'[aria-label="Turn On Flow Mode"]\')';
+  await wait(flow + ' && !' + flow + '.disabled');
+  await run(flow + '.click()');
+  await wait('sideFixture.mic.listens === 1');
+  await run("sideFixture.mic.say('第一句', 0, true)");
+  await wait('sideFixture.parentQueue.size === 1');
+  await run("sideFixture.emit({ type: 'turn_started', turn_id: [...sideFixture.parentQueue.keys()][0] })");
+  await run("sideFixture.emit({ type: 'text_delta', text: 'Agent is still replying' })");
+  await wait("document.body.innerText.includes('Agent is still replying')");
+  await run("sideFixture.mic.say('第二', 1, false); sideFixture.mic.say('第二句', 1, true); sideFixture.mic.say('第二句', 1, true)");
+  await wait(pending);
+  assert.deepEqual(await run('sideFixture.state.parentPrompts'), ['第一句', '第二句']);
+  assert.equal(await run('sideFixture.mic.listens'), 1);
+  await run('sideFixture.incorporate([...sideFixture.parentQueue.keys()][0])');
+  await wait('!' + pending);
+  await run("document.querySelector('[aria-label=\"Close Flow Mode\"]').click()");
+  await run("sideFixture.mic.say('停止后', 2, true)");
+  assert.equal(await run('sideFixture.state.parentPrompts.length'), 2);
+
+  await load();
+  await send('merged into this turn');
+  await wait(pending);
+  await run('sideFixture.incorporate([...sideFixture.parentQueue.keys()][0])');
+  await wait('!' + pending);
+  assert.ok(await run("document.body.innerText.includes('merged into this turn')"));
+  assert.ok(await run(busy));
+  await focusEmpty();
+  await key('Up');
+  assert.equal(await run('sideFixture.parentQueue.size'), 0);
+
   await load();
   await send('withdrawn text');
   await wait(pending);

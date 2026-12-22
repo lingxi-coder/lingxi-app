@@ -164,6 +164,7 @@ export interface BridgeManagerOptions {
   /** Persist only an explicitly requested, engine-confirmed model selection. */
   onModelSelected?: (model: string, source?: PromptSource) => void;
   /** This session’s explicit selection; never the default for new sessions. */
+  getPendingMessagePriority?: () => import('../shared/settings.js').PendingMessagePriority | undefined;
   getSavedModel?: () => string | undefined;
   getSavedPermissionMode?: () => PermissionModeId | undefined;
   onPermissionModeSelected?: (mode: PermissionModeId) => void;
@@ -276,6 +277,7 @@ export interface PromptSource {
 /** Recheck remote prompt ownership and attachment admission before the bridge send. */
 export interface PromptAdmission {
   composer?: boolean;
+  queuePriority?: import('../shared/settings.js').PendingMessagePriority;
   desktopSent?(): void;
   desktopUpdate?(update: import('@lingxi/bridge-client').DesktopStatus | undefined): void;
   observeOnly?: boolean;

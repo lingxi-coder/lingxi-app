@@ -1175,6 +1175,47 @@ for (const seconds of [undefined, 30]) {
   });
 }
 
+test('offline Agent carries scoped final segment identities without changing ordinary dictation', async () => {
+  const helper = new FakeHelperProcess();
+  const config = audioConfigurationDefaults();
+  config.recognition.source = 'offline';
+  config.recognition.offlineModelId = 'sherpa.zipformer-zh-14m-mobile';
+  config.conversation.mode = 'agent';
+  const manager = new NativeAudioManager({
+    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
+    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(),
+    spawnHelper: () => helper as any, getAudioConfiguration: () => config,
+  });
+  const flowStreamID = '98361e99-53a6-483c-a0a6-af3edbd91e63';
+  const live = snapshot({ capabilities: AUDIO_CAPABILITIES });
+  const emit = (message: unknown) => helper.stdout.write(JSON.stringify(message) + '\n');
+  const received: unknown[] = [];
+  const off = manager.onEvent(event => { if (event.type === 'recognition_state') received.push(event.progress); });
+  try {
+    const operation = { type: 'listen' as const, language: 'zh-CN' };
+    const listen = manager.executeUiAudioOperation(operation, 'flow', 0, undefined, { flowStreamID });
+    emit({ id: (await envelopeAt(helper, 0)).id, type: 'response', result: { type: 'snapshot', snapshot: live } });
+    const request = await envelopeAt(helper, 1) as any;
+    assert.equal(request.flowStreamID, flowStreamID);
+    const progress = { owner: { kind: 'ui', id: 'flow' }, text: '继续说话', isFinal: true, flowStreamID, sequence: 1 };
+    emit({ type: 'event', event: { type: 'recognition_state', progress, snapshot: live } });
+    const answer = { type: 'engine_result', snapshot: live, result: { type: 'transcript', text: '继续说话', language: 'zh-CN' } };
+    emit({ id: request.id, type: 'response', result: answer });
+    await listen;
+    assert.deepEqual(received, [progress]);
+    assert.throws(() => validateNativeAudioEvent({ type: 'recognition_state', snapshot: live,
+      progress: { ...progress, sequence: -1 } }));
+    const ordinary = manager.executeUiAudioOperation(operation, 'dictation', 0);
+    const next = await envelopeAt(helper, 2) as any;
+    assert.equal(next.flowStreamID, undefined);
+    emit({ id: next.id, type: 'response', result: answer });
+    await ordinary;
+  } finally {
+    off();
+    await manager.dispose(); helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+  }
+});
+
 test('finish requested during capability startup is latched and sent after listen admission', async () => {
   const helper = new FakeHelperProcess();
   const manager = new NativeAudioManager({

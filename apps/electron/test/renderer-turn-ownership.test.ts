@@ -10,7 +10,7 @@ import * as tracked from '../src/renderer/bridge/trackedTurns';
 import { matchesComposerSubmission } from '../src/renderer/bridge/composerSubmission';
 import { VoiceFlowController } from '../src/renderer/audio/flow/controller';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
-import { emptyConversation, appendPendingUserPrompt, reduceEvent } from '../src/renderer/bridge/conversation';
+import { emptyConversation, appendPendingUserPrompt, acknowledgePromptDispatch, reduceEvent } from '../src/renderer/bridge/conversation';
 import { sideCreationInput } from '../src/renderer/bridge/sideChatState';
 
 function source(path: string) {
@@ -142,7 +142,7 @@ function composerHarness() {
   const queued = deferred<void>(), notices: unknown[] = [], revoked: string[] = [], dispatches: any[][] = [];
   let images: any[] = [];
   const editor = { innerHTML: 'First prompt', replaceChildren() { this.innerHTML = ''; } };
-  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ready: true, flowModeRef: { current: false }, voiceState: 'idle', text: 'First prompt', selectedFiles: [], imageAttachments: images,
+  const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ready: true, bot: undefined, flowModeRef: { current: false }, voiceState: 'idle', text: 'First prompt', selectedFiles: [], imageAttachments: images,
     draftSessionId: { current: 'A' }, draftsBySession: { current: new Map() }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageAttachmentsRef: { current: images },
     input: { current: editor }, submittedDrafts: { current: new WeakMap() }, promptHistory: { current: { entries: ['First prompt'], index: 0, html: 'First prompt' } },
     richPromptSnapshot: () => ({ text: editor.innerHTML, files: [] }), promptWithFileMentions: (text: string) => text,
@@ -331,6 +331,41 @@ test('Flow stop and interruption cancel their captured prompt before any ID-bear
   const interrupted = makeController(); await interrupted.start(); const original = sent.at(-1).token;
   await interrupted.orb(); assert.equal(cancelled.at(-1), original); assert.notEqual(sent.at(-1).token, original);
   interrupted.dispose(); assert.equal(cancelled.at(-1), sent.at(-1).token);
+});
+
+test('Flow follows ordinary pending admission for its bound session and Next consumes only the matching row', async () => {
+  const h = eventHarness();
+  h.emit({ type: 'turn_started', turn_id: 123 });
+  h.context.activeSessionIdRef.current = 'B';
+  let state: any = { conversation: emptyConversation(), runtimeCenter: {} };
+  const calls: any[] = [], completions: any[] = [];
+  Object.assign(h.context, {
+    disposed: false, capture: (cause: unknown) => { throw cause; }, trackedTurnSequence: { current: 1 }, sessionLoadingRef: { current: false },
+    promptRuntimeResources: () => [], submittedSessionFor: () => undefined, appendPendingUserPrompt, acknowledgePromptDispatch,
+    addRuntimeResources: (value: unknown) => value, commitRuntimeResources: (value: unknown) => value,
+    updateRuntime: (id: string, update: any) => { assert.equal(id, 'A'); state = update(state); },
+  });
+  h.context.host.sendPrompt = async (...args: any[]) => { calls.push(args); };
+  h.context.host.onPromptIncorporated = (callback: any) => callback;
+  for (const name of ['sendTrackedPrompt', 'offIncorporated', 'pendingComposerToken']) {
+    evaluate('globalThis.' + name + ' = ' + declaration(bridgeSource, name), h.context);
+  }
+  const submit = () => h.context.sendTrackedPrompt('same words', [], [], [], { purpose: 'flow', sessionId: 'A' });
+  const a = submit(), b = submit();
+  await Promise.all([a.queued, b.queued]);
+  assert.deepEqual(calls.map(call => call[0]), ['A', 'A']);
+  assert.notEqual(a.token.turnId, b.token.turnId);
+  assert.deepEqual(state.conversation.items.map((row: any) => row.delivery), ['pending', 'pending']);
+  assert.equal(h.context.pendingComposerToken('A', state.conversation.items[0].transcriptRowToken), a.token);
+  h.context.trackedSpeechListeners.current.set(a.token.clientTurnId, new Set([(e: any) => completions.push(e)]));
+  h.context.offIncorporated({ sessionId: 'B', turnId: a.token.turnId });
+  assert.equal(completions.length, 0);
+  h.context.offIncorporated({ sessionId: 'A', turnId: a.token.turnId });
+  h.context.offIncorporated({ sessionId: 'A', turnId: a.token.turnId });
+  assert.deepEqual(completions.map(e => e.terminal), ['incorporated']);
+  assert.deepEqual(state.conversation.items.map((row: any) => row.delivery), [undefined, 'pending']);
+  assert.equal(h.context.activeTrackedTurns.current.get('A').token, h.token);
+  assert.equal(h.context.pendingComposerToken('A', state.conversation.items[1].transcriptRowToken), b.token);
 });
 
 test('owned cancellation targets A after navigation to B and a settled token cannot cancel newer work', async () => {

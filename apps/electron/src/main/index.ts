@@ -701,6 +701,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     host?.sendToWindows('lingxi:usage:changed', undefined));
   dailyUsageStore = dailyUsage;
   bridge = new SessionRuntimeManager({
+    getPendingMessagePriority: () => settings.getPublic().pendingMessagePriority,
     onRendererVisibility: (sender, hiddenAndFocused) => visibilityObservers.get(sender)?.(hiddenAndFocused),
     onDailyUsage: (scope, session, rows, baseline) => {
       void dailyUsage.record(scope, session, rows, baseline).catch(() =>

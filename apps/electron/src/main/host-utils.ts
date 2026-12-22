@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 
 import { parseTelemetryEndpoint } from './telemetryPolicy.js';
-import { SETTINGS_VERSION } from '../shared/settings.js';
+import { isPendingMessagePriority, SETTINGS_VERSION } from '../shared/settings.js';
 import { MAX_PROJECT_ADDITIONAL_FOLDERS } from '../shared/projectCreation.js';
 import type {
   ModelPickerVisibilitySettings,
@@ -121,6 +121,7 @@ export interface PersistedSettings {
   /** Local host policy for the local `/team-onboarding` prompt. */
   allowTeamOnboarding?: boolean;
   collapseThoughtsByDefault?: boolean;
+  pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
   /** Keep the computer awake while Bots work; see `PublicSettings`. */
   botsKeepAwake?: boolean;
   audioDurationSeconds?: number;
@@ -234,6 +235,7 @@ export function parseSettings(value: unknown): PersistedSettings {
   if (typeof value['collapseThoughtsByDefault'] === 'boolean') {
     settings.collapseThoughtsByDefault = value['collapseThoughtsByDefault'];
   }
+  if (isPendingMessagePriority(value['pendingMessagePriority'])) settings.pendingMessagePriority = value['pendingMessagePriority'];
   if (isAudioDuration(value['audioDurationSeconds'])) settings.audioDurationSeconds = value['audioDurationSeconds'];
   if (typeof value['botsKeepAwake'] === 'boolean') {
     settings.botsKeepAwake = value['botsKeepAwake'];
@@ -398,6 +400,7 @@ export function publicSettings(settings: PersistedSettings): PublicSettings {
     pinnedSessions: pinnedSessions.map((session) => ({ ...session })),
     ...(typeof telemetryEnabled === 'boolean' ? { telemetryEnabled } : {}),
     ...(typeof collapseThoughtsByDefault === 'boolean' ? { collapseThoughtsByDefault } : {}),
+    ...(settings.pendingMessagePriority ? { pendingMessagePriority: settings.pendingMessagePriority } : {}),
     ...(settings.audioDurationSeconds !== undefined ? { audioDurationSeconds: settings.audioDurationSeconds } : {}),
     ...(typeof botsKeepAwake === 'boolean' ? { botsKeepAwake } : {}),
     ...(bypassPermissionsModeAccepted ? { bypassPermissionsModeAccepted: true } : {}),

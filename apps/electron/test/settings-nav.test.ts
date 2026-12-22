@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
 import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
 
+test('search finds pending messages under General by priority and by label', () => {
+  for (const term of ['Now', 'Next', 'Later', 'Pending messages', '待发送消息', '消息优先级']) {
+    assert.equal(searchNav(term)[0]?.id, 'general');
+  }
+});
+
 test('the nav declares available pages across four groups', () => {
   assert.equal(SETTINGS_NAV.length, FUSION_AVAILABLE ? 23 : 22);
   assert.deepEqual(

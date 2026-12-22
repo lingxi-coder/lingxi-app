@@ -25,7 +25,7 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
     resolve: {
-      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator'],
+      dedupe: ['react', 'react-dom', 'livekit-client', 'firebase', 'qrcode-generator'],
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
     },
   });

@@ -87,6 +87,7 @@ function Fixture() {
       files_json: JSON.stringify([{ layer: 'project', path: path + '/.lingxi/settings.json' }]), layers_json: '{"project":{}}' }];
   }, []);
   const navCalls = useRef<string[]>([]);
+  const [pendingMessagePriority, setPendingMessagePriority] = useState<'now' | 'next' | 'later'>();
   const extensionCalls = useRef<Array<{ domain: string; command: Record<string, unknown> }>>([]);
   const [hookOperation, setHookOperation] = useState<ConfigurationOperationEvent>();
   const [extensionCatalogs, setExtensionCatalogs] = useState<{ plugins?: object | null; skills?: object; document?: object; mcp?: object }>({});
@@ -214,7 +215,7 @@ function Fixture() {
       // "general" (default) and "diagnostics" page ids in these scenarios
       // now render for real instead of a placeholder — a bootstrap this
       // thin would otherwise throw reading `.settings.theme` etc.
-      settings: { version: 1 as const, projects: projectList, pinnedSessions: [] as never[] },
+      settings: { version: 1 as const, projects: projectList, pinnedSessions: [] as never[], pendingMessagePriority },
       conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: projectList,
         selectedProject: hasProject ? '/test/project' : null, activeSession: { projectPath: '/test/project', sessionId: activeSessionId } }),
       projectCatalogs,
@@ -344,6 +345,7 @@ function Fixture() {
     newSession: async (path?: string) => { navCalls.current.push(`new:${path ?? ''}`); return 'new-session'; },
     listProjectSessions: async (path: string) => { navCalls.current.push(`list:${path}`); return projectCatalogs[path] ?? { sessions: [] }; },
     setThemePreference: noopAsyncVoid,
+    setPendingMessagePriority: async (priority: 'now' | 'next' | 'later') => setPendingMessagePriority(priority),
     // `voice` (Task 9 of the desktop-audio-capability plan) joined the
     // `page-content` scenario's list alongside the Task 18 pages — same
     // reasoning as the "write-side commands" block below: no scenario here

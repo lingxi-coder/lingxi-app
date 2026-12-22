@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 export const CH_SEND_PROMPT = 'lingxi:sendPrompt';
 export const CH_WITHDRAW_PROMPT = 'lingxi:withdrawPendingPrompt';
+export const CH_PROMPT_INCORPORATED = 'lingxi:promptIncorporated';
 
 export const CH_APPROVE = 'lingxi:approve';
 

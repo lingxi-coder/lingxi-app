@@ -1,3 +1,4 @@
+import { isPendingMessagePriority } from '../../../../shared/settings.js';
 import { tr } from '../../../i18n/locale';
 import { Card, Row } from '../rows';
 import { useI18n } from '../../../i18n/useI18n';
@@ -54,6 +55,20 @@ export function General({ bridge, onNavigate }: PageContentProps) {
           <option value="">{tr('settings_appearance_system')}</option>
           <option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option>
           <option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option>
+        </select>
+      </Row>
+    </Card>
+    <Card title={tr('desktop_pending_messages')}>
+      <Row title={tr('desktop_pending_priority')} desc={tr('desktop_pending_description')} align="center">
+        <select aria-label={tr('desktop_pending_priority')} value={bridge.bootstrap?.settings?.pendingMessagePriority ?? 'later'}
+          onChange={event => {
+            const priority = event.target.value;
+            if (isPendingMessagePriority(priority)) void bridge.setPendingMessagePriority(priority).catch(() => undefined);
+          }}
+          style={{ maxWidth: '100%', padding: '7px 10px', borderRadius: 7, border: `1px solid ${t.border}`, background: t.surface, color: t.text, font: 'inherit' }}>
+          <option value="now">{tr('desktop_pending_now')}</option>
+          <option value="next">{tr('desktop_pending_next')}</option>
+          <option value="later">{tr('desktop_pending_later')}</option>
         </select>
       </Row>
     </Card>

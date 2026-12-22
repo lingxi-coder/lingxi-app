@@ -5,6 +5,8 @@ export const MAX_TRACKED_SPEECH_SUBSCRIBERS = 64;
 
 export interface ActiveTrackedTurn {
   token: DesktopTurnToken;
+  /** When a Next listener joins a previously silent turn, keep cancellation with its original owner. */
+  speechToken?: DesktopTurnToken;
   text: string;
   sequence: number;
   turnId?: number;
@@ -49,6 +51,33 @@ export function dequeueTrackedTurn(
   const next = queue.filter((entry) => entry.clientTurnId !== token.clientTurnId);
   if (next.length === 0) pending.delete(token.sessionId);
   else pending.set(token.sessionId, next);
+}
+
+export function settlePendingSpeech(
+  listeners: Map<string, Set<TrackedSpeechListener>>, token: DesktopTurnToken, terminal: 'withdrawn' | 'incorporated',
+): void {
+  emitTrackedSpeech(listeners, { type: 'completion', token, text: '', sequence: 0, terminal });
+  listeners.delete(trackedListenerKey(token));
+}
+
+/** A Next receipt settles one pending row, without inventing a turn boundary or repeating speech. */
+export function incorporateTrackedPrompt(
+  pending: Map<string, DesktopTurnToken[]>, active: Map<string, ActiveTrackedTurn>,
+  listeners: Map<string, Set<TrackedSpeechListener>>, sessionId: string, turnId: number,
+): DesktopTurnToken | undefined {
+  const token = pending.get(sessionId)?.find(entry => entry.turnId === turnId);
+  if (!token) return;
+  dequeueTrackedTurn(pending, token);
+  const owner = active.get(sessionId);
+  if (listeners.has(trackedListenerKey(token)) && !owner) {
+    active.set(sessionId, { token, text: '', sequence: 0, completed: false });
+  } else if (owner && listeners.has(trackedListenerKey(token))
+      && !listeners.has(trackedListenerKey(owner.speechToken ?? owner.token))) {
+    owner.speechToken = token;
+  } else {
+    settlePendingSpeech(listeners, token, 'incorporated');
+  }
+  return token;
 }
 
 function eventClientTurnId(event: Extract<ClientEvent, { type: 'turn_started' }>): string | undefined {
@@ -170,7 +199,13 @@ export function clearTrackedTurnState(
   if (tracked) {
     active.delete(sessionId);
     cleared.push(tracked.token);
+    if (tracked.speechToken) cleared.push(tracked.speechToken);
   }
-  for (const token of cleared) listeners.delete(trackedListenerKey(token));
+  for (const token of cleared) {
+    if (token.purpose === 'flow' && token !== tracked?.token) {
+      emitTrackedSpeech(listeners, { type: 'completion', token, text: '', sequence: 0, terminal: 'stale' });
+    }
+    listeners.delete(trackedListenerKey(token));
+  }
   return cleared;
 }

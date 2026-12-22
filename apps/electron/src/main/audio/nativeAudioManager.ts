@@ -1023,7 +1023,7 @@ export class NativeAudioManager {
     onNativeClose?: () => void,
     onExactClose?: () => void,
     admissionToken?: object,
-    capturedSession?: { session?: ProviderAudioSession },
+    capturedSession?: { session?: ProviderAudioSession; flowStreamID?: string },
     uiIdentities?: Set<string>,
   ): Promise<AudioOperationResultDto> {
     const request = validateNativeAudioOperationRequest(value);
@@ -1076,7 +1076,7 @@ export class NativeAudioManager {
     onNeverAdmitted?: () => void,
     onNativeClose?: () => void,
     onExactClose?: () => void,
-    capturedSession?: { session?: ProviderAudioSession },
+    capturedSession?: { session?: ProviderAudioSession; flowStreamID?: string },
     uiIdentities?: Set<string>,
   ): Promise<AudioOperationResultDto> {
     const suspensionRevision = this.suspensionRevision;
@@ -1395,6 +1395,9 @@ export class NativeAudioManager {
             [...this.uiHostedAudioParents.values()].some(parent => parent.identities === uiIdentities))
             ? { dictation: true } : {}),
           ...(request.operation.type === 'start_recording' && this.streamCaptureOwners.has(audioOwnerKey(request.owner)) ? { streamPcm: true } : {}),
+          ...(uiListen && capturedSession?.flowStreamID && operationConfiguration.conversation.mode === 'agent'
+            && operationConfiguration.recognition.source === 'offline'
+            ? { flowStreamID: capturedSession.flowStreamID } : {}),
           ...(duplexCaptureHandle ? { duplexCaptureHandle } : {}),
           ...(inFlight.closeContext ? { closeContext: inFlight.closeContext } : {}),
         }, null, helperBudget === undefined ? responseTimeoutMs : Math.min(helperBudget, responseTimeoutMs));
@@ -1529,7 +1532,7 @@ export class NativeAudioManager {
     instanceId: string,
     requestedConfigurationRevision?: number,
     configurationOverride?: unknown,
-    capturedSession?: { session?: ProviderAudioSession; localSpeechOnly?: boolean },
+    capturedSession?: { session?: ProviderAudioSession; localSpeechOnly?: boolean; flowStreamID?: string },
     releaseOwner?: () => void,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const identities = new Set<string>();
@@ -1548,7 +1551,7 @@ export class NativeAudioManager {
     instanceId: string,
     requestedConfigurationRevision: number | undefined,
     configurationOverride: unknown,
-    capturedSession: { session?: ProviderAudioSession; localSpeechOnly?: boolean } | undefined,
+    capturedSession: { session?: ProviderAudioSession; localSpeechOnly?: boolean; flowStreamID?: string } | undefined,
     identities: Set<string>,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const operation: AudioOperationDto = validateNativeAudioOperation(value);

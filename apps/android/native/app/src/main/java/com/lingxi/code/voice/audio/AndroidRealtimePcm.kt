@@ -14,7 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class RealtimePcmFormat(val sampleRateHz: Int, val channels: Int, val encoding: String) {
+internal data class RealtimePcmFormat(val sampleRateHz: Int, val channels: Int, val encoding: String, val voiceCall: Boolean = false) {
     fun requireSupported() {
         if (channels != 1 || encoding !in listOf("pcm16", "pcm_s16le") || sampleRateHz !in 8_000..48_000) {
             throw AudioOperationException(DeviceAudioErrorKind.Unsupported, "Realtime audio requires supported mono PCM16 device audio.")
@@ -37,6 +37,7 @@ internal data class RealtimePcmWriteReceipt(
 internal data class RealtimePcmCaptureFrame(
     val pcm16le: ByteArray,
     val capturedAtUnixMs: Long,
+    val echoCancelled: Boolean = false,
 )
 
 internal class AndroidRealtimePcmCapture {
@@ -71,14 +72,20 @@ internal class AndroidRealtimePcmCapture {
             throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Realtime microphone is unavailable.")
         }
         nativeAllocationAttempted.set(true)
-        val native = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, format.sampleRateHz, AudioFormat.CHANNEL_IN_MONO,
+        val source = if (format.voiceCall) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+        val native = AudioRecord(source, format.sampleRateHz, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, maxOf(min, format.sampleRateHz / 5))
         recorder = native
+        var echo: android.media.audiofx.AcousticEchoCanceler? = null
         val frames = ByteArray(format.sampleRateHz / 25 * 2)
         try {
             if (native.state != AudioRecord.STATE_INITIALIZED) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Realtime microphone could not initialize.")
             currentCoroutineContext().ensureActive()
             if (stopped.get()) throw kotlinx.coroutines.CancellationException("Realtime capture stopped")
+            if (format.voiceCall) runCatching {
+                echo = android.media.audiofx.AcousticEchoCanceler.create(native.audioSessionId)
+                echo?.enabled = true
+            }
             native.startRecording()
             onReady()
             while (!stopped.get()) {
@@ -96,11 +103,12 @@ internal class AndroidRealtimePcmCapture {
                     val pcm = frames.copyOf(count)
                     val capturedDurationMs = count.toLong() * 500L / format.sampleRateHz
                     val capturedAt = (System.currentTimeMillis() - capturedDurationMs).coerceAtLeast(0L)
-                    admission.deliver(token) { onChunk(RealtimePcmCaptureFrame(pcm, capturedAt)) }
+                    admission.deliver(token) { onChunk(RealtimePcmCaptureFrame(pcm, capturedAt, runCatching { echo?.enabled == true }.getOrDefault(false))) }
                 }
             }
         } finally {
             recorder = null
+            runCatching { echo?.release() }
             runCatching { native.stop() }
             try {
                 native.release()

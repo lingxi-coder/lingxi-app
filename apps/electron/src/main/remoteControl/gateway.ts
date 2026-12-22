@@ -10,6 +10,8 @@ import { RemoteRpcError, type DevicePlatform, type FileChannel, type RemoteMedia
 export interface RemoteViewer {
   desktopOnly?: true;
   account_uid?: string;
+  /** Set from the negotiated transport, never from viewer parameters. */
+  directAudio?: true;
   /** Self-certifying desktop host id from the authenticated connection. */
   host_id: string;
   device_id: string;

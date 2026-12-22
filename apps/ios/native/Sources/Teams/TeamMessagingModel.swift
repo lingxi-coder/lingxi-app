@@ -159,7 +159,7 @@ final class TeamMessagingModel {
 
     static let conversationFields: Set<String> = ["kind", "title", "participants", "lastSeq", "lastChangeSeq", "lastMessage", "sharedBotId", "autoReply", "botScopes",
                                                    "memberUids", "description", "channelGrants", "posting", "channelMemberGenerations", "inviteRevision", "applicationRevision"]
-    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles", "channelPost", "postId", "postStats", "chatScheduleId"]
+    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles", "voiceReply", "channelPost", "postId", "postStats", "chatScheduleId"]
     private var deniedThreads: [String: Int] = [:]
     @ObservationIgnored var onThreadDenied: ((String) -> Void)?
     private(set) var cache: TeamMessageProjection?
@@ -1188,7 +1188,8 @@ final class TeamMessagingModel {
                                        attachments: carries ? files.map(\.uploadId) : nil, attachmentNames: carries ? files.map(\.name) : nil, mentionEntities: mentionEntities,
                                        formats: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : formats,
                                        channelMode: channelMode, channelGeneration: admission,
-                                       recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime) } : nil,
+                                       recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime,
+                                                                                voiceMessage: $0.voiceMessage ? true : nil) } : nil,
                                        timeZone: timeZone)
         try await commit { $0.outbox.append(intent) }; refresh()
     }
@@ -1291,7 +1292,7 @@ final class TeamMessagingModel {
     /// id, so a step repeated after a lost answer is the same step. Throws the service's code when the file is refused
     /// (`UPLOAD_TYPE_MISMATCH`, `UPLOAD_DIGEST_MISMATCH`, `UPLOAD_QUOTA_EXCEEDED`, …) and `INVALID_SESSION` when this team was
     /// closed or the account changed meanwhile: nothing more is sent then.
-    func upload(conversationId: String, uploadId: String, name: String, mime: String, data: Data, channelGeneration: Int?, progress: @MainActor (Int) -> Void) async throws {
+    func upload(conversationId: String, uploadId: String, name: String, mime: String, data: Data, channelGeneration: Int?, voiceMessage: Bool = false, progress: @MainActor (Int) -> Void) async throws {
         let life = lifecycle
         guard try writingChannelGeneration(conversationId) == channelGeneration else {
             throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
@@ -1300,6 +1301,7 @@ final class TeamMessagingModel {
         var payload: [String: Any] = ["conversationId": conversationId, "uploadId": uploadId,
                                       "name": name, "mime": mime, "byteLength": data.count, "sha256": digest]
         payload["channelGeneration"] = channelGeneration
+        if voiceMessage { payload["voiceMessage"] = true }
         let created: TeamUploadView = try await insist { try await self.execute("createUpload", payload: payload, commandId: "\(uploadId)_c", life: life) }
         guard created.uploadId == uploadId else { throw TeamMessageFailure(code: "UPLOAD_FAILED") }
         if created.state == "verified" { progress(data.count); return }
@@ -1362,7 +1364,54 @@ final class TeamMessagingModel {
         return data
     }
 
-    /// The sender takes a file of their message back: its bytes are deleted and the message says so.
+    /// Every resume validates the currently selected conversation and the exact verified bytes.
+    private struct VoiceSubmission: Decodable {
+        struct Receipt: Decodable { let taskId: String }
+        let tasks: [Receipt]
+    }
+
+    func submitVoice(_ id: String, bot: String, text: String) async throws -> String {
+        guard validCallText(text), !offline, !revoked, selected == id,
+              let conversation = cache?.conversations.first(where: { $0.id == id && $0.kind == "bot_dm" }),
+              conversation.participants.filter({ $0.hasPrefix("shared_bot:") }) == ["shared_bot:" + bot],
+              bots.contains(where: { $0.sharedBotId == bot && $0.selectable && $0.ready }) else { throw CancellationError() }
+        let key = UUID().uuidString
+        let receipt: VoiceSubmission = try await execute("submit", payload: ["messageId": key, "changeId": key,
+            "conversationId": id, "targets": [bot], "voiceTurn": true, "text": text.trimmingCharacters(in: .whitespacesAndNewlines)],
+            commandId: key, life: lifecycle, sourceConversation: id)
+        guard receipt.tasks.count == 1, let task = receipt.tasks.first, !task.taskId.isEmpty else { throw CancellationError() }
+        return task.taskId
+    }
+
+    func cancelVoice(_ id: String, task: String) async throws {
+        guard !offline, !revoked, selected == id else { throw CancellationError() }
+        let _: TeamTaskCancellation = try await execute("cancelTask", payload: ["taskId": task], life: lifecycle, sourceConversation: id)
+    }
+
+    func authorizeVoicePlayback(_ file: TeamMessageAttachment, messageId: String) async throws {
+        struct Grant: Decodable {
+            let attachmentId, messageId, conversationId, sha256: String
+            let byteLength: Int
+        }
+        let id = selected, revision = selectedRevision
+        guard !offline, !id.isEmpty, admitsThread(id, revision: revision) else { throw CancellationError() }
+        let grant: Grant = try await execute("readAttachmentParts",
+            payload: ["attachmentId": file.attachmentId, "index": 0, "metadataOnly": true],
+            life: lifecycle, sourceConversation: id)
+        try Task.checkCancellation()
+        guard !offline, admitsThread(id, revision: revision), grant.attachmentId == file.attachmentId,
+              grant.messageId == messageId, grant.conversationId == id,
+              grant.sha256 == file.sha256, grant.byteLength == file.byteLength else {
+            throw TeamMessageFailure(code: "ATTACHMENT_REVOKED")
+        }
+    }
+
+    func retryReplyVoice(taskId: String, changeId: String, conversationId: String) async throws {
+        guard selected == conversationId, !offline else { throw CancellationError() }
+        let _: TeamBotAck = try await execute("retryReplyVoice", payload: ["taskId": taskId, "changeId": changeId],
+                                               life: lifecycle, sourceConversation: conversationId)
+    }
+
     func revokeAttachment(_ attachmentId: String, conversationId: String, expectedChannelGeneration: Int?) async throws {
         guard selected == conversationId else { throw CancellationError() }
         let admission = try checkedAdmission(conversationId, expected: expectedChannelGeneration)
@@ -1651,8 +1700,20 @@ final class TeamMessagingModel {
         guard active, life == lifecycle, auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
     }
 
+    func roomRequest(_ id: String, channel: Int?, join: Bool) async throws -> Data {
+        var body: [String: Any] = ["action": join ? "joinRoom" : "capabilities"]
+        if join {
+            body["teamId"] = teamId
+            body["generation"] = generation
+            body["conversationId"] = id
+            body["channelGeneration"] = channel
+        }
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        return try await post(action: nil, life: lifecycle, timeout: 20, sourceConversation: id, room: true) { payload }
+    }
+
     private func post(action: String?, life: Int, timeout: TimeInterval, dataConversation: String? = nil,
-                      visualization: Bool = false, watch: Bool = false, sourceConversation: String? = nil,
+                      visualization: Bool = false, watch: Bool = false, sourceConversation: String? = nil, room: Bool = false,
                       prepare: () async throws -> Data) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
@@ -1666,7 +1727,8 @@ final class TeamMessagingModel {
         }
         let token = try await user.getIDToken()
         try checkRequest()
-        let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
+        let endpoint = room ? apiRoot.deletingLastPathComponent().appendingPathComponent("voice") :
+            dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
             visualization ? (watch ? "visualization-watch" : "visualizations") : "datasets")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = timeout; request.cachePolicy = .reloadIgnoringLocalCacheData

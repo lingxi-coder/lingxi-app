@@ -425,14 +425,21 @@ struct TeamMessageFilesView: View {
         takingBack = Revocation(file: file, conversation: context.conversation.id, generation: context.channelAdmission)
     }
 
-    private var mine: Bool { context.isMine(message) && context.participant }
+    private var mine: Bool {
+        if message.author.kind == "shared_bot", message.visibleVoice?.state == "ready" {
+            return context.card(forKey: message.author.sharedBotId)?.maintainer == context.viewer
+        }
+        return context.isMine(message) && context.participant
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(message.files) { file in
                 if file.revoked == true { takenBack(file) }
                 else if file.isMedia {
-                    TeamReceivedMedia(file: file, model: context.model, onRevoke: mine ? { confirmRevocation(file) } : nil)
+                    TeamReceivedMedia(file: file, model: context.model, onRevoke: mine ? { confirmRevocation(file) } : nil,
+                                      voiceMessageId: message.visibleVoice?.state == "ready" && file.mime == "audio/wav" ? message.id : nil)
+                        .id(file.sha256)
                 } else { row(file) }
             }
         }

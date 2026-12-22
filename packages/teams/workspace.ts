@@ -324,7 +324,7 @@ const EMPTY_MEMBERS: TeamMember[] = [], EMPTY_BOTS: SharedBotCard[] = [], EMPTY_
 const EMPTY_FILES: DraftFile[] = [];
 /** A chosen file, as the browser's `File` is. */
 export interface PickedFile { name: string; type: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }
-type UploadSource = { uploadId: string; file: PickedFile; name: string; mime: AttachmentType; channelGeneration?: number };
+type UploadSource = { voiceMessage?: true; uploadId: string; file: PickedFile; name: string; mime: AttachmentType; channelGeneration?: number };
 type ActiveUpload = { controller: AbortController; created: boolean; done?: Promise<void> };
 const EMPTY_OUTBOX: PendingCommands['outbox'] = [];
 
@@ -857,7 +857,7 @@ export class TeamsWorkspace {
    * Add chosen files to a conversation's unsent message and start uploading them. Resolves with the files that were not taken and why.
    * An upload keeps the conversation it was started for: choosing another conversation while it runs changes nothing about where it goes.
    */
-  addFiles = (conversationId: string, files: readonly PickedFile[], allowMedia = true): { name: string; code: FileRefusal; byteLength?: number }[] => {
+  addFiles = (conversationId: string, files: readonly PickedFile[], allowMedia = true, source?: 'voice_message'): { name: string; code: FileRefusal; byteLength?: number }[] => {
     const model = this.messaging;
     if (!model || this.closed || !files.length) return [];
     const conversation = model.state.conversations.find(row => row.id === conversationId);
@@ -867,7 +867,8 @@ export class TeamsWorkspace {
     catch (error) { this.actionError = codeOf(error, 'STALE_CHANNEL_MEMBERSHIP'); this.publish(); return []; }
     const key = this.draftKey(conversationId), scope = model.scope, old = this.draftFileLists.get(key) ?? EMPTY_FILES;
     const { accepted, refused } = admitFiles(old, files, allowMedia);
-    const started = accepted.map(item => ({ ...item, ...authority, uploadId: crypto.randomUUID() }));
+    const started = accepted.map(item => ({ ...item, ...authority, uploadId: crypto.randomUUID(),
+      ...(source === 'voice_message' && item.mime === 'audio/wav' ? { voiceMessage: true as const } : {}) }));
     if (started.length) {
       this.draftFileLists.set(key, [...old, ...started.map(item => ({ uploadId: item.uploadId, name: item.name, mime: item.mime, byteLength: item.file.size, state: 'uploading' as const, sent: 0,
         ...(item.mime === 'audio/wav' && item.file instanceof Blob ? { voicePreview: item.file } : {}) }))]);
@@ -923,7 +924,7 @@ export class TeamsWorkspace {
     try {
       const bytes = new Uint8Array(await item.file.arrayBuffer());
       await uploadAttachment(this.api, scope, conversationId, uploadId, { name: item.name, mime: item.mime, bytes },
-        { signal, channelGeneration: item.channelGeneration, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
+        { signal, voiceMessage: item.voiceMessage, channelGeneration: item.channelGeneration, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
       this.uploadSources.delete(uploadId);
       patch({ state: 'ready', sent: bytes.length });
     } catch (error) {

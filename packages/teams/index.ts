@@ -44,7 +44,13 @@ export interface TeamResult extends Partial<InvitePage<TeamInvite>> { teamId?: s
 export function teamCommandPath(command: TeamCommand): string {
   return command.action === 'updateProfile' ? `/${encodeURIComponent(command.teamId)}/profile` : '';
 }
+export type VoiceAdmission = {action:'capabilities'} | {action:'joinRoom';teamId:string;conversationId:string;generation:number;channelGeneration?:number};
+export type RoomMedia = {handle:string;channel:string;action:'open'|'send'|'close';data?:string|ArrayBuffer};
+export type RoomFrame = {channel:string;type:'open'|'close'}|{channel:string;type:'data';data:string|ArrayBuffer};
+export type VoiceResponse = {rooms:boolean}|{ticket:string;url:string};
 export interface TeamsApi extends MessageApi {
+  teamVoice?(request:VoiceAdmission):Promise<VoiceResponse>;
+  roomSocket?(handle:string):import('./team-call').TeamSocket;
   readonly inviteProjectId?: string;
   outbox?: AccountTeamOutbox;
   channelNotification?(scope: MessageScope, conversationId: string, mode?: import('../inbox/contracts').NotificationMode): Promise<import('../inbox/contracts').NotificationMode>;
@@ -83,6 +89,9 @@ export interface TeamsApi extends MessageApi {
   onChanged(callback: (event: { invalidated?: boolean }) => void): () => void;
 }
 export interface DesktopTeamsApi {
+  teamVoice(uid:string,request:VoiceAdmission):Promise<VoiceResponse>;
+  roomMedia(uid:string,command:RoomMedia):Promise<void>;
+  onRoomFrame(callback:(data:RoomFrame)=>void):()=>void;
   readonly inviteProjectId?: string;
   datasets<T>(uid: string, request: Record<string, unknown>, readId?: string): Promise<T>;
   cancelVisualizationRead?(uid: string, readId: string): Promise<void>;

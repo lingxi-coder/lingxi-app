@@ -904,6 +904,7 @@ private fun ConversationBody(
             conversation = conversation, label = label, uid = uid, messaging = messaging, draft = draft, members = members,
             replyTo = replyTo, editing = editing, replyAuthor = replyTo?.let(::authorOf).orEmpty(),
             onDraft = ::setDraft, onCancelReply = { setDraft(draft.cancelReply()) }, onCancelEdit = { editingId = null },
+            speechModel = workspace.messagingModel,
             voiceTarget = "$fileKey:${draft.answer?.waitId.orEmpty()}", answerAvailable = answerAvailable,
             readDraft = { workspace.draft(conversationId) },
             modifier = Modifier.widthIn(max = ConversationContentWidth),
@@ -1101,7 +1102,31 @@ private fun MessageCell(
                         }
                     }
                     // Attachments and their controls remain reachable independently of the message text.
-                    if (message.files.isNotEmpty()) TeamMessageFiles(message, own, workspace, pictures)
+                    val controlsVoice = bot && card?.maintainer == viewer
+                    val voice = message.voiceReply
+                    val voiceTask = message.taskId
+                    if (!message.recalled && voiceTask != null && voice != null && voice.state in setOf("pending", "failed")) {
+                        val now = tick.value
+                        val pendingVoice = voice.state == "pending" && voice.expiresAt > now
+                        val scope = rememberCoroutineScope()
+                        var busy by remember(message.changeId) { mutableStateOf(false) }
+                        var retryFailed by remember(message.changeId) { mutableStateOf(false) }
+                        Text(stringResource(if (pendingVoice) R.string.teams_bot_voice_pending
+                            else if (retryFailed) R.string.teams_bot_voice_retry_failed else R.string.teams_bot_voice_failed),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (!pendingVoice && voice.retryUntil > now && (controlsVoice || tasksById[voiceTask]?.requester == viewer)) {
+                            TextButton(enabled = !busy && !messaging.offline, onClick = {
+                                busy = true
+                                scope.launch {
+                                    try { workspace.messagingModel.retryReplyVoice(voiceTask, message.changeId, conversation.id) }
+                                    catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (_: Exception) { busy = false; retryFailed = true }
+                                }
+                            }) { Text(stringResource(R.string.teams_bot_voice_retry)) }
+                        }
+                    }
+                    if (message.files.isNotEmpty()) TeamMessageFiles(message,
+                        own || (controlsVoice && voice?.state == "ready"), workspace, pictures)
                     if (!message.recalled) message.visualization?.let { visualization ->
                         messaging.cache?.let { cache ->
                             val identity = VisualizationBundleKey(cache.uid, cache.teamId, cache.generation,

@@ -202,9 +202,10 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
 
   const label = phase === 'recording' ? t('Finish dictation', '结束听写') : phase ? t('Cancel audio', '取消语音') : t('Dictate', '听写');
   const input = providerFor('recognition');
+  const dictation = <button type="button" className="web-voice-action" aria-label={label} title={input ? label + ' · ' + input.label : label}
+      disabled={disabled} aria-pressed={!!phase} onClick={() => void dictate()}>{glyph(phase ? 'stop' : 'mic')}</button>;
   const controls = <>
-    <button type="button" className="web-voice-action" aria-label={label} title={input ? label + ' · ' + input.label : label}
-      disabled={disabled} aria-pressed={!!phase} onClick={() => void dictate()}>{glyph(phase ? 'stop' : 'mic')}</button>
+    {dictation}
     <button type="button" className="web-voice-action" aria-label={t('Realtime voice and settings', '实时语音与设置')}
       title={t('Realtime voice and settings', '实时语音与设置')} aria-expanded={!!panel} disabled={!!phase || disabled}
       onClick={() => panel ? setPanel(undefined) : setup('realtime')}>{glyph('waveform')}</button>
@@ -247,5 +248,5 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
         <path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a9 9 0 0 1 0 14" /></svg>}
     </button>;
   };
-  return { controls, notice, readButton, stop };
+  return { controls, dictation, busy: !!phase, notice, readButton, stop };
 }

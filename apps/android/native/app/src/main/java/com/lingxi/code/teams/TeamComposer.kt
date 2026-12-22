@@ -86,6 +86,7 @@ internal fun TeamComposer(
     onRetryFile: (String) -> Unit = {}, onDismissRefusals: () -> Unit = {},
     /** What the unsent message belongs to (the workspace's draft key). Words spoken into the box are for it alone. Null: no microphone here. */
     voiceTarget: String? = null,
+    speechModel: TeamMessagingModel? = null,
     readDraft: () -> ComposerDraft = { draft },
     onAddData: (() -> Unit)? = null,
     onAddVisualization: (() -> Unit)? = null,
@@ -422,6 +423,27 @@ internal fun TeamComposer(
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                if (allowMedia && voice?.listening != true && speechModel != null && !answeringWait && editing == null
+                    && blockedBots.isEmpty() && !messaging.offline && !messaging.revoked && messaging.selected == conversation.id) {
+                    if (conversation.kind in listOf("group", "channel")) {
+                        val channel = if (conversation.kind == "channel") conversation.channelMemberGenerations["user:$uid"] else null
+                        androidx.compose.runtime.key(speechModel, uid, messaging.cache?.teamId, messaging.cache?.generation, conversation.id, channel) {
+                            TeamRoomButton(!voiceBusy && !preparingFiles && !messaging.submitting) {
+                                speechModel.roomRequest(conversation.id, channel, it)
+                            }
+                        }
+                    }
+                    val bot = bots.singleOrNull { it.sharedBotId == requestTargets.singleOrNull() && it.selectable }
+                    if (bot != null) androidx.compose.runtime.key(voiceTarget, uid, messaging.cache?.generation, conversation.id, bot.sharedBotId) {
+                        BotSpeechButton(bot.name, !voiceBusy && !preparingFiles && !messaging.submitting,
+                            TeamsComposeLogic.MESSAGE_BYTES - TeamsComposeLogic.byteLength(text) - (if (text.isEmpty()) 0 else 1),
+                            if (conversation.kind == "bot_dm") teamVoicePort(speechModel, messaging, conversation.id, bot.sharedBotId) else null
+                        ) { body ->
+                            finishUserEdits()
+                            update(TeamsComposeLogic.appendingTranscript(body, field.text.toString()))
+                        }
+                    }
+                }
                 if (allowMedia && voice?.listening != true) {
                     androidx.compose.runtime.key(conversation.id) {
                         TeamVoiceMessageButton(enabled = !messaging.submitting && !preparingFiles && files.size < TeamAttachments.MESSAGE_FILES,

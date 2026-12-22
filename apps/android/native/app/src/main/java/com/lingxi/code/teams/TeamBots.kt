@@ -428,7 +428,9 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone", "voiceTurn"))
+                if (p.has("voiceTurn") && (p.length() != 6 || p.opt("voiceTurn") != true ||
+                        p.optJSONArray("targets")?.length() != 1 || !validCallText(p.optString("text")))) fail()
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)
                 if (p.has("channelMode") && p.optString("channelMode") !in setOf("chat", "posts")) fail()
                 val files = p.has("attachments")
@@ -441,7 +443,8 @@ internal object TeamExecutionContract {
                 mentions(text)
             }
             "createUpload" -> {
-                shape(setOf("conversationId", "uploadId", "name", "mime", "byteLength", "sha256"), setOf("channelGeneration")); requireId("conversationId"); requireId("uploadId")
+                shape(setOf("conversationId", "uploadId", "name", "mime", "byteLength", "sha256"), setOf("channelGeneration", "voiceMessage")); requireId("conversationId"); requireId("uploadId")
+                if (p.has("voiceMessage") && (p.opt("voiceMessage") != true || p.opt("mime") != "audio/wav")) fail()
                 val name = p.opt("name") as? String ?: fail(); val digest = p.opt("sha256") as? String ?: fail()
                 if (name != TeamAttachments.name(name) || p.opt("mime") !in TeamAttachments.TYPES || !integer(p.opt("byteLength"), 1) ||
                     (p.opt("byteLength") as Number).toLong() > TeamAttachments.FILE_BYTES || !Regex("^[a-f0-9]{64}$").matches(digest)) fail()
@@ -458,7 +461,12 @@ internal object TeamExecutionContract {
                 }
             }
             "finalizeUpload", "cancelUpload" -> { shape(setOf("uploadId")); requireId("uploadId") }
-            "readAttachmentParts" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (partIndex(p.opt("index")) == null) fail() }
+            "readAttachmentParts" -> {
+                shape(setOf("attachmentId", "index"), setOf("metadataOnly")); requireId("attachmentId")
+                val index = partIndex(p.opt("index")) ?: fail()
+                if (p.has("metadataOnly") && (p.opt("metadataOnly") != true || index != 0)) fail()
+            }
+            "retryReplyVoice" -> { shape(setOf("taskId", "changeId")); requireId("taskId"); requireId("changeId") }
             "revokeAttachment" -> { shape(setOf("attachmentId", "changeId"), setOf("channelGeneration")); requireId("attachmentId"); requireId("changeId") }
             "createConversation" -> {
                 shape(setOf("conversationId", "kind", "title", "participantUids", "sharedBotIds")); requireId("conversationId"); ids("sharedBotIds")

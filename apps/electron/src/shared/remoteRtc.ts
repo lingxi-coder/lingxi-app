@@ -14,6 +14,8 @@ export type RtcPeerState = 'connected' | 'failed' | 'closed';
 
 /** main → page. `ice` is the STUN list the peer connection is built with. */
 export type MainToPage =
+  | { t: 'offer'; conn: string; ice: (string | RtcIceServer)[] }
+  | { t: 'accept'; conn: string; sdp: string }
   | { t: 'answer'; conn: string; sdp: string; ice: (string | RtcIceServer)[] }
   | { t: 'send'; conn: string; data: ArrayBuffer; lane?: 'files' }
   | { t: 'close'; conn: string }
@@ -103,6 +105,12 @@ export function parseMainToPage(value: unknown): MainToPage | undefined {
   if (value['lane'] !== undefined && value['lane'] !== 'files') return undefined;
   const lane = value['lane'] === 'files' ? { lane: 'files' as const } : {};
   switch (value['t']) {
+    case 'offer': {
+      const ice = parseRtcIceServers(value['ice']);
+      return ice ? { t:'offer', conn, ice } : undefined;
+    }
+    case 'accept':
+      return sdp(value['sdp']) ? { t:'accept',conn,sdp:value['sdp'] } : undefined;
     case 'answer': {
       const ice = parseRtcIceServers(value['ice']);
       if (!sdp(value['sdp']) || !ice) return undefined;

@@ -1,0 +1,19 @@
+[
+  {"version":1,"reply":"follow","input":"voice_message","state":"approved","available":true,"expected":"voice"},
+  {"version":1,"reply":"follow","input":"text","state":"approved","available":true,"expected":"text"},
+  {"version":1,"reply":"follow","input":"dictation","state":"approved","available":true,"expected":"text"},
+  {"version":1,"reply":"follow","input":"audio_file","state":"approved","available":true,"expected":"text"},
+  {"version":1,"reply":"follow","input":"call","state":"approved","available":true,"expected":"live"},
+  {"version":1,"reply":"text","input":"voice_message","state":"approved","available":true,"expected":"text"},
+  {"version":1,"reply":"voice","input":"text","state":"approved","available":true,"expected":"voice"},
+  {"version":1,"reply":"voice","input":"audio_file","state":"approved","available":true,"expected":"voice"},
+  {"version":1,"reply":"text","input":"call","state":"approved","available":true,"expected":"live"},
+  {"version":1,"reply":"voice","input":"text","state":"approved","available":false,"expected":"text"},
+  {"version":1,"reply":"follow","input":"call","state":"approved","available":false,"expected":"text"},
+  {"version":1,"reply":"voice","input":"voice_message","state":"held","available":true,"expected":"none"},
+  {"version":1,"reply":"voice","input":"text","state":"revoked","available":true,"expected":"none"},
+  {"version":1,"reply":"voice","input":"text","state":"unknown","available":true,"expected":"none"},
+  {"version":1,"reply":"invalid","input":"voice_message","state":"approved","available":true,"expected":"text"},
+  {"version":1,"reply":"voice","input":"unknown","state":"approved","available":true,"expected":"text"},
+  {"version":2,"reply":"voice","input":"text","state":"approved","available":true,"expected":"text"}
+]

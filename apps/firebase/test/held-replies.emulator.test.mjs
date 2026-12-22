@@ -1,3 +1,4 @@
+import { wav } from './support/team-media-fixtures.mjs';
 import { InboxStore } from '../src/inbox-store.mjs';
 // Bot v3 B6a: a Bot's reply that its maintainer approves before it is posted. The host sends `holdReply` instead of `completeTask`; the service keeps the
 // reply as a draft only it reads, the maintainer approves (as it is or edited), rejects or lets it time out, and a newer message of the Chat ends it.
@@ -6,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { TeamsStore } from '../src/teams.mjs';
+import { createTeamsHandler, teamsHttpRequest, TeamsStore } from '../src/teams.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { admissionId, replyRoundId } from '../src/team-execution-contract.mjs';
@@ -107,6 +108,214 @@ beforeEach(async () => {
   await execute('createConversation', { conversationId: dm, kind: 'bot_dm', title: 'Travel bot', participantUids: [member.uid], sharedBotIds: [botId] }, member);
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
+
+const voicePreset = 'c'.repeat(64);
+const voicePreference = { voiceReply: { mode: 'follow', preset: voicePreset } };
+const claimVoice = (taskId, attemptId = 'attempt_alpha', as = owner) =>
+  execute('claimReplyVoice', { ...host, taskId, attemptId, preset: voicePreset }, as);
+
+async function recordedQuestion({ recording = true, chat = dm, index = 1 } = {}) {
+  const bytes = wav(3200);
+  const uploadId = 'voice_input_' + index;
+  const admission = chat === dm ? {} : { channelGeneration: 1 };
+  await execute('createUpload', { conversationId: chat, ...admission, uploadId, name: 'sample.wav', mime: 'audio/wav',
+    byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...(recording ? { voiceMessage: true } : {}) }, member);
+  await execute('putUploadParts', { uploadId, index: 0, data: [bytes.toString('base64')] }, member);
+  await execute('finalizeUpload', { uploadId }, member);
+  const answer = await execute('submit', { conversationId: chat, ...admission, messageId: messageId(chat, index), changeId: 'voice_change_' + index,
+    text: '', targets: [botId], attachments: [uploadId] }, member);
+  return start(chat, answer.tasks[0].taskId);
+}
+
+test('voice reply: recorded WAV, held edit, one authorized synthesis, same message and revocable playback', options, async () => {
+  const started = await recordedQuestion();
+  const taskId = started.task.taskId;
+  await hold(started, voicePreference);
+  assert.equal((await execute('listHostTasks', host)).voiceJobs, undefined);
+  await assert.rejects(claimVoice(taskId), { code: 'VOICE_EXPIRED' });
+  const approved = 'Final text only';
+  const { replyId } = await approve(taskId, { text: approved });
+  const queue = await execute('listHostTasks', host);
+  assert.deepEqual(queue.voiceJobs, [{ taskId, deploymentId: host.deploymentId, preset: voicePreset }]);
+  assert.ok(!JSON.stringify(queue).includes(approved));
+  await assert.rejects(claimVoice(taskId, 'attempt_other', member), { code: 'DEPLOYMENT_REQUIRED' });
+  const prepared = await claimVoice(taskId);
+  assert.equal(prepared.text, approved);
+  await assert.rejects(claimVoice(taskId, 'attempt_second'), { code: 'VOICE_BUSY' });
+  const data = wav(480000);
+  for (let i = 44; i < data.length; i += 2) data.writeInt16LE(Math.round(6000 * Math.sin(i / 12)), i);
+  const complete = { ...host, taskId, attemptId: 'attempt_alpha', version: prepared.version, wav: data.toString('base64') };
+  await assert.rejects(execute('finishReplyVoice', { ...complete, version: 'f'.repeat(64) }), { code: 'VOICE_STALE' });
+  await assert.rejects(execute('finishReplyVoice', { ...complete, wav: Buffer.alloc(100).toString('base64') }), { code: 'UPLOAD_TYPE_MISMATCH' });
+  const malformed = Buffer.from(data);
+  malformed[0] |= 0x80;
+  await assert.rejects(execute('finishReplyVoice', { ...complete, wav: malformed.toString('base64') }), { code: 'UPLOAD_TYPE_MISMATCH' });
+  const receipt = await execute('finishReplyVoice', complete, owner, 'publish_voice');
+  assert.deepEqual(receipt, { state: 'ready', replyId });
+  assert.deepEqual(await execute('finishReplyVoice', complete, owner, 'publish_voice'), receipt);
+  assert.equal((await execute('listHostTasks', host)).voiceJobs, undefined);
+  const rows = await chatMessages(dm);
+  assert.equal(rows.length, 2);
+  const message = rows[1];
+  assert.equal(message.id, replyId);
+  assert.equal(message.text, approved);
+  assert.equal(message.voiceReply.state, 'ready');
+  assert.equal(message.attachments.length, 1);
+  const { attachmentId } = message.attachments[0];
+  const read = (actor, commandId) => execute('readAttachmentParts', { attachmentId, index: 0 }, actor, commandId);
+  const replay = await read(member, 'read_voice');
+  assert.deepEqual(Buffer.concat(replay.data.map(part => Buffer.from(part, 'base64'))), data);
+  await assert.rejects(read(other));
+  await assert.rejects(execute('revokeAttachment', { attachmentId, changeId: 'not_mine_01' }, member), { code: 'MESSAGE_AUTHOR_REQUIRED' });
+  await execute('revokeAttachment', { attachmentId, changeId: 'voice_revoked' });
+  await assert.rejects(read(member, 'read_voice'), { code: 'ATTACHMENT_REVOKED' });
+  assert.equal((await taskData(taskId)).state, 'completed');
+  assert.equal((await chatMessages(dm))[1].text, approved);
+});
+
+test('voice reply: a full minute fits the Teams HTTP limit, is delivered on the same channel message and loses access after leaving', options, async () => {
+  const chat = 'chat_held_channel';
+  await execute('createConversation', { conversationId: chat, kind: 'channel', title: 'Channel',
+    participantUids: [owner.uid, member.uid, other.uid], sharedBotIds: [botId] }, member);
+  const started = await recordedQuestion({ chat });
+  const taskId = started.task.taskId;
+  const { replyId } = await complete(started, voicePreference);
+  const { version } = await claimVoice(taskId);
+  const origin = 'https://client.fixture.invalid';
+  const http = createTeamsHandler({ store: teams, origins: [origin], verifyToken: async () => owner });
+  const post = async body => http(teamsHttpRequest(new URL('/v1/teams/messages', origin), 'POST',
+    { Authorization: 'Bearer test-only', Origin: origin }, Buffer.from(JSON.stringify(body))));
+  const payload = { ...host, taskId, attemptId: 'attempt_alpha', version, wav: wav(60 * 16000).toString('base64') };
+  assert.equal((await post(command('retryReplyVoice', payload))).status, 413);
+  assert.equal((await post({ ...command('finishReplyVoice', payload), serviceId: 'service_fixture' })).status, 413);
+  const response = await post(command('finishReplyVoice', payload));
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result.error));
+  assert.deepEqual(result, { state: 'ready', replyId });
+  const history = await messages.execute(other, { action: 'history', teamId, generation: 1, conversationId: chat });
+  assert.equal(history.lastSeq, 2);
+  assert.equal(history.messages[1].id, replyId);
+  assert.equal(history.messages[1].voiceReply.state, 'ready');
+  const { attachmentId } = history.messages[1].attachments[0];
+  const read = () => execute('readAttachmentParts', { attachmentId, index: 0, metadataOnly: true }, other, 'voice_channel_meta');
+  assert.equal((await read()).byteLength, 1920044);
+  await db.doc(`teams/${teamId}/members/${other.uid}`).delete();
+  await assert.rejects(read());
+});
+
+test('voice reply: an explicit call task is an ordinary DM task with an idempotent receipt and only its approved answer is spoken', options, async () => {
+  const id = 'voice_assignment_01';
+  const payload = { conversationId: dm, messageId: id, changeId: id, targets: [botId], text: 'Confirmed task', voiceTurn: true };
+  await assert.rejects(execute('submit', { ...payload, conversationId: trip }, member), { code: 'INVALID_INPUT' });
+  await assert.rejects(execute('submit', { ...payload, temporaryTranscript: 'must not persist' }, member));
+  await assert.rejects(execute('submit', { ...payload, targets: [otherBotId] }, member));
+  await assert.rejects(execute('submit', payload, other));
+  const original = await execute('submit', payload, member, id);
+  assert.deepEqual(await execute('submit', payload, member, id), original);
+  const taskId = original.tasks[0].taskId;
+  const prepared = await execute('prepareTask', { ...host, taskId });
+  assert.equal(prepared.voiceInput, 'voice_message');
+  const started = await start(dm, taskId);
+  await hold(started, voicePreference);
+  assert.equal((await execute('listHostTasks', host)).voiceJobs, undefined);
+  await approve(taskId, { text: 'Approved reply' });
+  const grant = await claimVoice(taskId);
+  assert.equal(grant.text, 'Approved reply');
+  await execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_alpha', version: grant.version, wav: wav(16000).toString('base64') });
+  const rows = await chatMessages(dm);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].text, 'Confirmed task');
+  assert.equal(rows[0].attachments, undefined);
+  assert.equal(rows[1].voiceReply.state, 'ready');
+  assert.equal((await taskData(taskId)).state, 'completed');
+});
+
+test('voice reply: imported WAV follows text, a rejected draft grants nothing', options, async () => {
+  const imported = await recordedQuestion({ recording: false });
+  await complete(imported, voicePreference);
+  assert.equal((await execute('listHostTasks', host)).voiceJobs, undefined);
+  const recorded = await recordedQuestion({ index: 2 });
+  await hold(recorded, voicePreference);
+  await execute('rejectReply', { taskId: recorded.task.taskId });
+  assert.equal((await execute('listHostTasks', host)).voiceJobs, undefined);
+});
+
+test('voice reply: synthesis failure keeps text, concurrent retries enqueue one authorized voice without resubmitting work', options, async () => {
+  const started = await recordedQuestion({ recording: false });
+  const taskId = started.task.taskId;
+  const { replyId } = await complete(started, { voiceReply: { mode: 'voice', preset: voicePreset } });
+  const grant = await claimVoice(taskId);
+  const failed = await execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_alpha', version: grant.version });
+  assert.deepEqual(failed, { state: 'failed', replyId });
+  const [source, reply] = await chatMessages(dm);
+  assert.equal(reply.text, draft);
+  assert.equal(reply.voiceReply.state, 'failed');
+  assert.equal(reply.attachments, undefined);
+  const payload = { taskId, changeId: reply.changeId };
+  await assert.rejects(execute('retryReplyVoice', payload, other), { code: 'VOICE_RETRY_DENIED' });
+  const retries = await Promise.allSettled([execute('retryReplyVoice', payload, owner), execute('retryReplyVoice', payload, member)]);
+  assert.equal(retries.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal((await execute('listHostTasks', host)).voiceJobs.length, 1);
+  const next = await claimVoice(taskId, 'attempt_retry');
+  assert.notEqual(next.version, grant.version);
+  assert.equal(next.text, draft);
+  await assert.rejects(execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_alpha', version: grant.version }), { code: 'VOICE_STALE' });
+  await execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_retry', version: next.version, wav: wav(320).toString('base64') });
+  const results = await chatMessages(dm);
+  assert.equal(results.length, 2);
+  assert.equal(results[0].id, source.id);
+  assert.equal(results[1].id, replyId);
+  assert.equal(results[1].voiceReply.state, 'ready');
+  assert.equal((await db.collection('teams/' + teamId + '/tasks').get()).size, 1);
+  assert.equal((await taskData(taskId)).state, 'completed');
+});
+
+test('voice reply: stale host after a lost lease and expired job cannot publish', options, async () => {
+  const started = await recordedQuestion();
+  const taskId = started.task.taskId;
+  await complete(started, voicePreference);
+  const first = await claimVoice(taskId);
+  now += 91_000;
+  await beat();
+  const second = await claimVoice(taskId, 'attempt_second');
+  await assert.rejects(execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_alpha',
+    version: first.version, wav: wav(100).toString('base64') }), { code: 'VOICE_STALE' });
+  now += 10 * 60_000;
+  await beat();
+  await assert.rejects(execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_second',
+    version: second.version, wav: wav(100).toString('base64') }), { code: 'VOICE_EXPIRED' });
+  assert.equal((await execute('listHostTasks', host)).voiceJobs, undefined);
+  assert.equal((await chatMessages(dm))[1].attachments, undefined);
+});
+
+test('voice reply: revoking the source rechecks both content and metadata for an already published reply', options, async () => {
+  const started = await recordedQuestion();
+  const taskId = started.task.taskId;
+  await complete(started, voicePreference);
+  const { version } = await claimVoice(taskId);
+  await execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_alpha', version, wav: wav(3000).toString('base64') });
+  const file = (await chatMessages(dm))[1].attachments[0];
+  const read = metadataOnly => execute('readAttachmentParts', { attachmentId: file.attachmentId, index: 0,
+    ...(metadataOnly ? { metadataOnly: true } : {}) }, member, metadataOnly ? 'check_voice_meta' : 'check_voice_data');
+  assert.equal((await read(true)).sha256, file.sha256);
+  assert.equal((await read(false)).data.length, 1);
+  await execute('revokeAttachment', { attachmentId: 'voice_input_1', changeId: 'remove_source' }, member);
+  for (const metadataOnly of [true, false]) await assert.rejects(read(metadataOnly), { code: 'TASK_REVOKED' });
+  assert.equal((await taskData(taskId)).state, 'completed');
+});
+
+test('voice reply: invalidated source prevents delayed attachment and a fresh claim', options, async () => {
+  const started = await recordedQuestion();
+  const taskId = started.task.taskId;
+  await complete(started, voicePreference);
+  const prepared = await claimVoice(taskId);
+  await execute('revokeAttachment', { attachmentId: 'voice_input_1', changeId: 'remove_source' }, member);
+  await assert.rejects(claimVoice(taskId), { code: 'TASK_REVOKED' });
+  await assert.rejects(execute('finishReplyVoice', { ...host, taskId, attemptId: 'attempt_alpha', version: prepared.version,
+    wav: wav(3000).toString('base64') }), { code: 'TASK_REVOKED' });
+  assert.equal((await chatMessages(dm))[1].attachments, undefined);
+});
 
 test('holdReply: a reply that would be posted is kept as a draft, and nothing of it reaches the Chat or the members', options, async () => {
   const taskId = await ask(member, trip, 1), started = await start(trip, taskId);

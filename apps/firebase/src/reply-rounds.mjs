@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
+import { rankReplyBids } from './bot-reply-policy.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { SharedBotError } from './shared-bots.mjs';
 import { replyRoundId } from './team-execution-contract.mjs';
-import { bidTiers } from './shared-bot-commands.mjs';
 
 /**
  * Several Bots on several Desktops answering one Chat message nobody asked them about (Bot v3, B7). No Desktop can be the referee, so the service is:
@@ -31,10 +30,6 @@ export const roundWindowMs = 15000, startWindowMs = 20000;
  */
 export const roundKeepMs = 7 * 86400000;
 
-/** The better the tier, the higher: a function, because the list is read when a round settles, not when this module loads (the two modules import each other through `shared-bots.mjs`). */
-const rank = tier => bidTiers.length - bidTiers.indexOf(tier);
-/** Equal bids are ordered by this, so every settlement of the same round gives the same answer. */
-const order = taskId => createHash('sha256').update(taskId).digest('hex');
 const deny = (status, code) => { throw new SharedBotError(status, code); };
 const roundRef = (team, roundId) => team.collection('replyRounds').doc(roundId);
 const taskRef = (team, taskId) => team.collection('tasks').doc(taskId);
@@ -61,8 +56,7 @@ function ranking(round, tasks, now) {
     // An addressed Bot has the best tier whatever its host bid, but it must still have bid: a Desktop that never answered did not judge.
     return { taskId, sharedBotId, ...(bid ? { tier: addressed ? 'addressed' : bid.tier, score: bid.score ?? 0 } : {}) };
   });
-  const ranked = present.filter(bid => bid.tier && bid.tier !== 'decline')
-    .sort((a, b) => rank(b.tier) - rank(a.tier) || b.score - a.score || order(a.taskId).localeCompare(order(b.taskId)));
+  const ranked = rankReplyBids(present);
   return { present, ranked };
 }
 /** What each candidate's task is told. Returns the outcome of every task that was still in the round. */

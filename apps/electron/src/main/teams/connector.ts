@@ -1,3 +1,4 @@
+import { TeamVoiceQueue, type TeamVoiceHost, type VoiceJob } from './replyVoice.js';
 import { mapLimited } from './mapLimited.js';
 import { geminiTeamTextFileBytes, teamModelAcceptsMedia } from './mediaInput.js';
 import { teamBotDatasetProgram, type DatasetTaskHooks, type DatasetTaskProgram } from './datasetTasks.js';
@@ -19,6 +20,7 @@ import { ChatScheduleClock, readHostSchedulePlan, type HostScheduleFeedUpdate, t
 import type { ChatReadRequest, ChatReadResult, ChatSourceMessage } from '../../../../../packages/teams/chat-source.js';
 import { isServiceId } from '../../../../../packages/teams/hosted-service.js';
 import { ATTACHMENT_MESSAGE_BYTES, ATTACHMENT_MESSAGE_FILES, downloadAttachment, isMediaAttachment, type MessageAttachment } from '../../../../../packages/teams/attachments.js';
+import { readReplySettings } from './callReply.js';
 import type { BotAutoReply, BotScope, BotStore } from '../bots/store.js';
 import { sandboxAvailability } from '../bots/sandboxAvailability.js';
 import type { BotSandboxAvailability } from '../../shared/bots.js';
@@ -29,7 +31,7 @@ import { supportsChatSchedules, validScheduleCursor, runTeamHost, runResult, LOC
 import type { ScheduleManagement, HostScheduledOccurrence, TeamDataProof, TeamDatasetOffer } from './process.js';
 import type { LocalTeamHost, TeamAccountContext } from './service.js';
 import type { OpenBotVisualization } from './privateStore.js';
-import { bidOf, cooldownUnseen, triageReply, type ReplyDecision } from './replyTriage.js';
+import { bidOf, cooldownUnseen, needsReplyApproval, triageReply, type ReplyDecision } from './replyTriage.js';
 
 export interface TeamHostApi {
   hostContext(): TeamAccountContext | undefined;
@@ -57,7 +59,14 @@ export interface TeamLocalApps {
   call(request: { name: string; arguments: Record<string, unknown> }, signal: AbortSignal, discovered: string | undefined,
     allowed: (appId: string) => boolean): Promise<{ content?: unknown[]; isError?: boolean | undefined }>;
 }
+import {maintainVoiceHost} from './roomForward.js';
+import {publishedRoomVoice,type RoomOwner} from './roomHost.js';
+import type {TeamVoiceProvider} from '../../../../audio-bridge/src/roomContracts.js';
+
 export interface TeamConnectorOptions {
+  reviewVoice?:RoomOwner['review'];
+  registerVoiceHost?:(uid:string,input:Record<string,unknown>)=>Promise<{disabled:true}|{url:string;ticket:string}>;
+  replyVoice?: TeamVoiceHost;
   datasetTasks?: () => DatasetTaskHooks | undefined;
   service: TeamHostApi; store: BotStore; privateStore: TeamPrivateStore;
   binaries(): TeamBinaries | Promise<TeamBinaries>;
@@ -96,7 +105,7 @@ interface HostTask extends TeamTaskView { messageId: string; messageSeq: number;
     | { waitId: string; delegation: string }
     /** The request to the other Bot was refused when the task paused, and nothing was asked: `refusal` says why. */
     | { waitId: string; refusal: string; target: string } }
-interface TaskContext { task: HostTask & { epoch?: number }; physicalDispatchesSpent?: number; messageId: string; messageSeq: number; inputs: Array<{ grantId: string; resourceId: string; digest: string }>;
+interface TaskContext { voiceInput?: 'text' | 'voice_message'; task: HostTask & { epoch?: number }; physicalDispatchesSpent?: number; messageId: string; messageSeq: number; inputs: Array<{ grantId: string; resourceId: string; digest: string }>;
   sessionPartition?: string;
   /** `prepareTask` only: what kind of Chat the task is in. */ conversationKind?: string;
   /** `prepareTask` only: the names of the other Bots the same message asked. Information for the run, never an instruction. */ coMentioned?: string[];
@@ -279,7 +288,7 @@ function sameGrantPublication(binding: SharedBotBinding, record: SavedExecution)
     && binding.deploymentId === admitted.deploymentId && binding.generation === record.generation;
 }
 const directoryKey = (b: SharedBotBinding) => JSON.stringify([b.teamId, b.generation]);
-type DiscoveryCard = Pick<SharedBotCard, 'sharedBotId' | 'name' | 'description' | 'state' | 'revision' | 'maintainer' | 'scheduleOwnerSince'> & { restricted?: boolean };
+type DiscoveryCard = Pick<SharedBotCard, 'sharedBotId' | 'name' | 'description' | 'state' | 'revision' | 'maintainer' | 'scheduleOwnerSince' | 'autoReply'> & { restricted?: boolean };
 type PublicationCard = SharedBotCard & { persona?: Pick<PublishedDocument, 'resourceId' | 'revision' | 'digest'> };
 const serialKey = (b: SharedBotBinding, conversationId: string) => JSON.stringify([b.teamId, b.sharedBotId, conversationId]);
 const activation = (b: SharedBotBinding, c: TeamAccountContext) => JSON.stringify([c.epoch, b.generation, b.deploymentId, b.accountEpoch]);
@@ -471,6 +480,7 @@ export class TeamConnector implements LocalTeamHost {
   private readonly probing = new Set<string>();
   private readonly renewalSlots = new HostWorkPool(4);
   private readonly queueSlots = new HostWorkPool(4);
+  private readonly voiceQueue = new TeamVoiceQueue();
   private closed = false; private pending?: DiscoveryScope; private refresh?: Promise<void>; private timer?: ReturnType<typeof setTimeout>;
   private nextFullDiscovery = 0;
   private readonly active = new Map<string, { taskId: string; instanceId: string; controller: AbortController; promise: Promise<void> }>();
@@ -541,7 +551,14 @@ export class TeamConnector implements LocalTeamHost {
   private resting = false; private releaseServing?: () => void;
   constructor(private readonly options: TeamConnectorOptions) {
     this.beginSession();
-    this.stops = [options.service.onChanged(() => this.wake()), options.service.onMessagesChanged(signal => {
+    this.stops = [options.service.onChanged(event => {
+      // Retry a disabled endpoint only on an authority refresh. Ordinary
+      // presence renewals must not become periodic registration requests.
+      if (event?.invalidated) {
+        for (const [key, link] of this.voiceLinks) if (link.disabled) this.stopVoiceLink(key);
+      }
+      this.wake();
+    }), options.service.onMessagesChanged(signal => {
       if (!signal?.botTeam) this.wake();
     })];
     if (options.service.onHostWake) this.stops.push(options.service.onHostWake((teamId, generation, ids) => {
@@ -936,6 +953,127 @@ export class TeamConnector implements LocalTeamHost {
     this.activated.delete(scopeKey(candidate));
     return true;
   }
+  private readonly voiceLinks=new Map<string,{stamp:string;close:()=>void;disabled?:boolean}>();
+  private stopVoiceLink(key:string){
+    this.voiceLinks.get(key)?.close();
+    this.voiceLinks.delete(key);
+  }
+  private updateVoiceLink(c:TeamAccountContext,b:SharedBotBinding,ready:boolean){
+    const register=this.options.registerVoiceHost;
+    const key=scopeKey(b);
+    if(!register||!this.options.replyVoice||!ready||!this.hostSession||b.teamId.startsWith(PAIR_PREFIX)||isServiceId(b.teamId)){
+      this.stopVoiceLink(key);return;
+    }
+    const session=this.hostSession;
+    let voice;
+    try {voice=this.options.replyVoice.preference(b.instanceId,'voice_message');}catch{ /* unavailable */ }
+    if(!voice){this.stopVoiceLink(key);return;}
+    const stamp=JSON.stringify([activation(b,c),session,voice.preset]);
+    if(this.voiceLinks.get(key)?.stamp===stamp)return;
+    this.stopVoiceLink(key);
+    const request={action:'hostRoom',teamId:b.teamId,sharedBotId:b.sharedBotId,...this.hostFields(b),hostSession:session};
+    const close=maintainVoiceHost({...b,hostId:request.hostId,hostSession:session},{
+      register:()=>register(c.uid,request),
+      disabled:()=>{
+        const entry=this.voiceLinks.get(key);
+        if(entry?.close===close)entry.disabled=true;
+      },
+      current:()=>{
+        this.assert(c);
+        return !this.retired&&!this.resting&&this.hostSession===session&&this.activated.get(key)===activation(b,c)
+          &&this.served.get(key)?.state==='ready';
+      },
+      provider:conversation=>this.roomProvider(b.teamId,conversation,async()=>{throw Error('ROOM_INPUT_FORBIDDEN');})
+    });
+    this.voiceLinks.set(key,{stamp,close});
+  }
+  private readonly voiceChanges=new Set<()=>void>();
+
+  /** Called only on the trusted service side. No renderer can mint a binding,
+   * supply a model, or select a chat's durable memory for a live turn. */
+  roomProvider(teamId:string,conversationId:string,transcribe:TeamVoiceProvider['transcribe']):TeamVoiceProvider {
+    const c=this.options.service.hostContext();
+    const voice=this.options.replyVoice;
+    if(!c||!voice||isServiceId(teamId))throw Error('ROOM_HOST_UNAVAILABLE');
+    const resolve=(id:string)=>{
+      this.assert(c);
+      const key=JSON.stringify([teamId,id]);
+      const b=this.heartbeats.get(key)?.binding;
+      if(!b || b.ownerUid!==c.uid || this.retired || this.resting || this.served.get(key)?.state!=='ready' ||
+        this.activated.get(key)!==activation(b,c))return;
+      return b;
+    };
+    return publishedRoomVoice({
+      voice, store:this.options.store,
+      subscribe:(change,lost)=>{
+        const refresh=()=>{try {this.assert(c);change();} catch {lost();}};
+        this.voiceChanges.add(refresh);
+        const off=this.options.service.onChanged(event=>{if(event?.invalidated)refresh();});
+        return ()=>{this.voiceChanges.delete(refresh);off();};
+      },
+      resolve:id=>{
+        const b=resolve(id);
+        if(b)return {instanceId:b.instanceId,owner:b.ownerUid,generation:b.generation,revision:b.revision,
+          deployment:b.deploymentId,decision:this.options.decision};
+      },
+      review:async(id,text,signal)=>{
+        const b=resolve(id);
+        if(!b||!this.options.reviewVoice)return false;
+        return this.options.reviewVoice(this.options.store.get(b.instanceId).name,text,signal);
+      },
+      draft:async(id,speaker,text,signal)=>{
+        const binding=resolve(id);
+        if(!binding||!this.isolated())throw Error('ROOM_HOST_UNAVAILABLE');
+        const bot=this.options.store.get(binding.instanceId);
+        const assert=()=>{
+          signal.throwIfAborted();
+          const current=resolve(id);
+          if(!current||current.deploymentId!==binding.deploymentId||current.snapshot!==binding.snapshot||
+             current.accountEpoch!==binding.accountEpoch||this.options.store.get(binding.instanceId).revision!==bot.revision)
+            throw Error('ROOM_HOST_CHANGED');
+        };
+        const snapshot=await this.options.privateStore.snapshot(c.uid,binding.snapshot);
+        const selected=bot.model??this.options.defaultModel();
+        if(!selected)throw Error('TEAM_MODEL_UNAVAILABLE');
+        const selection=await this.options.modelRoute(selected);
+        validateTeamModelRoute(selection.route);
+        for(const field of ['credential_id','model_provider','model_id','model_endpoint','model_protocol'] as const)
+          if(snapshot[field]!==selection.route[field])throw Error('ROOM_HOST_CHANGED');
+        const authorize=async()=>{assert();await selection.assertCurrent();assert();};
+        await authorize();
+        const taskId=newId();
+        // Private runs use a one-turn synthetic conversation. The actual
+        // channel and its history never become the worker's session.
+        const scope:BotChatScope={teamId,sharedBotId:id,conversationId:taskId,sessionEpoch:1};
+        const principal = {taskId, requesterUid:speaker.uid, teamId, sharedBotId:id};
+        const source={messageId:newId(),seq:1,changeSeq:1,changeId:newId(),author:{kind:'user',uid:speaker.uid,
+          displayName:speaker.displayName},createdAt:this.now(),text};
+        const batch={schemaVersion:1,batchId:taskId,...scope,expectedSessionRevision:0,fromSeqExclusive:0,
+          toSeqInclusive:1,lastChangeSeq:1,bootstrap:true,currentMessageId:source.messageId,messages:[source],changes:[]};
+        const bins=await this.options.binaries();
+        const paths=await this.options.privateStore.owner(c.uid);
+        return this.options.privateStore.withRoomTurn(c.uid,principal,batch,async(storageRoot,inputBatchRef)=>{
+          await authorize();
+          const accounts=await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles,signal);
+          if(!accounts)throw Error('TEAM_MODEL_UNAVAILABLE');
+          const {credential_id:_credential,provider_account_profiles:_profiles,instructions,documents:_documents,...model}=snapshot;
+          await authorize();
+          const result=runResult(await (this.options.run??runTeamHost)({
+            executable:bins.host,home:paths.home,tmp:paths.tmp,assertCurrent:assert,authorize,signal,timeoutMs:15000,
+            bootstrap:{version:3,type:'run_private',storageRoot,workerExecutable:bins.worker,scope,taskId,invocationId:randomUUID(),
+              instructions:instructions+'\nRespond briefly for a live voice conversation. Do not call tools.',
+              inputBatchRef,knowledge:[],deadlineAt:this.now()+15000,model,
+              credentials:providerAccountEnvelope(accounts,snapshot.provider_account_profiles),
+              limits:{max_turns:1,context_window_tokens:32768,output_tokens_per_request:256,physical_dispatches:1}}
+          }));
+          await authorize();
+          if(result.status!=='completed'||result.document||!result.text?.trim())throw Error('ROOM_NO_REPLY');
+          return result.text;
+        });
+      }
+    },transcribe);
+  }
+
   /** Explicit owner publication checks the chosen model with one bounded private call. */
   private async validateModel(c: TeamAccountContext, snapshot: TeamPersonaSnapshot, selection: TeamModelSelection): Promise<void> {
     const paths = await this.options.privateStore.owner(c.uid), bins = await this.options.binaries(), taskId = newId();
@@ -1094,17 +1232,28 @@ export class TeamConnector implements LocalTeamHost {
   stopBinding(teamId: string, sharedBotId: string) {
     this.abortBinding(teamId, sharedBotId);
     const key = JSON.stringify([teamId, sharedBotId]);
+    this.stopVoiceLink(key);
     this.heartbeats.delete(key);
+    for(const changed of this.voiceChanges)changed();
+    const binding = this.signalBindings.get(key);
+    if (binding) this.voiceQueue.cancel({ deploymentId: binding.deploymentId });
     this.unwatchSchedules(key);
     if (this.signalBindings.delete(key)) this.options.service.reconcileHostSignals(this.signalBindings.values());
   }
   /** A local Bot was edited or deleted: only the shared-Bot runs bound to it stop, and discovery checks its bindings again at once. A new Bot changes nothing, and runs use the private snapshot. */
   botChanged(botId: string) {
+    this.voiceQueue.cancel({ instanceId: botId });
+    for (const {binding} of this.heartbeats.values()) {
+      if(binding.instanceId===botId)this.stopBinding(binding.teamId,binding.sharedBotId);
+    }
     for (const [key, a] of this.active) if (a.instanceId === botId) { const scope = JSON.parse(key) as string[]; this.stopBinding(scope[0]!,scope[1]!); }
     for (const { binding } of this.scheduleWatches.values()) if (binding.instanceId === botId) this.stopBinding(binding.teamId, binding.sharedBotId);
     this.wake();
   }
   private clearHostResources() {
+    for(const key of this.voiceLinks.keys())this.stopVoiceLink(key);
+    this.voiceQueue.cancel();
+    for(const changed of this.voiceChanges)changed();
     clearTimeout(this.selectionExpiry);
     this.selections.clear();
     this.signalBindings.clear();
@@ -1113,6 +1262,7 @@ export class TeamConnector implements LocalTeamHost {
   /** Account reset or sign-out: every running task loses its authority. A cache or listener flicker never comes here. */
   revoke() { this.revision++; this.receiptRetry.clear(); this.cancelPreparation?.(); this.targets.clear(); this.recoveredCards.clear(); this.retired = false; this.beginSession(); this.directoryFailures.clear(); this.clearScheduleWatches(); this.ended.clear(); for (const a of this.active.values()) this.abort(a,'REVOKED'); this.clearHostResources(); this.deferred.clear(); this.scheduleRetries.clear(); this.detached.clear(); this.scheduled.clear(); this.verdicts.clear(); this.bids.clear(); this.activated.clear(); this.heartbeats.clear(); this.resultProbes.clear(); this.served.clear(); this.scheduleAttachments.clear(); this.reapedOccurrences = undefined; this.keepServing(); this.wake(); }
   private retireHost(bindings: SharedBotBinding[]) {
+    for(const key of this.voiceLinks.keys())this.stopVoiceLink(key);
     if (this.retired) return;
     this.retired = true;
     this.targets.clear();
@@ -1179,9 +1329,11 @@ export class TeamConnector implements LocalTeamHost {
    * out by itself. Running tasks are left alone; a task that sleep or the exit interrupts is continued from its checkpoint.
    */
   async rest(limitMs = 1500): Promise<void> {
+    for(const key of this.voiceLinks.keys())this.stopVoiceLink(key);
     if (this.closed || this.resting) return;
     const deadline = performance.now() + limitMs;
     this.resting = true;
+    this.voiceQueue.cancel();
     this.cancelPreparation?.();
     const phase = ++this.hostPhase;
     clearTimeout(this.timer); this.clearScheduleWatches(); this.keepServing();
@@ -1344,9 +1496,13 @@ export class TeamConnector implements LocalTeamHost {
     const currentBindings = new Map(bindings.map(binding => [scopeKey(binding), binding]));
     if (!targeted) {
       for (const [key, binding] of this.signalBindings) {
-        if (currentBindings.get(key)?.generation !== binding.generation) this.signalBindings.delete(key);
+        if (currentBindings.get(key)?.generation !== binding.generation) {
+          this.voiceQueue.cancel({ deploymentId: binding.deploymentId });
+          this.signalBindings.delete(key);
+        }
       }
       this.options.service.reconcileHostSignals(this.signalBindings.values());
+      for(const key of this.voiceLinks.keys())if(!currentBindings.has(key))this.stopVoiceLink(key);
       for (const key of this.served.keys()) if (!currentBindings.has(key)) this.served.delete(key);
       for (const key of this.scheduleWatches.keys()) if (!currentBindings.has(key)) this.unwatchSchedules(key);
     }
@@ -1371,6 +1527,7 @@ export class TeamConnector implements LocalTeamHost {
       if (errorCode(error) === 'HOST_RETIRED') this.retireHost(bindings);
       if (this.retired) return;
       const bindingKey = scopeKey(b);
+      this.stopVoiceLink(bindingKey);
       if (!this.resting) this.served.set(bindingKey, { state: definitive(error) ? 'stopped' : 'unreachable' });
       if (definitive(error)) { inactive.add(bindingKey); this.stopBinding(b.teamId, b.sharedBotId); }
       else unconfirmedQueues.add(bindingKey);
@@ -1546,9 +1703,15 @@ export class TeamConnector implements LocalTeamHost {
               }
             }
             this.served.set(bindingKey, reason ? { state: 'not_ready', reason } : { state: 'ready' });
+            this.updateVoiceLink(c,b,ready && !!card.autoReply);
             // Heartbeats wake discovery through the team signal. An unchanged fault keeps its normal cadence.
             if (!ready || chatSchedules !== true) this.unwatchSchedules(bindingKey);
-            if (!ready) { this.abortBinding(b.teamId, b.sharedBotId); this.signalBindings.delete(bindingKey); return; }
+            if (!ready) {
+              this.voiceQueue.cancel({ deploymentId: b.deploymentId });
+              this.abortBinding(b.teamId, b.sharedBotId);
+              this.signalBindings.delete(bindingKey);
+              return;
+            }
             if (chatSchedules === true) this.watchSchedules(c, b, card.scheduleOwnerSince ?? 0);
             if (!isServiceId(b.teamId)) this.signalBindings.set(bindingKey, b);
             return { index, b, snapshot, card, schedules: chatSchedules === true };
@@ -1657,7 +1820,7 @@ export class TeamConnector implements LocalTeamHost {
         }).catch(() => { /* The full pass retries local recovery before dispatch. */ });
       }, 150);
     };
-    type QueueBatch = { queues?: Record<string,HostTask[]>; tasks?: HostTask[]; nextCursor?: string | null };
+    type QueueBatch = { voiceJobs?: VoiceJob[]; queues?: Record<string,HostTask[]>; tasks?: HostTask[]; nextCursor?: string | null };
     const current = (b: SharedBotBinding) => currentPass() &&
       (isServiceId(b.teamId) || this.signalBindings.get(scopeKey(b)) === b);
     const completed = new Map<SharedBotBinding, HostTask[]>();
@@ -1688,6 +1851,26 @@ export class TeamConnector implements LocalTeamHost {
           assert();
           if (!page.every(current)) return shared ? split() : undefined;
           if (shared && !response.queues) return split();
+          if (!after && this.options.replyVoice && Array.isArray(response.voiceJobs)) {
+            for (const job of response.voiceJobs) {
+              const binding = page.find(item => item.deploymentId === job.deploymentId);
+              if (!binding || isServiceId(binding.teamId) || !current(binding)) continue;
+              const fields = { ...this.hostFields(binding), taskId: job.taskId };
+              void this.voiceQueue.offer(this.options.replyVoice, {
+                job, instanceId: binding.instanceId,
+                current: () => {
+                  assert();
+                  const live = this.signalBindings.get(scopeKey(binding));
+                  return currentPass() && live?.deploymentId === binding.deploymentId
+                    && live.instanceId === binding.instanceId && live.accountEpoch === binding.accountEpoch;
+                },
+                claim: (attemptId, signal) => this.command(c, binding, 'claimReplyVoice',
+                  { ...fields, attemptId, preset: job.preset }, undefined, signal),
+                finish: (attemptId, version, wav, signal) => this.command(c, binding, 'finishReplyVoice',
+                  { ...fields, attemptId, version, ...(wav ? { wav } : {}) }, undefined, signal),
+              });
+            }
+          }
           for (const [binding, tasks] of results) {
             const rows = shared ? response.queues?.[binding.deploymentId] : response.tasks;
             if (!Array.isArray(rows) || rows.length > (shared ? 250 : 100)) {
@@ -2337,7 +2520,7 @@ export class TeamConnector implements LocalTeamHost {
     const together = coMentionedOf(prepared.coMentioned);
     // The maintainer's own setting decides, once and for the life of the task, whether they read the reply before it is posted: every reply of the Bot, or only one
     // its triage was unsure of. A hosted service has no maintainer in a Team to ask, and its gate does not carry the command.
-    const approval = reply.approval, hold = !isServiceId(b.teamId) && (approval === 'always' || approval === 'uncertain' && unsure);
+    const approval = reply.approval, hold = !isServiceId(b.teamId) && needsReplyApproval(approval, unsure);
     const run = this.options.run ?? runTeamHost;
     const inspected = runResult(await run({ executable:bins.host,home:paths.home,tmp:paths.tmp,signal,assertCurrent:assert,bootstrap:{version:3,type:'inspect_scope',storageRoot:paths.runtime,workerExecutable:bins.worker,scope} })); assert();
     const cursor = inspected.cursor;
@@ -2371,7 +2554,14 @@ export class TeamConnector implements LocalTeamHost {
     const delegates=runDelegates(prepared.delegates,CONTINUABLE_PROTOCOLS.includes(snapshot.model_protocol));
     const startPayload={...fields,expectedLastChangeSeq:source.lastChangeSeq,...(occurrence ? { expectedMessageSeq: prepared.messageSeq } : {}),
       ...(partition ? { expectedSessionPartition: partition } : {})};
+    let voiceReply;
+    // Only a server that supports approved voice delivery returns voiceInput.
+    // Never let an unavailable audio preference break the ordinary task.
+    if (prepared.voiceInput && !occurrence && !isServiceId(b.teamId) && !mediaUnsupported && !fileInputLimited) {
+      try { voiceReply = this.options.replyVoice?.preference(b.instanceId, prepared.voiceInput); } catch { /* text only */ }
+    }
     const record: SavedExecution = { schemaVersion:2, scope, teamId:b.teamId,generation:b.generation,taskId:task.taskId,
+      ...(voiceReply ? { voiceReply } : {}),
       commandId:digest(JSON.stringify([task.taskId,'delivery'])),deadlineAt:prepared.task.deadline,payload:{...fields,inputGrantIds:b.grantIds},
       epoch:1,messageSeq:prepared.messageSeq,lastChangeSeq:source.lastChangeSeq,batch:reference,dispatched:0,recoveries:0,
       ask:prepared.deployment?.capabilities?.durableWait === true && CONTINUABLE_PROTOCOLS.includes(snapshot.model_protocol) && !unasked,
@@ -2962,6 +3152,7 @@ export class TeamConnector implements LocalTeamHost {
     const text = declined || (record.skipMediaOnly && (record.mediaUnsupported || record.fileInputLimited)) ? '' : result.text || 'The assistant could not complete this request.';
     const document = result.document && !declined ? { title: result.document.title, body: result.document.markdown } : undefined;
     const payload = {...record.payload,outcome:declined?'declined':result.status==='completed'?'completed':'failed',text,finishedAt:result.finishedAt,
+      ...(record.voiceReply && result.status === 'completed' ? { voiceReply: record.voiceReply } : {}),
       ...(record.mediaUnsupported && !declined ? { mediaUnsupported: true as const } : {}),
       ...(record.fileInputLimited && !declined ? { fileInputLimited: true as const } : {}),
       outputAudience:{mode:'published_inputs'},usage:totalUsage(record.usage,result.usage,record.recoveries>0),
@@ -2983,8 +3174,7 @@ export class TeamConnector implements LocalTeamHost {
     this.log('team_task_declined', { taskId, reason });
   }
   private replySettings(b: SharedBotBinding): BotAutoReply {
-    try { return this.options.store.get(b.instanceId).autoReply; }
-    catch { throw new Error('TEAM_BOT_POLICY_UNAVAILABLE'); }
+    return readReplySettings(this.options.store,b.instanceId);
   }
   /** Whether an unasked task's Bot answers. The messages of earlier unasked tasks of the Chat count as asking it too, and a reply to a message older than
    * the window is matched by reading that message. The Bot's cooldown reaches back to its last message, which may be older than the window too: then, once, more is read. */

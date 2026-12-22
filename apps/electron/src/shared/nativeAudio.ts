@@ -42,6 +42,17 @@ export const CH_NATIVE_AUDIO_FINISH_LISTEN = 'lingxi:audio:finish-listen';
 export const CH_NATIVE_AUDIO_FLOW_LEASE = 'lingxi:audio:flow-lease';
 
 /** Proves which conversation owns a window's active voice Flow. */
+export interface NativeBotReplyLease {
+  kind: 'bot-reply';
+  sessionId: string;
+  botId: string;
+  botRevision: number;
+  voiceRevision: number;
+  playbackId: string;
+  accountScope?: string;
+  profileId?: string;
+}
+
 export interface NativeAudioFlowLease { sessionId: string; leaseId: string; localSpeechOnly?: true }
 
 export type SpeechPermissionStatus =
@@ -210,7 +221,10 @@ export type NativeAudioCommand =
   | { type: 'cancel_model'; modelId: string }
   | { type: 'remove_model'; modelId: string };
 
+// Private helper commands are not accepted by validateNativeAudioCommand.
 export type NativeAudioHelperCommand = NativeAudioCommand | {
+  type: 'bot_transcribe'; pcm: string; language: string; modelId?: string;
+} | {
   type: 'finish_listening';
   owner: NativeAudioOwner;
   identity: AudioOperationIdDto;

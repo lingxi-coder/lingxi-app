@@ -9,6 +9,8 @@ import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../pack
 import type { FileReceipt, ImageGetParams } from '@lingxi/bridge-client/remote';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Locale } from '../utils/locale';
+import { WebSpeechTools } from '../teams/WebSpeechTools';
+import { remoteBotVoice } from './botVoice';
 import { Composer } from './Composer';
 import { Controls } from './Controls';
 import { requestErrorStringKey } from './failureText';
@@ -258,6 +260,11 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
               <Composer
                 sessionId={sessionId}
                 locale={locale}
+                speech={botId && botName ? (insert, room, audioBusy) => <WebSpeechTools
+                  key={JSON.stringify([hostId, sessionId, botId, controller.imageEpoch])}
+                  insert={insert} room={room} disabled={!live || audioBusy} locale={locale} name={botName}
+                  raw={connection.transport === 'webrtc' ? controller.liveVoice : undefined}
+                  call={remoteBotVoice(controller, () => client.botOfThread(sessionId) === botId, running, locale)} /> : undefined}
                 running={running}
                 disabled={!live}
                 fileActions={connection.transport === 'webrtc' ? (

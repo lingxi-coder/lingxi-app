@@ -1,3 +1,5 @@
+import type { BotVoice } from './botVoice.js';
+
 /**
  * What the desktop window may know of and ask of Desktop Bots: the Bots
  * themselves, their persona, memory and skills, and the sessions they run.
@@ -250,6 +252,7 @@ export interface BotUi {
   sandbox: BotSandboxUi;
   scope: BotScopeUi;
   autoReply: BotAutoReplyUi;
+  voice?: BotVoice;
   /** Epoch milliseconds; absent while the Bot has had no session. */
   lastActivityAt?: number;
 }
@@ -266,6 +269,7 @@ export interface BotCreateRequest {
   sandbox?: BotSandboxUi;
   scope?: BotScopeUi;
   autoReply?: BotAutoReplyUi;
+  voice?: BotVoice;
 }
 
 export interface BotUpdateRequest {
@@ -288,6 +292,7 @@ export interface BotUpdateRequest {
   sandbox?: BotSandboxUi;
   scope?: BotScopeUi;
   autoReply?: BotAutoReplyUi;
+  voice?: BotVoice;
 }
 
 /** Enough to attach the window's session view to a Bot's session. */

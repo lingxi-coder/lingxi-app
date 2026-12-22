@@ -607,7 +607,7 @@ test('the sections of a Bot are a tab list: one tab selected and in the tab orde
   assert.match(html, /<div class="bots-tabs" role="tablist" aria-label="Bot settings" aria-orientation="horizontal">/);
   const tabs = [...html.matchAll(/<button type="button" role="tab" id="([^"]+)" aria-selected="(true|false)"[^>]*aria-controls="([^"]+)" tabindex="(-?\d+)"[^>]*><span class="bots-tab-icon" aria-hidden="true">.*?<\/span>([^<]+)<\/button>/g)]
     .map((match) => ({ id: match[1]!, selected: match[2], controls: match[3]!, tabindex: match[4], label: match[5] }));
-  assert.deepEqual(tabs.map((tab) => tab.label), ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Controlled devices', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package &amp; Market']);
+  assert.deepEqual(tabs.map((tab) => tab.label), ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Controlled devices', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Voice', 'Package &amp; Market']);
   assert.deepEqual(tabs.filter((tab) => tab.selected === 'true').map((tab) => tab.label), ['General'], 'one is selected');
   assert.deepEqual(tabs.filter((tab) => tab.tabindex === '0').map((tab) => tab.label), ['General'], 'and it is the one Tab reaches: the arrow keys go to the others');
   assert.ok(tabs.every((tab) => tab.selected === 'true' || tab.tabindex === '-1'));

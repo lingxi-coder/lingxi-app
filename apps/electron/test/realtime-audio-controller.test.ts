@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { NativeAudioEvent } from '../src/shared/nativeAudio';
+import { botLiveTarget } from '../src/main/audio/botLiveRelay';
 import { voiceReplyWave, chatRecordingDestination, chatAudioModel, checkedClip, isRecordedTurn, recordingDestination, type RecordedTurn, type NativeRealtimeAudioState } from '../src/shared/realtimeAudio';
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; }
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -309,6 +310,25 @@ test('a changed account, model, profile or PCM rate fails before sending the rec
     assert.equal(f.captures(), 0);
     assert.equal(f.states.at(-1)?.phase, 'failed');
   }
+});
+
+test('live Bot calls require a verified interruptible Agent with a matching profile, model, Bot and revisions', () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.conversation.mode = 'realtime';
+  configuration.conversation.interaction = 'interruptible';
+  const snapshot = { sessionContext: { sessionId: 'session', profileId: 'profile', accountScope: 'account' },
+    realtimeReadiness: { supported: true, ready: true, profileId: 'profile', providerId: 'openai', defaultModelId: 'gpt-realtime-2.1' } };
+  const resolve = () => botLiveTarget(snapshot, configuration, 'session', 3, 'testbot', 4);
+  assert.deepEqual(resolve(), { sessionId:'session', botId:'testbot', revision:3, botRevision:4,
+    profileId:'profile', model:'gpt-realtime-2.1', accountScope:'account' });
+  assert.equal(botLiveTarget(snapshot,configuration,'different',3,'testbot',4), undefined);
+  assert.equal(botLiveTarget(snapshot,configuration,'session',3,'',4), undefined);
+  snapshot.realtimeReadiness.ready = false; assert.equal(resolve(), undefined);
+  snapshot.realtimeReadiness.ready = true;
+  configuration.conversation.interaction = 'turn_based'; assert.equal(resolve(), undefined);
+  configuration.conversation.interaction = 'interruptible';
+  configuration.conversation.cloud = { binding: 'explicit_profile', profileId: 'profile', modelId: 'gpt-realtime-2.1' };
+  assert.equal(resolve(), undefined);
 });
 
 test('recording destination never borrows an unrelated profile or an unverified model', () => {

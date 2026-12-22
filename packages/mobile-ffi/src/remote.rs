@@ -2195,6 +2195,14 @@ impl RemoteControlCore {
         Ok(self.client()?.session(session_id))
     }
 
+    fn voice_controller(&self, session_id: &str) -> Result<SessionController, RemoteFfiError> {
+        let client = self.client()?;
+        if client.bot_of_thread(session_id).is_none() {
+            return Err(RemoteFfiError::NotConnected);
+        }
+        Ok(client.session(session_id))
+    }
+
     fn start_connection(&self, host_id: &str) -> Result<(), RemoteFfiError> {
         Self::start_connection_if_current(&self.core, host_id, None)
     }
@@ -2851,6 +2859,54 @@ impl RemoteControlCore {
     ) -> Result<(), RemoteFfiError> {
         self.controller(&session_id)?.dismiss_prompt(&prompt_id);
         Ok(())
+    }
+
+    /// Remote Bot live audio uses its own bounded mailbox. No audio bytes or
+    /// consent events enter the transcript, resumption cursor or prompt outbox.
+    pub async fn bot_voice(
+        &self,
+        session_id: String,
+        command_json: String,
+    ) -> Result<String, RemoteFfiError> {
+        self.voice_controller(&session_id)?
+            .bot_voice(&command_json)
+            .await
+            .map_err(rpc_error)
+    }
+
+    /// Submit only reviewed text and return the host-issued receipt.
+    pub async fn submit_voice(
+        &self,
+        session_id: String,
+        text: String,
+    ) -> Result<u64, RemoteFfiError> {
+        self.voice_controller(&session_id)?
+            .submit_voice(&text)
+            .await
+            .map_err(rpc_error)
+    }
+
+    /// Read this turn only, on a session update. Never fetch history or start a watch.
+    pub fn voice_result(
+        &self,
+        session_id: String,
+        turn_id: u64,
+    ) -> Result<Option<String>, RemoteFfiError> {
+        self.voice_controller(&session_id)?
+            .voice_result(turn_id)
+            .map_err(rpc_error)
+    }
+
+    /// Reject cancellation if another turn has taken its place.
+    pub async fn cancel_voice(
+        &self,
+        session_id: String,
+        turn_id: u64,
+    ) -> Result<(), RemoteFfiError> {
+        self.voice_controller(&session_id)?
+            .cancel_voice(turn_id)
+            .await
+            .map_err(rpc_error)
     }
 
     /// Cancel the running turn.

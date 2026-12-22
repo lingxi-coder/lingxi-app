@@ -1,14 +1,15 @@
 import type { ReactNode } from 'react';
-import { TeamVoiceCapture } from '../../../../../packages/teams/VoiceComposer';
-import { limitTeamVoiceWav, startBrowserTeamVoice, type StartTeamVoice } from '../../../../../packages/teams/voice-capture';
+import { BotSpeechTools } from './BotSpeechTools';
+import { TeamBotSpeech, TeamVoiceCapture, type BotSpeechSlotProps } from '../../../../../packages/teams/VoiceComposer';
+import { limitTeamVoiceWav, type StartTeamVoice } from '../../../../../packages/teams/voice-capture';
 
 export function teamAudioApi() {
   return typeof window === 'undefined' ? undefined : window.lingxi?.audio;
 }
 
-const startDesktopTeamVoice: StartTeamVoice = async signal => {
+export const startDesktopTeamVoice: StartTeamVoice = async signal => {
   const audio = teamAudioApi();
-  if (!audio) return startBrowserTeamVoice(signal);
+  if (!audio) throw new Error('Desktop audio unavailable');
   signal.throwIfAborted();
   const started = await audio.execute({ type: 'start_recording', sample_rate_hz: 16_000, format: 'wav' });
   if (started.result.type !== 'recording_started') {
@@ -27,6 +28,13 @@ const startDesktopTeamVoice: StartTeamVoice = async signal => {
   return { stop, cancel };
 };
 
+function DesktopSpeechTools(props: BotSpeechSlotProps) {
+  const api = teamAudioApi()?.botVoice?.speech;
+  return api ? <BotSpeechTools {...props} api={api} record={startDesktopTeamVoice} /> : null;
+}
+
 export function DesktopTeamVoice({ children }: { children: ReactNode }) {
-  return <TeamVoiceCapture.Provider value={startDesktopTeamVoice}>{children}</TeamVoiceCapture.Provider>;
+  return <TeamVoiceCapture.Provider value={startDesktopTeamVoice}>
+    <TeamBotSpeech.Provider value={DesktopSpeechTools}>{children}</TeamBotSpeech.Provider>
+  </TeamVoiceCapture.Provider>;
 }

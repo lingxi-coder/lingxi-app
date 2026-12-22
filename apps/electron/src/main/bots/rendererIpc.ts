@@ -149,7 +149,7 @@ function configuration<T>(value: unknown, what: string): T | undefined {
 }
 
 function createRequest(value: unknown): BotCreateRequest {
-  const request = plainObject(value, ['name', 'description', 'persona', 'model', 'permissionMode', 'acceptFrom', 'workspaces', 'sandbox', 'scope', 'autoReply']);
+  const request = plainObject(value, ['name', 'description', 'persona', 'model', 'permissionMode', 'acceptFrom', 'workspaces', 'sandbox', 'scope', 'voice', 'autoReply']);
   const description = optionalText(request['description'], 'description');
   const persona = optionalText(request['persona'], 'persona');
   const model = optionalText(request['model'], 'model');
@@ -158,6 +158,7 @@ function createRequest(value: unknown): BotCreateRequest {
   const bound = workspaces(request['workspaces']);
   const sandbox = configuration<BotSandbox>(request['sandbox'], 'sandbox');
   const scope = configuration<BotScope>(request['scope'], 'scope');
+  const voice = configuration<BotCreateRequest['voice']>(request['voice'], 'voice settings');
   const autoReply = configuration<BotAutoReply>(request['autoReply'], 'automatic reply settings');
   return {
     name: text(request['name'], 'name'),
@@ -169,6 +170,7 @@ function createRequest(value: unknown): BotCreateRequest {
     ...(bound !== undefined ? { workspaces: bound } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(scope !== undefined ? { scope } : {}),
+    ...(voice !== undefined ? { voice } : {}),
     ...(autoReply !== undefined ? { autoReply } : {}),
   };
 }
@@ -192,7 +194,7 @@ function skillAdditions(value: unknown): BotSkillAddition[] {
 }
 
 function updateRequest(value: unknown): BotUpdateRequest {
-  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile', 'skillAdditions']);
+  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'voice', 'autoReply', 'skillProfile', 'skillAdditions']);
   const name = optionalText(request['name'], 'name');
   const description = optionalText(request['description'], 'description');
   const model = request['model'] === null ? null : optionalText(request['model'], 'model');
@@ -202,6 +204,7 @@ function updateRequest(value: unknown): BotUpdateRequest {
   const bound = workspaces(request['workspaces']);
   const sandbox = configuration<BotSandbox>(request['sandbox'], 'sandbox');
   const scope = configuration<BotScope>(request['scope'], 'scope');
+  const voice = configuration<BotCreateRequest['voice']>(request['voice'], 'voice settings');
   const autoReply = configuration<BotAutoReply>(request['autoReply'], 'automatic reply settings');
   return {
     ...(name !== undefined ? { name } : {}),
@@ -215,6 +218,7 @@ function updateRequest(value: unknown): BotUpdateRequest {
     ...(bound !== undefined ? { workspaces: bound } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(scope !== undefined ? { scope } : {}),
+    ...(voice !== undefined ? { voice } : {}),
     ...(autoReply !== undefined ? { autoReply } : {}),
   };
 }
@@ -252,6 +256,7 @@ export function botUi(record: BotRecord, lastActivityAt?: number): BotUi {
     })),
     sandbox: { enabled: record.sandbox.enabled, allowedDomains: [...record.sandbox.allowedDomains] },
     scope: { localApps: [...record.scope.localApps], datasets: record.scope.datasets.map((dataset) => ({ ...dataset })) },
+    ...(record.voice ? { voice: structuredClone(record.voice) } : {}),
     autoReply: {
       ...record.autoReply,
       keywords: [...record.autoReply.keywords],
@@ -279,6 +284,11 @@ export class BotsUi {
   /** The Bot a session is the chat of, in whichever of the Bot's folders it works. */
   botIdOfSession(ref: { projectPath: string; sessionId: string }): string | undefined {
     return this.deps.service.botIdForSession(ref);
+  }
+
+  replyPreferences(id: string) {
+    const { revision, voice, name } = this.deps.service.get(id);
+    return { revision, voice, name };
   }
 
   /** The Bot's own working directory; absent for anything that is not a Bot's id. */

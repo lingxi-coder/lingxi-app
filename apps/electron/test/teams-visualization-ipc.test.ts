@@ -5,6 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import type { DesktopTeamsApi } from '../../../packages/teams';
+import { DesktopRoomMedia } from '../src/main/teams/roomMedia';
 import { isVisualizationRead } from '../src/shared/teamVisualizationRead';
 import { desktopTeamsApi } from '../src/renderer/bridge/desktopTeamsApi';
 
@@ -55,6 +56,7 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
   const ipcMain = { handle: (_: string, handler: Handler) => { handle = handler; }, removeHandler() {} };
   vm.runInNewContext(source, { exports: exported, Error, AbortController, require(id: string) {
     if (id === 'electron') return { ipcMain };
+    if (id === './roomMedia.js') return { DesktopRoomMedia };
     if (id.includes('teamVisualizationRead')) return { isVisualizationRead };
     if (id.includes('datasetTasks')) return {};
     throw new Error(id);

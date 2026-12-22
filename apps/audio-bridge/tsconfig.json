@@ -1,0 +1,17 @@
+{
+  "extends": "../electron/tsconfig.node.json",
+  "compilerOptions": {
+    "composite": false,
+    "types": ["node"],
+    "paths": {
+      "electron": ["./node_modules/electron/electron.d.ts"],
+      "@lingxi/bridge-client": ["./node_modules/@lingxi/bridge-client/dist/index.d.ts"],
+      "@lingxi/bridge-client/remote": ["./node_modules/@lingxi/bridge-client/dist/remote.d.ts"],
+      "firebase/*": ["./node_modules/firebase/*"]
+    },
+    "typeRoots": ["../electron/node_modules/@types"],
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "test/team-room.emulator.test.ts", "test/round.test.ts", "test/room-runtime.ts", "test/hosted-room.ts", "test/electron/main.ts"]
+}

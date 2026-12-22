@@ -779,7 +779,7 @@ final class TeamsWorkspace {
             }
             guard let mime = TeamAttachments.type(name: item.name, declared: item.type) else { continue }
             let file = TeamDraftFile(uploadId: UUID().uuidString, name: name, mime: mime, byteLength: item.data.count,
-                                     voicePreview: mime == "audio/wav" ? item.data : nil, channelGeneration: admission)
+                                     voicePreview: mime == "audio/wav" ? item.data : nil, voiceMessage: item.voiceMessage, channelGeneration: admission)
             draftFiles[key, default: []].append(file)
             startUpload(file, data: item.data, in: key, conversationID: conversationID, model: model)
         }
@@ -834,7 +834,7 @@ final class TeamsWorkspace {
                     throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
                 }
                 try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime,
-                                       data: data, channelGeneration: file.channelGeneration) { sent in
+                                       data: data, channelGeneration: file.channelGeneration, voiceMessage: file.voiceMessage) { sent in
                     self?.updateFile(id, in: key) { $0.sent = sent }
                 }
                 try Task.checkCancellation()
@@ -909,6 +909,7 @@ final class TeamsWorkspace {
                 let data = try await TeamCommandFiles.shared.attachmentSource(uid: uid, id: source.uploadId)
                 let file = TeamDraftFile(uploadId: UUID().uuidString, name: source.name, mime: source.mime,
                                          byteLength: data.count, voicePreview: source.mime == "audio/wav" ? data : nil,
+                                         voiceMessage: source.mime == "audio/wav" && source.voiceMessage == true,
                                          channelGeneration: admission)
                 recovered.append(file)
                 try await TeamCommandFiles.shared.storeAttachmentSource(data, uid: uid, id: file.uploadId)

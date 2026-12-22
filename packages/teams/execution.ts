@@ -231,16 +231,17 @@ export interface MemberExecutionPayloads {
   listSharedBots: { after?: string; sharedBotId?: string; sharedBotIds?: string[] };
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
-  submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };
+  submit: { voiceTurn?: true; channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };
   listChatSchedules: ChatScheduleQuery;
   changeChatSchedule: ChatScheduleChange;
-  createUpload: { channelGeneration?: number; conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
+  createUpload: { voiceMessage?: true; channelGeneration?: number; conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
   putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
   readAttachmentParts: { attachmentId: string; index: number; metadataOnly?: true };
   /** The sender takes a file back out of a sent message. */
+  retryReplyVoice: { taskId: string; changeId: string };
   revokeAttachment: { channelGeneration?: number; attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };
   deleteSharedBot: { sharedBotId: string; expectedRevision: number };

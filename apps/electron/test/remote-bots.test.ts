@@ -75,7 +75,7 @@ function row(uuid: string, modified: string, extra: Partial<ProjectSessionCatalo
 }
 
 /** Bots, the policy and the gateway over fake runtimes, wired the way `index.ts` wires them. */
-function world(t: { after(fn: () => void): void }, options: { ordinary?: boolean } = {}) {
+function world(t: { after(fn: () => void): void }, options: { ordinary?: boolean; liveVoice?: NonNullable<Parameters<typeof gatewayFixture>[0]>['liveVoice'] } = {}) {
   const f = botFixture(t);
   const flags = { computer: true, veto: false, failNew: undefined as Error | undefined };
   const hooks: { list?: () => void } = {};
@@ -92,6 +92,7 @@ function world(t: { after(fn: () => void): void }, options: { ordinary?: boolean
     decided: [] as Array<[string, string, string]>,
   };
   const fx = gatewayFixture({
+    liveVoice: options.liveVoice,
     bots: () => service,
     botFolders: () => ({
       projects: () => desktop.projects,
@@ -681,6 +682,39 @@ test('a chat that works in a folder the Bot was given is listed in its chats and
 // ─────────────────────────────────────────────────────────────────────────────
 // Using a chat
 // ─────────────────────────────────────────────────────────────────────────────
+
+test('Bot voice requires the active paired WebRTC viewer, an enabled Bot and the attached foreground chat',async t=>{
+  const sessions:string[]=[];
+  const w=world(t,{liveVoice:{
+    async receive(endpoint) {
+      if (!endpoint.current()) throw Error('not admitted');
+      sessions.push(endpoint.session);
+      endpoint.publish({type:'probe-test'});
+      return {ok:true};
+    },
+    close(){},
+  }});
+  const bot=w.bot('Voice',{remote:true});
+  w.transcript(bot,SESSION_A);
+  const frame={session_id:SESSION_A,command:{action:'probe',ticket:'test-ticket-voice1'}};
+  const call=()=>w.call('bot.voice',frame);
+  Object.assign(w.aware.viewer,{account_uid:'fixture'});
+  await w.call('session.attach',{session_id:SESSION_A});
+  await assert.rejects(call());
+  Object.assign(w.aware.viewer,{directAudio:true});
+  await assert.rejects(call());
+  await w.call('session.presence',{session_id:SESSION_A,foreground:true});
+  await assert.rejects(w.call('bot.voice',{...frame,device:'forged'}));
+  await assert.rejects(w.call('bot.voice',{...frame,session_id:SESSION_B}));
+  assert.deepEqual(await call(),{ok:true});
+  assert.deepEqual(w.aware.channel.of('bot.voice.event'),[{type:'probe-test'}]);
+  await w.call('session.presence',{session_id:SESSION_A,foreground:false});
+  await assert.rejects(call());
+  await w.call('session.presence',{session_id:SESSION_A,foreground:true});
+  await w.patch(bot,{remote:false});
+  await assert.rejects(call());
+  assert.deepEqual(sessions,[SESSION_A]);
+});
 
 test('a Bot-aware viewer attaches to a chat, sends prompts, answers questions and stops turns like in any session', async (t) => {
   const w = world(t);

@@ -448,6 +448,25 @@ struct TeamComposerView: View {
                 .id(conversationID)
             Spacer(minLength: 4)
             if canSendMedia && !listening {
+                if ["group","channel"].contains(conversation.kind), !model.offline, !model.revoked,
+                   availabilityBlock == nil, model.selected == conversation.id {
+                    let member = conversation.channelMemberGenerations["user:" + context.uid]
+                    TeamRoomButton(enabled: !busy && !voiceBusy && !preparingFiles) { join in
+                        try await model.roomRequest(conversation.id, channel: conversation.kind == "channel" ? member : nil, join: join)
+                    }.id("\(context.uid):\(model.cache?.teamId ?? ""):\(model.cache?.generation ?? 0):\(conversation.id):\(member ?? 0)")
+                }
+                let targets = TeamBotSelection.targets(in: conversation, selected: Set(draft.targets))
+                if targets.count == 1, let target = targets.first, let card = context.bots.first(where: { $0.sharedBotId == target && $0.selectable }),
+                   !model.offline, !model.revoked, availabilityBlock == nil, model.selected == conversation.id {
+                    BotSpeechButton(name: card.name, enabled: !busy && !voiceBusy && !preparingFiles,
+                        room: TeamsComposeLogic.messageBytes - bytes - (draft.text.isEmpty ? 0 : 1),
+                        port: conversation.kind == "bot_dm" ? .team(model, id: conversation.id, bot: target, busy: busy) : nil) { body in
+                        let n = draft.text.utf16.count
+                        let addition = (n == 0 ? "" : "\n") + body
+                        applyReplacement(draft.text + addition, range: n..<n, insertedLength: addition.utf16.count)
+                        selection = NSRange(location: n + addition.utf16.count, length: 0)
+                    }.id("\(context.uid):\(model.cache?.teamId ?? ""):\(model.cache?.generation ?? 0):\(conversation.id):\(target)")
+                }
                 TeamVoiceButton(disabled: busy || preparingFiles || files.count >= TeamAttachments.messageFiles, onBusy: { voiceBusy = $0 }) { voice in
                     onChooseFiles?([voice])
                 }

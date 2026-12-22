@@ -3,6 +3,8 @@ import type { DatasetBindingDraft, DatasetBotScope } from '../../../../../packag
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import type { DataProviders } from './dataProviders.js';
 import { scheduledDatasetProgram, taskRecipeDigest, teamBotDatasetKey, type DatasetTaskHost } from './datasetTasks.js';
+import {DesktopRoomMedia} from './roomMedia.js';
+import type {RoomMedia,VoiceResponse} from '../../../../../packages/teams/index.js';
 import type { TeamsService } from './service.js';
 import type { ScheduledTaskService } from '../scheduled.js';
 
@@ -17,6 +19,7 @@ function botScope(input: Partial<DatasetBotScope>): DatasetBotScope {
 export function installTeamsIpc(service: TeamsService, windows: () => readonly BrowserWindow[], providers?: DataProviders, taskHost?: DatasetTaskHost,
   schedules?: ScheduledTaskService): () => void {
   const channel = 'lingxi:teams';
+  const media=new DesktopRoomMedia();
   const senders = new Map<number, () => void>();
   const reads = new Map<string, AbortController>();
   const trackSender = (sender: BrowserWindow['webContents']) => {
@@ -24,6 +27,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
     if (senders.has(senderId)) return;
     const prefix = `${senderId}:`;
     const release = () => {
+      media.clear(senderId);
       service.releaseMessageWatches(prefix);
       service.releaseRosterWatches(prefix);
       for (const [key, read] of reads) if (key.startsWith(prefix)) {
@@ -126,6 +130,20 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           value = await service.historyPage(command.uid,command.scope as Parameters<TeamsService['historyPage']>[1],
             command.conversationId as string, command.beforeSeq as number);
           break;
+        case 'teamVoice': {
+          const request=command.request as Record<string,unknown>;
+          if (request?.action!=='capabilities' && request?.action!=='joinRoom') throw new Error('INVALID_INPUT');
+          const result=await service.voiceSeat<VoiceResponse>(command.uid,request);
+          if(event.sender.isDestroyed()||event.senderFrame!==event.sender.mainFrame)throw Error('INVALID_SESSION');
+          trackSender(event.sender);
+          value=media.issue(event.sender.id,command.uid,result,service.voiceSession(command.uid));
+          break;
+        }
+        case 'roomMedia': {
+          media.handle(event.sender.id,command.uid,command.request as RoomMedia,
+            frame=>event.sender.send('lingxi:teams:room-frame',frame));
+          break;
+        }
         case 'datasets': {
           if (!command.request || typeof command.request !== 'object' || Array.isArray(command.request)) throw new Error('INVALID_INPUT');
           const request = command.request as Record<string, unknown>;
@@ -243,7 +261,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
       return { error: code };
     }
   });
-  const stop = service.onChanged(event => { for (const target of windows()) if (!target.isDestroyed()) target.webContents.send('lingxi:teams:changed', event); });
+  const stop = service.onChanged(event => { if(event?.invalidated)media.reconcile(); for (const target of windows()) if (!target.isDestroyed()) target.webContents.send('lingxi:teams:changed', event); });
   const stopSnapshots = service.onMessageSnapshot(event => {
     const [senderId, leaseId] = event.leaseId.split(':');
     for (const target of windows()) if (!target.isDestroyed() && String(target.webContents.id) === senderId) target.webContents.send('lingxi:teams:snapshot', { leaseId, snapshot: event.snapshot });
@@ -262,6 +280,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
   return () => {
     for (const read of reads.values()) read.abort();
     reads.clear();
+    media.clear();
     for (const release of senders.values()) release();
     senders.clear();
     stopRosters(); stopSnapshots(); stopMessages(); stop();

@@ -68,6 +68,7 @@ const MAX_ATTACHMENTS_PER_VIEWER = 8;
 const UNTITLED = 'Untitled session';
 
 export interface SessionGatewayDeps {
+  liveVoice?: Pick<import('../audio/accountCalls.js').AccountCalls, 'receive' | 'close'>;
   desktop?: { receive(viewer: RemoteViewer, params: unknown, channel: RemoteViewerChannel): unknown; close(viewer: RemoteViewer): void };
   runtimes: RemoteRuntimes;
   policy: Pick<RemotePolicy, 'enabledSessions' | 'find' | 'wasEnabled' | 'onChange' | 'botChat'>;
@@ -169,6 +170,29 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     const state = this.stateOf(viewer, channel);
     const params = rawParams === undefined ? {} : rawParams;
     switch (method) {
+      case 'bot.voice': {
+        const relay = this.deps.liveVoice;
+        if (!relay || !viewer.directAudio || !viewer.account_uid || !viewer.bot_aware || !params ||
+            typeof params !== 'object' || Object.keys(params).length !== 2) throw new RemoteRpcError('forbidden', 'Bot voice unavailable');
+        const session = this.sessionIdOf(params);
+        const command = (params as Json).command;
+        const identity = {uid:viewer.account_uid,device:viewer.device_id,connection:viewer.conn_id,
+          label:viewer.device_name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').slice(0,80),session};
+        // Device teardown can finish after session.detach. Only the original
+        // connection and ticket may acknowledge closure. No new route or input.
+        if ((command as Json | null)?.action === 'end') {
+          try { return await relay.receive({...identity,current:()=>false,publish:()=>{}},command); }
+          catch { throw new RemoteRpcError('forbidden','Bot voice unavailable'); }
+        }
+        const runtime = this.attachedRuntime(state, params);
+        const attachment = state.attached.get(session);
+        const current = () => !this.disposed && !state.closed && this.viewers.get(viewer.conn_id) === state &&
+          state.attached.get(session) === attachment && !!attachment?.attachment.foreground && !attachment.attachment.isClosed &&
+          !!this.deps.policy.botChat(session)?.reachable && this.actionRuntime(state, params) === runtime;
+        try {
+          return await relay.receive({...identity,current,publish:packet=>channel.notify('bot.voice.event',packet)},command);
+        } catch { throw new RemoteRpcError('forbidden','Bot voice unavailable'); }
+      }
       case 'decision.settings':
         return this.deps.commands.decisionSettings(viewer, params, () => {
           if (this.disposed || state.closed) throw new RemoteRpcError('not_approved', 'The Desktop connection was closed.');
@@ -443,6 +467,7 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     const state = this.viewers.get(viewer.conn_id);
     if (state === undefined) return;
     state.closed = true;
+    this.deps.liveVoice?.close(viewer.conn_id);
     this.deps.commands.clearImageTransfers(state);
     state.attaching.clear();
     for (const download of state.downloads.values()) download.controller.abort();
@@ -747,6 +772,7 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     const attached = state.attached.get(sessionId);
     if (attached === undefined) return;
     state.attached.delete(sessionId);
+    this.deps.liveVoice?.close(state.viewer.conn_id,sessionId);
     this.releaseAttachmentFiles(state, sessionId);
     for (const stop of attached.stopMediaListeners) stop();
     attached.attachment.close();
@@ -772,6 +798,7 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     const attached = state.attached.get(sessionId);
     if (attached?.attachment !== attachment) return;
     state.attached.delete(sessionId);
+    this.deps.liveVoice?.close(state.viewer.conn_id,sessionId);
     this.releaseAttachmentFiles(state, sessionId);
     for (const stop of attached.stopMediaListeners) stop();
     if (attached.mediaRouteId !== undefined) {

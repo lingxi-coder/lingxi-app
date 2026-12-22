@@ -33,17 +33,18 @@ import {
   type ModelChoices,
 } from './BotFields';
 import { BotScopeTab } from './BotScopeField';
+import { BotVoiceTab, type BotVoiceBridge } from './BotVoiceTab';
 import { BotAutoReplyTab } from './BotAutoReplyField';
 
-export type BotTab = 'routines' | 'tasks' | 'general' | 'persona' | 'memory' | 'skills' | 'folders' | 'permissions' | 'sandbox' | 'scope' | 'autoreply' | 'devices' | 'market';
+export type BotTab = 'routines' | 'tasks' | 'general' | 'persona' | 'memory' | 'skills' | 'folders' | 'permissions' | 'sandbox' | 'scope' | 'autoreply' | 'voice' | 'devices' | 'market';
 
-const TABS: readonly BotTab[] = ['routines', 'tasks', 'general', 'persona', 'memory', 'skills', 'folders', 'devices', 'permissions', 'sandbox', 'scope', 'autoreply', 'market'];
+const TABS: readonly BotTab[] = ['routines', 'tasks', 'general', 'persona', 'memory', 'skills', 'folders', 'devices', 'permissions', 'sandbox', 'scope', 'autoreply', 'voice', 'market'];
 const TAB_ICONS: Record<BotTab, string> = {
   routines: 'clock', tasks: 'summary-list', general: 'sliders', persona: 'user', memory: 'brain',
-  skills: 'bulb', devices: 'topbar-inspector-closed', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', market: 'archive',
+  skills: 'bulb', devices: 'topbar-inspector-closed', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', voice: 'waveform', market: 'archive',
 };
 /** The tabs whose fields are one draft, saved together. */
-const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', 'skills', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply']);
+const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', 'skills', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply', 'voice']);
 
 function tabLabel(tab: BotTab): string {
   switch (tab) {
@@ -58,6 +59,7 @@ function tabLabel(tab: BotTab): string {
     case 'permissions': return tr('bots_tab_permissions');
     case 'sandbox': return tr('bots_tab_sandbox');
     case 'scope': return tr('bots_tab_scope');
+    case 'voice': return tr('bots_tab_voice');
     case 'autoreply': return tr('bots_tab_autoreply');
     case 'market': return tr('bots_market_tab');
   }
@@ -111,7 +113,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   pickFolder(): Promise<{ path: string } | null>;
   style: CSSProperties;
   sessionLoading: boolean;
-  routines: BotRoutinesBridge;
+  routines: BotRoutinesBridge & BotVoiceBridge;
   /** The folders the Bots asked for and the owner has not answered; the page that lists the Bots reads them. */
   requests: BotWorkspaceRequestsController;
   onClose(): void;
@@ -305,6 +307,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
                 </> : null}
                 {tab === 'sandbox' && sandbox ? <BotSandboxField draft={state.draft} problems={problems} availability={sandbox} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
                 {tab === 'scope' ? <BotScopeTab botId={botId} draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'voice' ? <BotVoiceTab bridge={routinesBridge} value={state.draft.voice} disabled={state.save.kind === 'saving'} onChange={(voice) => editor.setDraft({ voice })} /> : null}
                 {tab === 'autoreply' ? <BotAutoReplyTab botId={botId} draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
               </> : null}
               {tab === 'general' ? <button type="button" className="bots-detail-delete" data-variant="danger" disabled={state.save.kind === 'saving'} onClick={() => setDeleting({ busy: false, error: '' })}>{tr('bots_delete')}</button> : null}

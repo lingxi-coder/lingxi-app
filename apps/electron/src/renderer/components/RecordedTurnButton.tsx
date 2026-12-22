@@ -12,7 +12,7 @@ export function RecordedTurnButton({ audio, target: initial, alternate, onSend, 
   target: Destination;
   alternate?: Destination;
   chat?: boolean;
-  onSend: (turn: RecordedTurn, question: string) => void;
+  onSend: (turn: RecordedTurn, question: string, source: 'voice_message' | 'audio_file') => void;
 }) {
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -21,6 +21,7 @@ export function RecordedTurnButton({ audio, target: initial, alternate, onSend, 
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [capturing, setCapturing] = useState(false);
+  const [source, setSource] = useState<'voice_message' | 'audio_file'>('voice_message');
   const [clip, setClip] = useState<Uint8Array<ArrayBuffer>>();
   const [error, setError] = useState(false);
   const [url, setUrl] = useState('');
@@ -79,6 +80,7 @@ export function RecordedTurnButton({ audio, target: initial, alternate, onSend, 
     const { signal } = controller;
     setError(false);
     setBusy(true);
+    setSource(file ? 'audio_file' : 'voice_message');
     setUrl('');
     setClip(undefined);
     try {
@@ -162,7 +164,7 @@ export function RecordedTurnButton({ audio, target: initial, alternate, onSend, 
         {clip && <button type="button" style={{ color: t.accent }} onClick={() => {
           const wav = chat ? clip : voiceReplyWave(clip, target.model);
           close();
-          onSend({ type: 'recorded_turn', ...target, wav }, question.trim());
+          onSend({ type: 'recorded_turn', ...target, wav }, question.trim(), source);
         }}>{title}</button>}
       </div>
     </dialog>, document.body)}

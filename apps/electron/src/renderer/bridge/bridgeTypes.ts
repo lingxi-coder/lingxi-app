@@ -37,6 +37,7 @@ import type {
   NativeAudioCommandResult,
   NativeAudioOperationResponse,
   NativeAudioFlowLease,
+  NativeBotReplyLease,
   NativeAudioSnapshot,
 } from '../../shared/nativeAudio.js';
 import type { NotificationPreferences } from '../../shared/notificationPreferences.js';
@@ -351,8 +352,8 @@ export interface UseBridge {
   copyText(text: string): Promise<void>;
   exportDiagnostics(): Promise<string | null>;
   audioRequest(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
-  audioExecute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | 'settings'): Promise<NativeAudioOperationResponse>;
-  audioCancel(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
+  audioExecute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
+  audioCancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   audioRetainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
   audioFinishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
   refresh(): Promise<void>;

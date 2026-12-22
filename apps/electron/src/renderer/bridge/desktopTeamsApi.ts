@@ -1,3 +1,4 @@
+import {desktopRoomSocket} from './roomMedia';
 import { isVisualizationRead } from '../../shared/teamVisualizationRead.js';
 import { channelNotification } from '../../../../../packages/teams/inbox-preferences';
 import type { InboxController } from '../../../../../packages/inbox/controller';
@@ -82,6 +83,8 @@ export function desktopTeamsApi(
     offerSharedBot: (input) => desktop.offerSharedBot(uid, input),
     acceptSharedBot: (input) => desktop.acceptSharedBot(uid, input),
     openBotMarket: () => desktop.openBotMarket(uid),
+    teamVoice: request => desktop.teamVoice(uid, request),
+    roomSocket: handle => desktopRoomSocket(desktop,uid,handle),
     list: () => desktop.list(uid),
     heartbeat: desktop.heartbeat ? async () => {
       const result = await desktop.heartbeat!(uid);

@@ -23,7 +23,7 @@ import type { DiagnosticBuffer } from '../host-utils.js';
 import type { MicrophonePermissionStatus } from '../../shared/microphoneAccess.js';
 import { offlineVoiceModelById } from '../../shared/voiceModelCatalog.js';
 import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute.js';
-import { audioConfigurationDefaults, normalizeAudioConfiguration, type AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
+import { audioConfigurationDefaults, normalizeAudioConfiguration, resolveAudioLanguage, type AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
 import {
   defaultNativeAudioSnapshot,
   validateNativeAudioCommand,
@@ -204,7 +204,7 @@ export interface NativeAudioManagerOptions {
   isPackaged: boolean;
   resourcesPath: string;
   userDataPath: string;
-  diagnostics: DiagnosticBuffer;
+  diagnostics: Pick<DiagnosticBuffer, 'add'>;
   spawnHelper?: SpawnHelper;
   launchPermissionHelper?: LaunchPermissionHelper;
   verifyPackagedHelper?: VerifyPackagedHelper;
@@ -461,7 +461,9 @@ export class NativeAudioManager {
   private readonly seenAudioIdentities = new Set<string>();
   private readonly audioIdentityHistory: string[] = [];
   private readonly activeRecordingOrigins = new Map<string, ActiveRecordingOrigin>();
-  private readonly uiGenerationByInstance = new Map<string, number>();
+  // Monotonic across UI owners, including one-shot synthesis IDs. Avoid
+  // retaining an entry for every temporary owner after it is gone.
+  private uiGeneration = 0;
   private readonly uiListenOperations = new Map<string, UiListenOperation[]>();
   private readonly uiOperationsByInstance = new Map<string, Set<UiOperationCancellation>>();
   private readonly uiConfigurationPins = new Map<string, { revision: number; configuration: AudioConfigurationV4 }>();
@@ -798,6 +800,38 @@ export class NativeAudioManager {
   onEvent(callback: (event: NativeAudioEvent) => void): () => void {
     this.subscribers.add(callback);
     return () => this.subscribers.delete(callback);
+  }
+
+  /** Approved file segments and call utterances only. Never forward these to
+   * a provider. System recognition must be on-device and previously authorized. */
+  async recognizeBotSegment(samples: Int16Array, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    if (!this.helperPath || this.audioSuspending || samples.length < 1600 || samples.length > 416000) throw new Error('LOCAL_ASR_UNAVAILABLE');
+    const revision = this.suspensionRevision;
+    const configuration = this.opts.getAudioConfiguration?.() ?? audioConfigurationDefaults();
+    const modelId = configuration.recognition.source === 'offline' ? configuration.recognition.offlineModelId : undefined;
+    if (configuration.recognition.source === 'offline' && !modelId) throw new Error('LOCAL_ASR_UNAVAILABLE');
+    const language = resolveAudioLanguage(configuration.language, this.getSnapshot().localeTag);
+    await this.ensureHelper();
+    signal.throwIfAborted();
+    const helper = this.helper;
+    if (!helper || this.audioSuspending || this.suspensionRevision !== revision) throw new Error('LOCAL_ASR_UNAVAILABLE');
+    const id = randomUUID();
+    const cancel = () => this.sendHelperMediaCancel(helper, id);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const pcm = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString('base64');
+      const result = await this.sendHelperEnvelope({ id, kind: 'command',
+        command: { type: 'bot_transcribe', pcm, language, ...(modelId ? { modelId } : {}) } }, null, 45_000);
+      signal.throwIfAborted();
+      if (this.suspensionRevision !== revision || result.type !== 'listening_finished' || !result.transcript?.text) {
+        throw new Error('LOCAL_ASR_FAILED');
+      }
+      return result.transcript.text;
+    } catch {
+      cancel();
+      throw new Error('LOCAL_ASR_FAILED');
+    } finally { signal.removeEventListener('abort', cancel); }
   }
 
   async request(value: unknown): Promise<NativeAudioResponse> {
@@ -1584,10 +1618,8 @@ export class NativeAudioManager {
         }
       }
 
-      const previous = this.uiGenerationByInstance.get(instanceId) ?? 0;
-      if (previous >= Number.MAX_SAFE_INTEGER) throw new Error('desktop UI audio operation sequence is exhausted');
-      const generation = previous + 1;
-      this.uiGenerationByInstance.set(instanceId, generation);
+      if (this.uiGeneration >= Number.MAX_SAFE_INTEGER) throw new Error('desktop UI audio operation sequence is exhausted');
+      const generation = ++this.uiGeneration;
       const capabilities = this.getCapabilities();
       const identity: AudioOperationIdDto = {
         id: randomUUID(),
@@ -1731,6 +1763,14 @@ export class NativeAudioManager {
     try {
       if (uiOperations?.size || hasActiveOwner) {
         await this.endAudioOwner({ type: 'ui', instance_id: instanceId });
+      } else {
+        // A timed-out speak can have left the UI queue before its close
+        // receipt arrived. Retry only identities still owned by this UI.
+        for (const pending of [...this.uncertainAudioRequests.values()]) {
+          if (pending.operation.type === 'speak' && audioOwnerKey(pending.owner) === ownerKey) {
+            await this.cancelAudioRequest(pending.identity);
+          }
+        }
       }
     } finally {
       if (releaseConfigurationPin) this.uiConfigurationPins.delete(instanceId);

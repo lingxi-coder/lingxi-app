@@ -189,6 +189,32 @@ export class SessionController {
   private baseMessages: MessageDto[] = [];
   private firstMessageIndex = 0;
   private records: RemoteSeqRecord[] = [];
+  private readonly voiceListeners = new Set<(packet: unknown) => void>();
+  private readonly voiceDisconnect = new Set<() => void>();
+  private interruptVoice() {
+    for (const close of [...this.voiceDisconnect]) close();
+    this.voiceListeners.clear();
+    this.voiceDisconnect.clear();
+  }
+  readonly liveVoice = {
+    request: (command: Record<string,unknown>) => {
+      if (command.action !== 'end') {
+        this.requireConversation();
+        if (!this.active || !this.foreground) throw new Error('VOICE_INACTIVE');
+      } else if (!this.connected()) throw new Error('VOICE_DISCONNECTED');
+      return this.io.request('bot.voice', {session_id: this.sessionId, command},
+        command.action === 'start' ? { timeoutMs: 45000 } : undefined);
+    },
+    listen: (listener: (packet: unknown) => void, disconnected?: () => void) => {
+      this.voiceListeners.add(listener);
+      if (disconnected) this.voiceDisconnect.add(disconnected);
+      return () => {
+        this.voiceListeners.delete(listener);
+        if (disconnected) this.voiceDisconnect.delete(disconnected);
+      };
+    },
+  };
+  voicePacket(packet: unknown) { for (const listener of this.voiceListeners) listener(packet); }
   private builder = new TranscriptBuilder();
   private assembly: SnapshotAssembly | undefined;
   private pendingSnapshot: { assembly: SnapshotAssembly; end: SnapshotEnd } | undefined;
@@ -227,6 +253,7 @@ export class SessionController {
   };
 
   private commit(change: Partial<SessionState>): void {
+    if (change.status && change.status !== 'live') this.interruptVoice();
     this.current = { ...this.current, ...change };
     if (this.approvalResponse === 'consumed') {
       this.current = { ...this.current, pending: { ...this.current.pending, permissions: [] } };
@@ -308,6 +335,7 @@ export class SessionController {
   deactivate(): void {
     if (!this.active) return;
     this.active = false;
+    this.interruptVoice();
     this.attachId += 1;
     this.clearPreview();
     this.invalidateHistory();
@@ -394,6 +422,7 @@ export class SessionController {
   /** Tell the desktop whether this browser is looking at the session (it uses this to decide about notifications). */
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
+    if (!foreground) this.interruptVoice();
     if (this.current.status === 'live' && !isTeamApproval(this.sessionId)) this.sendPresence();
   }
 
@@ -676,6 +705,43 @@ export class SessionController {
 
   private updateOutgoing(id: string, change: Partial<OutgoingPrompt>): void {
     this.commit({ outgoing: this.current.outgoing.map((entry) => (entry.id === id ? { ...entry, ...change } : entry)) });
+  }
+
+  async submitVoice(text: string, id: string) {
+    this.requireConversation();
+    const { pending, turn, transcript } = this.current;
+    if (turn.running || transcript.conversation.running || pending.permissions.length || pending.questions.length
+      || pending.computer_access.length || !text.trim() || text.trim().startsWith('/') || new TextEncoder().encode(text).length > 8192)
+      throw new Error('VOICE_UNAVAILABLE');
+    const receipt = await this.io.request('prompt.send', { session_id: this.sessionId, text, client_request_id: id });
+    if (!Number.isSafeInteger(receipt.turn_id)) throw new Error('NO_RECEIPT');
+    return receipt.turn_id;
+  }
+
+  // Bind speech to the acknowledged turn. Never voice intermediate tool text,
+  // the previous reply or an unrelated turn when another device sends a prompt.
+  voiceResult(turn: number): string | null | undefined {
+    if (this.current.turn.running && this.current.turn.turn_id === turn) return undefined;
+    let active = false, reply = '';
+    for (const { record } of this.records) {
+      if (record.type === 'prompt' && active && record.turn_id !== turn) return null;
+      if (record.type !== 'event') continue;
+      const event = record.event;
+      if (event.type === 'turn_started') {
+        if (active) return null;
+        active = event.turn_id === turn;
+      } else if (active && event.type === 'message_complete') {
+        const message = event.message;
+        reply = !record.truncated && message?.role === 'assistant' ? message.blocks.map(b => b.type === 'text' ? b.text : '').join('').trim() : '';
+      } else if (active && event.type === 'turn_ended') return event.outcome.type === 'end_turn' ? reply : null;
+    }
+    return undefined;
+  }
+
+  async cancelVoice(turn: number) {
+    this.requireConversation();
+    if (!this.current.turn.running || this.current.turn.turn_id !== turn) throw new Error('TURN_CHANGED');
+    await this.command('turn.cancel', { session_id: this.sessionId, turn_id: turn });
   }
 
   async cancelTurn(): Promise<void> {
@@ -1364,6 +1430,9 @@ export class RemoteClient {
         break;
       case 'session.snapshot':
         controller.handleSnapshot(body as unknown as SessionSnapshotParams);
+        break;
+      case 'bot.voice.event':
+        controller.voicePacket(body);
         break;
       case 'session.event':
         controller.handleEvent({ seq: body['seq'] as number, record: body['record'] as RemoteSeqRecord['record'] });

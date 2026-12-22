@@ -497,7 +497,11 @@ enum TeamExecutionContract {
             }
         case "submit":
             // A message that asks Bots, carries files, or both.
-            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone"])
+            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone", "voiceTurn"])
+            if let voice = payload["voiceTurn"] {
+                guard payload.count == 6, let flag = voice as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+                      (payload["targets"] as? [String])?.count == 1, validCallText(payload["text"] as? String ?? "") else { try fail() }
+            }
             if let mode = payload["channelMode"] { guard let mode = mode as? String, ["chat", "posts"].contains(mode) else { try fail() } }
             for key in ["conversationId", "messageId", "changeId"] { try id(key) }
             let files = payload["attachments"] != nil
@@ -511,7 +515,11 @@ enum TeamExecutionContract {
             guard let text = payload["text"] as? String, files || !text.isEmpty, text.utf8.count <= 8192,
                   validFormats(payload["formats"], text: text), validMentions(payload["mentionEntities"], text: text) else { try fail() }
         case "createUpload":
-            try shape(["conversationId", "uploadId", "name", "mime", "byteLength", "sha256"], ["channelGeneration"]); try id("conversationId"); try id("uploadId")
+            try shape(["conversationId", "uploadId", "name", "mime", "byteLength", "sha256"], ["channelGeneration", "voiceMessage"]); try id("conversationId"); try id("uploadId")
+            if let voice = payload["voiceMessage"] {
+                guard let flag = voice as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+                      payload["mime"] as? String == "audio/wav" else { try fail() }
+            }
             guard let name = payload["name"] as? String, name == TeamAttachments.name(name),
                   let mime = payload["mime"] as? String, TeamAttachments.types.contains(mime),
                   let length = integer(payload["byteLength"], minimum: 1), length <= Double(TeamAttachments.fileBytes),
@@ -528,8 +536,13 @@ enum TeamExecutionContract {
             }
         case "finalizeUpload", "cancelUpload": try shape(["uploadId"]); try id("uploadId")
         case "readAttachmentParts":
-            try shape(["attachmentId", "index"]); try id("attachmentId")
+            try shape(["attachmentId", "index"], ["metadataOnly"]); try id("attachmentId")
             guard let index = integer(payload["index"], minimum: 0), index < Double(TeamAttachments.maxParts) else { try fail() }
+            if let metadata = payload["metadataOnly"] {
+                guard let flag = metadata as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                      flag.boolValue, index == 0 else { try fail() }
+            }
+        case "retryReplyVoice": try shape(["taskId", "changeId"]); try id("taskId"); try id("changeId")
         case "revokeAttachment": try shape(["attachmentId", "changeId"], ["channelGeneration"]); try id("attachmentId"); try id("changeId")
         case "createConversation":
             try shape(["conversationId", "kind", "title", "participantUids", "sharedBotIds"]); try id("conversationId"); try ids("sharedBotIds")

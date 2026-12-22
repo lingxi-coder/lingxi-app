@@ -51,6 +51,7 @@ struct IOSMediaPlaybackReceiptLedger {
 struct IOSRealtimeAudioInputFrame: Sendable {
     let pcm16le: Data
     let capturedAtUnixMs: UInt64
+    var admission: UInt64 = 0
 }
 
 /// The coordinator rejected this attempt before invoking native activation.
@@ -68,12 +69,29 @@ final class IOSRealtimeAudioCallbackFence: @unchecked Sendable {
     private var active = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    func enter() -> Bool {
+    private var enabled = true
+    private var generation: UInt64 = 0
+
+    func setEnabled(_ value: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        guard !closing else { return false }
+        if enabled != value { generation &+= 1; enabled = value }
+    }
+
+    func admits(_ token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !closing && enabled && token == generation
+    }
+
+    func enter() -> Bool { enterGeneration() != nil }
+
+    func enterGeneration() -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closing, enabled else { return nil }
         active += 1
-        return true
+        return generation
     }
 
     func leave() {
@@ -118,6 +136,11 @@ final class IOSRealtimeAudioDevice {
     }
 
     private let coordinator: VoiceAudioSessionCoordinator
+    // Keep the output lease while muted. Suppress new tap conversion and
+    // reject frames buffered or in flight before an input transition.
+    func setBotInputEnabled(_ enabled: Bool) { inputFence?.setEnabled(enabled) }
+    func admitsBotInput(_ frame: IOSRealtimeAudioInputFrame) -> Bool { inputFence?.admits(frame.admission) == true }
+    var botVoiceProcessing: Bool { engine?.inputNode.isVoiceProcessingEnabled == true }
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var lease: VoiceAudioSessionCoordinator.Lease?
@@ -251,7 +274,7 @@ final class IOSRealtimeAudioDevice {
             let callbackFence = IOSRealtimeAudioCallbackFence()
             inputFence = callbackFence
             input.installTap(onBus: 0, bufferSize: 1_024, format: inputFormat) { buffer, when in
-                guard callbackFence.enter() else { return }
+                guard let admission = callbackFence.enterGeneration() else { return }
                 defer { callbackFence.leave() }
                 // AVAudioEngine serializes this node's tap. The converter is
                 // confined to that callback; only immutable Data crosses out.
@@ -280,7 +303,7 @@ final class IOSRealtimeAudioDevice {
                 let capturedAtUnixMs = UInt64(max(0, captureTime * 1_000))
                 if case .dropped = continuation.yield(IOSRealtimeAudioInputFrame(
                     pcm16le: bytes,
-                    capturedAtUnixMs: capturedAtUnixMs
+                    capturedAtUnixMs: capturedAtUnixMs, admission: admission
                 )) {
                     continuation.finish(throwing: AudioServiceFailure.mediaTooLarge)
                 }

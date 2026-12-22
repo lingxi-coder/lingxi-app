@@ -86,6 +86,8 @@ import type { GitApi } from '../shared/git.js';
 import { CH_TERMINAL_REQUEST, CH_TERMINAL_EVENT } from '../shared/terminal.js';
 import type { TerminalApi } from '../shared/terminal.js';
 import type { CronJobDto, SessionUsageContext, SessionUsageRevision } from '@lingxi/bridge-client';
+import { CH_BOT_SPEECH_INPUT } from '../../../../packages/teams/voice-input.js';
+import type { DesktopBotAudio } from '../shared/botVoice.js';
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import type {
   AskUserQuestionRequestDto,
@@ -119,6 +121,7 @@ import type {
   NativeAudioCommandResult,
   NativeAudioEvent,
   NativeAudioFlowLease,
+  NativeBotReplyLease,
   NativeAudioOperationResponse,
   NativeAudioResponse,
 } from '../shared/nativeAudio.js';
@@ -255,12 +258,13 @@ export interface WorkspaceFileSearchResult { files: string[]; directories?: stri
 
 export type Unsubscribe = () => void;
 export interface NativeAudioApi {
+  botVoice: DesktopBotAudio | null;
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
   realtime(command: NativeRealtimeAudioCommand): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
   request(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
-  execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | 'settings'): Promise<NativeAudioOperationResponse>;
-  cancel(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
+  execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
+  cancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   finishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
   onEvent(cb: (event: NativeAudioEvent) => void): Unsubscribe;
 }
@@ -616,6 +620,9 @@ const api: LingxiApi = {
       return () => { closed = true; stop(); void teamsRequest({ type: 'unwatchTeamRoster', uid, leaseId }).catch(() => undefined); };
     },
     historyPage: (uid,scope,conversationId,beforeSeq) => teamsRequest({type:'historyPage',uid,scope,conversationId,beforeSeq}),
+    teamVoice: (uid, request) => teamsRequest({ type:'teamVoice',uid,request }),
+    roomMedia: (uid,request) => teamsRequest({type:'roomMedia',uid,request}),
+    onRoomFrame: callback=>subscribe('lingxi:teams:room-frame',callback),
     datasets: (uid, request, readId) => teamsRequest({ type: 'datasets', uid, request, readId }),
     cancelVisualizationRead: (uid, readId) => teamsRequest({ type: 'cancelVisualizationRead', uid, readId }),
     approveDatasetTask: (uid, draft) => teamsRequest({ type: 'approveDatasetTask', uid, draft }),
@@ -870,6 +877,11 @@ const api: LingxiApi = {
     onGuestEvent: (callback) => subscribe('lingxi:visualization:guestEvent', callback),
   },
   audio: {
+    botVoice: process.platform === 'darwin' ? {
+      speech: request => ipcRenderer.invoke(CH_BOT_SPEECH_INPUT, request),
+      request: (session, command) => ipcRenderer.invoke('lingxi:audio:bot-live', session, command),
+      listen: listener => subscribe('lingxi:audio:bot-live-event', listener),
+    } : null,
     retainFlow: (sessionId, leaseId, retain) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FLOW_LEASE, sessionId, leaseId, retain) as Promise<void>,
     realtime: (command) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command) as Promise<void>,
     onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),    request: (command) => ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command) as Promise<NativeAudioCommandResult>,

@@ -113,9 +113,23 @@ export class PeerHost {
    * {@link link} as soon as this is called, and is released when it rejects.
    */
   answer(connId: string, offerSdp: string, iceUrls: readonly (string | RtcIceServer)[]): Promise<string> {
-    const request = parseMainToPage({ t: 'answer', conn: connId, sdp: offerSdp, ice: [...iceUrls] });
+    return this.negotiate(connId, {t:'answer',conn:connId,sdp:offerSdp,ice:[...iceUrls]});
+  }
+
+  offer(conn: string, ice: readonly (string | RtcIceServer)[]) {
+    return this.negotiate(conn, {t:'offer',conn,ice:[...ice]});
+  }
+
+  accept(conn: string, sdp: string) {
+    const message = parseMainToPage({t:'accept',conn,sdp});
+    if (message?.t !== 'accept' || !this.links.has(conn)) throw new Error('Invalid WebRTC answer');
+    this.post(message);
+  }
+
+  private negotiate(connId: string, message: MainToPage): Promise<string> {
+    const request = parseMainToPage(message);
     if (this.disposed) return Promise.reject(new Error('the peer host is shut down'));
-    if (request?.t !== 'answer') return Promise.reject(new Error('invalid WebRTC answer request'));
+    if (request?.t !== 'answer' && request?.t !== 'offer') return Promise.reject(new Error('invalid WebRTC answer request'));
     if (this.links.has(connId)) return Promise.reject(new Error('this connection already has a peer'));
     if (this.links.size >= MAX_RTC_PEERS) return Promise.reject(new Error('too many peer connections'));
     this.clock.clearTimeout(this.idleTimer);

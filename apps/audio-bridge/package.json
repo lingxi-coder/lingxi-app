@@ -1,0 +1,9 @@
+{
+  "name": "@lingxi/audio-bridge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --import ../../packages/bridge-client/node_modules/tsx/dist/loader.mjs src/run.ts",
+    "test": "node --import ../../packages/bridge-client/node_modules/tsx/dist/loader.mjs --test --test-concurrency=1 test/*.test.ts test/*.test.mjs"
+  }
+}

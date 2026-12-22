@@ -44,6 +44,164 @@
   ],
   "maxRepliesLimit": 5,
   "commands": [
+    {"name": "voice-turn-confirmed", "valid": true, "input": {"schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": "submit", "payload": {"conversationId": "conversation_0001", "messageId": "message_0001", "changeId": "message_0001", "text": "reviewed text", "targets": ["bot_0001"], "voiceTurn": true}}},
+    {"name": "voice-turn-slash", "valid": false, "input": {"schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": "submit", "payload": {"conversationId": "conversation_0001", "messageId": "message_0001", "changeId": "message_0001", "text": " /clear", "targets": ["bot_0001"], "voiceTurn": true}}},
+    {"name": "voice-turn-multiple", "valid": false, "input": {"schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": "submit", "payload": {"conversationId": "conversation_0001", "messageId": "message_0001", "changeId": "message_0001", "text": "reviewed text", "targets": ["bot_0001", "bot_0002"], "voiceTurn": true}}},
+    {"name": "voice-turn-false", "valid": false, "input": {"schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": "submit", "payload": {"conversationId": "conversation_0001", "messageId": "message_0001", "changeId": "message_0001", "text": "reviewed text", "targets": ["bot_0001"], "voiceTurn": false}}},
+    {"name": "voice-turn-unreviewed", "valid": false, "input": {"schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": "submit", "payload": {"conversationId": "conversation_0001", "messageId": "message_0001", "changeId": "message_0001", "text": "reviewed text", "targets": ["bot_0001"], "voiceTurn": true, "transcript": "private"}}},
+    {
+      "name": "voice-authorize",
+      "valid": true,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "readAttachmentParts",
+        "payload": {
+          "attachmentId": "attachment_001",
+          "index": 0,
+          "metadataOnly": true
+        }
+      }
+    },
+    {
+      "name": "wrong-voice-page",
+      "valid": false,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "readAttachmentParts",
+        "payload": {
+          "attachmentId": "attachment_001",
+          "index": 1,
+          "metadataOnly": true
+        }
+      }
+    },
+    {
+      "name": "invalid-voice-grant",
+      "valid": false,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "readAttachmentParts",
+        "payload": {
+          "attachmentId": "attachment_001",
+          "index": 0,
+          "metadataOnly": 1
+        }
+      }
+    },
+    {
+      "name": "recorded-voice",
+      "valid": true,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "createUpload",
+        "payload": {
+          "conversationId": "chat_0001",
+          "uploadId": "upload_0001",
+          "name": "test.wav",
+          "mime": "audio/wav",
+          "byteLength": 204,
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "voiceMessage": true
+        }
+      }
+    },
+    {
+      "name": "invalid-origin",
+      "valid": false,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "createUpload",
+        "payload": {
+          "conversationId": "chat_0001",
+          "uploadId": "upload_0001",
+          "name": "test.wav",
+          "mime": "text/plain",
+          "byteLength": 204,
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "voiceMessage": true
+        }
+      }
+    },
+    {
+      "name": "invalid-recording-marker",
+      "valid": false,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "createUpload",
+        "payload": {
+          "conversationId": "chat_0001",
+          "uploadId": "upload_0001",
+          "name": "test.wav",
+          "mime": "audio/wav",
+          "byteLength": 204,
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "voiceMessage": 1
+        }
+      }
+    },
+    {
+      "name": "retry-voice",
+      "valid": true,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "retryReplyVoice",
+        "payload": {
+          "taskId": "task_000001",
+          "changeId": "change_000001"
+        }
+      }
+    },
+    {
+      "name": "retry-voice-redirection",
+      "valid": false,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "retryReplyVoice",
+        "payload": {
+          "taskId": "task_000001",
+          "changeId": "change_000001",
+          "text": "other"
+        }
+      }
+    },
+    {
+      "name": "retry-voice-missing-version",
+      "valid": false,
+      "input": {
+        "schemaVersion": 1,
+        "commandId": "command_0001",
+        "teamId": "team_0001",
+        "generation": 1,
+        "action": "retryReplyVoice",
+        "payload": {
+          "taskId": "task_000001"
+        }
+      }
+    },
     {
       "name": "valid-listSharedBots",
       "valid": true,

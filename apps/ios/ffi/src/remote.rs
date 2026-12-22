@@ -390,6 +390,43 @@ impl IosRemoteControlClient {
         self.inner.dismiss_prompt(session_id, prompt_id).await
     }
 
+    /// Remote Bot live audio uses its own bounded mailbox. No audio bytes or
+    /// consent events enter the transcript, resumption cursor or prompt outbox.
+    pub async fn bot_voice(
+        &self,
+        session_id: String,
+        command_json: String,
+    ) -> Result<String, RemoteFfiError> {
+        self.inner.bot_voice(session_id, command_json).await
+    }
+
+    /// Submit only reviewed text and return the host-issued receipt.
+    pub async fn submit_voice(
+        &self,
+        session_id: String,
+        text: String,
+    ) -> Result<u64, RemoteFfiError> {
+        self.inner.submit_voice(session_id, text).await
+    }
+
+    /// Read this turn only, on a session update. Never fetch history or start a watch.
+    pub fn voice_result(
+        &self,
+        session_id: String,
+        turn_id: u64,
+    ) -> Result<Option<String>, RemoteFfiError> {
+        self.inner.voice_result(session_id, turn_id)
+    }
+
+    /// Reject cancellation if another turn has taken its place.
+    pub async fn cancel_voice(
+        &self,
+        session_id: String,
+        turn_id: u64,
+    ) -> Result<(), RemoteFfiError> {
+        self.inner.cancel_voice(session_id, turn_id).await
+    }
+
     /// Cancel the running turn.
     pub async fn cancel_turn(&self, session_id: String) -> Result<(), RemoteFfiError> {
         self.inner.cancel_turn(session_id).await

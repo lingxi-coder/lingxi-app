@@ -13,7 +13,9 @@ import { DiagnosticBuffer } from '../src/main/host-utils';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { HostController } from '../src/main/host';
 import { SettingsStore } from '../src/main/settings';
-import { CH_NATIVE_AUDIO_FLOW_LEASE, CH_NATIVE_AUDIO_OPERATION } from '../src/shared/nativeAudio';
+import { CH_REALTIME_AUDIO_COMMAND } from '../src/shared/realtimeAudio';
+import { CH_BOT_SPEECH_INPUT } from '../../../packages/teams/voice-input';
+import { CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FLOW_LEASE, CH_NATIVE_AUDIO_OPERATION } from '../src/shared/nativeAudio';
 
 class Helper extends EventEmitter {
   readonly stdout = new PassThrough(); readonly stderr = new PassThrough(); readonly stdin = new PassThrough();
@@ -71,7 +73,7 @@ async function uiOwnerFixture(audio: NativeAudioManager) {
   const event = { sender, senderFrame: frame };
   const lease = (retain: boolean) => handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!(event, sessionId, leaseId, retain);
   const listen = () => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined, { sessionId, leaseId });
-  return { runtime, lease, listen, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
+  return { runtime, lease, listen, host, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 function answerClose(helper: Helper, command: any, overrides: Record<string, unknown> = {}) {
@@ -79,6 +81,110 @@ function answerClose(helper: Helper, command: any, overrides: Record<string, unk
     owner: command.command.owner, ...overrides };
   helper.stdout.write(`${JSON.stringify({ id: command.id, type: 'response', result: { type: 'close_receipt', snapshot: snapshot(), closeReceipt } })}\n`);
 }
+
+test('authorized segment goes only to the local helper without acquiring a microphone or returning after cancellation', async () => {
+  const f = await fixture();
+  try {
+    const first = f.manager.recognizeBotSegment(new Int16Array(3200).fill(800), new AbortController().signal);
+    const job = await envelope(f.helper, 1);
+    assert.equal(job.command.type, 'bot_transcribe');
+    assert.equal(Buffer.from(job.command.pcm, 'base64').length, 6400);
+    assert.equal(job.command.owner, undefined);
+    f.helper.stdout.write(JSON.stringify({ id: job.id, type: 'response', result: {
+      type: 'listening_finished', transcript: { text: 'simulated' }, snapshot: snapshot(),
+    } }) + '\n');
+    assert.equal(await first, 'simulated');
+    const abort = new AbortController();
+    const second = f.manager.recognizeBotSegment(new Int16Array(3200), abort.signal);
+    const started = await envelope(f.helper, 2);
+    abort.abort();
+    const cancel = await envelope(f.helper, 3);
+    assert.equal(cancel.kind, 'media_cancel');
+    assert.equal(cancel.target_id, started.id);
+    f.helper.stdout.write(JSON.stringify({ id: started.id, type: 'response', result: {
+      type: 'listening_finished', transcript: { text: 'late' }, snapshot: snapshot(),
+    } }) + '\n');
+    await assert.rejects(second, /LOCAL_ASR_FAILED/);
+    await assert.rejects(f.manager.request(job.command));
+    assert.ok(f.helper.writes.every(item => !item.request?.operation));
+  } finally { await f.close(); }
+});
+
+test('Bot audio IPC rejects unapproved PCM, non-main frames and unbound native starts', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const input = ui.handlers.get(CH_BOT_SPEECH_INPUT)!;
+    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+    const request = { action:'utterance', id:'simulation-audio-session', pcm: new Int16Array(16000) };
+    await assert.rejects(input({ ...ui.event, senderFrame:{ url:'http://127.0.0.1:4242' } }, request), /unauthorized/);
+    assert.deepEqual(await input(ui.event, request), {status:'expired'});
+    (ui.host as any).botsUi = { botIdOfSession: () => 'test', replyPreferences: () => ({ revision: 1 }) };
+    await assert.rejects(live(ui.event, 'start'), /Invalid realtime audio target/);
+    await (ui.host as any).botSpeechGrants.handle(7, {action:'call', id:'simulated-grant-01'}, {
+      scope: () => 'test', allow: async () => true, recognize: async () => 'unused',
+    });
+    assert.throws(() => ui.lease(true), /Audio input busy/);
+    await assert.rejects(ui.handlers.get(CH_NATIVE_AUDIO_OPERATION)!(ui.event,
+      { type: 'start_recording', sample_rate_hz: 16000, format: 'wav' }), /Audio input busy/);
+    assert.equal(f.helper.writes.length, 1);
+  } finally { await ui.close(); await f.close(); }
+});
+
+test('Bot reply IPC binds the active session and stored preferences and never accepts a renderer service override', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const botId = 'Bot0000000000000000001';
+    (ui.host as any).botsUi = { botIdOfSession: () => botId, replyPreferences: () => ({
+      revision: 4, voice: { version: 1, reply: 'voice', rate: 1.25, service: { source: 'system' } },
+    }) };
+    const lease = { kind: 'bot-reply', sessionId: ui.sessionId, botId, botRevision: 4, voiceRevision: 0, playbackId: 'synthetic-1' };
+    const speak = (patch = {}, override?: unknown, type = 'speak') => ui.handlers.get(CH_NATIVE_AUDIO_OPERATION)!(
+      ui.event, { type, text: 'synthetic fixture', rate: 2 }, undefined, override, { ...lease, ...patch });
+    for (const patch of [{ botRevision: 3 }, { botId: 'other' }, { sessionId: 'other' }, { voiceRevision: 2 }, { accountScope: 'other' }]) {
+      await assert.rejects(speak(patch), /Bot playback/);
+    }
+    await assert.rejects(speak({}, audioConfigurationDefaults()), /Bot playback/);
+    await assert.rejects(speak({}, undefined, 'listen'), /Bot playback/);
+    assert.equal(f.helper.writes.length, 1);
+    const playback = speak();
+    const request = await envelope(f.helper, 1);
+    assert.equal(request.request.owner.instance_id, 'bot-reply-7');
+    assert.equal(request.request.operation.rate, 1.25);
+    assert.equal(request.configuration.speech.source, 'system');
+    assert.equal(ui.runtime.hasActiveAudio, true);
+    await assert.rejects(speak({ playbackId: 'second' }), /Bot playback/);
+    f.helper.respond(request, { type: 'playback_completed', duration_ms: 20 });
+    assert.equal((await playback).result.type, 'playback_completed');
+  } finally { await ui.close(); await f.close(); }
+});
+
+test('Bot speech timeout keeps its lease through a mismatched receipt, then allows verified release', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const botId = 'Bot0000000000000000001';
+    (ui.host as any).botsUi = { botIdOfSession: () => botId, replyPreferences: () => ({ revision: 1 }) };
+    const lease = { kind: 'bot-reply', sessionId: ui.sessionId, botId, botRevision: 1, voiceRevision: 0, playbackId: 'first' };
+    const play = (playbackId: string) => ui.handlers.get(CH_NATIVE_AUDIO_OPERATION)!(ui.event,
+      { type: 'speak', text: 'synthetic' }, undefined, undefined, { ...lease, playbackId });
+    const cancel = (playbackId: string) => ui.handlers.get(CH_NATIVE_AUDIO_CANCEL)!(ui.event, { ...lease, playbackId });
+    const pending = play('first');
+    const request = await envelope(f.helper, 1);
+    await assert.rejects(cancel('stale'), /no longer owned/);
+    f.helper.respond(request, { type: 'failed', error: { kind: 'timeout', message: 'synthetic timeout' } });
+    assert.equal((await pending).result.type, 'failed');
+    const close = await envelope(f.helper, 2);
+    answerClose(f.helper, close, { context: { ...close.command.closeContext, flight_id: 'old' } });
+    await tick(); await tick();
+    assert.ok(ui.runtime.hasActiveAudio);
+    await assert.rejects(play('next'), /unavailable/);
+    const closing = cancel('first');
+    answerClose(f.helper, await envelope(f.helper, 3));
+    await closing;
+    await tick();
+    await cancel('first');
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { await ui.close(); await f.close(); }
+});
 
 test('UI audio keeps the original runtime after an admitted timeout until the exact close receipt', async () => {
   const f = await fixture(), ui = await uiOwnerFixture(f.manager);

@@ -1,0 +1,72 @@
+.tw-voice-room {
+  color: var(--text, CanvasText);
+  background: var(--surface, Canvas);
+  padding: 22px;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 28px));
+  max-height: 85dvh;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 18px;
+  box-shadow: 0 24px 72px #0003;
+  text-align: start;
+  font: inherit;
+  white-space: normal;
+}
+.tw-voice-room::backdrop {
+  background: #10172466;
+}
+.tw-voice-room :is(header, footer, .tw-voice-members) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tw-voice-room header {
+  justify-content: space-between;
+  font-size: 16px;
+}
+.tw-voice-room :is(h3, p) {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 14px 0 8px;
+}
+.tw-voice-room section {
+  margin-top: 14px;
+  border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  padding: 14px 0 0;
+}
+.tw-voice-room strong {
+  overflow-wrap: anywhere;
+}
+.tw-voice-room footer {
+  position: sticky;
+  bottom: -22px;
+  background: inherit;
+  padding: 18px 0 10px;
+  margin-top: 8px;
+}
+.tw-voice-room button,
+.tw-voice-members span {
+  font: inherit;
+  white-space: normal;
+  color: inherit;
+  border: 0;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  padding: 9px 12px;
+  border-radius: 10px;
+}
+.tw-voice-room button {
+  cursor: pointer;
+  margin: 3px;
+}
+.tw-voice-room button:hover {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.tw-voice-room .tw-voice-end {
+  color: white;
+  background: #b7313a;
+  margin-inline-start: auto;
+}
+.tw-voice-room .tw-voice-end:hover {
+  background: #952329;
+}

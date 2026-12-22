@@ -56,6 +56,9 @@ service cloud.firestore {
     }
     // Collection lists and service sessions use inboxApi, which checks every
     // source at the same snapshot. Watchers receive keys and revisions only.
+    // Active call rendezvous is visible to the signed-in account only.
+    // Mutations and the private host capability remain server-side.
+    match /users/{uid}/voiceState/current { allow get: if isSelf(uid); }
     match /users/{uid}/inbox/{key} { allow get: if isSelf(uid) && activeInboxSource(uid,resource.data.ref); }
     match /users/{uid}/inboxBadges/{shard} { allow read: if isSelf(uid); }
     match /users/{uid}/inboxSignals/{shard} { allow read: if isSelf(uid); }

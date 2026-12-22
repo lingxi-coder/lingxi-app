@@ -107,6 +107,37 @@ async function open(h: Harness): Promise<{ client: RemoteClient; controller: Ses
 
 const live = (controller: SessionController) => waitFor(() => controller.getState().status === 'live', 'the session to go live');
 
+test('live Bot audio is scoped to this foreground subscription and never enters the transcript', async () => {
+  const h = await harness();
+  const {client, controller, conn} = await open(h);
+  try {
+    controller.activate();
+    await live(controller);
+    const before = controller.getState().transcript;
+    const seen: unknown[] = [];
+    let stops = 0;
+    const off = controller.liveVoice.listen(e => seen.push(e), () => { stops++; });
+    const packet = {session_id:SESSION, ticket:'test-ticket-voice1', type:'audio', pcm:'AAA='};
+    await conn().notify('bot.voice.event',{...packet,session_id:'wrong'});
+    await conn().notify('bot.voice.event',packet);
+    await waitFor(()=>seen.length === 1,'one active voice event');
+    assert.deepEqual(seen,[packet]);
+    assert.equal(controller.getState().transcript,before);
+    controller.setForeground(false);
+    assert.equal(stops,1);
+    assert.throws(()=>controller.liveVoice.request({action:'input'}),/VOICE_INACTIVE/);
+    await conn().notify('bot.voice.event',packet);
+    await settle();
+    off();
+    assert.equal(seen.length,1);
+    controller.setForeground(true);
+    controller.liveVoice.listen(()=>{},()=>{stops++;});
+    controller.deactivate();
+    assert.equal(stops,2);
+    assert.throws(()=>controller.liveVoice.request({action:'probe'}),/VOICE_INACTIVE/);
+  } finally { client.dispose(); }
+});
+
 test('a snapshot becomes the same rows the desktop shows, with prompts, extras and the pending set', async () => {
   const h = await harness();
   const { client, controller, script } = await open(h);
@@ -319,6 +350,35 @@ test('question answers use the label, the typed text, or labels joined by commas
     new Map([['Free', '  my own '], ['Pick some', 'R']]),
   );
   assert.deepEqual(answers, { 'Pick one': 'X', 'Pick some': 'P, Q, R', Free: 'my own' });
+});
+
+test('reviewed voice turns use host receipts, final text only and exact cancellation', async () => {
+  const h = await harness();
+  const { controller, script, conn } = await open(h);
+  controller.activate();
+  await live(controller);
+  await assert.rejects(controller.submitVoice('  /clear', 'unsafe'));
+  await assert.rejects(controller.submitVoice('字'.repeat(2731), 'oversize'));
+  const turn = await controller.submitVoice('edited task', 'reviewed-1234');
+  assert.equal(turn, 42);
+  assert.deepEqual(script.calls.filter(c => c.method === 'prompt.send').map(c => c.params),
+    [{ session_id: SESSION, text: 'edited task', client_request_id: 'reviewed-1234' }]);
+  const send = (seq: number, data: object) => conn().notify('session.event', { session_id: SESSION, ...event(seq, data) });
+  await send(1, { type: 'turn_started', turn_id: turn });
+  await send(2, { type: 'text_delta', text: 'partial' });
+  await send(3, { type: 'message_complete', message: message('assistant', 'published') });
+  await waitFor(() => controller.getState().turn.turn_id === turn, 'receipt');
+  assert.equal(controller.voiceResult(turn), undefined);
+  await assert.rejects(controller.cancelVoice(99));
+  await send(4, { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: {
+    total_usd: 0, input_tokens: 0, output_tokens: 0, api_calls: 0, session_duration_secs: 0, formatted: '$0', by_account: [] } });
+  await send(5, { type: 'turn_started', turn_id: 43 });
+  await waitFor(() => controller.getState().turn.turn_id === 43, 'next turn');
+  assert.equal(controller.voiceResult(turn), 'published');
+  await assert.rejects(controller.cancelVoice(turn));
+  await controller.cancelVoice(43);
+  assert.deepEqual(script.calls.filter(c => c.method === 'turn.cancel').map(c => c.params),
+    [{ session_id: SESSION, turn_id: 43 }]);
 });
 
 test('prompts: images only while idle, the echo is matched by turn id, failures can be retried with the same id', async () => {

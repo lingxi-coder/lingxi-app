@@ -19,6 +19,7 @@ import { resolveDesktopAuthoringBinding } from './local-apps/authoring.js';
 import { LocalAppAgentBroker } from './local-apps/agentBroker.js';
 import { LocalAppAgentExecutor } from './local-apps/agentExecutor.js';
 import { LocalAppAgentError } from './local-apps/agentPolicy.js';
+import { confirmVoice, reviewRoomSpeech } from './teams/roomReview.js';
 import { configureNativeLocale, nativeTr, onNativeLocaleChange } from '../shared/nativeLocale.js';
 import { persistInterfaceLocale, restoreInterfaceLocale } from './localePreferences.js';
 import { LOCAL_APP_SCHEME } from '../shared/localApps.js';
@@ -89,11 +90,13 @@ import { LocalAppsGateway } from './remoteControl/localAppsGateway.js';
 import { createRemoteLocalAppsDelegate } from './remoteControl/localAppsBindings.js';
 import { LocalAppRtc } from './local-apps/remoteRtc.js';
 import { PeerHost } from './remoteControl/peerHost.js';
+import { VoiceExchange } from './audio/voiceExchange.js';
 import { createRtcWindow } from './remoteControl/rtcWindow.js';
 import { parseRtcIceServers } from '../shared/remoteRtc.js';
 import { remoteControlConfig } from './remoteControl/config.js';
 import { DEFAULT_STUN_URLS, systemClock } from '@lingxi/bridge-client/remote';
 import type { RemoteControlService } from './remoteControl/RemoteControlService.js';
+import { localTeamVoice } from './teams/replyVoice.js';
 import { ProviderAudioHost } from './audio/providerAudioHost.js';
 import { NativeAudioManager } from './audio/nativeAudioManager.js';
 import { audioConfigurationDefaults } from '../shared/generatedAudioConfiguration.js';
@@ -886,6 +889,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   flushConversationSpaces = host.flushConversationSpaces.bind(host);
   host.attachDailyUsage(dailyUsage);
   host.attachDecision(decisionHost);
+  host.attachVoiceApproval((id, message, detail, signal) => {
+    const parent = id === undefined ? getMainWindow() :
+      [...mainWindows].find(window => !window.isDestroyed() && window.webContents.id === id);
+    return confirmVoice(parent, message, detail, signal);
+  });
   if (providerAccounts) host.attachProviderAccounts(providerAccounts);
   else host.attachUsageService(new DesktopProviderUsage({
     directory: () => sessionCatalog.engineUsageDirectory(),
@@ -957,6 +965,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   host.attachAccountSkills(accountSkills);
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);
+  const callPeers = new PeerHost({
+    createWindow: () => createRtcWindow({preload:join(moduleDirectory,'../preload/remoteRtc.cjs'),load:remoteRtcPage()}),
+  });
+  host.liveVoice.bind(new VoiceExchange(teamsService,callPeers));
+  app.once('will-quit',()=>callPeers.dispose());
   const datasetOrigin = process.env.LINGXI_DATASET_PRODUCT_ORIGIN ?? (staged ? teamsOrigin : undefined);
   if (credentialBroker?.datasetTaskVault && datasetOrigin) {
     datasetTasks = new DatasetTaskHost(join(userData, 'dataset-task-bindings'), datasetOrigin, account,
@@ -1088,6 +1101,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   runtimes.onForegroundChanged(() => desktop.foregroundChanged());
   policy.onChange(() => desktop.revalidate());
   const gateway = new SessionGateway({
+    liveVoice: host.liveVoice,
     desktop,
     files: new RemoteFileStore(join(userData, 'remote-files')),
     runtimes,
@@ -1367,6 +1381,12 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         teamConnector = new TeamConnector({
           datasetTasks: () => datasetTasks,
           service: teamsService, store: teamBotStore,
+          registerVoiceHost:(uid,request)=>teamsService.voiceSeat(uid,request),
+          reviewVoice: (name, reply, signal) => reviewRoomSpeech(getMainWindow(), name, reply, signal),
+          ...(nativeAudio ? { replyVoice: localTeamVoice(nativeAudio, instanceId => {
+            if (!teamBotStore || settings.getAudioConfigurationError()) return;
+            return { global: settings.getPublic().voice ?? audioConfigurationDefaults(), voice: teamBotStore.get(instanceId).voice };
+          }) } : {}),
           privateStore: new TeamPrivateStore(userData, async occurrence => cleanScheduledWork((await teamBinaries()).host, occurrence)),
           binaries: teamBinaries,
           defaultModel: () => settings.getPublic().model,

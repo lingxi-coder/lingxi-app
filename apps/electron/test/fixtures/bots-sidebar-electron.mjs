@@ -192,7 +192,7 @@ try {
   assert.equal(await shown('.bots-page'), false, 'opening the popup does not switch to the Bots page');
   assert.equal(await run(`document.querySelector('${settings}').querySelector('h1').textContent`), 'Bot settings');
   assert.deepEqual(await marked(), ['Bots']);
-  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Controlled devices', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
+  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Controlled devices', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Voice', 'Package & Market'];
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);
   // The sections are a tablist: one tab in the tab order, the selected one, which the panel is labelled by; the arrow keys, Home and End move to a tab and select it.
   const tabs = '.bots-tabs[role="tablist"] [role="tab"]';
@@ -334,6 +334,8 @@ try {
   assert.equal(await run(`getComputedStyle(document.querySelector('.bots-market-grid')).gridTemplateColumns.split(' ').length`), 1);
   await run(`document.querySelector('${tabs}[aria-selected="true"]').focus()`);
   await press('ArrowLeft');
+  await wait(`document.activeElement?.textContent === 'Voice' && document.activeElement.getAttribute('aria-selected') === 'true'`);
+  await press('ArrowLeft');
   await wait(`document.activeElement?.textContent === 'Auto-reply' && document.activeElement.getAttribute('aria-selected') === 'true'`);
   win.setSize(1280, 850);
   await wait(orientation('vertical'));
@@ -379,6 +381,25 @@ try {
     document.querySelector('.bots-reply-approval select').dispatchEvent(new Event('change', { bubbles: true }));
     document.querySelector('.bots-settings-scroll').scrollTop = 9999;`);
   await snapshot('Auto-reply-log');
+  await selectSettingsTab('Voice');
+  const voiceSelect = (index, value) => run(`(() => {
+    const field = document.querySelectorAll('.bots-tabpanel select')[${index}];
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await wait(`document.querySelector('.bots-tabpanel select')?.value === 'follow'`);
+  await voiceSelect(0, 'voice');
+  await voiceSelect(1, '0');
+  await wait(`document.querySelectorAll('.bots-tabpanel select').length === 4`);
+  await voiceSelect(2, '1');
+  await voiceSelect(3, '3');
+  const preview = '.bots-tabpanel .bots-row-actions button:first-child';
+  await click(preview);
+  await wait(`document.querySelector('.bots-tabpanel select').disabled`);
+  await click(preview);
+  await wait(`!document.querySelector('.bots-tabpanel select').disabled`);
+  assert.deepEqual((await calls()).filter(call => call[0] === 'sample'), [['sample', 1.25]]);
+  await snapshot('Voice');
   await selectSettingsTab('Skills');
   const skillSwitch = name => `.bots-skill-selection [role="switch"][aria-label="${name}"]`;
   const enabled = name => run(`document.querySelector('${skillSwitch(name)}').getAttribute('aria-checked') === 'true'`);
@@ -445,7 +466,7 @@ try {
   await wait(`!document.querySelector('${settings}')`);
   const updates = (await calls()).filter(call => call[0] === 'updateBot');
   assert.equal(updates.length, 1);
-  const [, id, revision, patch] = updates[0];
+  const [, id, revision, { voice: savedVoice, ...patch }] = updates[0];
   assert.deepEqual([id, revision, Object.keys(patch).sort()], ['alpha', 1, ['autoReply', 'scope', 'skillAdditions', 'skillProfile']]);
   assert.deepEqual(patch.skillProfile, { mode: 'custom', enabled: ['bundled/document-authoring', 'user/daily-agenda', 'user/release-digest'] });
   assert.deepEqual(patch.skillAdditions, [
@@ -457,6 +478,8 @@ try {
   assert.ok(patch.autoReply.quietHours);
   assert.equal(patch.autoReply.cooldownSec, 15);
   assert.equal(patch.autoReply.approval, 'always');
+  assert.deepEqual(savedVoice, { version: 1, reply: 'voice', service: { source: 'system' },
+    voice: { source: 'system', id: 'fixture' }, rate: 1.25 });
   result.savedSettings = true;
 
   // A right click on a Bot: its menu, the arrow keys, Escape and where the focus goes back to.

@@ -96,11 +96,13 @@ internal object AndroidAudioServiceProvider {
         capture: Boolean,
         playback: Boolean,
         sampleRateHz: Int = 24_000,
+        voiceCall: Boolean = false,
     ): AndroidMediaAudioPortSession = get(context).openMediaAudioPort(
         owner = owner,
         capture = capture,
         playback = playback,
         sampleRateHz = sampleRateHz,
+        voiceCall = voiceCall,
     )
 
     suspend fun controlOffloadMedia(

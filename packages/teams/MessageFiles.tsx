@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { downloadAttachment, fileSize, isImage, isMediaAttachment, type DraftFile, type MessageAttachment } from './attachments.js';
 import { messageErrorText } from './errors.js';
-import type { ExecutionScope } from './execution.js';
+import { executionCommand, type ExecutionScope } from './execution.js';
 import type { MessageApi } from './messages.js';
 import { Dialog, Icon } from './ui';
 import { useTeamsText } from './i18n.js';
@@ -41,9 +41,10 @@ export function DraftFiles({ files, locale, onRemove, onRetry }: {
  * The files a message carries. A picture is shown in place; any file can be saved; plain text can be read here. Every look at a
  * file asks the service, which answers only while the viewer reads the conversation. The sender can take a file back.
  */
-export function MessageFiles({ api, scope, files, locale, layout, save = saveFile, onRevoke }: {
+export function MessageFiles({ api, scope, files, locale, layout, voiceReply, save = saveFile, onRevoke }: {
   api: Api; scope: ExecutionScope; files: readonly MessageAttachment[]; locale: string;
   layout?: 'gallery';
+  voiceReply?: boolean;
   /** Test seam: where a saved file goes. */ save?(file: MessageAttachment, bytes: Uint8Array<ArrayBuffer>): void;
   /** Present for the sender while they may still change the conversation. */ onRevoke?(file: MessageAttachment): void;
 }): ReactElement {
@@ -51,7 +52,7 @@ export function MessageFiles({ api, scope, files, locale, layout, save = saveFil
   const renderFile = (file: MessageAttachment, tile: boolean) => {
     const key = `${scope.teamId}:${scope.generation}:${file.attachmentId}:${file.sha256}`;
     return isMediaAttachment(file) && !file.revoked
-      ? <MessageMedia key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} />
+      ? <MessageMedia key={key} voiceReply={voiceReply} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} />
       : <MessageFile key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} tile={tile} />;
   };
   if (layout !== 'gallery') return <ul className="tw-files" aria-label={t('remote_files')}>{files.map(file => renderFile(file, false))}</ul>;
@@ -208,7 +209,8 @@ function DraftVoicePreview({ file, name }: { file: Blob; name: string }) {
   return url ? <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={name} /> : null;
 }
 
-function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
+function MessageMedia({ api, scope, file, locale, save, onRevoke, voiceReply }: {
+  voiceReply?: boolean;
   api: Api; scope: ExecutionScope; file: MessageAttachment; locale: string;
   save(file: MessageAttachment, bytes: Uint8Array<ArrayBuffer>): void; onRevoke?(file: MessageAttachment): void;
 }) {
@@ -221,6 +223,31 @@ function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
   const full = useRef<HTMLVideoElement>(null);
   const playAt = useRef(0);
   const isVideo = file.mime === 'video/mp4';
+  const audio = useRef<HTMLAudioElement>(null);
+  // A Bot response is authorized again on each replay. Discard the URL
+  // on end, visibility loss, recall and component teardown.
+  const discardVoice = () => {
+    if (!voiceReply) return;
+    pending.current?.abort();
+    pending.current = undefined;
+    playAt.current = 0;
+    audio.current?.pause();
+    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+    objectUrl.current = '';
+    setUrl('');
+    setBusy(false);
+  };
+  useEffect(() => {
+    if (!voiceReply) return;
+    const node = audio.current;
+    const hidden = () => { if (document.hidden) discardVoice(); };
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      node?.pause();
+      node?.removeAttribute('src');
+    };
+  }, [voiceReply, url]);
   useEffect(() => () => {
     pending.current?.abort();
     if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
@@ -231,16 +258,33 @@ function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
     pending.current = controller;
     setBusy(true); setError('');
     try {
+      if (voiceReply && !download && objectUrl.current) {
+        // Pausing removes the playable element. Resume requires a fresh
+        // authorization, but can reuse the already verified local bytes.
+        const grant = await api.messages<Pick<MessageAttachment, 'attachmentId' | 'sha256' | 'byteLength'>>(
+          executionCommand(scope, 'readAttachmentParts', { attachmentId: file.attachmentId, index: 0, metadataOnly: true }), controller.signal);
+        if (controller.signal.aborted) return;
+        if (grant?.attachmentId !== file.attachmentId || grant.sha256 !== file.sha256 || grant.byteLength !== file.byteLength) {
+          throw new Error('ATTACHMENT_REVOKED');
+        }
+        if (document.hidden) discardVoice();
+        else setUrl(objectUrl.current);
+        return;
+      }
       const bytes = await downloadAttachment(api, scope, file, controller.signal);
       if (controller.signal.aborted) return;
       if (download) save(file, bytes);
+      else if (voiceReply && document.hidden) discardVoice();
       else {
         if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
         objectUrl.current = URL.createObjectURL(blobOf(file, bytes));
         setUrl(objectUrl.current);
       }
     } catch (cause) {
-      if (!controller.signal.aborted) setError(messageErrorText(cause instanceof Error ? cause.message : 'ATTACHMENT_UNREADABLE', locale));
+      if (!controller.signal.aborted) {
+        if (voiceReply) discardVoice();
+        setError(messageErrorText(cause instanceof Error ? cause.message : 'ATTACHMENT_UNREADABLE', locale));
+      }
     } finally {
       if (!controller.signal.aborted) { pending.current = undefined; setBusy(false); }
     }
@@ -254,11 +298,25 @@ function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
     {url ? isVideo ? !expanded && <video className="tw-media-video" ref={inline} src={url} width={320} height={180}
       onLoadedMetadata={event => { event.currentTarget.currentTime = playAt.current; }}
       onError={() => setError(t('teams_media_play_failed'))} controls playsInline preload="metadata" aria-label={file.name} />
-      : <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={file.name}
+      : <audio className="tw-media-audio" ref={audio} src={url} controls preload="metadata"
+        aria-label={voiceReply ? t('teams_bot_voice_reply') : file.name}
+        autoPlay={!!voiceReply} onEnded={voiceReply ? discardVoice : undefined}
+        onLoadedMetadata={voiceReply ? event => { event.currentTarget.currentTime = playAt.current; } : undefined}
+        onPause={voiceReply ? event => {
+          const node = event.currentTarget;
+          if (audio.current !== node || !objectUrl.current || !node.paused || node.ended) return;
+          playAt.current = node.currentTime;
+          setUrl('');
+        } : undefined}
+        onPlay={event => {
+          for (const element of document.querySelectorAll<HTMLMediaElement>('.tw-media-audio, .tw-media-video')) {
+            if (element !== event.currentTarget && !element.paused) element.pause();
+          }
+        }}
         onError={() => setError(t('teams_media_play_failed'))} />
       : <button type="button" className={isVideo ? 'tw-media-video tw-media-placeholder' : 'tw-media-placeholder'}
         onClick={() => void load()} disabled={busy} aria-label={t('tw_file_view_fmt', file.name)}>
-        <Icon name={isVideo ? 'playCircle' : 'waveform'} size={20} />{busy ? t('teams_loading') : file.name}
+        <Icon name={isVideo ? 'playCircle' : 'waveform'} size={20} />{busy ? t('teams_loading') : voiceReply ? t('teams_bot_voice_reply') : file.name}
       </button>}
     <span className="tw-media-actions">
       <small>{fileSize(file.byteLength, locale)}</small>
@@ -267,7 +325,7 @@ function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
       <button type="button" className="tw-icon-btn" disabled={busy} aria-label={t('tw_file_save_fmt', file.name)}
         onClick={() => void load(true)}><Icon name="download" /></button>
       {onRevoke && <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)}
-        onClick={() => { resize(full.current ?? inline.current, false); onRevoke(file); }}><Icon name="trash" /></button>}
+        onClick={() => { if (voiceReply) discardVoice(); else resize(full.current ?? inline.current, false); onRevoke(file); }}><Icon name="trash" /></button>}
     </span>
     {error && <small role="alert">{error}</small>}
     {expanded && <Dialog title={file.name} onClose={() => resize(full.current, false)}>

@@ -129,10 +129,35 @@ final class RemoteConversationSource: ConversationSource {
         catch { if valid { model.error = ConversationError(kind: .host, message: String(localized: "remote_err_generic")) } }
     }
 
+    @ObservationIgnored private var voiceStops: [UUID: (stream: AsyncStream<Void>, end: AsyncStream<Void>.Continuation)] = [:]
+
+    private func retainVoice() -> () -> Void {
+        let id = UUID()
+        let (events, end) = AsyncStream<Void>.makeStream()
+        voiceStops[id] = (events, end)
+        return { [weak self] in
+            self?.voiceStops[id] = nil
+            end.finish()
+        }
+    }
+
     func stop() async {
         // Fence pending account replies before detaching, which may wait for
         // already-admitted requests to finish.
         accountEpoch &+= 1
+        // Keep the original binding alive until device.stop and the bounded
+        // receipt attempt complete. A timeout never substitutes for a receipt.
+        if !voiceStops.isEmpty {
+            let pending = Array(voiceStops.values)
+            let deadline = Task {
+                do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                for item in pending { item.end.finish() }
+            }
+            for item in pending {
+                for await _ in item.stream {}
+            }
+            deadline.cancel()
+        }
         setPhase(.offline)
         await manager.unfollow(self)
     }
@@ -250,7 +275,48 @@ final class RemoteConversationSource: ConversationSource {
         phase = next
     }
 
+    private(set) var voiceRevision = 0
+    private(set) var voiceWaiting = false
+    private(set) var voiceRunning = false
+    var voiceScope: String { "\(uid):\(hostID):\(sessionID):\(imageEpoch)" }
+
+    func voicePort(bot: String) -> BotVoicePort {
+        let scope = voiceScope
+        let valid = { [weak self] in
+            guard let self else { return false }
+            return self.voiceScope == scope && self.canControl && !self.isApprovalCapability && self.hasReadyConnection
+                && self.manager.botOfThread(self.sessionID) == bot
+        }
+        return BotVoicePort(current: valid, busy: voiceWaiting || voiceRunning || sending, revision: .remote(voiceRevision),
+            submit: { [weak self] text in
+                guard let self, valid(), !self.voiceWaiting, !self.voiceRunning, !self.sending else { throw CancellationError() }
+                return String(try await self.client().submitVoice(sessionId: self.sessionID, text: text))
+            }, cancel: { [weak self] id in
+                guard let self, valid(), let turn = UInt64(id) else { throw CancellationError() }
+                try await self.client().cancelVoice(sessionId: self.sessionID, turnId: turn)
+            }, read: { [weak self] id in
+                guard let self, valid(), let turn = UInt64(id) else { throw CancellationError() }
+                guard let text = try self.client().voiceResult(sessionId: self.sessionID, turnId: turn) else {
+                    return self.voiceWaiting ? .approval : .thinking
+                }
+                return text.isEmpty ? .finished : .personal(text)
+            }, raw: { [weak self] command in
+                guard let self, valid() else { throw CancellationError() }
+                return try await self.client().botVoice(sessionId: self.sessionID, commandJson: command)
+            }, retainUntilStopped: { [weak self] in self?.retainVoice() ?? {} })
+    }
+
     private func applyUpdate(_ update: RemoteSessionUpdateFfi) {
+        let waiting = !update.pending.permissions.isEmpty || !update.pending.questions.isEmpty || !update.pending.computerAccess.isEmpty
+        let finished = update.records.contains { entry in
+            if case .event(.turnEnded, _) = entry.record { return true }
+            return false
+        }
+        if update.replace || finished || voiceRunning != update.turn.running || waiting != voiceWaiting {
+            voiceRevision &+= 1
+            voiceRunning = update.turn.running
+            voiceWaiting = waiting
+        }
         let becameLive = phase != .live && update.phase == .live
         setPhase(update.phase)
         hasOlder = update.hasOlder

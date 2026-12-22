@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { isMediaType, validTeamMedia } from './team-media-format.mjs';
 import { SharedBotError } from './shared-bots.mjs';
+import { validateVoiceRead } from './bot-voice-replies.mjs';
 import { contentPreview } from './team-message-preview.mjs';
 import { attachmentLimits } from './team-attachment-limits.mjs';
 import { requireChannelGeneration } from './team-duties.mjs';
@@ -22,7 +23,7 @@ const { partBytes, readParts } = attachmentLimits;
 const deny = (status, code) => { throw new SharedBotError(status, code); };
 const sameMember = (left, right) => left.uid === right.uid && left.generation === right.generation;
 const partRefs = (ref, start, count) => Array.from({ length: count }, (_, i) => ref.collection('parts').doc(String(start + i)));
-const facts = u => ({ conversationId: u.conversationId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
+const facts = u => ({ ...(u.voiceMessage ? { voiceMessage: true } : {}), conversationId: u.conversationId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
 const descriptor = u => ({ attachmentId: u.uploadId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
 const pending = u => u.state === 'uploading' || u.state === 'verified';
 /** An upload nobody attached in time counts as failed, whatever was stored. */
@@ -153,7 +154,7 @@ export async function attachable(tx, team, identity, conversationId, uploadIds, 
     if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   }
   if (uploads.reduce((sum, upload) => sum + upload.byteLength, 0) > attachmentLimits.messageBytes) deny(413, 'ATTACHMENT_LIMIT');
-  return { attachments: uploads.map(descriptor), attach(messageId) {
+  return { attachments: uploads.map(descriptor), voiceMessage: uploads.some(u => u.voiceMessage === true && u.mime === 'audio/wav'), attach(messageId) {
     for (const ref of refs) tx.update(ref, { state: 'attached', messageId, attachedAt: now, openBy: FieldValue.delete(), expiresAt: FieldValue.delete() });
   } };
 }
@@ -167,6 +168,7 @@ export async function readAttachmentParts(store, { tx, team, identity, command: 
   // A recalled message takes its files with it, however it was recalled.
   const file = message?.attachments?.find(file => file.attachmentId === p.attachmentId && !file.revoked);
   if (upload.state === 'revoked' || !file || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
+  if (upload.botVoice) await validateVoiceRead(store, tx, team, upload, message);
   if (p.metadataOnly) {
     if (file.sha256 !== upload.sha256 || file.byteLength !== upload.byteLength) deny(410, 'ATTACHMENT_REVOKED');
     return { attachmentId: p.attachmentId, conversationId: upload.conversationId, messageId: upload.messageId,
@@ -186,10 +188,18 @@ export async function readAttachmentParts(store, { tx, team, identity, command: 
 export async function revokeAttachment(store, { tx, team, identity, command: { payload: p }, now }) {
   const ref = team.collection('uploads').doc(p.attachmentId), upload = (await tx.get(ref)).data();
   if (!upload || (upload.state !== 'attached' && upload.state !== 'revoked')) deny(404, 'ATTACHMENT_REQUIRED');
-  const chat = await store.conversation(tx, team, upload.conversationId, identity, true);
-  if (upload.uploader.uid !== identity.uid) deny(403, 'MESSAGE_AUTHOR_REQUIRED');
+  // A Bot DM maintainer can read the conversation without participating
+  // as a person. Only the same uploading membership may withdraw its audio.
+  const chat = await store.conversation(tx, team, upload.conversationId, identity, !upload.botVoice);
+  if (upload.uploader.uid !== identity.uid || (upload.botVoice && !sameMember(upload.uploader, identity))) deny(403, 'MESSAGE_AUTHOR_REQUIRED');
   const messageRef = chat.ref.collection('messages').doc(upload.messageId), changeRef = chat.ref.collection('changes').doc(p.changeId);
   const [message, change] = (await tx.getAll(messageRef, changeRef)).map(doc => doc.data());
+  if (upload.botVoice && upload.state === 'attached') {
+    if (message?.author?.kind !== 'shared_bot' || message.taskId !== upload.botVoice.taskId
+      || !message.attachments?.some(file => file.attachmentId === upload.uploadId)) deny(410, 'ATTACHMENT_REVOKED');
+    const bot = (await tx.get(team.collection('sharedBots').doc(message.author.sharedBotId))).data();
+    if (!bot || !sameMember(bot.identity.maintainer, identity)) deny(403, 'MESSAGE_AUTHOR_REQUIRED');
+  }
   if (change && (change.messageId !== upload.messageId || change.actorUid !== identity.uid || upload.state !== 'revoked')) deny(409, 'MESSAGE_ID_CONFLICT');
   if (upload.state === 'revoked') return { attachmentId: p.attachmentId, state: 'revoked' };
   const channelGeneration = requireChannelGeneration(chat.value, identity.uid, p.channelGeneration, deny);
@@ -198,7 +208,7 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
     const changeSeq = chat.value.lastChangeSeq + 1;
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
-    tx.update(messageRef, { attachments, editedAt: new Date(now), changeSeq, changeId: p.changeId });
+    tx.update(messageRef, { attachments, ...(upload.botVoice ? { voiceReply: { state: 'revoked' } } : {}), editedAt: new Date(now), changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       ...(channelGeneration ? { channelGeneration } : {}),
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at: FieldValue.serverTimestamp() });

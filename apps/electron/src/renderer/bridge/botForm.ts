@@ -4,6 +4,7 @@
  * ones the main process enforces; checking them here only spares a round trip.
  */
 
+import { defaultBotVoice, sameBotVoice, type BotVoice } from '../../shared/botVoice';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 import {
   BOT_ALLOWED_DOMAINS_MAX,
@@ -69,6 +70,7 @@ export interface BotDraft {
   pendingSkills?: { skill: BotSkillUi; request: BotSkillAddition }[];
   /** When the Bot answers on its own in the chats of the Teams it is published to. */
   autoReply: BotReplyDraft;
+  voice: BotVoice;
 }
 
 /**
@@ -134,7 +136,7 @@ export function permissionModeNeedsConfirmation(mode: PermissionModeId | ''): bo
 export function emptyBotDraft(): BotDraft {
   return {
     name: '', description: '', persona: '', model: '', permissionMode: 'default', workspaces: [], acceptFrom: [], remote: false,
-    sandbox: { enabled: true, allowedDomains: [] }, scope: { localApps: [], datasets: [] }, autoReply: emptyReplyDraft(),
+    sandbox: { enabled: true, allowedDomains: [] }, scope: { localApps: [], datasets: [] }, autoReply: emptyReplyDraft(), voice: { ...defaultBotVoice },
   };
 }
 
@@ -152,6 +154,7 @@ export function draftFromBot(bot: BotUi, persona: string): BotDraft {
     scope: scopeInput(bot.scope),
     ...(bot.skillProfile ? { skillProfile: structuredClone(bot.skillProfile) } : {}),
     autoReply: replyDraft(bot.autoReply),
+    voice: structuredClone(bot.voice ?? defaultBotVoice),
   };
 }
 
@@ -332,6 +335,7 @@ export function botCreateRequest(draft: BotDraft): BotCreateRequest {
     ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
     ...(draft.workspaces.length > 0 ? { workspaces: draft.workspaces.map(folderInput) } : {}),
     ...(sameSandbox(draft.sandbox, emptyBotDraft().sandbox) ? {} : { sandbox: sandboxInput(draft.sandbox) }),
+    ...(sameBotVoice(draft.voice) ? {} : { voice: draft.voice }),
     ...(sameReply(draft.autoReply, emptyReplyDraft()) ? {} : { autoReply: replyInput(draft.autoReply) }),
   };
 }
@@ -369,6 +373,7 @@ export function botChanges(bot: BotUi, persona: string, draft: BotDraft, peers?:
     patch.skillProfile = draft.skillProfile;
   }
   if (draft.pendingSkills?.length) patch.skillAdditions = draft.pendingSkills.map(item => item.request);
+  if (!sameBotVoice(draft.voice, bot.voice)) patch.voice = draft.voice;
   if (!sameReply(draft.autoReply, replyDraft(bot.autoReply))) patch.autoReply = replyInput(draft.autoReply);
   if (peers !== undefined) {
     const accepted = present(draft.acceptFrom, peers);

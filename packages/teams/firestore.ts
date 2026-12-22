@@ -137,8 +137,14 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
   const mentionEntities = value.recalled ? [] : parseMentionEntities(value.text, value.mentionEntities);
   const resourceRef = !value.recalled && isResourceRef(value.resourceRef) ? value.resourceRef : undefined;
   const visualization = value.kind === 'visualization' && !value.recalled ? parseVisualization(value.visualization, id) : undefined;
-  const attachments = value.recalled ? [] : attachmentsOf(value.attachments);
+  const attachments = value.recalled || (value.restrictedReply && value.author?.kind === 'shared_bot')
+    ? [] : attachmentsOf(value.attachments);
   const postStats = value.channelPost === true ? decodePostStats(value.postStats) : undefined;
+  const voice = value.voiceReply;
+  const voiceReply = !value.recalled && value.author?.kind === 'shared_bot' && value.taskId && !value.restrictedReply
+    && ['pending', 'failed', 'ready', 'revoked'].includes(voice?.state)
+    ? { state: voice.state, ...(Number.isSafeInteger(voice.expiresAt) ? { expiresAt: voice.expiresAt } : {}),
+      ...(Number.isSafeInteger(voice.retryUntil) ? { retryUntil: voice.retryUntil } : {}) } : undefined;
   return { id, seq: value.seq, author: pointerAuthor(value.author), kind: value.kind, text: value.text, changeSeq: value.changeSeq, changeId: value.changeId,
     createdAt: timestamp(value.createdAt), editedAt: timestamp(value.editedAt), ...(value.replyTo ? { replyTo: value.replyTo } : {}),
     ...(value.channelPost === true ? { channelPost: true as const } : {}), ...(typeof value.postId === 'string' ? { postId: value.postId } : {}),
@@ -151,7 +157,7 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
     ...(value.waitId ? { waitId: value.waitId } : {}),
     ...(approvalOf(value.approval) ? { approval: approvalOf(value.approval)! } : {}),
     ...(value.decision === 'approve' || value.decision === 'deny' ? { decision: value.decision } : {}),
-    ...(attachments.length ? { attachments } : {}),
+    ...(attachments.length ? { attachments } : {}), ...(voiceReply ? { voiceReply } : {}),
     ...(resourceRef ? { resourceRef, resourceGrant: nonEmpty(value.resourceGrant) } : {}),
     ...(visualization ? { visualization } : {}),
     ...(readFilesOf(value.readFiles).length ? { readFiles: readFilesOf(value.readFiles) } : {}) };

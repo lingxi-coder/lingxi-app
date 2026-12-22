@@ -148,6 +148,10 @@ export function bidOf(verdict: TriageVerdict): { tier: BidTier; score?: number }
   return { tier: verdict.action === 'run' ? 'run' : 'may_decline', ...(verdict.probability !== undefined ? { score: verdict.probability } : {}) };
 }
 
+export function needsReplyApproval(approval: BotAutoReply['approval'], unsure: boolean): boolean {
+  return approval === 'always' || approval === 'uncertain' && unsure;
+}
+
 export async function triageReply(input: TriageInput): Promise<TriageVerdict> {
   const { kind } = input.conversation, latest = input.messages.find(message => message.messageId === input.messageId);
   if (!latest) return fallback(kind, 'message_unavailable');
@@ -159,8 +163,12 @@ export async function triageReply(input: TriageInput): Promise<TriageVerdict> {
   if (keyworded(input)) return { action: 'run', source: 'rule', reason: 'keyword' };
   if (!input.decision) return fallback(kind, 'decision_unavailable');
   try {
-    if (!await input.decision.isConfigured()) return fallback(kind, 'decision_unavailable');
+    input.signal.throwIfAborted();
+    const configured = await input.decision.isConfigured();
+    input.signal.throwIfAborted();
+    if (!configured) return fallback(kind, 'decision_unavailable');
     const result = await input.decision.evaluateTool(decisionInput({ ...input, policy: input.settings.policy }), input.signal, TRIAGE_TIMEOUT_MS);
+    input.signal.throwIfAborted();
     const answer = result.answers.reply;
     if (answer?.type !== 'binary' || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) return fallback(kind, 'decision_unavailable');
     // The thresholds are read against the probability as it is recorded, so the log agrees with them.

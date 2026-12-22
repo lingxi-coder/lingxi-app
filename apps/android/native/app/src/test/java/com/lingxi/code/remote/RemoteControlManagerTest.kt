@@ -105,6 +105,16 @@ class RemoteControlManagerTest {
         }
         override suspend fun retryPrompt(sessionId: String, promptId: String) { calls += "retry:$sessionId:$promptId" }
         override suspend fun dismissPrompt(sessionId: String, promptId: String) { calls += "dismiss:$sessionId:$promptId" }
+        override suspend fun botVoice(sessionId: String, commandJson: String): String {
+            calls += "voice:$sessionId"
+            return "{}"
+        }
+        override suspend fun submitVoice(sessionId: String, text: String): ULong {
+            calls += "voice-submit:$sessionId"
+            return 1uL
+        }
+        override suspend fun voiceResult(sessionId: String, turnId: ULong): String? = null
+        override suspend fun cancelVoice(sessionId: String, turnId: ULong) { calls += "voice-cancel:$sessionId:$turnId" }
         override suspend fun cancelTurn(sessionId: String) { calls += "cancel:$sessionId" }
         override suspend fun respondPermission(sessionId: String, requestId: ULong, allow: Boolean) {
             sessionWriteGate?.await()

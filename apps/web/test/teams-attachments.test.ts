@@ -123,6 +123,39 @@ test('attachments: an upload goes in parts under stable command ids, so a step r
   assert.deepEqual(stopped.seen.map(command => command.action), ['createUpload', 'putUploadParts']);
 });
 
+test('only an explicitly recorded WAV carries voice origin through upload and retries', async () => {
+  const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const bytes = new Uint8Array(await voiceWav([new Float32Array(160)], 16000).arrayBuffer());
+  const service = uploads();
+  const api = { messages: async <T>(command: MessageCommand) => await service.handle(command) as T };
+  const clip = { name: 'clip.wav', mime: 'audio/wav' as const, bytes };
+  await uploadAttachment(api, scope, 'test-chat', 'recorded-001', clip, { voiceMessage: true });
+  await uploadAttachment(api, scope, 'test-chat', 'imported-001', clip);
+  assert.equal(service.files.get('recorded-001')?.facts.voiceMessage, true);
+  assert.equal(service.files.get('imported-001')?.facts.voiceMessage, undefined);
+  assert.deepEqual(service.whole('recorded-001'), service.whole('imported-001'));
+  await assert.rejects(uploadAttachment(api, scope, 'test-chat', 'invalid-001', { ...clip, mime: 'text/plain' },
+    { voiceMessage: true }), /ATTACHMENT_VOICE_FORMAT/);
+  assert.equal(service.files.has('invalid-001'), false);
+});
+
+test('voice status belongs to a visible Bot reply. Restricted and recalled messages have no playable file', () => {
+  const stored = { seq: 2, author: { kind: 'shared_bot', sharedBotId: 'sharedbot_01', displayName: 'Bot' }, kind: 'text',
+    taskId: 'task_0001', text: 'ok', changeSeq: 2, changeId: 'change_0002', createdAt: { toMillis: () => 1 },
+    attachments: [attachment('clip.wav', 'audio/wav', bytesOf(128))], voiceReply: { state: 'ready', privateValue: 'discard' } };
+  const project = (fields = {}) => firestoreMessage('reply_0001', { ...stored, ...fields });
+  assert.deepEqual(project().voiceReply, { state: 'ready' });
+  assert.equal(project().attachments?.length, 1);
+  for (const fields of [{ recalled: true }, { restrictedReply: true }]) {
+    assert.equal(project(fields).voiceReply, undefined);
+    assert.equal(project(fields).attachments, undefined);
+  }
+  assert.equal(project({ author: { kind: 'user', uid: 'simulated' } }).voiceReply, undefined);
+  assert.equal(project({ voiceReply: { state: 'unknown' } }).voiceReply, undefined);
+  assert.deepEqual(project({ voiceReply: { state: 'pending', expiresAt: 2500, retryUntil: 'bad' } }).voiceReply,
+    { state: 'pending', expiresAt: 2500 });
+});
+
 test('media: nonconforming WAV is refused before the upload creates a draft on the server', async () => {
   const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
   const bytes = new Uint8Array(await voiceWav([new Float32Array(16)], 16_000).arrayBuffer());

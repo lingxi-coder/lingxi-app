@@ -43,6 +43,7 @@ use crate::rpc::{RemoteErrorCode, RpcError};
 use crate::text::display_text;
 
 mod bots;
+mod voice;
 pub use bots::{BotThreads, BotThreadsState, BotsState};
 
 /// Longest wait for `session.attach` to answer.
@@ -285,6 +286,7 @@ impl Core {
 }
 
 struct SessionInner {
+    voice: voice::Inbox,
     session_id: String,
     io: Arc<dyn SessionIo>,
     core: Mutex<Core>,
@@ -319,6 +321,7 @@ impl SessionController {
         let session_id = session_id.into();
         let (delivery, mut receiver) = mpsc::unbounded_channel::<SessionState>();
         let inner = Arc::new(SessionInner {
+            voice: voice::Inbox::default(),
             core: Mutex::new(Core {
                 state: SessionState::new(&session_id),
                 approval_response: ApprovalResponse::Available,
@@ -444,6 +447,7 @@ impl SessionController {
                 return;
             }
             core.active = false;
+            self.inner.voice.clear();
             core.attach_id += 1;
             if core.state.preview.is_some() {
                 self.inner.commit(&mut core, |s| s.preview = None);
@@ -476,6 +480,7 @@ impl SessionController {
 
     /// The connection is down.
     pub fn connection_lost(&self) {
+        self.inner.voice.clear();
         let mut core = self.inner.core.lock().expect("core");
         core.attach_id += 1;
         core.assembly = None;
@@ -495,6 +500,9 @@ impl SessionController {
         let live = {
             let mut core = self.inner.core.lock().expect("core");
             core.foreground = foreground;
+            if !foreground {
+                self.inner.voice.clear();
+            }
             core.state.status == SessionStatus::Live
         };
         if live {
@@ -950,6 +958,110 @@ impl SessionController {
         let mut core = self.inner.core.lock().expect("core");
         self.inner
             .commit(&mut core, |s| s.outgoing.retain(|p| p.id != id));
+    }
+
+    /// Voice is a reviewed, single-turn prompt. Unlike a draft in the outbox
+    /// it must not retry implicitly after a lost transport receipt.
+    pub async fn submit_voice(&self, text: &str) -> Result<u64, RpcError> {
+        let text = text.trim();
+        {
+            let core = self.inner.core.lock().expect("core");
+            require_writable(&core, self.inner.io.connected())?;
+            let pending = &core.state.pending;
+            if core.state.turn.running
+                || !pending.permissions.is_empty()
+                || !pending.questions.is_empty()
+                || !pending.computer_access.is_empty()
+                || text.is_empty()
+                || text.starts_with('/')
+                || text.len() > 8192
+            {
+                return Err(RpcError::new(
+                    RemoteErrorCode::Forbidden,
+                    "Voice prompt unavailable.",
+                ));
+            }
+        }
+        let params = json!({ "session_id": self.inner.session_id, "client_request_id": random_id(), "text": text });
+        let sent = self
+            .inner
+            .io
+            .request(methods::PROMPT_SEND, Some(params), None)
+            .await
+            .and_then(parse::<PromptSendResult>)?;
+        Ok(sent.turn_id)
+    }
+
+    /// None means pending. Empty means terminal with no speakable output.
+    /// Walk only the active turn, never expose partial text or reasoning.
+    pub fn voice_result(&self, turn_id: u64) -> Result<Option<String>, RpcError> {
+        use client::protocol::{events::TurnOutcomeDto, message::MessageBlockDto};
+        let core = self.inner.core.lock().expect("core");
+        require_writable(&core, self.inner.io.connected())?;
+        if core.state.turn.running && core.state.turn.turn_id == Some(turn_id) {
+            return Ok(None);
+        }
+        let mut active = false;
+        let mut text = String::new();
+        for item in &core.state.records {
+            if let RemoteRecord::Prompt { turn_id: id, .. } = &item.record {
+                if active && *id != turn_id {
+                    return Ok(Some(String::new()));
+                }
+            }
+            let RemoteRecord::Event { event, truncated } = &item.record else {
+                continue;
+            };
+            match event.known() {
+                Some(ClientEvent::TurnStarted { turn_id: id }) => {
+                    if active {
+                        return Ok(Some(String::new()));
+                    }
+                    active = *id == Some(turn_id);
+                }
+                Some(ClientEvent::MessageComplete { message, .. }) if active => {
+                    text.clear();
+                    if let Some(message) = message
+                        .as_ref()
+                        .filter(|m| !*truncated && m.role == "assistant")
+                    {
+                        for block in &message.blocks {
+                            if let MessageBlockDto::Text { text: part } = block {
+                                text.push_str(&part.display());
+                            }
+                        }
+                    }
+                }
+                Some(ClientEvent::TurnEnded { outcome, .. }) if active => {
+                    if !matches!(outcome, TurnOutcomeDto::EndTurn) {
+                        text.clear();
+                    }
+                    return Ok(Some(text));
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Send a cancellation addressed to the acknowledged host turn only.
+    pub async fn cancel_voice(&self, turn_id: u64) -> Result<(), RpcError> {
+        {
+            let core = self.inner.core.lock().expect("core");
+            require_writable(&core, self.inner.io.connected())?;
+            if !core.state.turn.running || core.state.turn.turn_id != Some(turn_id) {
+                return Err(RpcError::new(
+                    RemoteErrorCode::Forbidden,
+                    "Voice turn changed.",
+                ));
+            }
+        }
+        let params = json!({ "session_id": self.inner.session_id, "turn_id": turn_id });
+        self.inner
+            .io
+            .request(methods::TURN_CANCEL, Some(params), None)
+            .await
+            .map(drop)
     }
 
     /// Cancel the running turn.
@@ -1539,6 +1651,10 @@ impl SessionInner {
     /// so listener order is the order of changes.
     fn commit(&self, core: &mut Core, change: impl FnOnce(&mut SessionState)) {
         change(&mut core.state);
+        if core.state.status != SessionStatus::Live {
+            // Reset and revocation must also wake a suspended mobile voice receiver.
+            self.voice.clear();
+        }
         if core.state.status != SessionStatus::Loading {
             core.state.preview = None;
         }
@@ -2331,6 +2447,7 @@ impl RemoteClient {
             .cloned();
         let Some(controller) = controller else { return };
         match method {
+            "bot.voice.event" => controller.inner.voice.deliver(params),
             methods::SESSION_PREVIEW => {
                 if let Ok(preview) = serde_json::from_value(params.clone()) {
                     controller.handle_preview(preview);

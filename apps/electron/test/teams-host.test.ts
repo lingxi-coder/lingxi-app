@@ -15,6 +15,7 @@ import { TeamPrivateStore, digest, type TeamModelRoute, type TeamPersonaSnapshot
 import { ChatScheduleClock, type HostSchedulePlan } from '../src/main/teams/scheduleClock';
 import { cleanScheduledWork, runTeamHost, supportsChatSchedules, TeamHostFailure, LOCAL_APPS_OFFERED, OPERATION_BYTES, type TeamHostProcessOptions, type TeamHostResult } from '../src/main/teams/process';
 import { botFixture } from './bot-helpers';
+import { teamVoiceWave } from '../src/main/teams/replyVoice';
 import type { PublishLocalBotInput } from '../../../packages/teams/execution';
 const teamId='team00001',sharedBotId='sharedbot001',conversationId='chat00001';
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -31,7 +32,7 @@ function fakeService(){
  reconcileHostSignals() {},
  watchHostChatSchedules:async()=>()=>undefined,
  hostMessages:async<T>(c,command)=>{service.assertHostContext(c);commands.push(command);const p=command.payload as any;let result:any={};
- if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=structuredClone(p.deployment);inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1},persona:p.inputs.find((input:any)=>input.kind==='persona')});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
+ if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=structuredClone(p.deployment);inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,autoReply:p.autoReply,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1},persona:p.inputs.find((input:any)=>input.kind==='persona')});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
  else if(command.action==='listSharedBots')result={bots:cards.filter(card => p.sharedBotId ? p.sharedBotId===card.sharedBotId
   : p.sharedBotIds ? p.sharedBotIds.includes(card.sharedBotId) : true)};
  else if(command.action==='checkTask')result={active:true};
@@ -206,7 +207,7 @@ test('all Bots read the service data session, including current ACL and account 
 test('public message boundary rejects retired execution and private host commands',async()=>{
  const service=new TeamsService({snapshot:()=>({user:{uid:'owner'}}),getIdToken:async()=>'',onChanged:()=>()=>{}},{});
  for(const action of ['bindBot','claimBot','startBot','finishBot','botQueue','publishSharedBot','prepareTask','validateTask','startTask','completeTask','pauseTask','continueTask','heartbeatDeployment','activateDeployment','listHostTasks',
-  'readTaskList','hostChatSchedule','recordOperation','writeTaskList','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','recordTriage','holdReply','bidReply','delegateTask','detachDelegation'])await assert.rejects(service.messages({schemaVersion:1,commandId:'command001',teamId,generation:1,action,payload:{}} as any,'owner'),/INVALID_INPUT/);service.close();
+  'readTaskList','hostChatSchedule','recordOperation','writeTaskList','claimReplyVoice','finishReplyVoice','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','recordTriage','holdReply','bidReply','delegateTask','detachDelegation'])await assert.rejects(service.messages({schemaVersion:1,commandId:'command001',teamId,generation:1,action,payload:{}} as any,'owner'),/INVALID_INPUT/);service.close();
 });
 test('the real private TeamsService forwards every connector command while rejecting unknown actions and stale accounts',async t=>{
  let uid='owner',epoch=0,notify=()=>{},requests=0;const service=new TeamsService({snapshot:()=>({user:{uid}}),sessionEpoch:()=>epoch,getIdToken:async()=>'synthetic-token',onChanged:cb=>{notify=cb;return()=>{};}},{});t.after(()=>service.close());
@@ -214,7 +215,7 @@ test('the real private TeamsService forwards every connector command while rejec
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});let sent:any,moveAccount=false;
  globalThis.fetch=(async(_url,init)=>{requests++;sent=JSON.parse(String(init?.body));if(moveAccount){uid='other';epoch++;notify();}return new Response(JSON.stringify({forwarded:true}),{status:200});}) as typeof fetch;
  const context=service.hostContext()!,actions=['listSharedBots','publishSharedBot','heartbeatDeployment','activateDeployment','listHostTasks','prepareTask','validateTask','checkTask','startTask','completeTask','pauseTask','continueTask','getHostTask',
-  'readTaskList','hostChatSchedule','recordOperation','writeTaskList','readAttachmentParts','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','holdReply','recordTriage','listTriage','bidReply','delegateTask','detachDelegation'];
+  'readTaskList','hostChatSchedule','recordOperation','writeTaskList','claimReplyVoice','finishReplyVoice','readAttachmentParts','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','holdReply','recordTriage','listTriage','bidReply','delegateTask','detachDelegation'];
  for(const action of actions){const command={schemaVersion:1,commandId:'command001',teamId,generation:1,action,payload:{synthetic:'preserved'}};assert.deepEqual(await service.hostMessages(context,command),{forwarded:true},action);assert.deepEqual(sent,command);}
  assert.equal(requests,actions.length);for(const action of ['submit','answerWait','decideWait','cancelTask','writeList','setCustomClaim','listHeldReplies','approveReply','rejectReply','unknown'])await assert.rejects(service.hostMessages(context,{schemaVersion:1,action}),/INVALID_INPUT/);
  await assert.rejects(service.hostMessages(context,{schemaVersion:2,action:'readTaskList'}),/INVALID_INPUT/);assert.equal(requests,actions.length);
@@ -1700,6 +1701,61 @@ function withFiles(f:ReturnType<typeof fixture>,files:Record<number,{id:string;n
 }
 const digestOf=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const fileTask=(seq:number)=>({taskId:'task00001',conversationId,sharedBotId,requester:{uid:'human2',generation:1},state:'queued',messageId:`message${String(seq).padStart(6,'0')}`,messageSeq:seq,createdAt:Date.now(),deadline:Date.now()+300000});
+test('recorded team Bot reply uses an approved revision on the existing host signal without a second run', async t => {
+  let runs = 0;
+  const spoken: string[] = [];
+  const preset = '3'.repeat(64);
+  const model: TeamModelRoute = {
+    ...route(), model_provider: 'google', model_protocol: 'gemini_generate_content', model_id: 'gemini-fixture',
+    model_profile: { profile_name: 'google', models: [{ request_model: 'gemini-fixture', metadata: { inputModalities: ['audio'] } }] },
+  };
+  const clip = Buffer.from(await teamVoiceWave(Buffer.alloc(6400, 4).toString('base64'), 16000), 'base64');
+  const f = fixture(t, async o => {
+    if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+    runs++;
+    const batch = JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path, 'utf8'));
+    assert.equal(batch.files[0].mime, 'audio/wav');
+    return { status: 'completed', cursor, text: 'DRAFT ONLY', finishedAt: Date.now() };
+  }, {
+    modelRoute: async () => ({ route: model, profiles: [model.model_profile], assertCurrent: async () => {} }),
+    replyVoice: {
+      preference: (_id, input) => input === 'voice_message' ? { mode: 'follow', preset } : undefined,
+      async synthesize(_id, _preset, text) { spoken.push(text); return clip.toString('base64'); },
+    },
+  });
+  f.store.update(f.bot.bot_id, f.bot.revision, { autoReply: { ...f.bot.autoReply, approval: 'always' } });
+  await f.connector.publishLocalBot('owner', f.input);
+  withFiles(f, { 1: [{ id: 'synthetic_wav', name: 'audio.wav', mime: 'audio/wav', bytes: clip }] });
+  const forward = f.mock.service.hostMessages.bind(f.mock.service);
+  let approved = false;
+  const task = fileTask(1);
+  f.mock.service.hostMessages = async (c, command) => {
+    const reply = await forward(c, command) as any;
+    const p = command.payload as any;
+    if (command.action === 'prepareTask') return { ...reply, voiceInput: 'voice_message', conversationKind: 'bot_dm' };
+    if (command.action === 'listHostTasks' && approved) {
+      return { ...reply, voiceJobs: [{ deploymentId: p.deploymentId, taskId: task.taskId, preset }] };
+    }
+    if (command.action === 'claimReplyVoice') return { taskId: task.taskId, version: 'a'.repeat(64), remainingMs: 90000, text: 'APPROVED EDIT' } as any;
+    if (command.action === 'finishReplyVoice') approved = false;
+    return reply;
+  };
+  f.mock.tasks.push(task);
+  f.mock.wake();
+  await settle(() => f.mock.commands.some(c => c.action === 'holdReply'));
+  const held = f.mock.commands.find(c => c.action === 'holdReply').payload;
+  assert.deepEqual(held.voiceReply, { mode: 'follow', preset });
+  assert.equal(held.text, 'DRAFT ONLY');
+  assert.deepEqual(spoken, []);
+  approved = true;
+  f.mock.hostWake(teamId, 1, [sharedBotId]);
+  await settle(() => f.mock.commands.some(c => c.action === 'finishReplyVoice'));
+  assert.deepEqual(spoken, ['APPROVED EDIT']);
+  assert.equal(f.mock.commands.find(c => c.action === 'finishReplyVoice').payload.wav, clip.toString('base64'));
+  assert.equal(runs, 1);
+  assert.equal(f.mock.commands.filter(c => c.action === 'startTask').length, 1);
+});
+
 test('Team media is read only for the requesting message and unsupported media can finish without dispatch', async t => {
  for (const [modalities, caption, expectedFiles, expectedText, protocol = 'gemini_generate_content'] of [
   [['audio'], '', ['voice.wav'], 'Done'],
@@ -4428,4 +4484,124 @@ test('schedule recovery touches only deferred capability retries of the recovere
   assert.equal(connector.deferred.size,10002);
   assert.equal(connector.scheduleRetries.size,1);
   scan.mock.restore();
+});
+
+test('live room subscribes once per active publication, scoped to the signed-in owner',async t=>{
+ const subscriptions:Record<string,unknown>[]=[];
+ const f=fixture(t,undefined,{
+   replyVoice:{preference:()=>({mode:'voice',preset:'test'}),synthesize:async()=>{throw Error('unexpected')}},
+   decision:{isConfigured:async()=>true,evaluateTool:async()=>{throw Error('unexpected')}},
+   registerVoiceHost:async(uid,input)=>{
+     assert.equal(uid,'owner');
+     subscriptions.push(input);
+     return {disabled:true};
+   },
+ });
+ await f.connector.publishLocalBot('owner',{...f.input,autoReply:{daily:10}});
+ await f.connector.idle();
+ f.mock.wake();await f.connector.idle();
+ assert.equal(subscriptions.length,1);
+ const current=(await f.privateStore.bindings('owner'))[0]!;
+ assert.deepEqual(subscriptions[0],{action:'hostRoom',teamId,sharedBotId,deploymentId:current.deploymentId,
+   accountEpoch:current.accountEpoch,hostId:f.privateStore.hostId,hostSession:f.mock.commands.find(c=>c.action==='publishSharedBot').payload.hostSession});
+ f.mock.switch();
+ f.connector.revoke();
+ assert.equal(subscriptions.length,1);
+});
+
+test('live room uses the published model, host review and the current voice preset without posting a message',async t=>{
+ const {localTeamVoice}=await import('../src/main/teams/replyVoice');
+ const {roomRecognizer}=await import('../src/main/teams/roomHost');
+ const {audioConfigurationDefaults}=await import('../src/shared/generatedAudioConfiguration');
+ const {defaultNativeAudioSnapshot}=await import('../src/shared/nativeAudio');
+ const snapshot=defaultNativeAudioSnapshot();
+ const said:string[]=[],reviews:string[]=[],paths:string[]=[];
+ let approved=false,revoke=()=>{};
+ const voice=localTeamVoice({
+  getSnapshot:()=>snapshot,cancelUiAudioOperations:async()=>{},
+  async executeUiAudioOperation(operation:any){
+    said.push(operation.text);
+    return {snapshot,result:{type:'synthesized' as const,pcm_base64:Buffer.alloc(4800,2).toString('base64'),sample_rate_hz:24000}};
+  }
+ },()=>({global:audioConfigurationDefaults()}));
+ const runtime=process.env.LINGXI_TEST_ROOM_RUNTIME==='1'
+   ? await (await import('../../audio-bridge/test/room-runtime')).roomRuntime(t) : undefined;
+ const f=fixture(t,async o=>{
+   assert.equal(o.bootstrap.type,'run_private');
+   const task = o.bootstrap.taskId!;
+   assert.equal(o.bootstrap.scope.conversationId, task);
+   assert.notEqual(task, conversationId);
+   assert.ok(o.bootstrap.storageRoot.endsWith(join('data-private', task)));
+   const author = JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path,'utf8')).messages[0].author.uid;
+   assert.deepEqual(JSON.parse(readFileSync(join(o.bootstrap.storageRoot,'admission.json'),'utf8')),
+     [1,'owner',author,teamId,sharedBotId,task]);
+   assert.ok(!o.bootstrap.instructions?.includes('PRIVATE_ROLE_NOT_SHARED'));
+   assert.ok(o.bootstrap.instructions?.includes('Explicit published role'));
+   assert.equal(o.bootstrap.askRequester,undefined);
+   assert.deepEqual(o.bootstrap.knowledge,[]);
+   const ref=o.bootstrap.inputBatchRef!;
+   paths.push(o.bootstrap.storageRoot);
+   assert.equal(JSON.parse(readFileSync(ref.path,'utf8')).messages[0].text,'Synthetic question');
+   if (runtime) return runTeamHost(o);
+   return {status:'completed',cursor,text:'Synthetic answer',finishedAt:Date.now()};
+ },{...runtime,replyVoice:voice,reviewVoice:async(_,answer)=>{reviews.push(answer);revoke();return approved;}});
+ f.store.update(f.bot.bot_id,f.bot.revision,{autoReply:{...f.bot.autoReply,approval:'always',keywords:['Synthetic']}});
+ await f.connector.publishLocalBot('owner',f.input);
+ await f.connector.idle();
+ const host=f.connector.roomProvider(teamId,conversationId,roomRecognizer({
+   async recognizeBotSegment(data){assert.equal(data.length,16000);return 'Synthetic question';}
+ }));
+ const speaker={uid:'human1',generation:1,device:'phone',displayName:'Simulated'};
+ const text=await host.transcribe(new Int16Array(48000),new AbortController().signal);
+ assert.equal(text,'Synthetic question');
+ const binding=(await f.privateStore.bindings('owner'))[0]!;
+ const identity={maintainer:{uid:'owner',generation:1},revision:1,activeDeploymentId:binding.deploymentId};
+ assert.ok(host.destination(sharedBotId,identity));
+ assert.equal(host.destination(sharedBotId,{...identity,revision:2}),undefined);
+ async function turn(){
+   const abort=new AbortController();
+   assert.ok(await host.permit(sharedBotId,speaker,'simulated',false,abort.signal));
+   return abort;
+ }
+ await assert.rejects(host.speak(sharedBotId,text,new AbortController().signal),/ROOM_NOT_AUTHORIZED/);
+ const first=await turn();
+ await assert.rejects(host.speak(sharedBotId,text,first.signal),/ROOM_REPLY_DECLINED/);
+ await assert.rejects(host.speak(sharedBotId,text,first.signal),/ROOM_NOT_AUTHORIZED/);
+ approved=true;
+ const second=await turn();
+ revoke=()=>second.abort();
+ await assert.rejects(host.speak(sharedBotId,text,second.signal));
+ assert.deepEqual(said,[]);
+ revoke=()=>{};
+ const audio=await host.speak(sharedBotId,text,(await turn()).signal);
+ assert.equal(audio.length,4800);
+ assert.deepEqual(said,['Synthetic answer']);
+ assert.equal(reviews.length,3);
+ if(process.env.LINGXI_TEST_MIXER && process.env.FIRESTORE_EMULATOR_HOST){
+   const {exerciseHostedRoom}=await import('../../audio-bridge/test/hosted-room');
+   await exerciseHostedRoom(f.connector,teamId,conversationId,sharedBotId,binding.deploymentId,value=>{approved=value},reviews,said);
+ }
+ assert.ok(paths.every(path=>!existsSync(path)));
+ assert.equal(f.mock.commands.some(cmd=>['completeTask','holdReply','submit'].includes(cmd.action)),false);
+});
+
+test('live room clears the private admission, input and worker output after an interrupted draft', async t => {
+  const f = fixture(t);
+  const principal = { teamId, sharedBotId, taskId: 'voiceTask01', requesterUid: 'member1' };
+  const paths = await f.privateStore.owner('owner');
+  let scratch = '';
+  await assert.rejects(f.privateStore.withRoomTurn('owner', principal, { text: 'Synthetic draft' }, async (root, ref) => {
+    scratch = dirname(dirname(root));
+    assert.equal(dirname(scratch), paths.tmp);
+    assert.equal(root, join(scratch, 'data-private', principal.taskId));
+    const admission = join(root, 'admission.json');
+    assert.deepEqual(JSON.parse(readFileSync(admission, 'utf8')), [1, 'owner', 'member1', teamId, sharedBotId, 'voiceTask01']);
+    if (process.platform !== 'win32') assert.equal(lstatSync(admission).mode & 0o077, 0);
+    assert.equal(dirname(ref.path), join(root, 'transport'));
+    assert.ok(existsSync(ref.path));
+    writeFileSync(join(root, 'synthetic-worker-output'), 'synthetic', { mode: 0o600 });
+    throw Error('DRAFT_CANCELLED');
+  }), /DRAFT_CANCELLED/);
+  assert.ok(scratch && !existsSync(scratch));
+  assert.ok(!existsSync(join(paths.root, 'data-private', principal.taskId)));
 });

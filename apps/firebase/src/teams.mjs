@@ -4,6 +4,9 @@ import { packagePartBytes } from './team-visualization-contract.mjs';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { voiceSeat } from './voice-seat.mjs';
+import { issueHostTicket } from './voice-host.mjs';
+import { issueRoomTicket } from './voice-rooms.mjs';
 import { PAIR_CONVERSATION_ID, TeamConversationError, conversationRecord } from './team-conversations.mjs';
 import { ChannelError, retireChannelGeneration } from './channel-settings.mjs';
 import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
@@ -1004,16 +1007,31 @@ export function createTeamsHandler({ presenceOnly = false, store, friends, inbox
         if (body?.teamId !== profile[1]) fail(400, 'INVALID_INPUT');
         return reply(await store.updateProfile(user.uid, body));
       }
-      if (request.method !== 'POST' || !['/v1/teams', '/v1/teams/session', '/v1/teams/messages', '/v1/services', ...(datasetPages ? ['/v1/teams/dataset-pages'] : []), ...(friends ? ['/v1/friends'] : [])].includes(path)) fail(404, 'NOT_FOUND');
+      if (request.method !== 'POST' || !['/v1/teams', '/v1/teams/session', '/v1/teams/voice', '/v1/teams/messages', '/v1/services', ...(datasetPages ? ['/v1/teams/dataset-pages'] : []), ...(friends ? ['/v1/friends'] : [])].includes(path)) fail(404, 'NOT_FOUND');
       const messagesPath = path === '/v1/teams/messages';
-      const limit = { '/v1/teams/dataset-pages': 3 * 1024 * 1024, '/v1/teams/messages': 1048576 }[path] ?? 16384;
+      const limit = { '/v1/teams/voice': 96 * 1024, '/v1/teams/dataset-pages': 3 * 1024 * 1024, '/v1/teams/messages': 1048576 }[path] ?? 16384;
       const raw = messagesPath ? await boundedBody(request, attachmentWriteRequestBytes)
         : await boundedBody(request, path === pagesPath ? limit : limit + utf8BomBytes);
       const size = Buffer.byteLength(raw);
       if (!messagesPath && size > limit) fail(413, 'REQUEST_TOO_LARGE');
       let body;
       try { body = JSON.parse(raw); } catch { fail(size > limit ? 413 : 400, size > limit ? 'REQUEST_TOO_LARGE' : 'INVALID_JSON'); }
-      if (messagesPath && size > limit && (body?.action !== 'putUploadParts' || body.serviceId !== undefined)) fail(413, 'REQUEST_TOO_LARGE');
+      if (messagesPath && size > limit && (!['putUploadParts', 'finishReplyVoice'].includes(body?.action) || body.serviceId !== undefined)) fail(413, 'REQUEST_TOO_LARGE');
+      if (path === '/v1/teams/voice' && body?.action === 'capabilities') {
+        z.object({action:z.literal('capabilities')}).strict().parse(body);
+        return reply({rooms:!!process.env.LINGXI_TEAM_VOICE_URL});
+      }
+      if(path==='/v1/teams/voice' && body?.action==='hostRoom'){
+        if(!process.env.LINGXI_TEAM_VOICE_HOST_URL || !process.env.LINGXI_TEAM_VOICE_URL)return reply({disabled:true});
+        try{return reply(await issueHostTicket(store.db,user.uid,body,process.env.LINGXI_TEAM_VOICE_HOST_URL,store.clock));}
+        catch{fail(403,'HOST_NOT_ADMITTED');}
+      }
+      if (path === '/v1/teams/voice' && body?.action === 'joinRoom') {
+        if (!process.env.LINGXI_TEAM_VOICE_URL) fail(503,'CALL_UNAVAILABLE');
+        try {return reply(await issueRoomTicket(store.db,user.uid,body,process.env.LINGXI_TEAM_VOICE_URL,store.clock));}
+        catch {fail(403,'CALL_NOT_ADMITTED');}
+      }
+      if (path === '/v1/teams/voice') return reply(await voiceSeat(store.db, user.uid, body, store.clock));
       if (path === '/v1/teams/session') {
         z.object({}).strict().parse(body);
         return reply({ uid: user.uid, customToken: await createCustomToken(user.uid) });

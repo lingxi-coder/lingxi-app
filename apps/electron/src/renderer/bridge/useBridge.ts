@@ -44,6 +44,7 @@ import { defaultNativeAudioSnapshot } from '../../shared/nativeAudio.js';
 import type {
   NativeAudioCommand,
   NativeAudioFlowLease,
+  NativeBotReplyLease,
   NativeAudioOperationResponse,
   NativeAudioResponse,
   NativeAudioSnapshot,
@@ -2471,7 +2472,7 @@ export function useBridge(): UseBridge {
     operation: AudioOperationDto,
     configurationRevision?: number,
     configurationOverride?: AudioConfigurationV4,
-    flow?: NativeAudioFlowLease | 'settings',
+    flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings',
   ): Promise<NativeAudioOperationResponse> => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
     const sessionId = flow && flow !== 'settings' ? flow.sessionId : activeSessionIdRef.current;
@@ -2491,7 +2492,7 @@ export function useBridge(): UseBridge {
     }
   }, [host]);
 
-  const audioCancel = useCallback(async (flow?: NativeAudioFlowLease | 'settings') => {
+  const audioCancel = useCallback(async (flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings') => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
     await host.audio.cancel(flow);
   }, [host]);

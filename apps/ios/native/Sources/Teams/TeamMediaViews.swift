@@ -221,7 +221,7 @@ struct TeamVoiceButton: View {
             do {
                 let wav = try await selected.record(limitSeconds: limitSeconds) { if capture === selected { began = Date() } }
                 guard capture === selected, !Task.isCancelled else { return }
-                onFile(TeamChosenFile(name: String(localized: "teams_media_voice") + " \(UUID().uuidString.prefix(8)).wav", type: "audio/wav", data: wav))
+                onFile(TeamChosenFile(name: String(localized: "teams_media_voice") + " \(UUID().uuidString.prefix(8)).wav", type: "audio/wav", data: wav, voiceMessage: true))
             } catch AudioServiceFailure.permissionDenied {
                 if capture === selected { problem = "teams_media_mic_denied" }
             } catch {
@@ -242,26 +242,46 @@ struct TeamVoiceButton: View {
 }
 
 struct TeamAudioControls: View {
+    @Environment(\.scenePhase) private var scene
     let player: AVPlayer
+    var authorizeReplay: (@MainActor () async -> Bool)? = nil
+    @State private var checking = false
     @State private var observer: Any?
     @State private var elapsed = 0.0
     @State private var duration = 0.0
     @State private var playing = false
 
+    private func play() {
+        if duration > 0, elapsed >= duration - 0.1 { player.seek(to: .zero) }
+        player.play()
+        playing = true
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Button {
-                if playing { player.pause() }
-                else {
-                    if duration > 0, elapsed >= duration - 0.1 { player.seek(to: .zero) }
-                    player.play()
+                if player.rate > 0 || playing {
+                    player.pause()
+                    playing = false
+                } else if authorizeReplay != nil {
+                    checking = true
+                } else {
+                    play()
                 }
-                playing.toggle()
             } label: {
                 Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(LocalizedStringKey(playing ? "teams_media_pause" : "teams_media_play")))
+            .disabled(checking)
+            .task(id: checking) {
+                guard checking, let authorizeReplay, scene == .active else { return }
+                let authorized = await authorizeReplay()
+                guard !Task.isCancelled, checking else { return }
+                checking = false
+                if authorized && scene == .active { play() }
+            }
+            .onChange(of: scene) { _, phase in if phase != .active { checking = false } }
             Slider(value: Binding(get: { elapsed }, set: { time in
                 elapsed = time
                 player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -293,6 +313,8 @@ struct TeamMediaPlayback: View {
     @Environment(\.scenePhase) private var scene
     let url: URL
     let video: Bool
+    var authorizeReplay: (@MainActor () async -> Bool)? = nil
+    @State private var firstOpen = true
     @State private var player: AVPlayer?
     @State private var expanded = false
     @State private var failed = false
@@ -323,7 +345,7 @@ struct TeamMediaPlayback: View {
                             }
                             .onDisappear { player.pause() }
                         }
-                    } else { TeamAudioControls(player: player) }
+                    } else { TeamAudioControls(player: player, authorizeReplay: authorizeReplay) }
                 }
                 .onReceive(item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
                     if status == .failed { failed = true; expanded = false }
@@ -331,7 +353,13 @@ struct TeamMediaPlayback: View {
             }
         }
         .inboxReadCovered(expanded)
-        .onAppear { player = AVPlayer(url: url) }
+        .onAppear {
+            let opened = AVPlayer(url: url)
+            player = opened
+            // This file was just fetched by an explicit tap and verified by the model.
+            if firstOpen && authorizeReplay != nil && scene == .active { opened.play() }
+            firstOpen = false
+        }
         .onDisappear { player?.pause(); player = nil }
         .onChange(of: scene) { _, phase in if phase != .active { player?.pause() } }
     }
@@ -355,24 +383,51 @@ struct TeamDraftVoicePreview: View {
 }
 
 struct TeamReceivedMedia: View {
+    @Environment(\.scenePhase) private var scene
     let file: TeamMessageAttachment
     let model: TeamMessagingModel
     let onRevoke: (() -> Void)?
+    var voiceMessageId: String? = nil
     @State private var request = 0
     @State private var url: URL?
     @State private var loading = false
     @State private var problem: String?
 
+    private func discard() {
+        request = 0
+        if let url { TeamFileStore.remove(url) }
+        url = nil
+    }
+
+    private var authorizeReplay: (@MainActor () async -> Bool)? {
+        guard let voiceMessageId else { return nil }
+        return {
+            do {
+                try await model.authorizeVoicePlayback(file, messageId: voiceMessageId)
+                return !Task.isCancelled
+            } catch {
+                if !Task.isCancelled {
+                    problem = (error as? TeamMessageFailure)?.code ?? "ATTACHMENT_UNREADABLE"
+                    discard()
+                }
+                return false
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             if let url {
-                TeamMediaPlayback(url: url, video: file.mime == "video/mp4")
+                TeamMediaPlayback(url: url, video: file.mime == "video/mp4", authorizeReplay: authorizeReplay)
             } else {
                 Button { request += 1 } label: {
                     HStack(spacing: 8) {
                         if loading { ProgressView() }
                         else { Image(systemName: file.mime == "video/mp4" ? "play.circle" : "waveform").font(.title3) }
-                        Text(file.name).font(.footnote.weight(.semibold)).lineLimit(2)
+                        Group {
+                            if voiceMessageId != nil { Text("teams_bot_voice_reply") }
+                            else { Text(file.name) }
+                        }.font(.footnote.weight(.semibold)).lineLimit(2)
                     }
                     .padding(8)
                     .frame(minHeight: 44)
@@ -381,7 +436,7 @@ struct TeamReceivedMedia: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(loading)
-                .accessibilityLabel(Text("teams_file_open \(file.name)"))
+                .accessibilityLabel(voiceMessageId == nil ? Text("teams_file_open \(file.name)") : Text("teams_bot_voice_reply"))
             }
             Text(verbatim: TeamAttachments.size(file.byteLength)).font(.caption2).foregroundStyle(.secondary)
             if let problem { Text(LocalizedStringKey(TeamsErrors.key(problem))).font(.caption2).foregroundStyle(.orange) }
@@ -403,6 +458,7 @@ struct TeamReceivedMedia: View {
                 problem = (error as? TeamMessageFailure)?.code ?? "ATTACHMENT_UNREADABLE"
             }
         }
-        .onDisappear { if let url { TeamFileStore.remove(url) }; url = nil }
+        .onChange(of: scene) { _, phase in if voiceMessageId != nil && phase != .active { discard() } }
+        .onDisappear { discard() }
     }
 }

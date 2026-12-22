@@ -262,6 +262,15 @@ struct TeamMessageCell: View {
         let clock = TeamsStreamLogic.formatClock(atMs: message.createdAtMs, locale: locale)
         return Grid(alignment: .leading, verticalSpacing: 3) {
             GridRow { words(identity, name: name, clock: clock) }
+            if !recalled, message.author.kind == "shared_bot", let task = message.taskId, let voice = message.visibleVoice,
+               voice.state == "pending" || voice.state == "failed" {
+                GridRow {
+                    TeamReplyVoiceStatus(voice: voice, taskId: task, changeId: message.changeId, context: context,
+                        authorized: context.card(forKey: message.author.sharedBotId)?.maintainer == context.viewer
+                            || context.model.taskIndex().tasksByID[task]?.requester == context.viewer)
+                        .id(message.changeId)
+                }
+            }
             if !message.files.isEmpty {
                 GridRow { TeamMessageFilesView(message: message, context: context) }
             }
@@ -595,5 +604,43 @@ struct TeamOutboxCell: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("teams.outbox.\(intent.id)")
+    }
+}
+
+private struct TeamReplyVoiceStatus: View {
+    let voice: TeamMessage.VoiceReply
+    let taskId: String
+    let changeId: String
+    let context: TeamConversationContext
+    let authorized: Bool
+    @State private var now = Int64(Date().timeIntervalSince1970 * 1000)
+    @State private var busy = false
+    @State private var retryFailed = false
+
+    var body: some View {
+        let pending = voice.state == "pending" && (voice.expiresAt ?? 0) > now
+        let deadline = (pending ? voice.expiresAt : voice.retryUntil) ?? 0
+        VStack(alignment: .leading) {
+            if pending { Text("teams_bot_voice_pending") }
+            else if retryFailed { Text("teams_bot_voice_retry_failed") }
+            else { Text("teams_bot_voice_failed") }
+            if !pending && authorized && deadline > now {
+                Button("teams_bot_voice_retry") {
+                    busy = true
+                    Task {
+                        do { try await context.model.retryReplyVoice(taskId: taskId, changeId: changeId, conversationId: context.conversation.id) }
+                        catch { busy = false; retryFailed = true }
+                    }
+                }.disabled(context.model.offline || busy)
+            }
+        }
+        .font(.caption)
+        .task(id: deadline) {
+            guard deadline > now else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(deadline - now))
+                now = Int64(Date().timeIntervalSince1970 * 1000)
+            } catch { return }
+        }
     }
 }

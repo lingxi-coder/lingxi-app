@@ -1,3 +1,4 @@
+import { defaultNativeAudioSnapshot } from '../../src/shared/nativeAudio';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { BOT_MANAGED_SETTINGS_ERROR, BOT_REPLY_THRESHOLDS_DEFAULT, type BotTaskUi, type BotUi } from '../../src/shared/bots';
 import type { BotMarketRequest } from '../../src/shared/botMarket';
@@ -59,7 +60,23 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
   ...session, ...(botId ? { botId } : {}), connection: { status: 'connected' }, turnActive: false, pendingInteractions: 0, pendingAskUserQuestions: 0,
 });
 
+const audioSnapshot = { ...defaultNativeAudioSnapshot(), localeTag: 'en-US',
+  voices: [{ source: 'system', id: 'system:fixture', familyId: 'system', label: 'Fixture', languageTag: 'en' }] };
+let finishPreview: (() => void) | undefined;
 (window as any)[DESKTOP_BRIDGE_GLOBAL] = {
+  audio: {
+    request: async ({ type }: { type: string }) => {
+      if (type !== 'get_snapshot') throw new Error('No permissions or devices in this fixture');
+      return { type: 'snapshot', snapshot: audioSnapshot };
+    },
+    onRealtimeState: () => () => {}, onEvent: () => () => {},
+    execute: async (operation: { type: string }, _: unknown, configuration: { rate: number }, owner: string) => {
+      if (operation.type !== 'speak' || owner !== 'settings') throw new Error('Unexpected operation');
+      calls.push(['sample', configuration.rate]);
+      return new Promise(resolve => { finishPreview = () => resolve({ result: { type: 'owner_ended' }, snapshot: audioSnapshot }); });
+    },
+    cancel: async (owner: string) => { if (owner === 'settings') finishPreview?.(); },
+  },
   platform: 'darwin', isElectron: true,
   onApplicationMenu: (listener: (action: string) => void) => {
     (window as any).applicationMenuAction = listener;

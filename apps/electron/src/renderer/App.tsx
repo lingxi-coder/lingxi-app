@@ -1239,6 +1239,7 @@ export function App() {
                   key={settledSession.sessionId} bot={activeBot.botId} api={botsApi} session={settledSession.sessionId}
                   devices={() => openBot(activeBot.botId, 'devices')} ready={ready && !bridge.conversation.running} settings={() => openSettings({ pageId: 'computer-use' })} />}
                 <BetaComposer
+                  bot={activeBot}
                   localAppDraft={localAppDraft}
                   onLocalAppDraftConsumed={consumeLocalAppDraft}
                   bridge={bridge}

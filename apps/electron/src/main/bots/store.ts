@@ -28,7 +28,7 @@ import { isPermissionModeId } from '../host-utils.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { resolveServerBin } from '../bridgeDiscovery.js';
 import { isInside, writeFileAtomic } from './files.js';
-import { botMarketFiles, marketUpgradeJournal, type MarketFileEdit } from './marketFiles.js';
+import { botMarketFiles, recoverMarketFiles, marketUpgradeJournal, type MarketFileEdit } from './marketFiles.js';
 import { projectDirName } from './projectDirName.js';
 
 export const BOT_RECORD_VERSION = 2;
@@ -771,12 +771,16 @@ export class BotStore {
   }
 
   get(botId: string): BotRecord {
+    // While the helper owns its journal, observers still see the last complete
+    // record. Never enter synchronous recovery on an in-progress transaction.
+    const previous = this.marketWrites.get(botId);
+    if (previous) return parseRecord(previous, botId);
     const path = this.recordPath(botId);
     let text: string;
     try {
       if (!lstatSync(this.botDir(botId)).isDirectory()) throw new Error('Unsafe Bot directory');
       if (existsSync(join(this.botDir(botId), marketUpgradeJournal))) {
-        botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'recover' });
+        recoverMarketFiles(this.marketFileBinary(), this.root, botId);
       }
       if (statSync(path).size > MAX_BOT_BYTES) throw new Error('bot.json is too large');
       text = readFileSync(path, 'utf8');
@@ -888,16 +892,21 @@ export class BotStore {
     }
   }
 
-  marketFiles(botId: string, paths: string[]): Array<string | null> {
+  private readonly marketWrites = new Map<string, string>();
+  assertMarketIdle(botId: string): void {
+    if (this.marketWrites.has(botId)) throw new Error('BOT_UPGRADE_BUSY');
+  }
+
+  async marketFiles(botId: string, paths: string[]): Promise<Array<string | null>> {
     this.checkedId(botId);
-    const data = JSON.parse(botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'read', paths })) as unknown;
+    const data = JSON.parse(await botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'read', paths })) as unknown;
     if (!Array.isArray(data) || data.length !== paths.length || data.some(value => value !== null && typeof value !== 'string'))
       throw new Error('BOT_UPGRADE_STORAGE');
     return (data as Array<string | null>).map(value => value === null ? null : Buffer.from(value, 'base64').toString('utf8'));
   }
 
-  marketBot(botId: string): BotRecord {
-    const [text] = this.marketFiles(botId, ['bot.json']);
+  async marketBot(botId: string): Promise<BotRecord> {
+    const [text] = await this.marketFiles(botId, ['bot.json']);
     if (text == null) throw new BotNotFoundError();
     return parseRecord(text, botId);
   }
@@ -906,9 +915,9 @@ export class BotStore {
    * A Market release commits its overlay and record together. The expected file
    * contents are checked against the reviewed plan inside the same transaction.
    */
-  upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }, files: MarketFileEdit[]): BotRecord {
+  async upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }, files: MarketFileEdit[], beforeCommit?: () => void): Promise<BotRecord> {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
-    const [text] = this.marketFiles(botId, ['bot.json']);
+    const [text] = await this.marketFiles(botId, ['bot.json']);
     if (text == null) throw new BotNotFoundError();
     const current = parseRecord(text, botId);
     if (current.revision !== expectedRevision) throw new BotConflictError();
@@ -921,8 +930,14 @@ export class BotStore {
       revision: current.revision + 1,
       updated_at: Math.max(this.now(), current.updated_at),
     };
-    botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'apply',
-      edits: [...files, { path: 'bot.json', before: text, after: serialize(next) }] });
+    for (const file of files) if (file.path === 'home/LINGXI.md' && file.after !== null) personaText(file.after);
+    this.assertMarketIdle(botId);
+    beforeCommit?.();
+    this.marketWrites.set(botId, text);
+    try {
+      await botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'apply',
+        edits: [...files, { path: 'bot.json', before: text, after: serialize(next) }] });
+    } finally { this.marketWrites.delete(botId); }
     return next;
   }
 
@@ -930,6 +945,7 @@ export class BotStore {
   update(botId: string, expectedRevision: number, patch: BotPatch, prepare?: (record: BotRecord) => void,
     publishSkills?: () => () => void): BotRecord {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
+    this.assertMarketIdle(botId);
     const current = this.get(botId);
     if (current.revision !== expectedRevision) throw new BotConflictError();
     const next: BotRecord = {
@@ -1051,6 +1067,7 @@ export class BotStore {
 
   /** Bind one more folder to a Bot, whatever revision it is at. A folder it has bound already is refused. */
   addWorkspace(botId: string, entry: BotWorkspaceInput, prepare?: (record: BotRecord) => void): BotRecord {
+    this.assertMarketIdle(botId);
     const current = this.get(botId);
     const input = parseWorkspaceInput(entry);
     const checked = this.workspace(input.path, input.mode);
@@ -1068,6 +1085,7 @@ export class BotStore {
 
   /** Change the mode or the label of a folder that was bound: `label: null` removes the label. Nothing changes if nothing would. */
   changeWorkspace(botId: string, workspaceId: string, change: { mode?: BotWorkspaceMode; label?: string | null }, prepare?: (record: BotRecord) => void): BotRecord {
+    this.assertMarketIdle(botId);
     const current = this.get(botId);
     if (workspaceId === DEFAULT_WORKSPACE_ID) throw new Error("The Bot's own folder cannot be changed.");
     const index = current.workspaces.findIndex((workspace) => workspace.id === workspaceId);
@@ -1087,6 +1105,7 @@ export class BotStore {
 
   /** Unbind a folder. The Bot's own one cannot be unbound. What the Bot did there stays in its home. */
   removeWorkspace(botId: string, workspaceId: string, prepare?: (record: BotRecord) => void): BotRecord {
+    this.assertMarketIdle(botId);
     const current = this.get(botId);
     if (workspaceId === DEFAULT_WORKSPACE_ID) throw new Error("The Bot's own folder cannot be removed.");
     if (!current.workspaces.some((workspace) => workspace.id === workspaceId)) throw new Error('The Bot has no such folder.');

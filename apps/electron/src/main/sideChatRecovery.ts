@@ -64,17 +64,26 @@ export class SideChatRecovery {
     for (const [storedId, original] of entries) {
       // A previous engine-side end permanently retires its ID. Reopen only
       // after owner validation, without reserializing arbitrary tool payloads.
+      if (this.failedRemovals.has(storedId)) continue;
       const id = detached?.has(storedId) ? randomUUID() : storedId;
       const checkpoint = id === storedId ? original : {
         ...original, context: original.context.replace('"side_id":"' + storedId + '"', '"side_id":"' + id + '"'),
       };
       if (generation !== this.generation) return;
       if (this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
+      if (id !== storedId) this.store.replaces?.(id, storedId);
       this.checkpoints.set(id, checkpoint);
       try {
         await this.restore(send, [[id, checkpoint]]);
-        if (generation === this.generation && id !== storedId && this.store?.save(id, checkpoint))
-          this.store.remove(storedId);
+        if (generation === this.generation && id !== storedId && this.store) {
+          const current = this.checkpoints.get(id);
+          if (current && !this.store.save(id, current)) this.schedule(id);
+          else if (current && !this.store.remove(storedId)) {
+            this.failedRemovals.add(storedId);
+            this.retries = 0;
+            this.scheduleFlush();
+          }
+        }
       } catch (error) {
         if (this.checkpoints.get(id) === checkpoint) this.checkpoints.delete(id);
         const message = error instanceof Error ? error.message : '';

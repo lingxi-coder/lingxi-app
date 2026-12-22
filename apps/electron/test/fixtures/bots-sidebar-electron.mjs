@@ -326,6 +326,16 @@ try {
   assert.deepEqual(await reviewActionsDisabled(), [true, true]);
   await click('.bots-market-confirm');
   assert.deepEqual(await reviewActionsDisabled(), [false, false]);
+  const exportButton = '.bots-market-footer .bots-market-actions button:first-child';
+  await click(exportButton);
+  await wait(`!document.querySelector('${exportButton}').disabled`);
+  assert.equal((await calls()).filter(call => call[0] === 'market' && call[1].action === 'export').length, 1);
+  assert.equal(await run(`document.querySelector('.bots-market [role="status"]')?.textContent ?? ''`), '', 'a cancelled dialog reports no success');
+  await click(exportButton);
+  await wait(`document.querySelector('.bots-market [role="alert"]')?.textContent === 'Export failed'`);
+  assert.equal(await run(`document.querySelector('.bots-market [role="status"]')?.textContent ?? ''`), '');
+  await click(exportButton);
+  await wait(`document.querySelector('.bots-market [role="status"]')?.textContent === 'Reviewed Bot package export completed.'`);
   await click('.bots-market-secondary');
   await wait(`Boolean(document.querySelector('.bots-market-form'))`);
   assert.equal(await run(`document.querySelector('input[name="skills"]').checked`), true, 'selection is kept when leaving review');

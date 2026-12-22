@@ -7,14 +7,14 @@
  */
 
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, unlink } from 'node:fs/promises';
-import { constants, lstatSync, renameSync } from 'node:fs';
+import { constants, lstatSync, readFileSync, renameSync } from 'node:fs';
 import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory, type ImportRequest } from './skillImports.js';
 import { dirname, join, relative, sep } from 'node:path';
 
 import { assignSkillNames, skillNameKey, workspaceSkillNames } from '../../shared/botSkillNames.js';
 import type { BotSkillCatalog, BotMemoryEntryUi, BotSkillAddition, BotSkillCreate, BotSkillInventory, BotSkillUi } from '../../shared/bots.js';
 import { writeFileAtomic } from './files.js';
-import { personaText, MAX_PERSONA_BYTES, type BotStore, type BotWorkspaceInput } from './store.js';
+import { BotConflictError, personaText, MAX_PERSONA_BYTES, type BotStore, type BotWorkspaceInput } from './store.js';
 
 export const MAX_MEMORY_BYTES = 128 * 1024;
 export const MAX_MEMORY_FILES = 500;
@@ -114,9 +114,25 @@ export class BotContent {
     }
   }
 
-  async setPersona(botId: string, text: unknown): Promise<void> {
-    this.store.get(botId);
-    writeFileAtomic(join(this.store.homeDir(botId), 'LINGXI.md'), personaText(text));
+  async setPersona(botId: string, text: unknown, expected?: number, previous?: string): Promise<void> {
+    this.store.assertMarketIdle(botId);
+    const record = this.store.get(botId);
+    const home = this.store.homeDir(botId);
+    const file = join(home, 'LINGXI.md');
+    if (!lstatSync(home).isDirectory()) throw new Error('Unsafe Bot home');
+    if (expected !== undefined) {
+      if (record.revision !== expected) throw new BotConflictError();
+      let current = '';
+      try {
+        const info = lstatSync(file);
+        if (!info.isFile() || info.size > MAX_PERSONA_BYTES) throw new BotConflictError();
+        current = readFileSync(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (current !== previous) throw new BotConflictError();
+    }
+    writeFileAtomic(file, personaText(text));
   }
 
   // Memory
@@ -196,8 +212,15 @@ export class BotContent {
   // Skills
 
   private skillsDirectory(botId: string): string {
+    this.store.assertMarketIdle(botId);
     this.store.get(botId);
-    return join(this.store.homeDir(botId), 'skills');
+    const home = this.store.homeDir(botId);
+    const directory = join(home, 'skills');
+    for (const path of [this.store.botDir(botId), home, directory]) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) throw new Error('Bot skill storage requires a local directory');
+    }
+    return directory;
   }
 
   async listSkills(botId: string): Promise<BotSkillUi[]> {
@@ -224,6 +247,9 @@ export class BotContent {
     try { info = await lstat(path); }
     catch (error) { throw missing(error) ? new BotContentNotFoundError('skill') : error; }
     if (!info.isDirectory()) throw new Error('skill is not a directory');
+    this.skillsDirectory(botId);
+    const current = lstatSync(path);
+    if (!current.isDirectory() || current.dev !== info.dev || current.ino !== info.ino) throw new Error('Skill directory changed');
     await rm(path, { recursive: true });
   }
 
@@ -322,8 +348,10 @@ export class BotContent {
       if (keys.length) await mkdir(exportDir, { mode: 0o700 });
       const inventory = await this.importInventory(keys.length ? { keys, directory: exportDir } : imports.length ? 'personal' : 'reserved');
       const moves = new Map<string, BotSkillUi>();
+      const moveSources = new Map<string, { dev: number; ino: number }>();
       if (this.catalog) {
         const catalog = await this.catalog(botId, folders);
+        if (catalog.previewIncomplete) throw new Error('Refresh all Bot folders before adding skills.');
         if (catalog.managedOnly) throw new Error('The current policy does not allow adding local Bot skills.');
         const present = await this.listSkills(botId);
         const copied = new Set(present.flatMap(row => row.importKey ? [row.importKey] : []));
@@ -341,6 +369,10 @@ export class BotContent {
           if (!row || !present.some(s => s.name === from) || occupied.has(key(name)) || moves.has(from)) {
             throw new Error('Skill name conflict changed. Refresh the skill list.');
           }
+          this.skillsDirectory(botId);
+          const source = lstatSync(join(directory, from));
+          if (!source.isDirectory()) throw new Error('Missing skill folder');
+          moveSources.set(from, source);
           moves.set(from, { name, renameFrom: from, manualOnly: row.manualOnly });
           occupied.add(key(name));
         }
@@ -376,6 +408,7 @@ export class BotContent {
         skills.push(await this.stageSkill(stage, request, inventory));
       }
       const publish = () => {
+        this.skillsDirectory(botId);
         const moved: Array<{ source: string; target: string }> = [];
         const rollback = () => {
           for (const { source, target } of moved.reverse()) renameSync(target, source);
@@ -385,7 +418,11 @@ export class BotContent {
             const source = renameFrom ? join(directory, renameFrom) : join(stage, name);
             const target = join(directory, name);
             if (lstatSync(target, { throwIfNoEntry: false })) throw new Error('The Bot already has a skill named ' + name + '.');
-            if (!lstatSync(source).isDirectory()) throw new Error('Missing skill folder');
+            const current = lstatSync(source);
+            if (!current.isDirectory()) throw new Error('Missing skill folder');
+            const expected = renameFrom && moveSources.get(renameFrom);
+            if (expected && (expected.dev !== current.dev || expected.ino !== current.ino))
+              throw new Error('Skill directory changed');
             renameSync(source, target);
             moved.push({ source, target });
           }

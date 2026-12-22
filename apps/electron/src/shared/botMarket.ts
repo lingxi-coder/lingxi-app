@@ -118,6 +118,7 @@ export interface BotUpgradePlan {
 export type BotMarketResponse =
   | void
   | BotPackagePreview
+  | { exported: true }
   | BotUpgradePlan
   | BotUi
   | null

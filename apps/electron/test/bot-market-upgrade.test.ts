@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   renameSync,
   symlinkSync,
@@ -506,6 +507,19 @@ test('a replaced Skills directory is refused on both review and commit', async (
   assert.equal(f.store.get(f.installed.bot_id).marketOrigin!.releaseId, 'release1');
 });
 
+test('two upgrades preserve the installed folder after a case-only package rename', async t => {
+  const f = await fixture(t);
+  f.authorSkill('packing', null);
+  f.authorSkill('Packing', 'Packing version two.');
+  await f.publish('release2', '1.1.0', ['Packing', 'budget']);
+  await f.apply((await f.upgrader.check(f.installed.bot_id))!);
+  f.authorSkill('Packing', 'Packing version three.');
+  await f.publish('release3', '1.2.0', ['Packing', 'budget']);
+  await f.apply((await f.upgrader.check(f.installed.bot_id))!);
+  assert.equal(f.skill('packing'), 'Packing version three.');
+  assert.deepEqual(readdirSync(join(f.home, 'skills')).filter(s => s.toLowerCase() === 'packing'), ['packing']);
+});
+
 test('a Market upgrade retains the full file contents above 24 MiB of transaction data', async (t) => {
   const f = await fixture(t);
   const previous = 'a'.repeat(1024 * 1024), next = 'b'.repeat(1024 * 1024);
@@ -516,12 +530,16 @@ test('a Market upgrade retains the full file contents above 24 MiB of transactio
     writeFileSync(join(folder, 'SKILL.md'), previous);
     return { path: `home/skills/${name}/SKILL.md`, before: previous, after: next };
   });
-  const upgraded = f.store.upgradeFromMarket(f.installed.bot_id, f.installed.revision, {
+  let yielded = false;
+  const tick = setImmediate(() => { yielded = true; });
+  const upgraded = await f.store.upgradeFromMarket(f.installed.bot_id, f.installed.revision, {
     releaseId: 'release2',
     digest: 'e'.repeat(64),
   }, edits);
+  clearImmediate(tick);
+  assert.ok(yielded, 'the desktop event loop should continue while the native helper commits');
   assert.equal(upgraded.marketOrigin?.releaseId, 'release2');
-  assert.ok(f.store.marketFiles(f.installed.bot_id, edits.map(edit => edit.path)).every(text => text === next));
+  assert.ok((await f.store.marketFiles(f.installed.bot_id, edits.map(edit => edit.path))).every(text => text === next));
 });
 
 test('the review says what happens to each file, and cannot be carried out before every choice and agreement is given', () => {

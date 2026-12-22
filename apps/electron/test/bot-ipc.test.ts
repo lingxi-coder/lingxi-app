@@ -161,7 +161,9 @@ test('persona, memory and skills go through to the Bot\'s files', async (t) => {
   const s = setup(t);
   const bot = await s.call(CH_BOTS_CREATE, { name: 'Files', persona: 'First.' });
   assert.equal(await s.call(CH_BOTS_PERSONA_GET, bot.botId), 'First.');
-  await s.call(CH_BOTS_PERSONA_SET, bot.botId, 'Second.');
+  await s.call(CH_BOTS_PERSONA_SET, bot.botId, 'Second.', bot.revision, 'First.');
+  await assert.rejects(s.call(CH_BOTS_PERSONA_SET, bot.botId, 'Stale.', bot.revision, 'First.'));
+  await assert.rejects(s.call(CH_BOTS_PERSONA_SET, bot.botId, 'Stale.', bot.revision + 1, 'Second.'));
   assert.equal(await s.call(CH_BOTS_PERSONA_GET, bot.botId), 'Second.');
   assert.equal(await s.call(CH_BOTS_MEMORY_WRITE, bot.botId, 'fact.md', '---\ndescription: A fact\n---\nbody'), undefined);
   assert.deepEqual((await s.call(CH_BOTS_MEMORY_LIST, bot.botId)).map((entry: any) => [entry.name, entry.description]), [['fact.md', 'A fact']]);

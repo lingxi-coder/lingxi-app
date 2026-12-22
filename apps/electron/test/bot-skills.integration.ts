@@ -1209,7 +1209,7 @@ test('an already open Bot follows market updates and removals of its skills', { 
   const active = async () => (await f.service.skillCatalog(id)).entries.find(row => row.name === name && row.loaded);
   const path = 'home/skills/' + name + '/SKILL.md';
   await until(async () => (await active())?.description === 'Release v1' && !runtime.hasActiveWork, 'No original release');
-  f.service.upgradeFromMarket(id, f.service.get(id).revision,
+  await f.service.upgradeFromMarket(id, f.service.get(id).revision,
     { releaseId: 'r2', digest: '3'.repeat(64) }, [{ path, before, after }]);
   await f.service.settled();
   await until(async () => (await active())?.description === 'Release v2', 'Old skill remained loaded');
@@ -1218,7 +1218,7 @@ test('an already open Bot follows market updates and removals of its skills', { 
   assert.ok(requests.some(body => body.includes('MARKET-TEXT-V2')));
   assert.ok(!requests.some(body => body.includes('MARKET-TEXT-V1')));
   await until(() => !runtime.hasActiveWork, 'Bot still busy');
-  f.service.upgradeFromMarket(id, f.service.get(id).revision,
+  await f.service.upgradeFromMarket(id, f.service.get(id).revision,
     { releaseId: 'r3', digest: '4'.repeat(64) }, [{ path, before: after, after: null }]);
   await f.service.settled();
   await until(async () => {

@@ -566,6 +566,9 @@ pub struct CredentialEnvelope {
     /// Optional skill selection sent privately by the owner of a Bot session.
     #[serde(default)]
     pub bot_skill_profile: Option<crate::bot_skills::Profile>,
+    /// Already selected by the owning account, never passed through argv.
+    #[serde(default)]
+    pub bot_account_skills: Option<Vec<serde_json::Value>>,
     /// Secret-free Host account directory for this credential domain.
     #[serde(default)]
     pub provider_accounts: Option<lingxi_core::host::provider_accounts::AccountSnapshot>,

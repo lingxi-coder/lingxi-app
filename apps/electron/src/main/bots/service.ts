@@ -495,6 +495,7 @@ export class BotService {
           ...(current?.listed !== undefined ? { listed: current.listed, nameOnly: current.nameOnly } : {}) });
       }
     }
+    if (validated.length !== desired.length) result.previewIncomplete = true;
     result.incomplete ||= missingSource;
     return pending ? { ...result, pending } : result;
   }
@@ -611,11 +612,15 @@ export class BotService {
   }
 
   /** Applies a reviewed Market release when the Bot's chats are idle. */
-  upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }, files: MarketFileEdit[]): BotRecord {
-    this.assertAvailable();
-    this.assertNotDeleting(botId);
-    if (this.openChatsOf(botId).some(chat => this.working(chat.sessionId))) throw new Error('BOT_UPGRADE_BUSY');
-    const record = this.store.upgradeFromMarket(botId, expectedRevision, release, files);
+  async upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }, files: MarketFileEdit[], verifyOwner?: () => void): Promise<BotRecord> {
+    const verify = () => {
+      verifyOwner?.();
+      this.assertAvailable();
+      this.assertNotDeleting(botId);
+      if (this.openChatsOf(botId).some(chat => this.working(chat.sessionId))) throw new Error('BOT_UPGRADE_BUSY');
+    };
+    verify();
+    const record = await this.store.upgradeFromMarket(botId, expectedRevision, release, files, verify);
     if (files.some(edit => edit.path.startsWith('home/skills/') && edit.before !== edit.after)) this.skillFilesChanged(botId);
     this.changed();
     return record;
@@ -827,16 +832,20 @@ export class BotService {
         const external = runtime.externallyOwnedBotProcess;
         // An externally owned engine cannot be replaced by disconnecting it.
         // Reconcile the profile in place. Do not acknowledge new directory grants.
-        const compatible = external || base?.grants === grants;
-        if (runtime.canUpdateSideChatSkills && compatible && (external || prepared === launched || launched === null)) {
+        const verifyLaunch = external || runtime.needsBotReconciliation;
+        const compatible = verifyLaunch || base?.grants === grants;
+        if (runtime.canUpdateSideChatSkills && compatible && (verifyLaunch || prepared === launched || launched === null)) {
           const files = this.fileVersions.get(botId) ?? 0;
-          const expected = external ? { base: launchBase(record), directories: this.grantsFor(record, bound, chat.projectPath) } : undefined;
+          const expected = verifyLaunch ? { base: launchBase(record), directories: this.grantsFor(record, bound, chat.projectPath) } : undefined;
           const confirmed = await runtime.applySideChatSkills(runtimeProfile(record), current, launched === null || files !== base?.files, expected);
-          if (confirmed === false) { behind = true; continue; }
-          this.preparedBase.set(id, { grants, files });
-          this.prepared.set(id, current);
-          restarted = true;
-          continue;
+          if (confirmed !== false) {
+            this.preparedBase.set(id, { grants, files });
+            this.prepared.set(id, current);
+            restarted = true;
+            continue;
+          }
+          // Refuse an external owner. An idle process we own can be replaced
+          // below with a fresh launch using the real, current grants.
         }
         if (external || runtime.hasActiveWork) { behind = true; continue; }
         // A first turn can finish before asynchronous transcript capture does.
@@ -1379,6 +1388,7 @@ export class BotService {
   }
 
   private assertNotDeleting(botId: string): void {
+    this.store.assertMarketIdle(botId);
     if (this.deleting.has(botId)) throw new Error('This Bot is being deleted.');
     if (this.changingWorkspaceAccess.has(botId)) throw new Error("The Bot's folder permissions are changing.");
   }

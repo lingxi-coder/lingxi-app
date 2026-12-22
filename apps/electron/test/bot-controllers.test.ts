@@ -137,6 +137,24 @@ function editorApi(initial: BotUi, options: { persona?: string; update?: (patch:
   return { api: api as unknown as Pick<BotsApi, 'get' | 'update' | 'persona'>, state };
 }
 
+test('market changes reload both revision and persona and preserve an unsaved draft', async () => {
+  const { api, state } = editorApi(bot());
+  const editor = new BotEditorController(api, 'b1', () => {});
+  await editor.load();
+  state.bot = bot({ revision: 2 });
+  state.persona = 'upgraded role';
+  editor.afterUpgrade();
+  await settle();
+  assert.equal(editor.getSnapshot().bot?.revision, 2);
+  assert.equal(editor.getSnapshot().draft.persona, state.persona);
+  editor.setDraft({ persona: 'my unsaved role' });
+  state.bot = bot({ revision: 3 });
+  editor.afterUpgrade();
+  await settle();
+  assert.equal(editor.getSnapshot().draft.persona, 'my unsaved role');
+  assert.equal(editor.getSnapshot().save.kind, 'conflict');
+});
+
 test('a same-tick save includes the chosen skill and its switch, without waiting for a catalog refresh', async () => {
   const { api, state } = editorApi(bot());
   const editor = new BotEditorController(api, 'b1', () => {});

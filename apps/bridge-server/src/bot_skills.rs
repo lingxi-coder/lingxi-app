@@ -110,6 +110,21 @@ fn previous_id(command: &SlashCommand, name: &str) -> Option<String> {
     .then(|| format!("{}/{name}", source(command)))
 }
 
+// Before call names were escaped, nested selection keys used raw path
+// components. Only migrate an alias backed by this exact physical source.
+fn legacy_path_id(command: &SlashCommand, name: &str) -> Option<String> {
+    let file = project_file(command)?;
+    let leaf = command.unqualified_name.as_ref()?.string_at("")?;
+    let namespace = name.strip_suffix(leaf)?.strip_suffix(':')?;
+    let path = namespace
+        .split(':')
+        .map(|part| percent_encoding::percent_decode_str(part).decode_utf8_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    let original = format!("{path}:{leaf}");
+    (original != name).then(|| format!("{}/{}/{original}", source(command), path_key(file)))
+}
+
 impl Profile {
     pub(crate) fn allows(&self, command: &SlashCommand) -> bool {
         if !catalog_skill(command) || command.disable_model_invocation {
@@ -129,6 +144,7 @@ impl Profile {
                 // always carry the source and, for project skills, file identity.
                 enabled.contains(&skill_id(command, name))
                     || previous_id(command, name).is_some_and(|id| enabled.contains(&id))
+                    || legacy_path_id(command, name).is_some_and(|id| enabled.contains(&id))
                     || (!name.contains('/')
                         && enabled.contains(name)
                         && (source(command) != "user"
@@ -220,6 +236,7 @@ fn workspace_rows(
             Some(serde_json::json!({
                 "id": skill_id(command, name),
                 "previousId": previous_id(command, name),
+                "legacyPathId": legacy_path_id(command, name),
                 "name": name,
                 "workspace": project.and_then(Path::file_name).and_then(|name| name.to_str()),
                 "workspaceKey": project.map(path_key),

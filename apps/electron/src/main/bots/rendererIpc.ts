@@ -376,7 +376,9 @@ export class BotsUi {
       [CH_BOTS_SESSION_OPEN]: (id, sessionId, transcriptPath, workspaceId): Promise<BotSessionRefUi> => this.openSession(id, sessionId, transcriptPath, true, workspaceId),
       [CH_BOTS_SESSIONS_LIST]: async (id): Promise<BotSessionsUi> => ({ sessions: await service.listSessions(botId(id)) }),
       [CH_BOTS_PERSONA_GET]: (id) => content.persona(botId(id)),
-      [CH_BOTS_PERSONA_SET]: async (id, persona): Promise<void> => { await content.setPersona(botId(id), text(persona, 'persona')); },
+      [CH_BOTS_PERSONA_SET]: async (id, persona, expected, previous): Promise<void> => {
+        await content.setPersona(botId(id), text(persona, 'persona'), revision(expected), text(previous, 'persona'));
+      },
       [CH_BOTS_MEMORY_LIST]: (id) => content.listMemory(botId(id)),
       [CH_BOTS_MEMORY_READ]: (id, name) => content.readMemory(botId(id), memoryName(name)),
       [CH_BOTS_MEMORY_WRITE]: async (id, name, body): Promise<void> => { await content.writeMemory(botId(id), memoryName(name), text(body, 'memory content')); },

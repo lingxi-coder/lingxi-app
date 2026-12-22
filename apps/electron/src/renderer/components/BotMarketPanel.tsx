@@ -13,11 +13,13 @@ export function BotMarketPanel({
   bot,
   titleId,
   onInstalled,
+  upgradeBlocked,
 }: {
   api: BotsApi;
   bot: BotUi;
   titleId: string;
   onInstalled(bot: BotUi): void;
+  upgradeBlocked?: boolean;
 }) {
   const [copyIntent, setCopyIntent] = useState(() => crypto.randomUUID());
   const [skills, setSkills] = useState<BotSkillUi[]>(),
@@ -44,6 +46,11 @@ export function BotMarketPanel({
   }, [reviewing]);
   useEffect(() => {
     let live = true;
+    setPreview(undefined);
+    setConfirmed(false);
+    setUpgrade(undefined);
+    setSelected([]);
+    setSkills(undefined);
     void api.skills.list(bot.botId).then(
       (value) => {
         if (live) setSkills(value);
@@ -58,7 +65,7 @@ export function BotMarketPanel({
     return () => {
       live = false;
     };
-  }, [api, bot.botId]);
+  }, [api, bot.botId, bot.revision]);
   const perform = async (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -124,11 +131,10 @@ export function BotMarketPanel({
               },
             },
       );
-      setStatus(
-        action === 'publish' && result && 'status' in result
-          ? tr('bots_market_submitted', result.status)
-          : tr('bots_market_exported'),
-      );
+      if (action === 'export' && result && 'exported' in result && result.exported)
+        setStatus(tr('bots_market_exported'));
+      if (action === 'publish' && result && 'status' in result)
+        setStatus(tr('bots_market_submitted', result.status));
     });
   return (
     <section className="bots-market" aria-labelledby={titleId}>
@@ -214,7 +220,7 @@ export function BotMarketPanel({
         {upgrade ? (
           <BotUpgradeReview
             plan={upgrade}
-            busy={busy}
+            busy={busy || !!upgradeBlocked}
             onDecline={() => {
               setUpgrade(undefined);
               setStatus(

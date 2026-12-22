@@ -174,15 +174,36 @@ fn resources_in(
     directory: &Path,
     plugin_root: bool,
     text: &str,
+    examples: &mut Vec<std::ops::Range<usize>>,
 ) -> Result<String> {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
     let base = if plugin_root { root } else { parent };
     let mut prose = String::new();
     let mut code = false;
-    for event in Parser::new(text) {
+    let mut executable = String::new();
+    let mut example = false;
+    for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
-            Event::Start(Tag::CodeBlock(_)) => code = true,
-            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Start(Tag::CodeBlock(kind)) => {
+                code = true;
+                example = matches!(kind, CodeBlockKind::Fenced(lang) if matches!(lang.as_ref(), "md" | "markdown" | "text"));
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                code = false;
+                example = false;
+            }
+            Event::Text(value) | Event::Code(value)
+                if code || matches!(text.as_bytes().get(range.start), Some(b'`')) =>
+            {
+                if example || value.trim_start().starts_with('[') && value.contains("](") {
+                    examples.push(range);
+                } else if value.contains("${") {
+                    // Explicit plugin dependencies in runnable snippets matter.
+                    // Do not turn unrelated example filenames into attachments.
+                    executable.push_str(&value);
+                    executable.push('\n');
+                }
+            }
             Event::Text(value) if !code => {
                 prose.push_str(&value);
                 prose.push('\n');
@@ -241,6 +262,7 @@ fn resources_in(
             )?;
         }
     }
+    prose.push_str(&executable);
     Ok(prose)
 }
 
@@ -272,7 +294,16 @@ pub(super) fn plan<'a>(
             .replace("${CLAUDE_PLUGIN_ROOT}", ROOT)
             .replace("${CLAUDE_SKILL_DIR}", SKILL);
         let (dir, plugin_root) = nested.unwrap_or((Path::new(""), false));
-        let prose = resources_in(plan, root, parent, dir, plugin_root, &normalized)?;
+        let mut examples = Vec::new();
+        let prose = resources_in(
+            plan,
+            root,
+            parent,
+            dir,
+            plugin_root,
+            &normalized,
+            &mut examples,
+        )?;
         for context in [
             "${CLAUDE_PLUGIN_DATA}",
             "${LINGXI_PLUGIN_DATA}",
@@ -302,13 +333,25 @@ pub(super) fn plan<'a>(
                 plan.add(base, file_token(path), token == ROOT)?;
             }
         }
-        if nested.is_none() {
-            return Ok(normalized.replace(ROOT, &format!("{SKILL}/plugin-assets")));
-        }
         let prefix = "../".repeat(dir.components().count() + usize::from(plugin_root));
-        Ok(normalized
-            .replace(ROOT, &format!("{prefix}plugin-assets"))
-            .replace(SKILL, prefix.strip_suffix('/').unwrap_or(".")))
+        let rewrite = |value: &str| {
+            if nested.is_none() {
+                value.replace(ROOT, &format!("{SKILL}/plugin-assets"))
+            } else {
+                value
+                    .replace(ROOT, &format!("{prefix}plugin-assets"))
+                    .replace(SKILL, prefix.strip_suffix('/').unwrap_or("."))
+            }
+        };
+        let mut result = String::new();
+        let mut start = 0;
+        for span in examples {
+            result.push_str(&rewrite(&normalized[start..span.start]));
+            result.push_str(&normalized[span.clone()]);
+            start = span.end;
+        }
+        result.push_str(&rewrite(&normalized[start..]));
+        Ok(result)
     };
     plan.markdown = document(&mut plan, raw, None)?;
     plan.bytes = plan.bytes - raw.len() as u64 + plan.markdown.len() as u64;
@@ -389,6 +432,25 @@ mod tests {
         assert!(p
             .files
             .contains_key(Path::new("plugin-assets/guide one.md")));
+    }
+
+    #[test]
+    fn portable_commands_keep_their_scripts_without_rewriting_examples() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/run.py"), "print(1)").unwrap();
+        let raw = "Run `python ${LINGXI_PLUGIN_ROOT}/scripts/run.py`\n~~~md\n[demo](${LINGXI_PLUGIN_ROOT}/missing.md)\n~~~";
+        let p = plan(root, &root.join("SKILL.md"), raw, "demo", [].into_iter()).unwrap();
+        assert!(p
+            .files
+            .contains_key(Path::new("plugin-assets/scripts/run.py")));
+        assert!(p
+            .markdown
+            .contains("[demo](${LINGXI_PLUGIN_ROOT}/missing.md)"));
+        assert!(p
+            .markdown
+            .contains("${LINGXI_SKILL_DIR}/plugin-assets/scripts/run.py"));
     }
 
     #[test]

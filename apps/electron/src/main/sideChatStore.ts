@@ -25,6 +25,12 @@ export class SideChatStore {
   private readonly owner: string;
   private readonly order = new Map<string, number>();
   private nextOrder = 0;
+  // Persist the replacement relation inside the encrypted record. A crash
+  // between publishing the new ID and retiring the old one must not fork it.
+  private readonly supersedes = new Map<string, string[]>();
+  replaces(id: string, previous: string): void {
+    this.supersedes.set(id, [previous, ...(this.supersedes.get(previous) ?? [])]);
+  }
   constructor(
     private readonly storage: SideChatStorage,
     private readonly account: string,
@@ -65,7 +71,7 @@ export class SideChatStore {
   private encrypt(id: string, checkpoint: SideCheckpoint): Buffer {
     if (!this.order.has(id)) this.order.set(id, ++this.nextOrder);
     return this.secureVault().encryptString(
-      JSON.stringify({ version: 1, owner: this.owner, id, order: this.order.get(id), ...checkpoint }),
+      JSON.stringify({ version: 1, owner: this.owner, id, order: this.order.get(id), supersedes: this.supersedes.get(id), ...checkpoint }),
     );
   }
 
@@ -103,6 +109,7 @@ export class SideChatStore {
       // Never load a retired checkpoint even if cleanup is interrupted.
       renameSync(path, retired);
       this.order.delete(id);
+      this.supersedes.delete(id);
       rmSync(retired, { force: true });
       return true;
     } catch (error) {
@@ -156,12 +163,24 @@ export class SideChatStore {
           row.context = JSON.stringify(data);
         }
         const order = Number.isSafeInteger(row.order) ? row.order : this.nextOrder + 1;
+        if (Array.isArray(row.supersedes) && row.supersedes.every((v: unknown) => typeof v === 'string' && v !== row.id))
+          this.supersedes.set(row.id, row.supersedes);
         this.order.set(row.id, order);
         this.nextOrder = Math.max(this.nextOrder, order);
         result.set(row.id, { context: row.context, events: row.events });
       } catch {
         this.warn(phase);
       }
+    }
+    const storedFiles = new Set(names);
+    for (const id of result.keys()) {
+      const pending: string[] = [];
+      for (const previous of this.supersedes.get(id) ?? []) {
+        result.delete(previous);
+        if (storedFiles.has(digest(previous) + '.enc') && !this.remove(previous)) pending.push(previous);
+      }
+      if (pending.length) this.supersedes.set(id, pending);
+      else this.supersedes.delete(id);
     }
     return new Map([...result].sort(([a], [b]) => this.order.get(a)! - this.order.get(b)!));
   }

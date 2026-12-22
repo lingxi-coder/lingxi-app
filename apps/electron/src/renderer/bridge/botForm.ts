@@ -158,14 +158,24 @@ export function draftFromBot(bot: BotUi, persona: string): BotDraft {
   };
 }
 
-/**
- * The draft once folders were bound to the Bot somewhere else (the owner allowed a request of the Bot's): what is being
- * edited stays as it is, and the folders that are new are added to the list, so that saving does not take them away again.
- */
-export function draftWithNewFolders(draft: BotDraft, before: Pick<BotUi, 'workspaces'>, after: Pick<BotUi, 'workspaces'>): BotDraft {
-  const known = new Set([...before.workspaces, ...draft.workspaces].map((folder) => folder.path));
-  const added = after.workspaces.filter((folder) => !known.has(folder.path)).map(folderInput);
-  return added.length === 0 ? draft : { ...draft, workspaces: [...draft.workspaces, ...added] };
+/** Rebase each path separately. Remote removals and permission changes must
+ * survive an unrelated skill edit, including during a folder approval. */
+export function draftWithNewFolders(draft: BotDraft, before: Pick<BotUi, 'workspaces'>, after: Pick<BotUi, 'workspaces'>, conflict?: () => void): BotDraft {
+  const original = new Map(before.workspaces.map(folder => [folder.path, folderInput(folder)]));
+  const updated = new Map(after.workspaces.map(folder => [folder.path, folderInput(folder)]));
+  const local = new Map(draft.workspaces.map(folder => [folder.path, folder]));
+  const same = (a?: BotWorkspaceInputUi, b?: BotWorkspaceInputUi) =>
+    a?.mode === b?.mode && a?.label === b?.label;
+  let changed = false;
+  for (const path of new Set([...original.keys(), ...updated.keys()])) {
+    const current = local.get(path), base = original.get(path), next = updated.get(path);
+    if (same(base, next) || same(current, next)) continue;
+    if (!same(base, current)) { conflict?.(); continue; }
+    if (next) local.set(path, next);
+    else local.delete(path);
+    changed = true;
+  }
+  return changed ? { ...draft, workspaces: [...local.values()] } : draft;
 }
 
 export function botDraftProblems(draft: BotDraft, peers?: BotPeers): BotDraftProblems {
@@ -439,8 +449,9 @@ export async function saveBot(api: Pick<BotsApi, 'update' | 'persona'>, bot: Bot
     return { ok: false, conflict: false, message: ipcErrorMessage(error) };
   }
   try {
-    if (personaChanged) await api.persona.set(bot.botId, draft.persona);
+    if (personaChanged) await api.persona.set(bot.botId, draft.persona, saved.revision, persona);
   } catch (error) {
+    if (isBotConflict(error)) return { ok: false, conflict: true };
     return { ok: false, conflict: false, message: ipcErrorMessage(error), ...(saved !== bot ? { saved } : {}) };
   }
   return { ok: true, bot: saved, persona: draft.persona };

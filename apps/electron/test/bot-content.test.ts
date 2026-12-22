@@ -193,6 +193,18 @@ function writeSkill(root: string, name: string, files: Record<string, string> = 
   return directory;
 }
 
+test('a replaced parent is rejected before listing, deleting or staging owned skills', async (t) => {
+  const f = fixture(t);
+  const external = writeSkill(f.outside, 'sample');
+  rmSync(f.skills, { recursive: true, force: true });
+  symlinkSync(f.outside, f.skills, 'dir');
+  await assert.rejects(f.content.listSkills(f.id), /local directory/);
+  await assert.rejects(f.content.deleteSkill(f.id, 'sample'), /local directory/);
+  await assert.rejects(f.content.createSkill(f.id, { name: 'new', description: 'New', instructions: 'Run' }), /local directory/);
+  assert.ok(existsSync(join(external, 'SKILL.md')));
+  assert.ok(!existsSync(join(f.outside, 'new')));
+});
+
 test('skills are listed by name with their description, and only directories with a valid name', async (t) => {
   const f = fixture(t);
   assert.deepEqual(await f.content.listSkills(f.id), []);

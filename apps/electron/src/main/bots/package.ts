@@ -16,7 +16,7 @@ import {
   type SourceFile,
 } from '../local-apps/sourcePackage.js';
 import { skillName } from './content.js';
-import type { BotStore } from './store.js';
+import { personaText, type BotStore } from './store.js';
 
 const forbidden =
   /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|"type"\s*:\s*"service_account"|\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b|(?:credentialSlot|ownerUid|sessionId|bindingId)["']?\s*[=:]|(?:\/Users\/|\/home\/|[A-Z]:\\Users\\)/i;
@@ -41,6 +41,7 @@ function text(value: unknown, max: number): asserts value is string {
 }
 export function validatePublicBotText(path: string, value: string): void {
   packagePath(path);
+  if (path === 'persona.md') personaText(value);
   if (
     !(
       /\.(md|txt)$/i.test(path) || /^(LICENSE|NOTICE)(\.txt|\.md)?$/i.test(path)

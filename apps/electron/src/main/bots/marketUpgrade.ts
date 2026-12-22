@@ -115,7 +115,8 @@ export interface BotUpgradeOptions {
       description?: string;
     },
     files: MarketFileEdit[],
-  ): BotRecord;
+    verifyOwner: () => void,
+  ): Promise<BotRecord>;
 }
 
 /**
@@ -138,7 +139,7 @@ export class BotMarketUpgrader {
 
   /** The newest release of the Bot's listing, as a plan; `null` when the Bot is on it already. Changes nothing. */
   async check(botIdValue: unknown): Promise<BotUpgradePlan | null> {
-    const { record, account } = this.begin(botIdValue);
+    const { record, account } = await this.begin(botIdValue);
     const origin = record.marketOrigin!;
     const versions = await this.request<{ id: string }[]>(
       account,
@@ -151,7 +152,7 @@ export class BotMarketUpgrader {
   }
 
   /** Carries a reviewed plan out. Refused, with nothing written, unless the plan still holds and every choice it needs was made. */
-  apply(input: {
+  async apply(input: {
     botId: unknown;
     expectedRevision: unknown;
     releaseId: unknown;
@@ -159,7 +160,7 @@ export class BotMarketUpgrader {
     choices: unknown;
     approveAccess: unknown;
   }): Promise<BotRecord> {
-    const { record, account } = this.begin(input.botId);
+    const { record, account } = await this.begin(input.botId);
     const releaseId = marketApplicationId(input.releaseId);
     if (
       typeof input.plan !== 'string' ||
@@ -189,7 +190,9 @@ export class BotMarketUpgrader {
       this.account(account);
       this.options.assertAvailable();
       const { store } = this.options;
-      const current = store.marketBot(record.bot_id);
+      const current = await store.marketBot(record.bot_id);
+      this.account(account);
+      this.options.assertAvailable();
       if (current.revision !== plan.expectedRevision) throw new BotConflictError();
       const files: MarketFileEdit[] = items.flatMap(item => {
         const take =
@@ -212,15 +215,15 @@ export class BotMarketUpgrader {
         next.version !== base.version
           ? { description: installedDescription(next.version) }
           : {}),
-      }, files);
+      }, files, () => this.account(account));
     });
   }
 
-  private begin(botIdValue: unknown): { record: BotRecord; account: string } {
+  private async begin(botIdValue: unknown): Promise<{ record: BotRecord; account: string }> {
     if (typeof botIdValue !== 'string')
       throw new Error('Invalid Bot upgrade request');
     this.options.assertAvailable();
-    const record = this.options.store.marketBot(botIdValue);
+    const record = await this.options.store.marketBot(botIdValue);
     const origin = record.marketOrigin;
     if (!origin) throw new Error('This Bot was not installed from the market');
     const account = this.options.accountId();
@@ -254,9 +257,9 @@ export class BotMarketUpgrader {
     manifestText: string;
   }> {
     const { store, api } = this.options;
-    const record = store.marketBot(botId);
+    const record = await store.marketBot(botId);
     const origin = record.marketOrigin!;
-    const [manifestText] = store.marketFiles(botId, ['market-package.json']);
+    const [manifestText] = await store.marketFiles(botId, ['market-package.json']);
     if (manifestText == null) throw new Error('INVALID_BOT_PACKAGE');
     const base = validateBotManifest(JSON.parse(manifestText));
     const checked = await checkedBotRelease(
@@ -300,17 +303,34 @@ export class BotMarketUpgrader {
         theirs: s.text,
       });
     }
+    // A signed manifest can change the casing without renaming the local
+    // folder. Resolve its spelling afresh on each upgrade, including removals.
+    const home = store.homeDir(botId);
+    const folder = join(home, 'skills');
+    const installed = new Map<string, string>();
+    if (!(await fs.lstat(home)).isDirectory()) throw new Error('BOT_UPGRADE_UNSAFE_FILE');
+    try {
+      if (!(await fs.lstat(folder)).isDirectory()) throw new Error('BOT_UPGRADE_UNSAFE_FILE');
+      for (const name of await fs.readdir(folder)) {
+        const key = name.toLowerCase();
+        if (!skills.has(key)) continue;
+        if (installed.has(key)) throw new Error('BOT_UPGRADE_UNSAFE_FILE');
+        installed.set(key, name);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
     for (const [key, s] of [...skills].sort(([a], [b]) => (a < b ? -1 : 1)))
       proposed.push({
         key: `skill:${key}`,
         kind: 'skill',
-        name: s.name,
-        path: `home/skills/${s.name}/SKILL.md`,
+        name: installed.get(key) ?? s.name,
+        path: `home/skills/${installed.get(key) ?? s.name}/SKILL.md`,
         base: s.base,
         next: s.next,
         theirs: s.theirs,
       });
-    const contents = store.marketFiles(botId, proposed.map(item => item.path));
+    const contents = await store.marketFiles(botId, proposed.map(item => item.path));
     const items: Item[] = proposed.map((item, index) => {
       const mine = contents[index] ?? null;
       const local = mine === null ? undefined : sha256(Buffer.from(mine));
@@ -335,7 +355,7 @@ export class BotMarketUpgrader {
           from: origin.digest,
           installedManifest: sha256(Buffer.from(manifestText)),
           to: checked.digest,
-          files: items.map((i) => [i.key, i.state, i.local ?? null, i.next ?? null]),
+          files: items.map((i) => [i.key, i.path, i.state, i.local ?? null, i.next ?? null]),
           access,
         }),
       ),

@@ -708,7 +708,7 @@ const api: LingxiApi = {
     listSessions: botId => ipcRenderer.invoke(CH_BOTS_SESSIONS_LIST, botId),
     persona: {
       get: botId => ipcRenderer.invoke(CH_BOTS_PERSONA_GET, botId),
-      set: (botId, text) => ipcRenderer.invoke(CH_BOTS_PERSONA_SET, botId, text),
+      set: (botId, text, revision, previous) => ipcRenderer.invoke(CH_BOTS_PERSONA_SET, botId, text, revision, previous),
     },
     memory: {
       list: botId => ipcRenderer.invoke(CH_BOTS_MEMORY_LIST, botId),

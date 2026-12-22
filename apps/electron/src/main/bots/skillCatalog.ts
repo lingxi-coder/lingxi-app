@@ -50,6 +50,7 @@ function entries(json: string, live: boolean, labels: Map<string, string>) {
       ...(row.shadowsProject ? { shadowsProject: true } : {}),
       ...(row.conditional ? { conditional: true } : {}),
       ...(typeof row.previousId === 'string' ? { previousId: row.previousId } : {}),
+      ...(typeof row.legacyPathId === 'string' ? { previousIds: [row.legacyPathId] } : {}),
       ...(row.commandOnly === true ? { commandOnly: true } : {}),
       ...(row.manualOnly === true ? { manualOnly: true } : {}),
       ...(typeof workspace === 'string' && workspace ? { workspace } : {}),
@@ -82,7 +83,7 @@ export async function collectBotSkills(preview: Reader, live: Reader[], workspac
       // A file may still have a short name in one session while another
       // has discovered a sibling. Prefer a qualified name and retain every
       // migration key regardless of response order.
-      const aliases = new Set([...(known?.previousIds ?? []), known?.previousId, entry.previousId]
+      const aliases = new Set([...(known?.previousIds ?? []), ...(entry.previousIds ?? []), known?.previousId, entry.previousId]
         .filter((id): id is string => !!id));
       const chosen = known && known.name !== entry.name &&
         (known.name.length > entry.name.length ||
@@ -103,5 +104,6 @@ export async function collectBotSkills(preview: Reader, live: Reader[], workspac
   if (sessions === 0 && results[0]?.status === 'rejected') throw results[0].reason;
   const rows = [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)
     || (a.workspace ?? '').localeCompare(b.workspace ?? '') || a.id.localeCompare(b.id));
-  return { entries: rows, sessions, incomplete, ...(reserved.size ? { reserved: [...reserved] } : {}), ...(managedOnly ? { managedOnly } : {}) };
+  const previewIncomplete = results[0]?.status !== 'fulfilled' || results[0].value.incomplete;
+  return { entries: rows, sessions, incomplete, ...(previewIncomplete ? { previewIncomplete: true } : {}), ...(reserved.size ? { reserved: [...reserved] } : {}), ...(managedOnly ? { managedOnly } : {}) };
 }

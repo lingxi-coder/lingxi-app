@@ -858,6 +858,7 @@ export function buildBridgeArguments(config: {
  */
 export function buildCredentialEnvelope(config: {
   botSkillProfile?: BotSkillProfile;
+  botAccountSkills?: string;
   providerAccountHome?: string;
   providerAccountBackend?: 'desktop-broker:development' | 'desktop-broker:production';
   providerAccounts?: ProviderAccountSnapshot;
@@ -870,6 +871,7 @@ export function buildCredentialEnvelope(config: {
     ...(config.providerAccounts ? { provider_accounts: config.providerAccounts, provider_account_credentials: config.providerAccountCredentials ?? {} } : {}),
     plugin_secrets: config.pluginSecrets ?? {},
     ...(config.botSkillProfile ? { bot_skill_profile: config.botSkillProfile } : {}),
+    ...(config.botSkillProfile && config.botAccountSkills ? { bot_account_skills: JSON.parse(config.botAccountSkills) } : {}),
   })}\n`;
 }
 

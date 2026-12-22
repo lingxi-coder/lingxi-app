@@ -658,9 +658,24 @@ export class SessionRuntime {
   onRealtimeAudioEvent(callback: (eventJson: string) => void): () => void {
     this.realtimeAudioSubscribers.add(callback); return () => this.realtimeAudioSubscribers.delete(callback);
   }
-  startRealtimeAudio(requestJson: string): void { this.requireClient().sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
+  private releaseRealtime?: () => void;
+  private finishRealtime(): void {
+    const release = this.releaseRealtime;
+    this.releaseRealtime = undefined;
+    release?.();
+  }
+  startRealtimeAudio(requestJson: string): void {
+    const client = this.requireClient();
+    if (this.releaseRealtime) throw new Error('A realtime call is active.');
+    this.releaseRealtime = this.retainAudioOperation();
+    try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
+    catch (error) { this.finishRealtime(); throw error; }
+  }
   realtimeAudioInput(inputJson: string): void { this.requireClient().sendCommand({ type: 'realtime_audio_input', input_json: inputJson }); }
-  stopRealtimeAudio(): void { this.client?.sendCommand({ type: 'stop_realtime_audio' }); }
+  stopRealtimeAudio(): void {
+    try { this.client?.sendCommand({ type: 'stop_realtime_audio' }); }
+    finally { this.finishRealtime(); }
+  }
 
   updateMediaAudioSettings(configurationJson: string): Promise<void> {
     return this.requireClient().updateMediaAudioSettings(configurationJson);
@@ -1309,6 +1324,10 @@ export class SessionRuntime {
     if (this.resumeOperationInProgress) throw new Error('interrupted: The target chat is being resumed.');
     if (this.ownedSessionResumeRequired) throw new Error('interrupted: The target chat must be resumed.');
     const client = this.requireClient();
+    await this.verifyBotAdmission();
+    if (this.accountDeliveryPending) this.refreshAccountSkills();
+    if (generation !== this.generation || client !== this.client || this.turnActive || this.pendingInteractions > 0)
+      throw new Error('interrupted: Scheduled session changed during preparation.');
     const token = Symbol('scheduled hydration');
     this.pendingPromptHydrations.set(token, undefined);
     const assertPreparing = () => {
@@ -1337,7 +1356,10 @@ export class SessionRuntime {
         || (selection.type === 'token_budget' && model.reasoning.budget_range && selection.tokens >= model.reasoning.budget_range.min_tokens && selection.tokens <= model.reasoning.budget_range.max_tokens);
       if (!supported) throw new Error('paused: The configured reasoning setting is unavailable. Choose another effort.');
       await beforeStart?.();
+      if (this.accountDeliveryPending) this.refreshAccountSkills();
       assertPreparing();
+      if (this.reconcileBot && this.needsBotReconciliation)
+        throw new Error('interrupted: Bot settings changed during scheduled preparation.');
       return await new Promise<string>((resolve, reject) => {
         this.pendingScheduledTurns.set(runId, { resolve, reject });
         this.activeTurn = true;
@@ -2219,7 +2241,15 @@ export class SessionRuntime {
   private readonly releasedCreates = new Set<string>();
   private readonly failedSideRestores = new Set<string>();
 
-  private releasePreviousSideOwner(client: BridgeClient): boolean {
+  private readonly outstandingSideEnds = new Set<string>();
+  private restoreOwner = false;
+  private sendOutstandingSideEnds(client: BridgeClient): void {
+    for (const side_id of this.outstandingSideEnds) {
+      client.sendCommand({ type: 'side_chat_end', side_id });
+      this.outstandingSideEnds.delete(side_id);
+    }
+  }
+  private releasePreviousSideOwner(client?: BridgeClient): boolean {
     if (this.savedSidesOwner === undefined || this.opts.sideChatStorage?.account() === this.savedSidesOwner) return false;
     const ids = new Set([...this.liveSideChats, ...this.sideChatRecovery.ids]);
     // Flush to the original store before closing any engine-side children.
@@ -2235,9 +2265,11 @@ export class SessionRuntime {
       this.sideCommands.delete(id);
       this.releasedSideIds.add(id);
       this.broadcastClientEvent({ type: 'side_chat_ended', side_id: id });
-      client.sendCommand({ type: 'side_chat_end', side_id: id });
+      this.outstandingSideEnds.add(id);
     }
+    this.restoreOwner = true;
     this.notifyActivityChanged();
+    if (client) this.sendOutstandingSideEnds(client);
     return true;
   }
 
@@ -3128,7 +3160,10 @@ export class SessionRuntime {
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
-    child.stdin?.end(buildCredentialEnvelope(launch));
+    child.stdin?.end(buildCredentialEnvelope({
+        ...launch,
+        botAccountSkills: launch.botSkillProfile ? this.opts.accountSkills?.(this.projectPath, this.sessionId) : undefined,
+      }));
     return child;
   }
 
@@ -4186,9 +4221,14 @@ export class SessionRuntime {
     try {
       await ready;
       if (pending.withdrawn) return 'withdrawn';
+      if (this.reconcileBot && this.needsBotReconciliation) await this.verifyBotAdmission();
+      if (pending.withdrawn) return 'withdrawn';
       // authorize runs immediately before the synchronous bridge send. After
       // that point only the engine can confirm that this turn is still queued.
-      await this.sendPrompt(text, images, turnId, context, undefined, { composer: true, authorize: release });
+      await this.sendPrompt(text, images, turnId, context, undefined, { composer: true, authorize: () => {
+        if (pending.withdrawn) throw new Error('Prompt was withdrawn.');
+        release();
+      } });
     } catch (error) {
       if (pending.withdrawn) return 'withdrawn';
       throw error;
@@ -4228,6 +4268,7 @@ export class SessionRuntime {
     if (this.reconcileBot && this.needsBotReconciliation)
       return this.verifyBotAdmission().then(() => this.sendPrompt(text, images, turnId, visualizationContext, source, admission));
     if (this.pendingPlanSwitch) throw new Error('Wait for the Plan change to finish.');
+    if (this.accountDeliveryPending) this.refreshAccountSkills();
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
@@ -4294,6 +4335,7 @@ export class SessionRuntime {
     // Credential hydration may yield after the gateway's admission check.
     // Verify the owner and competing turns immediately before the synchronous
     // bridge send, excluding only this prompt's own hydration lease.
+    if (this.accountDeliveryPending) this.refreshAccountSkills();
     admission?.authorize?.();
     // Exclude only this admission's hydration token, never concurrent work
     // opened while awaiting the capabilities reply or provider credentials.
@@ -4390,6 +4432,9 @@ export class SessionRuntime {
 
   cancelTurn(turnId: unknown): void {
     const id = validateOptionalTurnId(turnId);
+    for (const [key, entry] of this.preparingComposerPrompts) {
+      if (id === undefined || id === key) entry.withdrawn = true;
+    }
     // Revoking workspace trust must never disable the stop button for the
     // already-bound desktop turn. No new work is authorized here.
     const bound = this.desktopTurn;
@@ -4694,9 +4739,14 @@ export class SessionRuntime {
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
     const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
-    if (this.reconcileBot && this.needsBotReconciliation &&
-        ['run_slash_command', 'side_chat_create', 'side_chat_submit', 'task_message', 'send_prompt'].includes(input.type))
-      await this.verifyBotAdmission();
+    const usesSkills = ['run_slash_command', 'side_chat_create', 'side_chat_submit', 'task_message', 'send_prompt', 'send_audio_prompt', 'force_compact'].includes(input.type);
+    const checkSkills = () => {
+      if (!usesSkills) return;
+      if (this.accountDeliveryPending) this.refreshAccountSkills();
+      if (this.reconcileBot && this.needsBotReconciliation) throw new Error('Bot settings changed while preparing the command.');
+    };
+    if (usesSkills && this.reconcileBot && this.needsBotReconciliation) await this.verifyBotAdmission();
+    checkSkills();
     const checkDesktop = () => {
       if (this.desktopTurn && ['run_slash_command', 'set_permission_mode', 'side_chat_submit', 'side_chat_create', 'task_message', 'start_realtime_audio'].includes(input.type))
         throw new Error('Stop desktop assistance before changing this session');
@@ -4727,6 +4777,7 @@ export class SessionRuntime {
         !this.needsSessionResume && !this.resumeOperationInProgress &&
         (validated.type === 'side_chat_create' || validated.type === 'side_chat_list')) await this.openSavedSides();
       checkDesktop();
+      checkSkills();
       if (this.savedSidesOwner !== undefined && this.opts.sideChatStorage?.account() !== this.savedSidesOwner)
         throw new Error('Side Chat account changed. Reopen this conversation.');
       const client = this.requireClient();
@@ -4822,6 +4873,7 @@ export class SessionRuntime {
           return;
         }
         this.assertModeReadyForSlashCommand();
+        checkSkills();
         authorize?.();
         this.sendTrackedSlashCommand(client, { ...validated, raw: pinnedRaw });
         this.commitFusionHistory(validated);
@@ -4854,6 +4906,7 @@ export class SessionRuntime {
       return this.applyFastMode(validated.enabled, true);
     }
     if (validated.type === 'run_slash_command') this.assertModeReadyForSlashCommand();
+    checkSkills();
     authorize?.();
     const client = this.requireClient();
     if (validated.type === 'force_compact') {
@@ -5258,14 +5311,40 @@ export class SessionRuntime {
     webContents.send(channel, value);
   }
 
+  private accountRetry?: NodeJS.Timeout;
+  private accountRetryDelay = 1000;
+  private accountDeliveryPending = false;
   refreshAccountSkills(): void {
-    if (this.state.status !== 'connected' || !this.client) return;
-    this.releasePreviousSideOwner(this.client);
-    const payload = this.opts.accountSkills?.(this.projectPath, this.sessionId);
-    if (payload === undefined) return;
-    this.client.sendCommand({ type: 'skill_admin', command: { action: 'replace_account_skills', payload_json: payload } });
-    if (this.pendingBotSkills?.generation === this.generation) void this.readBotSkills();
-    this.refreshSideChatCommands();
+    clearTimeout(this.accountRetry);
+    const client = this.state.status === 'connected' ? this.client ?? undefined : undefined;
+    try {
+      this.releasePreviousSideOwner(client);
+      if (!client || this.disposing || this.disposed) return;
+      this.sendOutstandingSideEnds(client);
+      const payload = this.opts.accountSkills?.(this.projectPath, this.sessionId);
+      if (payload !== undefined) {
+        client.sendCommand({ type: 'skill_admin', command: { action: 'replace_account_skills', payload_json: payload } });
+        if (this.pendingBotSkills?.generation === this.generation) void this.readBotSkills();
+        this.refreshSideChatCommands();
+      }
+      this.accountDeliveryPending = false;
+      this.accountRetryDelay = 1000;
+      if (this.restoreOwner) {
+        this.restoreOwner = false;
+        void this.openSavedSides().catch(() => this.diagnostics.add('warn', 'host', 'Side Chat owner unavailable'));
+      }
+    } catch (error) {
+      this.accountDeliveryPending = true;
+      if (client && !this.disposed && !this.disposing) {
+        this.accountRetry = setTimeout(() => {
+          if (client !== this.client || this.disposed || this.disposing) return;
+          try { this.refreshAccountSkills(); } catch { /* retry uses the latest owner and payload */ }
+        }, this.accountRetryDelay);
+        this.accountRetry.unref();
+        this.accountRetryDelay = Math.min(30_000, this.accountRetryDelay * 2);
+      }
+      throw error;
+    }
   }
 
   private setState(next: ConnectionState): void {
@@ -5286,6 +5365,8 @@ export class SessionRuntime {
       catch { this.diagnostics.add('warn', 'bridge', 'Account skills could not be loaded.'); }
     }
     if (next.status === 'disconnected' || next.status === 'error' || next.status === 'idle') {
+      clearTimeout(this.accountRetry);
+      this.finishRealtime();
       this.telemetry?.interrupt(next.status === 'error' ? 'error' : 'interrupted');
       this.disconnectedForegroundPending ||= this.activeTurn || this.pendingSlashCommands.size > 0 || this.pendingInteractions > 0 || this.pendingPromptHydrations.size > 0;
       this.pendingDraftModeSnapshot?.fail(new Error('Draft mode restoration was interrupted.'));
@@ -5521,6 +5602,8 @@ export class SessionRuntime {
   dispose(options?: { replacing?: boolean }): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
+    clearTimeout(this.accountRetry);
+    this.finishRealtime();
     this.clearSavedSides();
     this.desiredRunning = false;
     this.cancelAutomaticRecovery();

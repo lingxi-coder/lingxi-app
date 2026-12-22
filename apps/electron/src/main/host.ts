@@ -621,7 +621,7 @@ export class HostController {
     const current = () => {
       if (this.account?.snapshot().user?.uid !== endpoint.uid || this.account.sessionEpoch() !== epoch ||
           this.bridge.get(endpoint.session) !== runtime || !runtime.realtimeAudioSupported ||
-          this.botsUi?.botIdOfSession(ref) !== bot || this.botsUi.replyPreferences(bot).revision !== target.botRevision ||
+          this.botsUi?.botIdOfSession(ref) !== bot || JSON.stringify(this.botsUi.replyPreferences(bot).voice) !== JSON.stringify(saved.voice) ||
           this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession || this.audioFlowLeases.size ||
           this.botSpeechGrants.activeInput || this.settings.getAudioConfigurationError()) return false;
       const context = runtime.audioSessionContext;

@@ -414,6 +414,8 @@ export interface BotSkillCatalog {
   pending?: 'applying' | 'waiting';
   /** A live registry or the detached catalog could not be read. */
   incomplete: boolean;
+  /** Source names or policy are unknown. A failed live count alone does not prevent imports. */
+  previewIncomplete?: boolean;
 }
 
 /** The states of a task between Bots, those of the A2A protocol. */
@@ -490,7 +492,7 @@ export interface BotsApi {
   listSessions(botId: string): Promise<BotSessionsUi>;
   persona: {
     get(botId: string): Promise<string>;
-    set(botId: string, text: string): Promise<void>;
+    set(botId: string, text: string, revision: number, previous: string): Promise<void>;
   };
   memory: {
     list(botId: string): Promise<BotMemoryEntryUi[]>;

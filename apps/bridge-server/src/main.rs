@@ -405,6 +405,11 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         {
             anyhow::bail!("Bot skills require an isolated session configuration");
         }
+        if envelope.bot_skill_profile.is_some() {
+            cfg.initial_account_skills = envelope
+                .bot_account_skills
+                .map(|entries| serde_json::Value::Array(entries).to_string());
+        }
         bot_skill_profile = envelope.bot_skill_profile;
     }
     let cold_resume = args.session_transcript_path.is_some();

@@ -45,6 +45,7 @@ const completedTasks = Array.from({ length: 16 }, (_, index): BotTaskUi => ({
 }));
 
 const calls: unknown[][] = [];
+let exportAttempt = 0;
 (window as any).fixtureCalls = calls;
 const settings: any = {
   version: 1, projects: [projectPath], activeProject: projectPath, activeSession: { projectPath, sessionId: 'project-session' },
@@ -143,6 +144,12 @@ let finishPreview: (() => void) | undefined;
     },
     market: async (request: BotMarketRequest) => {
       calls.push(['market', request]);
+      if (request.action === 'export') {
+        exportAttempt++;
+        if (exportAttempt === 1) return null;
+        if (exportAttempt === 2) throw new Error('Export failed');
+        return { exported: true };
+      }
       if (request.action === 'prepare') return {
         id: 'fixture-preview', digest: 'fixture-digest',
         manifest: { name: 'Alpha', version: request.selection.version, license: request.selection.license },

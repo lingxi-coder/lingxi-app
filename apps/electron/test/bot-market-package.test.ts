@@ -489,7 +489,7 @@ for (const loss of ['before commit', 'after commit'] as const) test(`Desktop han
   if (loss === 'before commit') {
     assert.equal(completed, undefined);
     const installed = f.store.get(attempted!.instanceId);
-    f.store.upgradeFromMarket(installed.bot_id, installed.revision, { releaseId: 'release2', digest: 'f'.repeat(64) }, []);
+    await f.store.upgradeFromMarket(installed.bot_id, installed.revision, { releaseId: 'release2', digest: 'f'.repeat(64) }, []);
   }
   const retried = await new BotMarketInstaller(options).install(
     'listing1',

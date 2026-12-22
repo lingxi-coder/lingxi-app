@@ -9,6 +9,7 @@ import {
   unpackSource,
   type SourceFile,
 } from '../local-apps/sourcePackage.js';
+import { personaText } from './store.js';
 import { validateBotManifest, validatePublicBotText } from './package.js';
 import { skillName } from './content.js';
 
@@ -174,6 +175,7 @@ export async function downloadBotRelease(
         await fs.readFile(join(stage, file.path)),
       );
       validatePublicBotText(file.path, value);
+      if (file.path === manifest.entry) personaText(value);
       content.set(file.path, value);
     }
     const skills = manifest.skills.map((s) => ({

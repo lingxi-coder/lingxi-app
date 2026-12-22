@@ -150,13 +150,13 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
   const available = choices(state.available ?? []);
   const candidates = importing?.candidates && choices(importing.candidates);
   const importButton = <>
-    <button type="button" disabled={busy || state.catalog?.managedOnly} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>
-    <button type="button" disabled={busy || state.catalog?.managedOnly} onClick={() => setCreating(true)}>{tr('bots_skills_create')}</button>
+    <button type="button" disabled={busy || state.catalog?.managedOnly || state.catalog?.previewIncomplete} onClick={() => void controller.openImport()}>{tr('bots_skills_import')}</button>
+    <button type="button" disabled={busy || state.catalog?.managedOnly || state.catalog?.previewIncomplete} onClick={() => setCreating(true)}>{tr('bots_skills_create')}</button>
   </>;
   return <div className="bots-panel">
     {state.catalog ? <BotSkillSelection catalog={state.catalog} profile={profile} disabled={busy}
       available={available} pending={pending} reserved={state.reserved} onRemove={onRemove} onEdit={edit}
-      onAdd={skill => onAdd(skill)} onChange={onChange}
+      onAdd={state.catalog.previewIncomplete ? undefined : skill => onAdd(skill)} onChange={onChange}
       refresh={() => void controller.load()} importButton={importButton} /> : null}
     {creating ? <NewBotSkill controller={controller} pending={pending} initial={creating === true ? undefined : creating} onAdded={onAdd} onClose={() => setCreating(undefined)} /> : null}
     {state.pluginsUnavailable ? <p className="bots-muted" role="status">{tr('bots_skills_plugins_unavailable')}</p> : null}

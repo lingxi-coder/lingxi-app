@@ -96,12 +96,29 @@ export class AccountSkillsService {
     };
   }
   private deliveryPending = false;
+  private retry?: NodeJS.Timeout;
+  private retryDelay = 500;
   private publish(runtime = false, retryOnly = false): void {
     try {
       this.notify(runtime, retryOnly);
-      if (runtime) this.deliveryPending = false;
+      if (runtime) {
+        clearTimeout(this.retry);
+        this.retry = undefined;
+        this.retryDelay = 500;
+        this.deliveryPending = false;
+        if (this.state.error === 'runtime') delete this.state.error;
+      }
     } catch {
       this.deliveryPending ||= runtime;
+      // Revocation must converge even after polling stops on disable or logout.
+      if (this.deliveryPending && !this.closed && !this.retry) {
+        this.retry = setTimeout(() => {
+          this.retry = undefined;
+          if (!this.closed && this.deliveryPending) this.publish(true, true);
+        }, this.retryDelay);
+        this.retry.unref();
+        this.retryDelay = Math.min(this.retryDelay * 2, 30_000);
+      }
       this.state.error = 'runtime';
     }
   }
@@ -199,6 +216,7 @@ export class AccountSkillsService {
 
   dispose(): void {
     this.closed = true;
+    clearTimeout(this.retry);
     this.stop();
     clearInterval(this.timer);
     this.controller?.abort();

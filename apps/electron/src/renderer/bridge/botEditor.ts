@@ -37,6 +37,7 @@ export interface BotEditorState {
   bot: BotUi | undefined;
   /** The persona as last read or saved. */
   persona: string;
+  personaError?: string;
   draft: BotDraft;
   save: BotSaveStatus;
 }
@@ -62,14 +63,29 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     super({ phase: 'loading', loadError: undefined, bot: undefined, persona: '', draft: emptyBotDraft(), save: { kind: 'idle' } });
   }
 
+  afterUpgrade(peers?: BotPeers): void {
+    const state = this.getSnapshot();
+    if (state.save.kind === 'saving' || botEditorDirty(state, peers)) {
+      this.update({ save: { kind: 'conflict' } });
+    } else void this.load();
+  }
+
   /** Read the Bot and its persona, replacing the draft. Also what "reload" after a conflict does. */
   async load(): Promise<void> {
     const request = ++this.request;
     this.update({ phase: 'loading', loadError: undefined });
     try {
-      const [bot, persona] = await Promise.all([this.api.get(this.botId), this.api.persona.get(this.botId)]);
+      let personaError: string | undefined;
+      const [bot, persona] = await Promise.all([this.api.get(this.botId), this.api.persona.get(this.botId).catch((error) => {
+        // Older packages could include a role larger than the editor accepts.
+        // Keep that file untouched and allow editing unrelated settings.
+        const message = ipcErrorMessage(error);
+        if (!message.includes('persona is too large')) throw error;
+        personaError = message;
+        return '';
+      })]);
       if (request !== this.request) return;
-      this.set({ phase: 'ready', loadError: undefined, bot, persona, draft: draftFromBot(bot, persona), save: { kind: 'idle' } });
+      this.set({ phase: 'ready', loadError: undefined, bot, persona, personaError, draft: draftFromBot(bot, persona), save: { kind: 'idle' } });
       this.onRecord(bot);
     } catch (error) {
       if (request === this.request) this.update({ phase: 'failed', loadError: ipcErrorMessage(error) });
@@ -85,7 +101,9 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     if (state.phase !== 'ready' || !state.bot || bot.botId !== state.bot.botId || bot.revision <= state.bot.revision || state.save.kind === 'saving') return;
     const previous = draftFromBot(state.bot, state.persona);
     const latest = draftFromBot(bot, state.persona);
-    const draft = { ...draftWithNewFolders(state.draft, state.bot, bot) };
+    let folderConflict = false;
+    const draft = { ...draftWithNewFolders(state.draft, state.bot, bot, () => { folderConflict = true; }) };
+    if (folderConflict) { this.update({ save: { kind: 'conflict' } }); return; }
     // Don't bless stale settings when a folder approval advances the revision.
     for (const key of new Set([...Object.keys(latest), ...Object.keys(previous)]) as Set<keyof BotDraft>) {
       if (key === 'workspaces' || key === 'persona') continue;

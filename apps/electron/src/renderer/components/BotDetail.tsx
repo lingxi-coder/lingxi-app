@@ -288,7 +288,10 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
                 onOpen={(task) => startChat(() => void openWith(task.taskId, () => onOpenTaskChat(task.botId, task.sessionId)))} /> : null}
               {tab === 'devices' && state.bot ? <BotDesktop key={botId} bot={botId} api={api} /> : null}
               {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
-              {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
+              {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} upgradeBlocked={dirty || state.save.kind === 'saving'} onInstalled={(bot) => {
+                bots.put(bot);
+                if (bot.botId === botId) editor.afterUpgrade(peers);
+              }} /> : null}
               {tab === 'skills' && showDraft ? <BotSkillsPanel controller={skills} profile={state.draft.skillProfile}
                 pending={state.draft.pendingSkills?.map(item => item.skill)}
                 drafts={state.draft.pendingSkills?.flatMap(({ request }) => 'instructions' in request ? [request] : [])}
@@ -297,7 +300,8 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
               {showDraft ? <>
                 {tab === 'general' ? <BotGeneralFields draft={state.draft} problems={problems} models={models} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
-                {tab === 'persona' ? <BotPersonaField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
+                {tab === 'persona' && state.personaError ? <p role="alert" className="bots-problem">{state.personaError}</p> : null}
+                {tab === 'persona' && !state.personaError ? <BotPersonaField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
                 {tab === 'folders' ? <BotFoldersField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} pickFolder={pickFolder} saved={state.bot?.workspaces}
                   chatDisabled={opening !== undefined || sessionLoading} onNewChat={(workspaceId) => startChat(() => void openIn(workspaceId))} onChange={(change) => editor.setDraft(change)} /> : null}
                 {tab === 'permissions' ? <>

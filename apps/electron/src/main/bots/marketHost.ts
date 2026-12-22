@@ -78,8 +78,8 @@ export class BotMarketHost {
       api: this.api,
       accountId: options.accountId,
       assertAvailable: () => options.service.assertAvailable(),
-      upgradeBot: (botId, expectedRevision, release, files) =>
-        options.service.upgradeFromMarket(botId, expectedRevision, release, files),
+      upgradeBot: (botId, expectedRevision, release, files, verifyOwner) =>
+        options.service.upgradeFromMarket(botId, expectedRevision, release, files, verifyOwner),
     });
   }
   private async remember(prepared: PreparedBotPackage): Promise<void> {
@@ -194,9 +194,9 @@ export class BotMarketHost {
         defaultPath: `${prepared.preview.manifest.name}.zip`,
         filters: [{ name: 'Bot package', extensions: ['zip'] }],
       });
-      if (!result.canceled && result.filePath)
-        await durableWrite(result.filePath, prepared.archive);
-      return;
+      if (result.canceled || !result.filePath) return null;
+      await durableWrite(result.filePath, prepared.archive);
+      return { exported: true };
     }
     const owner = this.options.accountId();
     if (!owner) throw new Error('Sign in before publishing a Bot');

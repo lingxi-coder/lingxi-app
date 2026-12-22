@@ -25,7 +25,9 @@ export function voiceWav(samples: readonly Float32Array[], sampleRate: number): 
   }
   const write = (i: number, value: number) => {
     const sample = Math.min(1, Math.max(-1, value));
-    wav.setInt16(WAV_HEADER_BYTES + i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+    // A PCM16 sample normalized to Float32 may land just below its
+    // original integer. Round to the nearest value instead of truncating it.
+    wav.setInt16(WAV_HEADER_BYTES + i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
   };
   if (sampleRate === WAV_RATE) {
     for (let i = 0; i < frames; i++) write(i, captured[i]!);

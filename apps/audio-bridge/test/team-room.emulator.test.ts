@@ -40,7 +40,8 @@ test(
     for (const uid of active) await members.doc(uid).set({ uid, generation: 1, displayName: uid, role: 'member' });
     await chat.set({
       kind: 'channel',
-      participants: [...active.map((uid) => 'user:' + uid), 'shared_bot:' + bot],
+      memberUids: active,
+      participants: [...active.filter((uid) => uid !== 'carol').map((uid) => 'user:' + uid), 'shared_bot:' + bot],
       channelMemberGenerations: Object.fromEntries(active.map((uid) => ['user:' + uid, 2])),
       channelGrants: { 'user:manager': { generation: 1, duties: ['manageBots'] } },
       autoReply: { targets: [bot], maxReplies: 1, revision: 1 },
@@ -91,54 +92,58 @@ test(
       [chat, 'autoReply.revision', 1],
       [publication, 'accountEpoch', 1],
       [members.doc('bob'), 'generation', 1],
-    ] as const) {
-      let raced = false;
-      const racingDb = {
-        collection: db.collection.bind(db),
-        doc: db.doc.bind(db),
-        async runTransaction(callback: unknown) {
-          await ref.update({ [field]: earlier + 1 });
-          raced = true;
-          return db.runTransaction(callback);
-        },
-      };
-      const observer = await watchRoomAuthority(
-        racingDb,
-        aliceScope,
-        { subscribe: () => () => {}, destination: () => 'active', permit: () => true },
-        () => {},
-        () => assert.fail('authority unexpectedly lost'),
-        () => undefined,
-      );
-      try {
-        const permit = await observer.host.permit(
-          bot,
+    ] as const)
+      for (const stage of ['bid', 'permit']) {
+        let raced = false;
+        const racingDb = {
+          collection: db.collection.bind(db),
+          doc: db.doc.bind(db),
+          async runTransaction(callback: unknown, options: unknown) {
+            await ref.update({ [field]: earlier + 1 });
+            raced = true;
+            return db.runTransaction(callback, options);
+          },
+        };
+        const observer = await watchRoomAuthority(
+          racingDb,
           aliceScope,
-          randomUUID(),
-          false,
-          new AbortController().signal,
-          audience,
+          { subscribe: () => () => {}, destination: () => 'active', permit: () => true },
+          () => {},
+          () => assert.fail('authority unexpectedly lost'),
+          () => undefined,
         );
-        assert.equal(raced, true, field);
-        assert.equal(permit, false, field);
-        assert.equal((await team.collection('requestQuotas').get()).size, 0);
-      } finally {
-        observer.close();
-        await ref.update({ [field]: earlier });
+        try {
+          const signal = new AbortController().signal;
+          const permit =
+            stage === 'bid'
+              ? await observer.host.mayBid(bot, aliceScope, signal, audience)
+              : await observer.host.permit(bot, aliceScope, randomUUID(), false, signal, audience);
+          assert.equal(raced, true, field);
+          assert.equal(permit, false, field);
+          assert.equal((await team.collection('requestQuotas').get()).size, 0);
+        } finally {
+          observer.close();
+          await ref.update({ [field]: earlier });
+        }
       }
-    }
     // A team-wide host notification or an unrelated member must not cancel
     // this channel's approval. Its own host epoch or roster still must.
     let notify = () => {};
     let epoch = 'host-a';
     let invalidations = 0;
     const observer = await watchRoomAuthority(
-      db, aliceScope,
+      db,
+      aliceScope,
       {
-        subscribe(changed: () => void) { notify = changed; return () => {}; },
+        subscribe(changed: () => void) {
+          notify = changed;
+          return () => {};
+        },
         destination: () => epoch,
       },
-      () => { invalidations++; },
+      () => {
+        invalidations++;
+      },
       () => assert.fail('authority unexpectedly lost'),
       () => undefined,
     );
@@ -153,10 +158,46 @@ test(
       await members.doc('bob').update({ generation: 2 });
       await until(() => invalidations === 2);
       assert.equal(observer.host.current(audience[1]!), false);
+      const canBid = () => observer.host.mayBid(bot, aliceScope, new AbortController().signal, [aliceScope]);
+      assert.equal(await canBid(), true);
+      const day = new Date().toISOString().slice(0, 10);
+      const quota = team.collection('requestQuotas').doc(hash([day, 'auto', bot]));
+      await quota.set({ used: 3, day, limit: 3 });
+      assert.equal(await canBid(), false);
+      await quota.delete();
+      // A human-only channel must not disclose transcripts to a Bot, even
+      // if threaded replies are open and the Bot is an auto-reply target.
+      const posting = {
+        mode: 'chat',
+        senders: 'selected',
+        replies: 'all',
+        selected: active.map((uid) => 'user:' + uid),
+      };
+      await chat.update({ posting });
+      await until(() => observer.host.bots().length === 0);
+      assert.equal(observer.host.current(aliceScope), true);
+      assert.equal(observer.host.canInvite('alice', bot), false);
+      assert.equal(await canBid(), false);
+      assert.equal(
+        await observer.host.permit(bot, aliceScope, randomUUID(), false, new AbortController().signal, [aliceScope]),
+        false,
+      );
+      assert.equal((await team.collection('requestQuotas').get()).size, 0);
+      await chat.update({ 'posting.selected': [...posting.selected, 'shared_bot:' + bot] });
+      await until(() => observer.host.bots().length === 1);
+      assert.equal(await canBid(), true);
+      await chat.update({ memberUids: active.filter((uid) => uid !== 'carol') });
+      await until(() => observer.host.bots().length === 0);
+      assert.equal(observer.host.addressees()[0]?.name, 'Planner');
+      assert.equal(await canBid(), false);
     } finally {
       observer.close();
       await members.doc('bob').update({ generation: 1 });
       await members.doc('outside').delete();
+      await chat.update({
+        memberUids: active,
+        posting: { mode: 'chat', senders: 'all', selected: [], replies: 'all' },
+      });
     }
     let recognized = 0,
       originals = 0,
@@ -220,6 +261,7 @@ test(
     const ticket = async (uid: string, body = join) =>
       (await issueRoomTicket(db, uid, body, 'wss://test.invalid/voice')).ticket;
     await assert.rejects(ticket('stranger'));
+    await assert.rejects(ticket('carol')); // The reviewer is a reader, not a participant.
     await assert.rejects(ticket('alice', { ...join, channelGeneration: 1 }));
     async function enter(uid: string, cancel = false) {
       const token = await ticket(uid);
@@ -386,12 +428,13 @@ test(
     bob.consent('raw');
     await until(() => bob.grant.raw);
     await alice.say();
-    await until(() => originals === 1);
+    // Raw delivery precedes the asynchronous decision transaction. Wait
+    // for this approved turn before revoking, which cancels in-flight work.
+    await until(() => originals === 1 && speech === 2);
     bob.consent('raw', false);
     await until(() => !alice.grant.raw);
     // All three model invocations count, including the held draft.
     const quota = (await team.collection('requestQuotas').get()).docs[0]!;
-    await until(() => speech === 2);
     assert.equal((await quota.ref.get()).data()?.used, 3);
     await alice.say();
     await until(() => recognized === 4);
@@ -436,6 +479,7 @@ test(
     await manager.finish();
     await alice.finish();
     assert.ok((await voiceSeat(db, 'alice', { action: 'inspect' })).available);
+    await chat.update({ participants: [...active.map((uid) => 'user:' + uid), 'shared_bot:' + bot] });
     const lost = await enter('carol');
     const proof = await lost.unplug();
     async function returnReceipt(token: string, playbackClosed: boolean) {

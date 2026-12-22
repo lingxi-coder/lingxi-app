@@ -23,6 +23,7 @@ struct RoomSimulatorApp: App {
     struct Frame { let pcm16le: Data }
     var botVoiceProcessing = true
     private var heard = false
+    private var heardBot = false
     private var stream: AsyncThrowingStream<Frame, Error>.Continuation?
     static func loopback(_ session: URLSession, _ original: URLRequest) -> URLSessionWebSocketTask {
         precondition(original.url?.host == "room.invalid")
@@ -41,6 +42,11 @@ struct RoomSimulatorApp: App {
         if !heard && pcm16le.contains(where: { $0 != 0 }) {
             heard = true
             try Data("heard".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("room-mix"))
+        }
+        // The synthetic Bot emits PCM16 0x0404. Peer speech uses an oscillator.
+        if !heardBot && pcm16le.count == 1920 && pcm16le.allSatisfy({ $0 == 4 }) {
+            heardBot = true
+            try Data("bot".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("room-bot"))
         }
         return true
     }

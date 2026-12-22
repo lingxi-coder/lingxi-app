@@ -36,6 +36,8 @@ export interface RoomHost extends Authority {
   current(member: Member): boolean;
   conversation(): RoomConversation;
   bots(): CallCandidate['bot'][];
+  addressees(): Array<{ sharedBotId: string; name: string }>;
+  mayBid(bot: string, speaker: Member, signal: AbortSignal, audience: readonly Member[]): Promise<boolean>;
   candidate(
     id: string,
     speaker: Member,

@@ -33,6 +33,8 @@ const dispose = installTeamBridge(server, {
       canManage: () => false,
       destination: () => 'synthetic',
       bots: () => [{ sharedBotId: bot, name: 'Planner', description: '' }],
+      addressees: () => [{ sharedBotId: bot, name: 'Planner' }],
+      mayBid: async (id) => id === bot,
       candidate: () => ({ eligible: true, settings: { ...defaultAutoReply(), keywords: ['schedule'] } }),
       conversation: () => ({
         kind: 'group',

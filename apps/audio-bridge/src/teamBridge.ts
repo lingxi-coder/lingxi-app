@@ -49,6 +49,20 @@ interface Socket {
   terminate(): void;
 }
 
+// Retry only the same idempotent reservation release. Losing the connection
+// after activation still requires explicit capture AND playback receipts.
+async function releaseSeat(release: () => Promise<void>) {
+  for (const delay of [0, 100, 400]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      await release();
+      return;
+    } catch (error) {
+      if (delay === 400) throw error;
+    }
+  }
+}
+
 /** An operator-owned room shard. TLS and origin allowlisting are mandatory
  * outside a local test. Session tickets are consumed once, in the first frame. */
 export function installTeamBridge(server: Server, options: Options) {
@@ -56,6 +70,24 @@ export function installTeamBridge(server: Server, options: Options) {
   const owners = new Map<string, Owner>();
   const rooms = new Map<string, Promise<BridgeRoom>>();
   const sockets = new Set<Socket>();
+  // Only unactivated reservations may be recovered without device receipts.
+  // Keep the original proof-bound operation, never the room or its transport.
+  const unused = new Map<string, () => Promise<void>>();
+  function returnUnused(uid: string, release: () => Promise<void>) {
+    let inFlight: Promise<void> | undefined;
+    const retry = (): Promise<void> => {
+      if (unused.get(uid) !== retry) return Promise.resolve();
+      return (inFlight ??= releaseSeat(release)
+        .then(() => {
+          if (unused.get(uid) === retry) unused.delete(uid);
+        })
+        .finally(() => {
+          inFlight = undefined;
+        }));
+    };
+    unused.set(uid, retry);
+    return retry;
+  }
   const settling = new Set<Promise<unknown>>();
   function track(task: Promise<unknown>) {
     settling.add(task);
@@ -142,6 +174,18 @@ export function installTeamBridge(server: Server, options: Options) {
       old?.target.cancel();
       if (mine && owners.get(mine.who.uid) === mine) owners.delete(mine.who.uid);
     };
+    let admittedUid: string;
+    let cancelled: (() => Promise<void>) | undefined;
+    const cancelAdmission = () => {
+      if (!cancelled) {
+        if (opened || !release) throw Error('Invalid admission state');
+        // Before activation there is no device capture. Retire the local
+        // lease once, then retry only the persistent reservation.
+        session?.released(true, true);
+        cancelled = returnUnused(admittedUid, release);
+      }
+      return cancelled();
+    };
     let finishing: Promise<void> | undefined;
     const proof = randomUUID();
     const finish = () => {
@@ -175,7 +219,8 @@ export function installTeamBridge(server: Server, options: Options) {
       forget();
       endpoint.disconnect();
       if (!release) return Promise.reject(Error('Seat already moved'));
-      return (finishing ??= release()
+      if (!opened) return cancelAdmission();
+      return (finishing ??= releaseSeat(release)
         .then(() => {
           if (!endpoint.released(true, true)) throw Error('No receipt');
         })
@@ -207,13 +252,9 @@ export function installTeamBridge(server: Server, options: Options) {
       if (bridge && --bridge.count === 0) bridge.release();
       // The client cannot start capture before the server acknowledges
       // activation. A cancelled join must release both reservations.
-      if (!opened) {
-        session?.released(true, true);
-        if (release && !finishing) finishing = release();
-        if (finishing) track(finishing);
-      }
+      if (!opened && release) track(cancelAdmission());
       if (!disposed && mine) {
-        receipts.set(proof, () => finishing ?? finish());
+        receipts.set(proof, cancelled ?? (() => finishing ?? finish()));
         // Do not retain a completed room to replay an acknowledgement.
         void finishing?.then(
           () => {
@@ -254,6 +295,12 @@ export function installTeamBridge(server: Server, options: Options) {
     const admit = async (ticket: string, platform: string) => {
       const principal = await options.redeem(ticket);
       if (ended || disposed) return;
+      admittedUid = principal.uid;
+      const retry = unused.get(principal.uid);
+      if (retry) {
+        await retry();
+        if (ended || disposed) return;
+      }
       const owner = owners.get(principal.uid);
       if (owner) {
         const old = owner.who;
@@ -291,7 +338,7 @@ export function installTeamBridge(server: Server, options: Options) {
       }
       const closeSeat = await options.reserve(principal);
       if (ended || disposed) {
-        await closeSeat();
+        await returnUnused(principal.uid, closeSeat)();
         return;
       }
       release = closeSeat;
@@ -454,6 +501,8 @@ export function installTeamBridge(server: Server, options: Options) {
       await empty;
       clearTimeout(deadline);
       await Promise.allSettled([...drains, ...settling]);
+      await Promise.allSettled(Array.from(unused.values(), (retry) => retry()));
+      if (unused.size) throw Error('Cancelled room reservation release unconfirmed');
     })();
     return draining;
   };

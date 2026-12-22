@@ -47,6 +47,11 @@ def main():
     env.update(HOME=str(results), TMPDIR=str(results), GCE_METADATA_HOST="127.0.0.1:9",
                GCLOUD_PROJECT="demo-lingxi-teams-t0", ADB_MDNS_AUTO_CONNECT="0",
                ANDROID_ADB_SERVER_PORT="25107", ADB_SERVER_SOCKET="tcp:127.0.0.1:25107")
+    if "ROOM_STAGE_DIR" in os.environ:
+        if os.environ.get("GCLOUD_PROJECT") != "demo-lingxi-voice":
+            raise SystemExit("Only the isolated voice Firebase project is supported")
+        env.update(ROOM_STAGE_DIR=os.environ["ROOM_STAGE_DIR"], GCLOUD_PROJECT="demo-lingxi-voice",
+                   FIREBASE_AUTH_EMULATOR_HOST=os.environ["FIREBASE_AUTH_EMULATOR_HOST"])
     log = results / "four.log"
     start = time.time()
     room = test = None
@@ -73,10 +78,17 @@ def main():
         heard = data / "tmp/room-mix"
         if heard.stat().st_mtime < start or heard.read_text() != "heard":
             raise RuntimeError("No new iOS mixed audio in this run")
+        bot = data / "tmp/room-bot"
+        if bot.stat().st_mtime < start or bot.read_text() != "bot":
+            raise RuntimeError("No new approved Bot audio reached iOS playback")
+        print("APPROVED_BOT_AUDIO_ALL_FOUR")
         print("Four participants, fresh non-silent mix on both simulators, all seats released.")
     finally:
         stop(test)
         stop(room)
+        if any((results / name).exists() for name in ('room-client.port', 'room-relay.ports')):
+            subprocess.run(['python3', str(Path(__file__).with_name('android-room-ui.py')), 'cleanup'],
+                           env=env, check=True, timeout=50)
 
 
 if __name__ == "__main__":

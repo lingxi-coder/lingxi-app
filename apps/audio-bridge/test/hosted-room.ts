@@ -50,7 +50,8 @@ export async function exerciseHostedRoom(
       await team.collection('members').doc(name).set({ uid: name, generation: 1, displayName: name });
     await chat.set({
       kind: 'group',
-      participants: ['user:' + uid, 'user:owner', 'shared_bot:' + bot],
+      memberUids: [uid, owner.uid],
+      participants: ['user:' + uid, 'shared_bot:' + bot],
       autoReply: { targets: [bot], revision: 1, maxReplies: 1 },
     });
     await team

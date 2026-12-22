@@ -1,10 +1,10 @@
 import { hash } from '../../../firebase/src/shared-bots.mjs';
 
-export async function createRoomData(db) {
+export async function createRoomData(db, separateOwner = false) {
   const teamId = 'test_team10',
     bot = 'voice_bot10',
     conversationId = 'test_call10',
-    owner = { uid: 'Alice', generation: 1 };
+    owner = { uid: separateOwner ? 'Reviewer' : 'Alice', generation: 1 };
   const members = ['Alice', 'Bob', 'Android', 'iOS'];
   const team = db.doc('teams/' + teamId),
     chat = team.collection('conversations').doc(conversationId);
@@ -19,9 +19,11 @@ export async function createRoomData(db) {
   };
   const end = Date.now() + 300000;
   await team.set({ state: 'active' });
-  for (const uid of members) await team.collection('members').doc(uid).set({ uid, generation: 1, displayName: uid });
+  const readers = [...new Set([...members, owner.uid])];
+  for (const uid of readers) await team.collection('members').doc(uid).set({ uid, generation: 1, displayName: uid });
   await chat.set({
     kind: 'group',
+    memberUids: readers,
     participants: [...members.map((u) => 'user:' + u), 'shared_bot:' + bot],
     autoReply: { targets: [bot], revision: 1, maxReplies: 1 },
   });

@@ -122,7 +122,6 @@ export function DailyUsageChart({ locale, account, read, subscribe }: Props) {
                 key={String(mode)}
                 type="button"
                 aria-label={mode ? t.lines : t.bars}
-                title={mode ? t.lines : t.bars}
                 aria-pressed={line === mode}
                 onClick={() => {
                   setLine(mode);

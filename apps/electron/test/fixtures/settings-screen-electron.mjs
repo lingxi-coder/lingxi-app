@@ -26,7 +26,7 @@ async function runUsageScenario(window, webContents) {
   const run = expression => webContents.executeJavaScript(expression);
   window.setSize(1060, 860);
   await run('window.__settingsScreenTest.selectPage("usage")');
-  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 14');
+  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard meter").length === 2');
   const limits = await run('Array.from(document.querySelectorAll("meter"), m => m.value)');
   const folder = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
   if (folder) {
@@ -34,28 +34,26 @@ async function runUsageScenario(window, webContents) {
     const theme = new URL(url).searchParams.get('theme');
     writeFileSync(join(folder, 'desktop-' + theme + '.png'), (await window.capturePage()).toPNG());
   }
-  const select = value => run(`(() => { const s = document.querySelector(".usage-toolbar select"); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event("change", {bubbles:true})); })()`);
-  await select('anthropic');
-  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 7');
-  await run('document.querySelectorAll(".usage-segments button")[1].click()');
-  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 12');
+  await run('document.querySelectorAll(".usage-tabs [role=tab]")[1].click()');
+  const total = 'document.querySelector(".daily-usage figcaption strong")?.textContent';
+  for (const [key, expected] of [[0, '111'], [1, '211']]) {
+    await run(`(() => {
+      const s = document.querySelector(".usage-toolbar select");
+      s.selectedIndex = ${key};
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor(webContents, `${total} === '${expected}' && document.querySelectorAll(".daily-hit").length === 7`);
+  }
+  await run('document.querySelectorAll(".daily-usage figcaption button")[1].click()');
+  await waitFor(webContents, `${total} === '422' && document.querySelectorAll(".daily-hit").length === 30`);
+  await run('document.querySelectorAll(".daily-usage figcaption button")[3].click()');
+  await waitFor(webContents, 'document.querySelector(".daily-plot rect") && !document.querySelector(".daily-plot polyline")');
+  if (await run('!!document.querySelector(".usage-credential, .usage-provider-line")')) {
+    throw new Error('Desktop must not ask for a provider reporting credential');
+  }
   window.setSize(760, 640);
   await delay(80);
   const fits = await run('document.querySelector(".settings-content-scroll").scrollWidth <= document.querySelector(".settings-content-scroll").clientWidth + 1');
-  await run('document.querySelector(".usage-provider-line button").click()');
-  await run(`(() => { const form = document.querySelector(".usage-credential"); form.elements.credential.value = 'rejected'; form.elements.scope.value = 'key_fixture'; form.requestSubmit(); })()`);
-  await waitFor(webContents, '!!document.querySelector(".usage-credential [role=alert]")');
-  const preserved = await run(`(() => { const form = document.querySelector(".usage-credential"); return form.elements.scope.value === 'key_fixture' && form.elements.credential.value === ''; })()`);
-  if (!preserved) throw new Error('Retry must keep the key ID and clear the management credential.');
-  await run(`(() => { const form = document.querySelector(".usage-credential"); form.elements.credential.value = 'usage-test'; form.requestSubmit(); })()`);
-  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 1 && document.querySelector(".usage-provider-line").textContent.includes("key_fixture")');
-  const received = await run('document.querySelector(".usage-dashboard tbody").textContent');
-  if (!received.includes('881')) throw new Error('Scoped provider report did not replace the previous report.');
-  await select('archive');
-  await run('document.querySelectorAll(".usage-segments button")[0].click()');
-  await waitFor(webContents, 'document.querySelector(".usage-dashboard tbody")?.textContent.includes("731")');
-  await select('local');
-  await waitFor(webContents, '!!document.querySelector(".usage-provider") && !document.querySelector(".usage-dashboard tbody")');
   return { limits, fits };
 }
 

@@ -38,7 +38,7 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
-    const fixtureUrl = `http://127.0.0.1:${address.port}/settings-screen-fixture.html?theme=${fixtureTheme}`;
+    const fixtureUrl = `http://127.0.0.1:${address.port}/settings-screen-fixture.html?theme=${fixtureTheme}&scenario=${scenario}`;
     child = spawn(electronBinary, [electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: {
@@ -84,7 +84,7 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
   }
 }
 
-test('usage filters daily provider history and presents the reported quota in both appearances', async () => {
+test('usage shows account limits and switches local per-key charts in both appearances', async () => {
   for (const theme of ['light', 'dark']) assert.deepEqual(await runScenario('usage', theme), { limits: [68, 31], fits: true });
 });
 

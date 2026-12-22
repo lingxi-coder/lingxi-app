@@ -3062,11 +3062,13 @@ pub fn publish_lockfile_recoverable(
     let port = endpoint.port();
     let lockfile = IdeLockfile::new_for_bridge_dir(lockfile_dir, port, workspace_folders);
     let lockfile_path = lockfile.path();
+    // Discovery clients may connect as soon as the file contains valid JSON,
+    // before write() finishes its metadata checks. The WebSocket handshake
+    // captures the expected token at accept time, so arm it before publication.
+    endpoint.set_auth_token(lockfile.auth_token().to_string());
     if let Err(source) = lockfile.write() {
         return Err(PublishLockfileError { source, endpoint });
     }
-    // The endpoint MUST enforce the SAME token the lockfile published.
-    endpoint.set_auth_token(lockfile.auth_token().to_string());
     let lock_guard = LockfileGuard::new(lockfile_path.clone());
     Ok(ServedEndpoint {
         endpoint,

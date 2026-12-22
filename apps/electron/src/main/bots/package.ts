@@ -257,6 +257,7 @@ export async function prepareBotPackage(
     },
     { path: 'LICENSE', text: selection.licenseText },
   ];
+  const warnings: string[] = [];
   for (const name of selection.skills) {
     skillName(name);
     files.push({
@@ -268,6 +269,15 @@ export async function prepareBotPackage(
     });
   }
   for (const file of files) validatePublicBotText(file.path, file.text);
+  // Keep text exports explicit. Never include or expose the directory's other files.
+  for (const file of files) {
+    if (!file.path.startsWith('skills/')) continue;
+    const name = file.path.split('/')[1]!;
+    const siblings = await fs.readdir(join(store.homeDir(bot.bot_id), 'skills', name));
+    if (siblings.some(entry => entry !== 'SKILL.md' && !entry.startsWith('.')) ||
+        /\]\(\s*<?(?![a-z][\w+.-]*:|[#/])[^)\n]+\)/i.test(file.text))
+      warnings.push(name);
+  }
   const manifest = validateBotManifest({
     schema: 1,
     kind: 'bot',
@@ -340,7 +350,7 @@ export async function prepareBotPackage(
     if (store.get(bot.bot_id).revision !== bot.revision)
       throw new Error('Bot changed during export');
     return {
-      preview: { id, manifest, files, digest },
+      preview: { id, manifest, files, digest, ...(warnings.length ? { warnings } : {}) },
       directory,
       inventory,
       archive,

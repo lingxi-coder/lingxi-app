@@ -39,6 +39,8 @@ export interface BotExportSelection {
   examples: string[];
 }
 export interface BotPackagePreview {
+  /** Selected skills that depend on files outside the text-only package. */
+  warnings?: string[];
   id: string;
   manifest: BotPackageManifest;
   files: { path: string; text: string }[];

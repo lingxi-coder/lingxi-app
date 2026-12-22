@@ -202,6 +202,10 @@ export function useSideChats(hostId?: string) {
           return;
         }
         if (request?.slash) pendingSlash.current.delete(`${sessionId}:${request.slash.sideId}:${request.slash.turnId}`);
+        if (id && event.message === 'side_chat_restore_failed') {
+          setSides(current => current[id] ? { ...current, [id]: { ...current[id], restoring: true, restoreFailed: true, ending: false } } : current);
+          return;
+        }
         const error = new Error(event.message ?? 'Side Chat request failed');
         // End has no request_id. Keep the child read-only after a failed
         // cleanup, but release its admission latch so End can be retried.
@@ -379,6 +383,9 @@ export function useSideChats(hostId?: string) {
       });
     },
     submit,
+    async retrySide(side: SideChatState) {
+      await send(side.hostId, { type: 'side_chat_get', side_id: side.id });
+    },
     async end(side: SideChatState) {
       const key = `${side.hostId}:${side.id}`;
       if (ending.current.has(key)) return;

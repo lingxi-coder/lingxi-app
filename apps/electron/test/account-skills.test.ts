@@ -145,3 +145,23 @@ test('account library validates text, resource bounds and supported fields',() =
   }
   assert.equal(validAccountSkill({...skill,body:'中文说明'}),true);
 });
+
+test('a missed delivery is retried when the account library has not changed', async t => {
+  const { dir, account } = fixture(t, async () => response([]));
+  let rows = [skill], blocked = false, delivered = '';
+  const service: AccountSkillsService = new AccountSkillsService(account, 'demo-skills', dir, refresh => {
+    if (!refresh) return;
+    if (blocked) throw new Error('delivery interrupted');
+    delivered = service.runtimePayload();
+  }, new AccountSkillsStore('demo-skills', async () => response(rows)));
+  t.after(() => service.dispose());
+  const owner = (await service.execute({ type: 'status' })).owner!;
+  await service.execute({ type: 'configure', enabled: true, owner });
+  assert.match(delivered, /weekly/);
+  blocked = true;
+  rows = [];
+  assert.equal((await service.execute({ type: 'refresh', owner })).error, 'runtime');
+  blocked = false;
+  await service.execute({ type: 'refresh', owner });
+  assert.equal(delivered, '[]');
+});

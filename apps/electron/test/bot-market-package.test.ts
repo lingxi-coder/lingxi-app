@@ -740,3 +740,13 @@ test('only one of two Desktop profiles materializes the same browser handoff', a
   assert.equal(refused.reason.code, 'INSTALL_INTENT_CLAIMED');
   assert.deepEqual([...f.store.list(), ...other.store.list()].filter(bot => bot.marketOrigin).map(bot => bot.bot_id), [completed]);
 });
+
+test('a text-only skill package preview flags local resources and keeps them out of the archive', async t => {
+  const f = await fixture(t);
+  const dir = join(f.store.homeDir(f.bot.bot_id), 'skills', 'packing');
+  writeFileSync(join(dir, 'SKILL.md'), 'Read [the guide](guide.md).');
+  writeFileSync(join(dir, 'guide.md'), 'Companion notes');
+  const result = await prepareBotPackage(f.store, f.selection, join(f.root, 'exports'));
+  assert.deepEqual(result.preview.warnings, ['packing']);
+  assert.ok(!result.preview.files.some(file => file.path.endsWith('guide.md')));
+});

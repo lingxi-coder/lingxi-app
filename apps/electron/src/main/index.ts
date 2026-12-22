@@ -947,8 +947,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     });
   }
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
-  accountSkills = new AccountSkillsService(account, accountConfig.projectId, userData, refreshRuntime => {
-    try { if (refreshRuntime) bridge?.refreshAccountSkills(); }
+  accountSkills = new AccountSkillsService(account, accountConfig.projectId, userData, (refreshRuntime, retryOnly) => {
+    try { if (refreshRuntime) bridge?.refreshAccountSkills(retryOnly); }
     finally {
       host?.sendToWindows(CH_ACCOUNT_SKILLS_CHANGED, null);
       // Sync progress alone does not change any Bot's skill inventory.

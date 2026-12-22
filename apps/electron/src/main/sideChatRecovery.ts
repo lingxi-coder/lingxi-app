@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SideChatStore } from './sideChatStore.js';
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 
@@ -56,16 +57,24 @@ export class SideChatRecovery {
     this.store = store;
   }
 
-  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void, loaded?: Map<string, SideCheckpoint>): Promise<void> {
+  async resumeSaved(send: (command: ClientCommand) => void, warn: (phase: string) => void, loaded?: Map<string, SideCheckpoint>, detached?: ReadonlySet<string>): Promise<void> {
     if (!this.store) return;
     const generation = this.generation;
     const entries = loaded ?? await this.store.load();
-    for (const [id, checkpoint] of entries) {
+    for (const [storedId, original] of entries) {
+      // A previous engine-side end permanently retires its ID. Reopen only
+      // after owner validation, without reserializing arbitrary tool payloads.
+      const id = detached?.has(storedId) ? randomUUID() : storedId;
+      const checkpoint = id === storedId ? original : {
+        ...original, context: original.context.replace('"side_id":"' + storedId + '"', '"side_id":"' + id + '"'),
+      };
       if (generation !== this.generation) return;
       if (this.checkpoints.has(id) || this.failedRemovals.has(id) || this.ending.has(id)) continue;
       this.checkpoints.set(id, checkpoint);
       try {
         await this.restore(send, [[id, checkpoint]]);
+        if (generation === this.generation && id !== storedId && this.store?.save(id, checkpoint))
+          this.store.remove(storedId);
       } catch (error) {
         if (this.checkpoints.get(id) === checkpoint) this.checkpoints.delete(id);
         const message = error instanceof Error ? error.message : '';
@@ -125,6 +134,7 @@ export class SideChatRecovery {
         context: event.checkpoint_json,
         events: event.events_json,
       });
+      this.store?.stage?.(event.side_id, this.checkpoints.get(event.side_id)!);
       this.schedule(event.side_id);
       return true;
     }
@@ -217,6 +227,18 @@ export class SideChatRecovery {
         }
       });
     }
+  }
+
+  async retry(id: string, send: (command: ClientCommand) => void): Promise<void> {
+    const checkpoint = this.checkpoints.get(id);
+    if (!checkpoint || this.pending.has(id)) throw new Error('Side Chat recovery is unavailable');
+    await this.restore(send, [[id, checkpoint]]);
+  }
+
+  discard(id: string): void {
+    if (this.pending.has(id)) throw new Error('Side Chat is still restoring');
+    this.requestEnd(id);
+    this.observe({ type: 'side_chat_ended', side_id: id });
   }
 
   interrupt(): void {

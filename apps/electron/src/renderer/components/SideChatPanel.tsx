@@ -64,7 +64,8 @@ export function SideChatTabs({ controller }: { controller: SideChatsController }
       <select aria-label={tr('desktop_navigation_select_side')} value={side.id} onClick={() => controller.setOpen(true)} onChange={(event) => { controller.select(event.target.value); controller.setOpen(true); setError(undefined); }}>
         {controller.sides.map((entry, index) => <option key={entry.id} value={entry.id}>{tr('desktop_navigation_side_number', index + 1)}</option>)}
       </select>
-      <button type="button" title={side.closing ? tr('desktop_navigation_retry_end_side') : tr('desktop_navigation_end_side')} aria-label={tr('desktop_navigation_end_side')} disabled={side.ending || side.restoring} onClick={() => act(controller.end(side))}><Icon name="x" size={12} /></button>
+      {side.restoreFailed && <button type="button" disabled={side.ending} onClick={() => act(controller.retrySide(side))}>{tr('desktop_history_retry')}</button>}
+      <button type="button" title={side.closing ? tr('desktop_navigation_retry_end_side') : tr('desktop_navigation_end_side')} aria-label={tr('desktop_navigation_end_side')} disabled={side.ending || (side.restoring && !side.restoreFailed)} onClick={() => act(controller.end(side))}><Icon name="x" size={12} /></button>
     </div>}
     <button type="button" className="desktop-topbar-action" title={tr('desktop_navigation_new_side')} aria-label={tr('desktop_navigation_new_side')} onClick={() => act(controller.create())}><Icon name="plus" size={18} /></button>
     {error && <span className="side-chat-toolbar-error" role="status" title={error}>{error}</span>}

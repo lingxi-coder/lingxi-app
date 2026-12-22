@@ -229,6 +229,7 @@
   "bots_market_examples_hint": "每行输入一个示例。",
   "bots_market_recover": "恢复已审核的发布内容",
   "bots_market_missing": "当前账号没有待发布的内容。",
+  "bots_market_skill_resources": "以下技能只会打包 SKILL.md，引用的其他文件不会随包发布。请先确认文本可独立使用。%1$s",
   "bots_market_review": "检查打包内容",
   "bots_market_confirm": "我已检查每个文件并移除私人信息，且有权按照所选许可条款分发这些内容。",
   "bots_market_summary": "市场简介",

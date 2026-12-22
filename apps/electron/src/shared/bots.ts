@@ -384,6 +384,7 @@ export interface BotSkillEntry extends BotSkillUi {
   id: string;
   workspace?: string;
   previousId?: string;
+  previousIds?: string[];
   commandOnly?: boolean;
   source: string;
   chat: boolean;
@@ -395,6 +396,7 @@ export interface BotSkillEntry extends BotSkillUi {
   listingUnknown?: boolean;
   nameOnly?: number;
   shadowsProject?: boolean;
+  canRename?: boolean;
   conditional?: boolean;
 }
 

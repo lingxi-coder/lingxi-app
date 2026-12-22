@@ -585,3 +585,20 @@ for (const point of ['opening', 'preparing'] as const) test(`a failure while ${p
   await eventually(() => s.record(task.task_id).state === 'completed', 'retry to finish');
   assert.equal(s.record(task.task_id).turns, 1);
 });
+
+test('a pre-send failure on a follow-up retains the message for the next confirmed turn', async t => {
+  const s = await started(t);
+  s.session().last.finish({ status: 'completed', text: 'Ready' });
+  await s.reached('completed');
+  t.mock.method(FakeSession.prototype, 'runHostTurn', async () => { throw new Error('Preparation failed'); }, { times: 1 });
+  await s.tasks.messageBot(s.caller, s.task.task_id, 'Include the March report');
+  await s.reached('failed');
+  assert.equal(s.record(s.task.task_id).turns, 1);
+  await s.tasks.messageBot(s.caller, s.task.task_id, 'Please retry');
+  await eventually(() => s.session().turns.length === 2, 'retry delivered');
+  assert.match(s.session().last.prompt, /Include the March report/);
+  assert.match(s.session().last.prompt, /Please retry/);
+  s.session().last.finish({ status: 'completed', text: 'Done' });
+  await s.reached('completed');
+  assert.equal(s.record(s.task.task_id).turns, 2);
+});

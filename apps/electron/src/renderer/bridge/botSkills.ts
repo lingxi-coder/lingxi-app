@@ -42,6 +42,7 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
   }
   private latestRead?: Promise<void>;
   private inventory?: Promise<BotSkillInventory>;
+  private latestFiles?: Promise<readonly BotSkillUi[]>;
 
   constructor(private readonly api: BotsApi['skills'], private readonly botId: string) {
     super({ skills: undefined, loading: false, error: undefined, importing: undefined, deleting: undefined });
@@ -66,13 +67,15 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
       this.inventory = this.api.inventory?.()
         ?? this.api.listImportable().then(skills => ({ skills, pluginsUnavailable: false }));
     }
+    if (!accountChange || !this.latestFiles) this.latestFiles = this.api.list(this.botId);
     const [files, catalog, imports] = await Promise.allSettled([
-      accountChange && this.getSnapshot().skills ? Promise.resolve(this.getSnapshot().skills!) : this.api.list(this.botId),
+      this.latestFiles,
       this.api.catalog(this.botId, this.folders, accountChange), this.inventory,
     ]);
     // A connection notification can supersede the initial load. Its caller
     // must see the replacement snapshot before opening the import dialog.
     if (request !== this.request) return this.latestRead;
+    if (files.status === 'rejected') this.latestFiles = undefined;
     if (imports.status === 'rejected') this.inventory = undefined;
     const reserved = [...(imports.status === 'fulfilled' ? imports.value.reserved ?? [] : []),
       ...(catalog.status === 'fulfilled' ? catalog.value.reserved ?? [] : [])];
@@ -178,9 +181,11 @@ export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSk
   if (incomplete) return selected;
   const original = new Set(profile.enabled);
   for (const entry of entries) {
-    if (entry.previousId && original.has(entry.previousId)) {
-      selected.delete(entry.previousId);
-      selected.add(entry.id);
+    for (const old of entry.previousIds ?? (entry.previousId ? [entry.previousId] : [])) {
+      if (original.has(old)) {
+        selected.delete(old);
+        selected.add(entry.id);
+      }
     }
     if (!entry.name.includes('/') && original.has(entry.name) && entry.source !== 'account'
         && !entry.id.startsWith('user-workflow/') && !entry.id.startsWith('user-command/')) {

@@ -323,7 +323,8 @@ export class BotTasks implements DelegationBackend {
     const fresh = task.turns === 0;
     const next: TaskRecord = {
       ...task, messages: [...task.messages, { at: this.now(), text }],
-      state: 'working', deadline_at: deadlineAt, turns: fresh ? 0 : task.turns + 1, updated_at: Math.max(this.now(), task.updated_at),
+      sent_messages: task.sent_messages ?? (fresh ? 0 : task.messages.length),
+      state: 'working', deadline_at: deadlineAt, updated_at: Math.max(this.now(), task.updated_at),
     };
     delete next.reason;
     delete next.result;
@@ -338,10 +339,10 @@ export class BotTasks implements DelegationBackend {
     this.tasks.set(taskId, next);
     this.announce(next);
     const envelope = { taskId, from: this.nameOf(caller.botId), deadline: deadlineAt, attachTool: engineToolName('attach_artifact') };
-    const prompt = fresh
-      ? [taskPrompt({ ...envelope, goal: task.goal, inputs: task.inputs }, this.now()),
-        ...next.messages.map(message => followUpPrompt(envelope, message.text, this.now()))].join('\n\n')
-      : followUpPrompt(envelope, text, this.now());
+    const prompt = [
+      ...(fresh ? [taskPrompt({ ...envelope, goal: task.goal, inputs: task.inputs }, this.now())] : []),
+      ...next.messages.slice(next.sent_messages).map(message => followUpPrompt(envelope, message.text, this.now())),
+    ].join('\n\n');
     this.launch(next, prompt, fresh);
     return this.view(next);
   }
@@ -608,6 +609,7 @@ export class BotTasks implements DelegationBackend {
         const watch = runtime.observeRemote((observation) => {
           if (observation.type === 'pending' && !controller.signal.aborted) this.interaction(task, runtime);
         });
+        let sent = false;
         try {
           return await runtime.runHostTurn(prompt, {
             signal: controller.signal,
@@ -615,11 +617,12 @@ export class BotTasks implements DelegationBackend {
             // The prompt shows as the sending Bot's, not as a scheduled run's.
             source: { origin: 'bot', fromBotName: this.nameOf(task.sender.bot_id) },
             onSent: () => {
-              if (fresh && task.turns === 0) {
-                if (task.state === 'submitted') task.state = 'working';
-                task.turns = 1;
-                this.touch(task);
-              }
+              if (sent) return;
+              sent = true;
+              if (task.state === 'submitted') task.state = 'working';
+              task.turns++;
+              task.sent_messages = task.messages.length;
+              this.touch(task);
               this.options.promptSent?.(task.receiver.session_id, prompt);
             },
           });

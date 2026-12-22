@@ -43,7 +43,7 @@ dependencies = [
 [[package]]
 name = "agent"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -696,12 +696,12 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 [[package]]
 name = "branding"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 
 [[package]]
 name = "bridge"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -1212,7 +1212,7 @@ dependencies = [
 [[package]]
 name = "client"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -1270,7 +1270,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 [[package]]
 name = "command-api"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -1316,7 +1316,7 @@ dependencies = [
 [[package]]
 name = "compaction"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -1376,7 +1376,7 @@ dependencies = [
 [[package]]
 name = "configuration-admin"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "base64 0.22.1",
  "branding",
@@ -1449,7 +1449,7 @@ dependencies = [
 [[package]]
 name = "coordinator"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "agent",
  "async-trait",
@@ -1474,7 +1474,7 @@ dependencies = [
 [[package]]
 name = "core"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -1554,7 +1554,7 @@ dependencies = [
 [[package]]
 name = "cost"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -1633,7 +1633,7 @@ checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 [[package]]
 name = "cron"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -1769,7 +1769,7 @@ checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 [[package]]
 name = "decision-api"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "serde",
@@ -1781,7 +1781,7 @@ dependencies = [
 [[package]]
 name = "decision-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "decision-api",
@@ -1862,7 +1862,7 @@ dependencies = [
 [[package]]
 name = "device-api"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "media-api",
@@ -2281,7 +2281,7 @@ dependencies = [
 [[package]]
 name = "fusion"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -2491,7 +2491,7 @@ dependencies = [
 [[package]]
 name = "git2"
 version = "0.21.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
@@ -2806,7 +2806,7 @@ dependencies = [
 [[package]]
 name = "harness-runtime"
 version = "0.9.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "agent",
  "async-trait",
@@ -2958,7 +2958,7 @@ dependencies = [
 [[package]]
 name = "hooks"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3051,7 +3051,7 @@ dependencies = [
 [[package]]
 name = "http-client"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3175,7 +3175,7 @@ dependencies = [
 [[package]]
 name = "icu_collator"
 version = "2.3.1"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "icu_collator_data",
  "icu_collections",
@@ -3644,7 +3644,7 @@ dependencies = [
 [[package]]
 name = "json-projection"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "ryu-js",
  "serde",
@@ -3655,7 +3655,7 @@ dependencies = [
 [[package]]
 name = "jsonrpc"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3760,7 +3760,7 @@ checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 [[package]]
 name = "libgit2-sys"
 version = "0.18.5+1.9.4"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "cc",
  "libc",
@@ -3798,7 +3798,7 @@ dependencies = [
 [[package]]
 name = "libssh2-sys"
 version = "0.3.1"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "cc",
  "libc",
@@ -3847,12 +3847,12 @@ dependencies = [
 [[package]]
 name = "lingxi-exact-text"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 
 [[package]]
 name = "lingxi-hyper"
 version = "1.9.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -3871,7 +3871,7 @@ dependencies = [
 [[package]]
 name = "lingxi-hyper-rustls"
 version = "0.27.5"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 dependencies = [
  "futures-util",
  "http",
@@ -3888,7 +3888,7 @@ dependencies = [
 [[package]]
 name = "lingxi-hyper-util"
 version = "0.1.21"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3910,7 +3910,7 @@ dependencies = [
 [[package]]
 name = "lingxi-llm-client"
 version = "0.3.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3939,7 +3939,7 @@ dependencies = [
 [[package]]
 name = "lingxi-provider-reports"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 dependencies = [
  "jiff",
  "serde",
@@ -3950,7 +3950,7 @@ dependencies = [
 [[package]]
 name = "lingxi-reqwest"
 version = "0.12.29"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=83dd93f3385478b4b92afee7220d0aff1ddff3f8#83dd93f3385478b4b92afee7220d0aff1ddff3f8"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=6ed2ca9a28355395dc4e6e9e9763c41caef30c7e#6ed2ca9a28355395dc4e6e9e9763c41caef30c7e"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3990,7 +3990,7 @@ dependencies = [
 [[package]]
 name = "lingxi-webrtc-core"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "bytes",
  "futures",
@@ -4003,7 +4003,7 @@ dependencies = [
 [[package]]
 name = "lingxi-webrtc-media"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "cc",
  "crossbeam-queue",
@@ -4040,7 +4040,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 [[package]]
 name = "llm-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4068,7 +4068,7 @@ dependencies = [
 [[package]]
 name = "local-app"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "base64 0.22.1",
  "branding",
@@ -4148,7 +4148,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lsp"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -4219,7 +4219,7 @@ dependencies = [
 [[package]]
 name = "mbedtls-sys"
 version = "3.6.7"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "cc",
 ]
@@ -4227,7 +4227,7 @@ dependencies = [
 [[package]]
 name = "mcp"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4257,7 +4257,7 @@ dependencies = [
 [[package]]
 name = "mcp-wire"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -4294,7 +4294,7 @@ dependencies = [
 [[package]]
 name = "media-api"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "thiserror 2.0.18",
@@ -4304,7 +4304,7 @@ dependencies = [
 [[package]]
 name = "media-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4343,7 +4343,7 @@ dependencies = [
 [[package]]
 name = "memory"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -4373,7 +4373,7 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 [[package]]
 name = "migrations"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "branding",
  "core",
@@ -4478,7 +4478,7 @@ dependencies = [
 [[package]]
 name = "msgqueue"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -5259,7 +5259,7 @@ dependencies = [
 [[package]]
 name = "orchestrator"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "agent",
  "async-trait",
@@ -5325,7 +5325,7 @@ dependencies = [
 [[package]]
 name = "outputstyles"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "core",
  "serde",
@@ -5447,7 +5447,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "permission"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -5585,7 +5585,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 [[package]]
 name = "platform-android"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -5600,7 +5600,7 @@ dependencies = [
 [[package]]
 name = "platform-common"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5635,7 +5635,7 @@ dependencies = [
 [[package]]
 name = "platform-ios"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "core",
  "http-client",
@@ -5647,7 +5647,7 @@ dependencies = [
 [[package]]
 name = "platform-macos-computer-control"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "arboard",
  "async-trait",
@@ -5672,7 +5672,7 @@ dependencies = [
 [[package]]
 name = "platform-posix"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5702,7 +5702,7 @@ dependencies = [
 [[package]]
 name = "platform-posix-minimal"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -5737,7 +5737,7 @@ dependencies = [
 [[package]]
 name = "platform-windows"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -5774,7 +5774,7 @@ dependencies = [
 [[package]]
 name = "plugin"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "agent",
  "async-trait",
@@ -5941,7 +5941,7 @@ dependencies = [
 [[package]]
 name = "private-page"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "branding",
  "core",
@@ -6046,7 +6046,7 @@ dependencies = [
 [[package]]
 name = "provider-config"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "core",
  "cost",
@@ -6683,7 +6683,7 @@ dependencies = [
 [[package]]
 name = "rooted-fs"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "fs2",
  "libc",
@@ -7138,7 +7138,7 @@ dependencies = [
 [[package]]
 name = "sandbox"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "branding",
  "core",
@@ -7157,7 +7157,7 @@ dependencies = [
 [[package]]
 name = "sandbox-runtime"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "base64 0.22.1",
  "branding",
@@ -7276,7 +7276,7 @@ dependencies = [
 [[package]]
 name = "secret"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -7431,7 +7431,7 @@ dependencies = [
 [[package]]
 name = "session"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -7531,7 +7531,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 [[package]]
 name = "sidequery"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -7610,7 +7610,7 @@ checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 [[package]]
 name = "skill"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -7888,7 +7888,7 @@ dependencies = [
 [[package]]
 name = "syntect"
 version = "5.3.0-harness.1"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "ciborium",
  "fancy-regex",
@@ -7946,7 +7946,7 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 [[package]]
 name = "task-store"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "branding",
  "core",
@@ -7959,7 +7959,7 @@ dependencies = [
 [[package]]
 name = "tasks"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "agent",
  "async-trait",
@@ -7986,7 +7986,7 @@ dependencies = [
 [[package]]
 name = "telemetry"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8009,7 +8009,7 @@ dependencies = [
 [[package]]
 name = "telemetry-macros"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "quote",
  "syn 2.0.117",
@@ -8410,7 +8410,7 @@ dependencies = [
 [[package]]
 name = "tool-agent"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -8430,7 +8430,7 @@ dependencies = [
 [[package]]
 name = "tool-android-use"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8443,7 +8443,7 @@ dependencies = [
 [[package]]
 name = "tool-api"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -8475,7 +8475,7 @@ dependencies = [
 [[package]]
 name = "tool-computer-use"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8506,7 +8506,7 @@ dependencies = [
 [[package]]
 name = "tool-cron"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -8528,7 +8528,7 @@ dependencies = [
 [[package]]
 name = "tool-data"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8544,7 +8544,7 @@ dependencies = [
 [[package]]
 name = "tool-file"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8580,7 +8580,7 @@ dependencies = [
 [[package]]
 name = "tool-git-mobile"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8610,7 +8610,7 @@ dependencies = [
 [[package]]
 name = "tool-lsp"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8626,7 +8626,7 @@ dependencies = [
 [[package]]
 name = "tool-mcp"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8645,7 +8645,7 @@ dependencies = [
 [[package]]
 name = "tool-media"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8659,7 +8659,7 @@ dependencies = [
 [[package]]
 name = "tool-meta"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -8677,7 +8677,7 @@ dependencies = [
 [[package]]
 name = "tool-mobile"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8694,7 +8694,7 @@ dependencies = [
 [[package]]
 name = "tool-plan"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8709,7 +8709,7 @@ dependencies = [
 [[package]]
 name = "tool-shell"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8732,7 +8732,7 @@ dependencies = [
 [[package]]
 name = "tool-shell-mobile"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8747,7 +8747,7 @@ dependencies = [
 [[package]]
 name = "tool-skill"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "command-api",
@@ -8769,7 +8769,7 @@ dependencies = [
 [[package]]
 name = "tool-task"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -8790,7 +8790,7 @@ dependencies = [
 [[package]]
 name = "tool-ui"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -8811,7 +8811,7 @@ dependencies = [
 [[package]]
 name = "tool-web"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -8831,7 +8831,7 @@ dependencies = [
 [[package]]
 name = "tool-workflow"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "branding",
@@ -8848,7 +8848,7 @@ dependencies = [
 [[package]]
 name = "tool-worktree"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "async-trait",
  "core",
@@ -9442,7 +9442,7 @@ dependencies = [
 [[package]]
 name = "visualization"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "branding",
  "core",
@@ -10047,7 +10047,7 @@ dependencies = [
 [[package]]
 name = "workflow"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "branding",
  "core",
@@ -10127,7 +10127,7 @@ dependencies = [
 [[package]]
 name = "xcap"
 version = "0.9.8"
-source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6#a5a2a48c5d9f81cbc147756acd3d075d55eaa4c6"
+source = "git+https://github.com/lingxi-coder/harness-runtime.git?rev=a0e6aeeb4970c14a83d4e280d38e74278cf50abd#a0e6aeeb4970c14a83d4e280d38e74278cf50abd"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",

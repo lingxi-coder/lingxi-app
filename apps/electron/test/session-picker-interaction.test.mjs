@@ -16,6 +16,7 @@ test('real App preserves IME Escape, picker focus, originating command and pendi
   const userData = mkdtempSync(join(tmpdir(), 'lingxi-session-picker-electron-'));
   const vite = await createServer({
     root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
+    optimizeDeps: { entries: ['session-picker-fixture.html'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false }, plugins: [react()],
     resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom'] },
   });

@@ -397,6 +397,8 @@ async function runLayerReseedScenario(webContents) {
     "window.__settingsScreenTest.setLayeredSnapshot({ user: { enabledTools: ['Bash'] }, project: {} })",
   );
   await webContents.executeJavaScript('window.__settingsScreenTest.selectPage("tools-agent")');
+  // The pending-message controls render before the lazy ToolsAgent editor.
+  await waitFor(webContents, `Boolean(document.querySelector('.tools-settings [aria-label="enabledTools"]'))`);
   await webContents.executeJavaScript('document.querySelector(\'.pending-settings input[value="next"]\').click()');
   const toolsInitial = await webContents.executeJavaScript('window.__settingsScreenTest.getFieldValue(\'[aria-label="enabledTools"]\')');
   // Dirty the field with text that belongs to NEITHER layer, so a stale
@@ -404,6 +406,8 @@ async function runLayerReseedScenario(webContents) {
   await webContents.executeJavaScript('window.__settingsScreenTest.setFieldValue(\'[aria-label="enabledTools"]\', "Dirty,Value")');
   const toolsDirty = await webContents.executeJavaScript('window.__settingsScreenTest.getFieldValue(\'[aria-label="enabledTools"]\')');
   await webContents.executeJavaScript('window.__settingsScreenTest.clickLayerTab("project")');
+  await waitFor(webContents, `Boolean(document.querySelector('[data-layer="project"][aria-pressed="true"]')
+    && document.querySelector('.tools-settings [aria-label="enabledTools"]'))`);
   const toolsAfterSwitch = await webContents.executeJavaScript('window.__settingsScreenTest.getFieldValue(\'[aria-label="enabledTools"]\')');
   await waitFor(webContents, 'document.querySelector(\'.pending-settings input:checked\')?.value === "next"');
 
@@ -483,6 +487,8 @@ async function runRemountOnLayerSwitchScenario(webContents) {
   // focus-based check cannot tell the two apart.
   await webContents.executeJavaScript('window.__settingsScreenTest.setHasProject(true)');
   await webContents.executeJavaScript('window.__settingsScreenTest.selectPage("tools-agent")');
+  // The pending-message controls render before the lazy ToolsAgent editor.
+  await waitFor(webContents, `Boolean(document.querySelector('.tools-settings [aria-label="enabledTools"]'))`);
   await webContents.executeJavaScript(
     'window.__settingsScreenTest.markElement(\'[aria-label="enabledTools"]\', "sentinel-before-switch")',
   );
@@ -490,6 +496,8 @@ async function runRemountOnLayerSwitchScenario(webContents) {
     'window.__settingsScreenTest.readElementMarker(\'[aria-label="enabledTools"]\')',
   );
   await webContents.executeJavaScript('window.__settingsScreenTest.clickLayerTab("project")');
+  await waitFor(webContents, `Boolean(document.querySelector('[data-layer="project"][aria-pressed="true"]')
+    && document.querySelector('.tools-settings [aria-label="enabledTools"]'))`);
   const markerAfterSwitch = await webContents.executeJavaScript(
     'window.__settingsScreenTest.readElementMarker(\'[aria-label="enabledTools"]\')',
   );

@@ -1,6 +1,6 @@
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { audioDurationOptions, defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../../../shared/audioDuration';
 import { recordingDestination } from '../../../../shared/realtimeAudio';
 import type { AudioOperationDto } from '@lingxi/bridge-client';
@@ -26,6 +26,8 @@ import {
 import { offlineVoiceModels } from '../../../../shared/voiceModelCatalog';
 import { useT } from '../../../theme/ThemeContext';
 import type { PageContentProps } from '../SettingsScreen';
+import './Voice.css';
+import { Toggle } from '../primitives';
 import { Card, Row } from '../rows';
 import { ghostButtonStyle, inputStyle } from './ghostButton';
 
@@ -248,6 +250,29 @@ export function Voice({ bridge }: PageContentProps) {
   }, [saved, dirty, revision]);
   const recordingTarget = recordingDestination(snapshot, saved, bridge.bootstrap?.activeSession?.sessionId, revision);
   const conflict = dirty && !saving && revision !== baseRevision.current;
+  const showSaveBar = dirty && (groupEdit || conflict || Boolean(saveError));
+  const saveBar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = saveBar.current;
+    const page = bar?.parentElement;
+    if (!bar || !page) return;
+
+    // The bar can grow when actions wrap, a conflict arrives or a save fails.
+    const observer = new ResizeObserver(() => {
+      const height = getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+      page.style.setProperty('--voice-save-height', `${height}px`);
+      const focused = document.activeElement;
+      if (height && focused && page.contains(focused) && !bar.contains(focused)
+          && focused.getBoundingClientRect().bottom > bar.getBoundingClientRect().top) {
+        focused.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      page.style.removeProperty('--voice-save-height');
+    };
+  }, [showSaveBar]);
   const stopTrial = () => {
     activeTrial.current?.abort();
     activeTrial.current = null;
@@ -300,7 +325,6 @@ export function Voice({ bridge }: PageContentProps) {
     if (saving || conflict || trial) return;
     const saveEditRevision = draftEditRevision.current;
     setSaving(true);
-    setSaveError(null);
     try {
       const unchanged = await saveVoiceDraftIfUnchanged(
         displayDraft,
@@ -308,9 +332,10 @@ export function Voice({ bridge }: PageContentProps) {
         () => draftEditRevision.current,
         (configuration) => bridge.setVoicePreferences(configuration, baseRevision.current),
       );
+      setSaveError(null);
       if (unchanged) setDirty(false);
     } catch (cause) {
-      setSaveError(cause instanceof Error ? cause.message : tr("desktop_voice_save_failed"));
+      setSaveError(cause instanceof Error && cause.message ? cause.message : tr("desktop_voice_save_failed"));
     } finally {
       setSaving(false);
     }
@@ -449,7 +474,7 @@ export function Voice({ bridge }: PageContentProps) {
         </select>
       </Row>
       {kind === 'conversation' && <Row title={tr("desktop_voice_realtime_voice")} desc={tr("desktop_voice_realtime_voice_hint")} align="center">{voiceSelect}</Row>}
-      {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} desc={tr("audio_cloud_output_notice")} align="center"><div style={{ display: 'flex', gap: 10 }}>{voiceSelect}{previewButton}</div></Row>}
+      {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} desc={tr("audio_cloud_output_notice")} align="center"><div className="voice-control">{voiceSelect}{previewButton}</div></Row>}
     </>;
   };
 
@@ -476,10 +501,14 @@ export function Voice({ bridge }: PageContentProps) {
   };
 
   return (
-    <>
+    <div className="voice-settings" style={{
+      '--voice-hover': t.surfaceHover,
+      '--voice-accent': t.accent, '--voice-tint': t.accentBg, '--voice-border': t.border,
+      '--voice-surface': t.surface, '--voice-text': t.text, '--voice-secondary': t.text2,
+    } as CSSProperties}>
       <fieldset disabled={saving} style={{ padding: 0, border: 0, margin: 0, minWidth: 0 }}>
       <Card title={tr('settings_section_voice_input')}>
-        <Row title={tr('settings_language_title')} desc={tr("audio_language_hint")} align="center">
+        <Row title={tr('settings_language_title')} desc={displayDraft.language === 'auto' ? tr("audio_language_hint") : undefined} align="center">
           <select aria-label={tr("settings_language_title")} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value }))} style={inputStyle(t)}>
             {languageOptions.map((value) => <option key={value} value={value}>{value === 'auto' ? tr('onboarding_voice_language_system') : languageName(value)}</option>)}
           </select>
@@ -493,14 +522,14 @@ export function Voice({ bridge }: PageContentProps) {
             </option>)}
           </select>
         </Row>
-        {(displayDraft.recognition.source === 'automatic' || displayDraft.speech.source === 'automatic') &&
-          <div style={{ color: t.text3, fontSize: 12.5, paddingBlock: 8 }}>{tr('settings_voice_mode_automatic_sub')}</div>}
         <Row title={tr("desktop_voice_recognition_source")} desc={sourceDescription(model.recognitionRoute, tr("desktop_voice_recognition"))} align="center">
           <select aria-label={tr("desktop_voice_recognition_source")} value={displayDraft.recognition.source} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, source: event.target.value } }))} style={inputStyle(t)}>
             {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.recognition.source) && <option value={displayDraft.recognition.source}>{tr("desktop_voice_unknown_source")}</option>}
           </select>
         </Row>
+        {displayDraft.recognition.source === 'automatic' &&
+          <div className="voice-notice">{tr('settings_voice_mode_automatic_sub')}</div>}
         {displayDraft.recognition.source === 'offline' && (
         <Row title={tr('audio_offline_recognition_models')} desc={tr("audio_offline_recognition_hint")} align="center">
           <select aria-label={tr('audio_offline_recognition_models')} value={recognitionModelValue} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, offlineModelId: event.target.value === 'language-default' ? null : event.target.value } }))} style={inputStyle(t)}>
@@ -511,13 +540,12 @@ export function Voice({ bridge }: PageContentProps) {
         </Row>
         )}
         {displayDraft.recognition.source === 'provider' && cloudFields('recognition', displayDraft.recognition.cloud)}
-        <Row title={tr('audio_try_input')} desc={cloudInput ? tr('audio_cloud_input_notice') : displayDraft.recognition.source === 'offline' ? tr('audio_test_local') : tr('audio_system_notice')} align="center">
+        <Row title={tr("desktop_voice_recognition")} desc={cloudInput ? tr('audio_cloud_input_notice') : displayDraft.recognition.source === 'offline' ? tr('audio_test_local') : tr('audio_system_notice')} align="center">
           <button type="button" style={ghostButtonStyle(t)} disabled={trial === 'speak' || dirty || saving}
             onClick={tryInput}>
             {trial === 'listen' ? tr('common_cancel') : cloudInput ? tr('audio_try_cloud') : tr('audio_try_input')}
           </button>
         </Row>
-        <Row title={tr('audio_send_chat')} desc={tr('audio_chat_guide')}>{null}</Row>
         {transcript && <div role="status" style={{ padding: 12, overflowWrap: 'anywhere', userSelect: 'text' }}>{transcript}</div>}
       </Card>
       <Card title={tr('settings_section_voice_output')}>
@@ -527,6 +555,8 @@ export function Voice({ bridge }: PageContentProps) {
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.speech.source) && <option value={displayDraft.speech.source}>{tr("desktop_voice_unknown_source")}</option>}
           </select>
         </Row>
+        {displayDraft.recognition.source !== 'automatic' && displayDraft.speech.source === 'automatic' &&
+          <div className="voice-notice">{tr('settings_voice_mode_automatic_sub')}</div>}
         {displayDraft.speech.source === 'offline' && (
         <Row title={tr('audio_offline_speech_models')} desc={tr("desktop_voice_offline_speech_hint")} align="center">
           <select aria-label={tr('audio_offline_speech_models')} value={speechModelValue} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, offlineModelId: event.target.value === 'language-default' ? null : event.target.value, voice: null } }))} style={inputStyle(t)}>
@@ -539,7 +569,7 @@ export function Voice({ bridge }: PageContentProps) {
         {displayDraft.speech.source === 'provider' && cloudFields('speech', displayDraft.speech.cloud)}
         {displayDraft.speech.source !== 'provider' && (
         <Row title={tr("desktop_voice_voice")} desc={cloudSpeech ? tr("audio_cloud_output_notice") : undefined} align="center">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="voice-control">
             <select aria-label={tr("desktop_voice_speech_voice")} value={speechVoiceValue} onChange={(event) => updateDraft((current) => {
               const voice = voiceSelectionFromValue(event.target.value, model.voiceOptions);
               if (!voice) return { ...current, speech: { ...current.speech, voice: null } };
@@ -562,13 +592,26 @@ export function Voice({ bridge }: PageContentProps) {
             </div>
           </Row>
         ) : (
-          <Row title={tr('voice_speech_rate')} desc="0.5× – 2.0×" align="center"><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><input type="range" onPointerDown={() => setAdjustingRate(true)} onLostPointerCapture={() => setAdjustingRate(false)} onPointerUp={() => setAdjustingRate(false)} onPointerCancel={() => setAdjustingRate(false)} onBlur={() => setAdjustingRate(false)} min={0.5} max={2} step={0.05} value={displayDraft.rate} onChange={(event) => updateDraft((current) => ({ ...current, rate: Number(event.target.value) }))} aria-label={tr("desktop_voice_speech_rate")} /><span style={{ fontSize: 12.5, color: t.text3, minWidth: 40 }}>{displayDraft.rate.toFixed(2)}×</span></div></Row>
+          <Row title={tr('voice_speech_rate')} align="center">
+            <div className="voice-control voice-rate">
+              <input type="range" min={0.5} max={2} step={0.05} value={displayDraft.rate}
+                aria-label={tr("desktop_voice_speech_rate")} aria-valuetext={`${displayDraft.rate.toFixed(2)}×`}
+                onPointerDown={() => setAdjustingRate(true)} onLostPointerCapture={() => setAdjustingRate(false)}
+                onPointerUp={() => setAdjustingRate(false)} onPointerCancel={() => setAdjustingRate(false)}
+                onBlur={() => setAdjustingRate(false)}
+                onChange={(event) => updateDraft((current) => ({ ...current, rate: Number(event.target.value) }))} />
+              <span aria-hidden="true">{displayDraft.rate.toFixed(2)}×</span>
+            </div>
+          </Row>
         )}
-        <Row title={tr("desktop_voice_autoplay")} desc={tr("desktop_voice_autoplay_hint")} align="center"><label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: t.text2 }}><input type="checkbox" checked={displayDraft.autoPlayReplies} onChange={(event) => updateDraft((current) => ({ ...current, autoPlayReplies: event.target.checked }))} aria-label={tr("desktop_voice_autoplay")} />{displayDraft.autoPlayReplies ? tr("settings_status_on") : tr("settings_status_off")}</label></Row>
+        <Row title={tr("desktop_voice_autoplay")} desc={tr("desktop_voice_autoplay_hint")} align="center">
+          <Toggle label={tr("desktop_voice_autoplay")} value={displayDraft.autoPlayReplies}
+            onChange={(autoPlayReplies) => updateDraft((current) => ({ ...current, autoPlayReplies }))} />
+        </Row>
       </Card>
 
-      {(audioConfigurationError || saveError || operationError || model.notices.length > 0) && <div role="status" aria-live="polite" style={{ padding: '0 0 16px', color: t.danger, fontSize: 12.5, lineHeight: 1.5 }}>
-        {audioConfigurationError || saveError || (operationError === 'model' ? tr('desktop_voice_model_failed') : operationError === 'no_speech' ? tr('voice_no_speech_recognized') : operationError === 'permission_denied' ? tr('voice_needs_permission_setup') : operationError === 'busy' ? tr('voice_session_busy_retry') : operationError ? tr('audio_test_error') : tr("desktop_voice_unavailable_hint"))}
+      {(audioConfigurationError || operationError || model.notices.length > 0) && <div role="status" aria-live="polite" style={{ padding: '0 0 16px', color: t.danger, fontSize: 12.5, lineHeight: 1.5 }}>
+        {audioConfigurationError || (operationError === 'model' ? tr('desktop_voice_model_failed') : operationError === 'no_speech' ? tr('voice_no_speech_recognized') : operationError === 'permission_denied' ? tr('voice_needs_permission_setup') : operationError === 'busy' ? tr('voice_session_busy_retry') : operationError ? tr('audio_test_error') : tr("desktop_voice_unavailable_hint"))}
       </div>}
       <Card title={tr("audio_conversation_section")}>
         <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">
@@ -581,18 +624,12 @@ export function Voice({ bridge }: PageContentProps) {
         {recordingTarget && !dirty && <Row title={tr('audio_send_recording')} desc={tr('audio_recording_disclosure')}>
           <span style={{ color: t.text2 }}>{recordingTarget.model}</span>
         </Row>}
+        <details className="voice-guide">
+          <summary>{tr('audio_send_chat')}</summary>
+          <p>{tr('audio_chat_guide')}</p>
+        </details>
       </Card>
       </fieldset>
-      {(dirty || saving) && <Card>
-        <Row title={tr('desktop_voice_save')} desc={conflict ? tr('audio_settings_changed') : saving ? tr('audio_settings_saving') : tr('desktop_voice_unsaved')} align="center">
-          {!saving && <div style={{ display: 'flex', gap: 10 }}>
-            <button type="button" style={ghostButtonStyle(t)} onClick={() => { stopTrial(); setDirty(false); setSaveError(null); }}>
-              {conflict ? tr('audio_reload') : tr('common_cancel')}
-            </button>
-            {!conflict && <button type="button" disabled={!!trial} onClick={() => void save()} style={ghostButtonStyle(t)}>{tr('audio_apply_selection')}</button>}
-          </div>}
-        </Row>
-      </Card>}
       <VoiceSettingsDisclosure title={tr('audio_settings_offline_models')} detail={tr('desktop_voice_installed_count', model.models.filter((entry) => entry.state.type === 'ready').length)} initiallyOpen={displayDraft.recognition.source === 'offline' || displayDraft.speech.source === 'offline' || model.models.some((entry) => ['downloading', 'failed'].includes(entry.state.type))}>
       <Card>
         <div style={{ padding: "12px 18px", color: t.text3, fontSize: 12 }}>{tr("audio_offline_models_hint")}</div>
@@ -613,20 +650,33 @@ export function Voice({ bridge }: PageContentProps) {
         <Card title={tr("desktop_voice_actual")}>
           <Row title={tr("desktop_voice_recognition")} desc={model.actualRecognition}>{null}</Row>
           <Row title={tr('audio_settings_output')} desc={model.actualSpeech}>{null}</Row>
-          <Row title={tr("desktop_voice_custom_language")} desc={tr("desktop_voice_language_hint")} align="center"><input aria-label={tr("desktop_voice_custom_voice_language")} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value.trim() || AUDIO_LANGUAGE_AUTO }))} style={inputStyle(t)} /></Row>
+          <Row title={tr("desktop_voice_custom_language")} desc={tr("desktop_voice_language_hint")} align="center"><input aria-label={tr("desktop_voice_custom_voice_language")} disabled={saving} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value.trim() || AUDIO_LANGUAGE_AUTO }))} style={inputStyle(t)} /></Row>
         </Card>
       </VoiceSettingsDisclosure>
-    </>
+      {showSaveBar && <div className="voice-save" ref={saveBar}>
+        <Card>
+          <Row title={tr('desktop_voice_save')} desc={<span role="status" style={{ color: saveError && !saving && !conflict ? t.danger : undefined }}>
+            {conflict ? tr('audio_settings_changed') : saving ? tr('audio_settings_saving') : saveError || tr('desktop_voice_unsaved')}
+          </span>} align="center">
+            {!saving && <div style={{ display: 'flex', gap: 10 }}>
+              <button type="button" style={ghostButtonStyle(t)} onClick={() => { stopTrial(); setDirty(false); setSaveError(null); }}>
+                {conflict ? tr('audio_reload') : tr('common_cancel')}
+              </button>
+              {!conflict && <button type="button" className="voice-apply" disabled={!!trial} onClick={() => void save()} style={ghostButtonStyle(t)}>{tr('audio_apply_selection')}</button>}
+            </div>}
+          </Row>
+        </Card>
+      </div>}
+    </div>
   );
 }
 
 function VoiceSettingsDisclosure({ title, detail, initiallyOpen, children }: { title: string; detail?: string; initiallyOpen?: boolean; children: ReactNode }) {
-  const t = useT();
   const [expanded, setExpanded] = useState(Boolean(initiallyOpen));
   useEffect(() => { if (initiallyOpen) setExpanded(true); }, [initiallyOpen]);
-  return <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)} style={{ marginBottom: 20 }}>
-    <summary style={{ cursor: 'pointer', padding: '12px 0', color: t.text2, fontSize: 13, fontWeight: 600 }}>
-      {title}{detail && <span style={{ marginLeft: 10, color: t.text3, fontWeight: 400 }}>{detail}</span>}
+  return <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)} className="voice-disclosure">
+    <summary>
+      {title}{detail && <span>{detail}</span>}
     </summary>
     {children}
   </details>;

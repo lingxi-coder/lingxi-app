@@ -1,0 +1,112 @@
+.voice-settings {
+  container-type: inline-size;
+  color: var(--voice-text);
+  overflow-wrap: anywhere;
+}
+
+.voice-settings .settings-group { margin-bottom: 1.25rem !important; }
+.voice-settings .settings-row {
+  padding: .7rem 1rem !important;
+  gap: .5rem 1.25rem !important;
+}
+
+.voice-settings .settings-row-control { max-width: 46%; }
+.voice-settings .settings-row-control:empty { display: none; }
+.voice-settings :is(select, input:not([type])) {
+  width: min(16rem, 40cqi);
+  box-sizing: border-box;
+  text-overflow: ellipsis;
+}
+.voice-settings select { cursor: pointer; }
+.voice-control {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  width: min(16rem, 40cqi);
+}
+.voice-control select, .voice-rate input { flex: 1 1 0; }
+.voice-rate input { margin: 0; cursor: pointer; accent-color: var(--voice-accent); }
+.voice-rate span {
+  min-width: 4em;
+  text-align: end;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-settings summary {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  padding: .875rem 1rem;
+  cursor: pointer;
+  font-size: .8125rem;
+  font-weight: 500;
+  list-style: none;
+}
+.voice-settings summary::after {
+  content: '';
+  width: .4rem;
+  height: .4rem;
+  flex: none;
+  margin-inline-start: auto;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  transition: transform 150ms ease-out;
+}
+.voice-settings details[open] > summary::after { transform: rotate(45deg); }
+.voice-disclosure {
+  border: 1px solid var(--voice-border);
+  background: var(--voice-surface);
+  border-radius: .75rem;
+  margin-bottom: .625rem;
+}
+.voice-disclosure summary { border-radius: inherit; }
+.voice-disclosure summary span { color: var(--voice-secondary); font-weight: 400; }
+.voice-disclosure > .settings-group { margin: 0 .875rem .875rem !important; }
+.voice-notice {
+  margin: 0 1rem .75rem;
+  padding: .625rem .75rem;
+  background: var(--voice-hover);
+  border-radius: .5rem;
+  font-size: .78125rem;
+  line-height: 1.5;
+  color: var(--voice-secondary);
+}
+.voice-guide { border-top: 1px solid var(--voice-border); color: var(--voice-secondary); }
+.voice-guide p { margin: 0; padding: 0 1rem .875rem; font-size: .78125rem; line-height: 1.5; }
+
+@media (min-height: 30rem) {
+  .voice-save { position: sticky; bottom: .625rem; z-index: 1; }
+  .voice-settings :is(fieldset, details) :is(button, select, input, summary) {
+    scroll-margin-block-end: calc(var(--voice-save-height, 0px) + 1rem);
+  }
+}
+.voice-save [role="status"] { display: block; max-height: 5lh; overflow-y: auto; }
+.voice-save .settings-card { box-shadow: 0 3px 16px rgb(0 0 0 / 12%); background: var(--voice-surface) !important; }
+.voice-save .settings-row-control > div { flex-wrap: wrap; }
+.voice-settings .voice-apply {
+  background: color-mix(in srgb, var(--voice-accent) 82%, black) !important;
+  color: white !important;
+}
+.voice-settings button:not(.settings-toggle) { min-height: 1.875rem; justify-content: center; }
+.voice-settings :is(button:not(.settings-toggle, .voice-apply), select):enabled:hover,
+.voice-settings summary:hover { background-color: var(--voice-hover) !important; }
+.voice-settings :is(button:not(.settings-toggle, .voice-apply), select, input, summary):focus-visible { background-color: var(--voice-tint) !important; }
+.voice-settings .settings-row:has(:is(.settings-toggle, input[type=range]):focus-visible) { background: var(--voice-tint); }
+.voice-settings .voice-apply:is(:hover, :focus-visible) { filter: brightness(.88); }
+.voice-settings :is(button:enabled, summary):active { filter: brightness(.85); }
+.voice-settings :disabled:not(fieldset) { opacity: .55; cursor: default !important; }
+
+@container (max-width: 32rem) {
+  .voice-settings .settings-row:has(.settings-row-control:not(:empty)):not(:has(.settings-toggle)) {
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+  .voice-settings .settings-row:not(:has(.settings-toggle)) .settings-row-label { flex-basis: auto !important; }
+  .voice-settings .settings-row-control { max-width: 100%; }
+  .voice-settings :is(select, input:not([type]), .voice-control) { width: 100%; }
+}
+@media (prefers-contrast: more) {
+  .voice-settings details { border-color: currentColor; }
+}

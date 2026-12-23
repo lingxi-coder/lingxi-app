@@ -239,3 +239,16 @@ test('rendering installed models never prompts for removal, even while in use', 
     assert.ok(html.includes(installed.displayName));
   }
 });
+
+test('voice controls expose the current rate, autoplay state and one automatic routing notice', () => {
+  for (const autoPlayReplies of [true, false]) {
+    const voice = prefs({ rate: 1.25, autoPlayReplies });
+    const props = { bridge: { audioSnapshot: snapshot(), bootstrap: { settings: { voice } } } } as ComponentProps<typeof Voice>;
+    const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(false) },
+      createElement(Voice, props)));
+    assert.match(html, /aria-valuetext="1.25×"/);
+    assert.match(html, new RegExp(`role="switch"[^>]*aria-checked="${autoPlayReplies}"`));
+    assert.equal(html.match(/class="voice-notice"/g)?.length, 1);
+    assert.doesNotMatch(html, /class="voice-save"/);
+  }
+});

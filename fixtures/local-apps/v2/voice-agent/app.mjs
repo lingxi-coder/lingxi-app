@@ -30,7 +30,7 @@ function explain(error) {
     busy: '语音设备正在使用中，请稍后再试。',
     timeout: '语音处理超时，请检查语音设置。',
   };
-  return hints[error?.code] ?? '语音暂不可用。请检查系统权限和灵犀的语音设置。';
+  return hints[error?.code] ?? '语音暂不可用。请检查系统权限和应用的语音设置。';
 }
 
 listen.addEventListener('click', async () => {
@@ -84,4 +84,4 @@ speak.addEventListener('click', speakAnswer);
 
 try { support = await voice?.capabilities(); } catch { /* Typed requests remain available. */ }
 update('idle', support?.listen ? '可以开始听写，也可以直接打字。' : '可直接打字。听写需要麦克风与本机语音。');
-if (!agent?.ask) update('idle', '请在支持语音问答的新版灵犀桌面端中打开。');
+if (!agent?.ask) update('idle', '请在支持语音问答的新版桌面客户端中打开。');

@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "name": "语音问答",
-  "summary": "听写或打字提问，确认文字后交给 Agent，再听灵犀朗读回答。",
+  "summary": "听写或打字提问，确认文字后交给 Agent，再听应用朗读回答。",
   "entry": { "type": "static", "path": "index.html" },
   "targets": [{ "platform": "macos", "environment": "web" }],
   "capabilities": ["agent", "microphone"],

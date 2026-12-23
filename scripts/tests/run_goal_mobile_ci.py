@@ -33,6 +33,7 @@ DIRECT_APPS = (
 )
 OWNER_DEATH = "UnifiedLocalAppProcessDeathTest#hostSigkillRequiresFreshRunAndPreservesData"
 APP_TEST_PACKAGE = "com.lingxi.code.apps."
+ANDROID_TEST_NAMESPACE = APP_TEST_PACKAGE.removesuffix("code.apps.")
 IOS_ISOLATION_KEY = "LINGXI_ISOLATED_SIM_TEST"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
@@ -160,7 +161,7 @@ def android_phase(phase, command, results, *, run=None):
             if detail.tag in {"failure", "error", "skipped"}:
                 cls, method = case.get("classname", ""), case.get("name", "")
                 ident = "unidentified"
-                if (re.fullmatch(r"com\.lingxi\.[A-Za-z0-9_.$]{1,160}", cls)
+                if (re.fullmatch(re.escape(ANDROID_TEST_NAMESPACE) + r"[A-Za-z0-9_.$]{1,160}", cls)
                         and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", method)):
                     ident = f"{cls}#{method}"
                 location = (android_failure_location(detail, cls)

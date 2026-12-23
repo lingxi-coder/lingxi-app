@@ -10,7 +10,8 @@ from unittest.mock import patch
 import run_goal_mobile_ci as runner
 
 
-PASS = '<testcase classname="com.lingxi.Sample" name="testA"/>'
+SAMPLE = runner.APP_TEST_PACKAGE + 'Sample'
+PASS = f'<testcase classname="{SAMPLE}" name="testA"/>'
 FAIL = PASS.replace('/>', '><failure message="PRIVATE">PRIVATE</failure></testcase>')
 
 
@@ -41,7 +42,7 @@ class AndroidPhaseReportsTest(unittest.TestCase):
 
     def test_failure(self):
         _, output = self.phase(FAIL, code=17, cases=1)
-        self.assertIn('failure com.lingxi.Sample#testA', output)
+        self.assertIn(f'failure {SAMPLE}#testA', output)
 
     def test_missing(self):
         self.phase(code=5)
@@ -63,7 +64,7 @@ class AndroidPhaseReportsTest(unittest.TestCase):
                 runner.android_regressions(["gradle"], results, False)
 
     def test_malformed_case_cannot_echo_a_private_class_or_location(self):
-        report = FAIL.replace("com.lingxi.Sample", "other.PRIVATE").replace(
+        report = FAIL.replace(SAMPLE, "other.PRIVATE").replace(
             "PRIVATE</failure>", "at other.PRIVATE.run(PRIVATE.kt:7)</failure>")
         self.phase(report, code=1, cases=1)
 

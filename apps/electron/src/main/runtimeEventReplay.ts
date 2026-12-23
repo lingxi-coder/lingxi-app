@@ -15,6 +15,11 @@ export function replayCheckpointState(events: readonly Envelope[]): ClientEvent[
     const event = envelope.event;
     const key = stateKey(event) ?? (event.type === 'plan_updated' ? event.type : undefined);
     if (key !== undefined) latest.set(key, envelope);
+    // A checkpoint drops turn lifecycle frames. Preserve only the terminal
+    // cumulative cost, without replaying a synthetic turn end.
+    if (event.type === 'turn_ended') {
+      latest.set('cost_update', { ...envelope, event: { ...event.cost, type: 'cost_update' } });
+    }
     if (event.type === 'compaction_status' && event.phase === 'complete') usage = undefined;
     if (event.type !== 'usage_update') continue;
     if (!event.is_snapshot && event.input_tokens === 0 && event.output_tokens === 0
@@ -37,6 +42,7 @@ export function replayCheckpointState(events: readonly Envelope[]): ClientEvent[
 
 function stateKey(event: ClientEvent): string | undefined {
   switch (event.type) {
+    case 'cost_update':
     case 'status_snapshot':
     case 'session_storage_state':
       return event.type;

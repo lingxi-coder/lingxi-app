@@ -25,8 +25,9 @@ export function providerAccountHealthLabel(health?: ProviderAccountHealth): stri
 }
 
 function AccountSessionUsageLines({ usage }: { usage: AccountSessionUsage }) {
+  if (!usage.current.models.length && !usage.earlier.length) return null;
   return <div className="pa-usage">
-    <p className="pa-caption">{tr('provider_accounts_session_usage_current', formatSessionTokens(usage.current.inputTokens), formatSessionTokens(usage.current.outputTokens), formatSessionUsd(usage.current.nanoUsd))}</p>
+    {usage.current.models.length > 0 && <p className="pa-caption">{tr('provider_accounts_session_usage_current', formatSessionTokens(usage.current.inputTokens), formatSessionTokens(usage.current.outputTokens), formatSessionUsd(usage.current.nanoUsd))}</p>}
     {usage.current.models.map(model => <p className="pa-caption" key={model.model}>{tr('provider_accounts_session_usage_model', model.model, formatSessionTokens(model.inputTokens), formatSessionTokens(model.outputTokens), formatSessionTokens(model.cacheReadTokens), formatSessionTokens(model.cacheCreationTokens), formatSessionUsd(model.nanoUsd), model.requestCount)}</p>)}
     {usage.earlier.map(item => <p className="pa-caption" key={item.generation}>{tr('provider_accounts_session_usage_earlier', item.generation, formatSessionTokens(item.usage.inputTokens), formatSessionTokens(item.usage.outputTokens), formatSessionUsd(item.usage.nanoUsd))}</p>)}
   </div>;

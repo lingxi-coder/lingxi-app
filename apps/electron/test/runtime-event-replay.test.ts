@@ -38,6 +38,17 @@ function fixture() {
   return { replay, original, emit, skip: () => { sequence++; } };
 }
 
+test('a checkpoint restores only the newest cumulative cost without reviving a turn', () => {
+  const { replay, emit } = fixture();
+  emit({ type: 'cost_update', ...COST });
+  emit({ type: 'cost_update', ...COST, input_tokens: 20 });
+  assert.equal(replay.snapshot().filter(row => row.event.type === 'cost_update').length, 1);
+  emit({ type: 'turn_ended', outcome: { type: 'end_turn' }, cost: { ...COST, input_tokens: 30 } });
+  assert.deepEqual(replayCheckpointState(replay.snapshot()), [{ type: 'cost_update', ...COST, input_tokens: 30 }]);
+  emit({ type: 'session_started', session_id: SESSION, mode: 'code' });
+  assert.deepEqual(replayCheckpointState(replay.snapshot()), []);
+});
+
 test('repeated compacts retain exact conversation, tool, block and UUID state with a bounded raw tail', t => {
   const { replay, original, emit } = fixture();
   const retained: number[] = [];

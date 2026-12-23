@@ -151,6 +151,7 @@ struct ResumingHandle {
     permission_mode: Mutex<Option<String>>,
     plan_mode: Mutex<bool>,
     operation_log: Mutex<Vec<String>>,
+    restored_cost: Option<CostSnapshot>,
     usage_reads: Mutex<Vec<&'static str>>,
     session_mode: Mutex<lingxi_core::host::session_context::SessionModeSnapshot>,
     resume_error: Mutex<Option<String>>,
@@ -167,6 +168,7 @@ impl ResumingHandle {
             permission_mode: Mutex::new(Some("default".to_string())),
             plan_mode: Mutex::new(false),
             operation_log: Mutex::new(Vec::new()),
+            restored_cost: None,
             usage_reads: Mutex::new(Vec::new()),
             session_mode: Mutex::new(
                 lingxi_core::host::session_context::SessionModeSnapshot::default(),
@@ -226,6 +228,9 @@ impl lingxi_core::host::OrchestratorHandle for ResumingHandle {
     }
     async fn snapshot_cost(&self) -> CostSnapshot {
         self.usage_reads.lock().await.push("cost");
+        if let Some(cost) = &self.restored_cost {
+            return cost.clone();
+        }
         CostSnapshot {
             session_id: self.session_id,
             ..Default::default()

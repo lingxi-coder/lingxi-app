@@ -30,7 +30,37 @@ async fn resume_usage_snapshot_crosses_idle_websocket_and_late_usage_stays_filte
         )
         .unwrap();
 
-        let handle = Arc::new(ResumingHandle::new());
+        use lingxi_core::host::orchestrator::AccountUsageRow;
+        use lingxi_core::host::provider_accounts::{AccountAuthKind, AccountUsageAttribution};
+        let mut handle = ResumingHandle::new();
+        // Include a mismatching ledger to ensure a previous session cannot leak.
+        handle.restored_cost = Some(CostSnapshot {
+            session_id: if input == Some(0) {
+                handle.session_id
+            } else {
+                lingxi_core::types::SessionId::from_uuid(session_id.parse().unwrap())
+            },
+            by_account: vec![AccountUsageRow {
+                attribution: Some(AccountUsageAttribution {
+                    provider_id: "openai".into(),
+                    account_id: "account-a".into(),
+                    identity_generation: 2,
+                    auth_kind: AccountAuthKind::OAuth,
+                    credential_slot: "private-slot".into(),
+                }),
+                model: "model-a".into(),
+                input_tokens: 5000,
+                output_tokens: 315,
+                cache_read_input_tokens: 20,
+                cache_creation_input_tokens: 0,
+                reasoning_tokens: 0,
+                web_search_requests: 0,
+                total_nano_usd: 123,
+                request_count: 3,
+            }],
+            ..Default::default()
+        });
+        let handle = Arc::new(handle);
         let router = EngineCommandRouter::new(
             handle.clone(),
             Arc::new(MockTaskRegistry { rows: vec![] }),
@@ -67,6 +97,18 @@ async fn resume_usage_snapshot_crosses_idle_websocket_and_late_usage_stays_filte
 
         assert!(matches!(next_frame(&mut ws).await,
             Frame::Event(ClientEvent::SessionResumed { session_id: actual, .. }) if actual == session_id));
+        if input != Some(0) {
+            let Frame::Event(ClientEvent::CostUpdate { by_account, .. }) =
+                next_frame(&mut ws).await
+            else {
+                panic!("missing account totals after resume");
+            };
+            assert_eq!(by_account.len(), 1);
+            let row = &by_account[0];
+            assert_eq!((row.input_tokens, row.output_tokens), (5000, 315));
+            assert_eq!(row.attribution.as_ref().unwrap().identity_generation, 2);
+            assert!(!serde_json::to_string(row).unwrap().contains("private-slot"));
+        }
         if let Some(input) = input {
             match next_frame(&mut ws).await {
                 Frame::Event(ClientEvent::UsageUpdate {

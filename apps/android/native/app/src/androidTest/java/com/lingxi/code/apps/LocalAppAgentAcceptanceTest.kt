@@ -1352,7 +1352,17 @@ class LocalAppAgentAcceptanceTest {
     }
 
     private suspend fun agentCall(launch: AppLaunch, method: String, args: JSONObject): Any? {
-        val response = browserCall(launch, method, args)
+        var response = browserCall(launch, method, args)
+        // The page and native observer share the gateway's bounded read slots.
+        // Back off only on explicit throttling and never resubmit a task.
+        if (method in setOf("agent.tasks.get", "agent.tasks.list", "agent.tasks.events",
+                "agent.chats.list", "agent.chats.history")) {
+            for (pause in listOf(100L, 250L, 500L, 1_000L)) {
+                if (response.optInt("httpStatus") != 429) break
+                delay(pause)
+                response = browserCall(launch, method, args)
+            }
+        }
         if (response.has("httpStatus")) {
             val body = response.optString("httpErrorBody").take(256)
             throw IllegalStateException("Agent gateway operation $method returned HTTP ${response.getInt("httpStatus")} " +

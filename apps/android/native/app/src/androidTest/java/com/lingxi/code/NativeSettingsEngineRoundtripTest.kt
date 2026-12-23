@@ -26,8 +26,8 @@ import java.util.UUID
 class NativeSettingsEngineRoundtripTest {
     @Test fun keylessLayerWritesReadBackAndSurviveEngineRebuild() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val root = File(context.cacheDir, "native-settings-${UUID.randomUUID()}").apply { mkdirs() }.canonicalFile
-        val runtime = com.lingxi.code.mobileWorkspaceTestConfiguration(root)
+        val root = File(context.filesDir.canonicalFile, "native-settings-${UUID.randomUUID()}").apply { mkdirs() }.canonicalFile
+        val runtime = bundledWorkspaceTestConfiguration(context, root)
         val paths = com.lingxi.code.bindings.runtime.mobileUserDirectories(runtime.managedRoot)
         val workspace = File(paths.projects, "${UUID.randomUUID()}/workspace").apply { mkdirs() }.canonicalFile
         val userFile = File(paths.configHome, "settings.json").apply {

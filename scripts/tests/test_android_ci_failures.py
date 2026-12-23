@@ -40,6 +40,8 @@ class AndroidFailureTests(unittest.TestCase):
         self.assertEqual(android_failure_location(detail, case), "failure, phase=R2, category=browser_")
         detail.set("message", "Agent gateway failed: method=agent.tasks.events, code=busy private")
         self.assertEqual(android_failure_location(detail, case), "failure, operation=tasks.events, category=busy")
+        detail.set("message", "Agent gateway operation agent.tasks.get returned HTTP 429 after 8ms: private")
+        self.assertEqual(android_failure_location(detail, case), "failure, operation=tasks.get, status=429")
         detail.set("message", "Agent gateway failed: method=agent.chats.private, code=private")
         self.assertEqual(android_failure_location(detail, case), "failure")
 

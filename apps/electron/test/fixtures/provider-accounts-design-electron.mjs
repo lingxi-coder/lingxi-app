@@ -25,6 +25,34 @@ async function main() {
       window.setSize(545, 900); await capture('providers-narrow-dark'); window.setSize(1024, 900);
       await js('window.accountDesign.show(false)');
     }
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const drag = async (from, to) => {
+      const [start, end] = await js(`[${from}, ${to}].map(i => {
+        const rect = document.querySelectorAll('button.pa-rank')[i].getBoundingClientRect();
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+      })`);
+      const input = (type, y) => window.webContents.sendInputEvent({ type, x: start.x, y, button: 'left', clickCount: 1 });
+      input('mouseDown', start.y);
+      for (let step = 1; step <= 12; step++) {
+        input('mouseMove', Math.round(start.y + (end.y - start.y) * step / 12));
+        await delay(20);
+      }
+      input('mouseUp', end.y);
+      await delay(350);
+    };
+    const first = () => js("document.querySelector('.pa-name').value");
+    await drag(0, 1);
+    if (await first() !== '备用 API') throw new Error('Dragging down did not update priority');
+    await drag(1, 0);
+    if (await first() !== '日常使用') throw new Error('Dragging up did not restore priority');
+    await js("document.querySelector('button.pa-rank').focus()");
+    for (const keyCode of ['Space', 'Down', 'Space']) {
+      window.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+      window.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+      await delay(250);
+    }
+    if (await first() !== '备用 API') throw new Error('Keyboard reorder failed');
+    // Keep the new order to exercise long press on a reordered account.
     const result = await js('window.accountDesign.run()');
     if (process.env.LINGXI_DESIGN_SCREENSHOTS) {
       const { writeFile } = await import('node:fs/promises');

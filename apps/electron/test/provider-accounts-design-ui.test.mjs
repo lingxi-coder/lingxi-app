@@ -13,6 +13,7 @@ test('modal account setup preserves multiple auth accounts, focus, progress and 
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const temporary = mkdtempSync(join(tmpdir(), 'lingxi-account-design-'));
   const vite = await createServer({ root: join(root, 'test/fixtures'), cacheDir: join(temporary, 'vite'), configFile: false,
+    optimizeDeps: { entries: ['provider-accounts-design.html'] },
     logLevel: 'error', server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [root, resolve(root, '../../assets/brand/provider-icons')] } }, plugins: [react()],
     resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom'] } });
   let child;

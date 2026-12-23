@@ -1360,7 +1360,8 @@ class LocalAppAgentAcceptanceTest {
         }
         if (!response.optBoolean("ok")) {
             val failure = response.optJSONObject("error")
-            throw AppServiceException(failure?.optString("code") ?: "agent_error", failure?.optString("message") ?: response.toString())
+            val code = failure?.optString("code") ?: "agent_error"
+            throw AppServiceException(code, "Agent gateway failed: method=$method, code=$code")
         }
         return response.opt("value").takeUnless { it === JSONObject.NULL }
     }

@@ -57,27 +57,15 @@ class UnifiedLocalAppsAcceptanceTest {
     }
 
     private suspend fun tap(tile: android.view.accessibility.AccessibilityNodeInfo) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         check(tile.isVisibleToUser)
         val bounds = android.graphics.Rect().also(tile::getBoundsInScreen)
         check(!bounds.isEmpty)
-        val finger = android.view.MotionEvent.PointerProperties().apply {
-            id = 0
-            toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
-        }
-        val point = android.view.MotionEvent.PointerCoords().apply {
-            x = bounds.exactCenterX()
-            y = bounds.exactCenterY()
-            size = 1f
-        }
-        val down = android.os.SystemClock.uptimeMillis()
-        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-            if (action == android.view.MotionEvent.ACTION_UP) delay(65)
-            point.pressure = if (action == android.view.MotionEvent.ACTION_DOWN) 1f else 0f
-            val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
-                action, 1, arrayOf(finger), arrayOf(point), 0, 0, 1f, 1f, 0, 0,
-                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
-            try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+        // Android's input tool sets the device, display, event timestamps and
+        // touchscreen source when interacting with a separate foreground app.
+        withContext(Dispatchers.IO) {
+            val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val output = ui.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
         }
     }
 
@@ -97,6 +85,7 @@ class UnifiedLocalAppsAcceptanceTest {
         check(File(localAppFixtures(context), "static").copyRecursively(source))
         File(source, "dist/index.html").writeText("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>#pick{position:fixed;inset:0;width:100%;height:100%}</style>
             <button id="pick" hidden>Choose acceptance photo</button><output id="result" aria-live="polite">Waiting</output>
             <script type="module">
             import "/__local_app_sdk.js";
@@ -154,13 +143,11 @@ class UnifiedLocalAppsAcceptanceTest {
                 assertFalse("Application must leave the native host", host.isResumed())
                 val launch = apps.start(record.id)
                 awaitPageReport(reports, launch, browserPackages, "Choose acceptance photo", "picker-ready")
-                // Real keyboard activation of the focused button gives Chrome the
-                // user gesture required by the file picker, even without virtual DOM nodes.
-                check(instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() in browserPackages)
-                for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
-                    val event = android.view.KeyEvent(action, android.view.KeyEvent.KEYCODE_ENTER)
-                    check(instrumentation.uiAutomation.injectInputEvent(event, true))
-                }
+                // The ready page has a single viewport-sized button. A real
+                // touch in Chrome supplies user activation without DOM nodes.
+                val browser = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+                check(browser.packageName?.toString() in browserPackages)
+                tap(browser)
                 browserStep("documents-select", 25_000) {
                     var openedDrawer = false
                     while (true) {

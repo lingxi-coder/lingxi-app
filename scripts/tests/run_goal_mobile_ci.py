@@ -212,6 +212,18 @@ def android_failure_location(detail, classname):
     if not frame and re.fullmatch(r"\w+Test", test):
         frame = re.search(r"\bat [\w.$-]+\((" + re.escape(test) + r"\.(?:kt|java):\d+)\)", trace)
     location = f" at {frame[1]}" if frame else ""
+    if test == "LocalAppAgentAcceptanceTest":
+        # Browser messages and request bodies are private. Only report known
+        # phases and operations from the test harness.
+        phase = re.search(r"Browser-side acceptance failed: phase=(R2|[BSFRHOQILEPVM]), code=", trace)
+        operation = re.search(r"Agent gateway failed: method=agent[.](tasks[.](?:get|events|list)|chats[.](?:list|history)), code=", trace)
+        if phase:
+            location += f", phase={phase[1]}"
+        if operation:
+            location += f", operation={operation[1]}"
+        code = re.search(r", code=(busy|notFound|not_found|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde)(?=,|\s|$)", trace)
+        if (phase or operation) and code:
+            location += f", category={code[1]}"
     if test == "UnifiedLocalAppsAcceptanceTest":
         phase = re.search(r"Browser fixture timed out at (documents-grant|browser-open|picker-ready|documents-select|file-return|storage-read)\b", trace)
         if phase:

@@ -394,7 +394,11 @@ class NotificationsPerformanceTest {
         assertTrue(model.state.value.entries.single().seen)
     }
 
-    @Test fun newerBadgeWinsOverDelayedReadReconciliation() = runTest {
+    @Test fun newerBadgeWinsOverDelayedReadReconciliation() = checkDelayedCount(fail = false)
+
+    @Test fun failedStaleCountDoesNotMarkTheNewerBadgeOffline() = checkDelayedCount(fail = true)
+
+    private fun checkDelayedCount(fail: Boolean) = runTest {
         val item = entry(5)
         val response = CompletableDeferred<JSONObject>()
         var requested = false
@@ -412,9 +416,11 @@ class NotificationsPerformanceTest {
         runCurrent()
         assertTrue(requested)
         model.badges(mapOf("0" to NotificationShard(16, 2, mapOf(item.id to "seen"), setOf(item.id))))
-        response.complete(JSONObject().put("count", 17))
+        if (fail) response.completeExceptionally(java.io.IOException("stale count"))
+        else response.complete(JSONObject().put("count", 17))
         runCurrent()
         assertEquals(16, model.count.value)
+        assertFalse(model.state.value.offline)
         assertTrue(model.state.value.entries.isEmpty())
     }
 

@@ -755,6 +755,14 @@ struct InboxReadVisibility {
 
     private var seen: Set<Int> = []
     private var knownBridges: Set<Int> = []
+    // Compact contiguous non-counting pages without acknowledging their unseen tail.
+    private var bridgedThrough = 0
+
+    private mutating func extendBridge() {
+        bridgedThrough = max(through, bridgedThrough)
+        while bridgedThrough < Int.max && knownBridges.remove(bridgedThrough + 1) != nil { bridgedThrough += 1 }
+    }
+
     private var through = 0
 
     mutating func observe(_ sequences: [Int], after baseline: Int, bridges: Set<Int> = []) -> Int {
@@ -762,17 +770,17 @@ struct InboxReadVisibility {
         seen = seen.filter { $0 > through }
         // Preserve a page-ending non-counting row until a later exposure consumes it.
         knownBridges.formUnion(bridges)
-        knownBridges = knownBridges.filter { $0 > through }
-        if knownBridges.count > 200 { knownBridges = Set(knownBridges.sorted().prefix(200)) }
+        knownBridges = knownBridges.filter { $0 > max(through, bridgedThrough) }
+        extendBridge()
         seen.formUnion(sequences.filter { $0 > through })
         for seq in seen.sorted() {
-            var next = through + 1
-            while next < seq && knownBridges.contains(next) { next += 1 }
-            guard next == seq else { break }
+            guard seq - 1 <= bridgedThrough else { break }
             seen.remove(seq)
             through = seq
+            extendBridge()
         }
         // Keep the nearest continuity gaps if the reader browses far ahead.
+        if knownBridges.count > 200 { knownBridges = Set(knownBridges.sorted().prefix(200)) }
         if seen.count > 200 { seen = Set(seen.sorted().prefix(200)) }
         return through
     }

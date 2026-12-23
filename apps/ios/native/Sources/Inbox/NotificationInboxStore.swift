@@ -774,6 +774,7 @@ final class NotificationInboxStore {
                                 }
                                 wantsHead = isShown
                             }
+                            offline = false
                             cache.count = result.count
                             cache.countAt = clock()
                             resetCountDeductions()
@@ -815,8 +816,10 @@ final class NotificationInboxStore {
                     if case let InboxTransportError.response(failure) = error, [401, 403].contains(failure.status) {
                         revoke(where: nil)
                     } else {
+                        // A newer badge already superseded this count, even if its request failed.
+                        if counting && revision != receiptClock { continue }
                         offline = true
-                        if counting && revision == receiptClock { wantsCount = true }
+                        if counting { wantsCount = true }
                         wantsHead = wantsHead || requestedHead
                         changedIDs.formUnion(requestedIDs)
                         if coalesceHiddenChanges() { save(); scheduleExpiry() }

@@ -475,8 +475,8 @@ class UnifiedLocalAppsAcceptanceTest {
                     command = "/usr/bin/id", args = listOf("-u"), cwd = directories.configGuestPath,
                     env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
                 ))
-                com.lingxi.code.runtime.assertGuestSuccess("identity", uid)
-                assertEquals("1000", uid.stdout.trim())
+                com.lingxi.code.runtime.assertGuestSuccess("identity", uid, "uid-command")
+                assertTrue("guest-probe=uid-value", uid.stdout.trim() == "1000")
                 val tools = linux.runCommand(MobileLinuxCommandRequestFfi(
                     // Match the non-interactive shell used by Local App service steps.
                     // A login profile must not supply the tools, HOME or working directory.

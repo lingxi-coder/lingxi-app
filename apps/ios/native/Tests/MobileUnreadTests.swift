@@ -2,6 +2,15 @@ import XCTest
 @testable import LingxiCode
 
 final class MobileUnreadTests: XCTestCase {
+    func testConsecutiveNonCountingPagesKeepTheBoundaryAndRespectGaps() {
+        var reader = InboxReadVisibility()
+        for first in stride(from: 1, through: 250, by: 50) {
+            XCTAssertEqual(reader.observe([], after: 0, bridges: Set(first..<(first + 50))), 0)
+        }
+        XCTAssertEqual(reader.observe([252], after: 0), 0)
+        XCTAssertEqual(reader.observe([], after: 0, bridges: [251, 253]), 252)
+    }
+
     func testKnownPageBoundarySurvivesPagingButAGapDoesNot() {
         for bridge in [Set<Int>(), Set([50])] {
             var reader = InboxReadVisibility()

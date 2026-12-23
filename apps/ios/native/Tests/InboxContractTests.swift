@@ -513,6 +513,7 @@ private final class NotificationAPIFixture: NotificationAPI {
     var holdNextReceipt = false
     var receiptGate: CheckedContinuation<Void, Never>?
     var holdNextCount = false
+    var failHeldCount = false
     var countGate: CheckedContinuation<Void, Never>?
     var holdNextPage = false
     var pageGate: CheckedContinuation<Void, Never>?
@@ -542,6 +543,7 @@ private final class NotificationAPIFixture: NotificationAPI {
             if holdNextCount {
                 holdNextCount = false
                 await withCheckedContinuation { countGate = $0 }
+                if failHeldCount { throw URLError(.timedOut) }
             }
         case "notificationSeen", "notificationObserved":
             if holdNextReceipt {
@@ -687,11 +689,22 @@ extension InboxContractTests {
 
     @MainActor
     func testNewerBadgeWinsOverDelayedReadReconciliation() async throws {
+        try await checkDelayedCount(fail: false)
+    }
+
+    @MainActor
+    func testFailedStaleCountDoesNotMarkTheNewerBadgeOffline() async throws {
+        try await checkDelayedCount(fail: true)
+    }
+
+    @MainActor
+    private func checkDelayedCount(fail: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let api = NotificationAPIFixture()
         api.serverCount = 18
         api.holdNextCount = true
+        api.failHeldCount = fail
         let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
         await center.configure("fixture")
         center.receive(["0": .init(data: ["count": 18, "revision": 1, "changes": []])])
@@ -704,6 +717,7 @@ extension InboxContractTests {
         center.show(true)
         try await awaitNotification { !center.items.isEmpty && !center.loading }
         XCTAssertEqual(center.count, 16)
+        XCTAssertFalse(center.offline)
         await center.configure(nil)
     }
 

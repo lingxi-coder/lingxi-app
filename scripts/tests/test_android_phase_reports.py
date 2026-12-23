@@ -53,6 +53,20 @@ class AndroidPhaseReportsTest(unittest.TestCase):
         parsed, _ = self.phase(PASS.replace('testA', 'testB'), old=PASS, cases=1)
         self.assertEqual(parsed[0].get('name'), 'testB')
 
+    def test_regression_rejects_an_all_skipped_run(self):
+        with TemporaryDirectory() as tmp:
+            results = Path(tmp)
+            def gradle(command, **kwargs):
+                (results / "TEST-suite.xml").write_text(PASS.replace("/>", "><skipped/></testcase>"))
+                return CompletedProcess(command, 0)
+            with patch.object(runner.subprocess, "run", gradle), self.assertRaisesRegex(RuntimeError, "No Android regression"):
+                runner.android_regressions(["gradle"], results, False)
+
+    def test_malformed_case_cannot_echo_a_private_class_or_location(self):
+        report = FAIL.replace("com.lingxi.Sample", "other.PRIVATE").replace(
+            "PRIVATE</failure>", "at other.PRIVATE.run(PRIVATE.kt:7)</failure>")
+        self.phase(report, code=1, cases=1)
+
     def test_truncated(self):
         self.phase('<testsuite>PRIVATE', code=8, unreadable=True)
 

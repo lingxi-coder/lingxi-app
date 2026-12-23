@@ -89,9 +89,11 @@ class AndroidFailureTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[2] /
                   "apps/android/native/app/src/androidTest/java/com/lingxi/code/apps/"
                   "UnifiedLocalAppsAcceptanceTest.kt").read_text()
-        start = source.index("val probe = when (tools.exitCode)")
+        start = source.index("val uid = linux.runCommand")
         end = source.index('val python = publish("python")', start)
         assertions = source[start:end]
+        self.assertIn('assertGuestSuccess("identity", uid, "uid-command")', assertions)
+        self.assertIn('assertTrue("guest-probe=uid-value", uid.stdout.trim() == "1000")', assertions)
         self.assertIn('assertGuestSuccess("tools", tools, probe)', assertions)
         self.assertNotIn("tools.stderr", assertions)
         self.assertNotIn("assertTrue(tools.stdout", assertions)

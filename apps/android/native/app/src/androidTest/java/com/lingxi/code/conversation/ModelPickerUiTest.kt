@@ -19,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -199,6 +201,26 @@ class ModelPickerUiTest {
         ).onFirst().performClick()
         assertEquals("anthropic/claude-sonnet-5", selectedModel.get())
     }
+
+    @Test
+    fun remotePickerDisablesUnavailableModelsAndKeepsEligibleRowsSelectable() {
+        val selected = AtomicReference<String?>(null)
+        setIsolatedContent {
+            LingXiTheme(darkTheme = false) {
+                Composer(
+                    text = "", onTextChange = {}, model = models.first(), onSend = {},
+                    onModelChange = { selected.set(it.id) }, availableModels = models,
+                    remoteModelSelection = true, accountModelAvailability = availability,
+                    onOpenProviderSettings = { error("Remote rows cannot configure the local provider") },
+                )
+            }
+        }
+        rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
+        rule.onNodeWithText("DeepSeek Flash").assertIsNotEnabled()
+        rule.onNodeWithText("Claude Sonnet 5").assertIsEnabled().performClick()
+        rule.runOnIdle { assertEquals("anthropic/claude-sonnet-5", selected.get()) }
+    }
+
     @Test fun subscriptionOnlyHostModelRemainsSelectableBesideApiCatalog() {
         val selected = AtomicReference<String?>(null)
         val apiModels = EngineModelCatalog.options(listOf("openai/api-only"))

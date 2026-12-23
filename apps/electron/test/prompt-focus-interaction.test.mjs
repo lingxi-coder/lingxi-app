@@ -18,8 +18,10 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
   const rendererHtml = readFileSync(join(electronRoot, 'src/renderer/index.html'), 'utf8');
   const imagePolicy = rendererHtml.match(/\bimg-src [^;]+/)?.[0];
   assert.ok(imagePolicy, 'Desktop renderer must define its image policy');
+  const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-composer-draft-electron-'));
   const vite = await createServer({
     root: fixtureRoot,
+    cacheDir: join(temporaryUserData, 'vite'),
     configFile: false,
     logLevel: 'error',
     server: {
@@ -32,7 +34,6 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
       dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'],
     },
   });
-  const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-composer-draft-electron-'));
   const childOutput = [];
   const childError = [];
   let child;

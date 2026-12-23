@@ -801,7 +801,8 @@ private fun ModelPickerRow(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.fillMaxWidth()
-            .selectable(selected = active, role = Role.RadioButton) {
+            // Only a local picker can turn an unavailable row into a settings shortcut.
+            .selectable(selected = active, enabled = canSelect || !remoteModelSelection, role = Role.RadioButton) {
                 if (canSelect) onSelected() else if (!remoteModelSelection) {
                     onOpenProviderSettings(EngineModelCatalog.providerStatus(model.providerId, providerStatuses)?.settingsId)
                 }

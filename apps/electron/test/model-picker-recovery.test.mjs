@@ -33,18 +33,19 @@ const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const driver = join(fixtureRoot, 'model-picker-recovery-electron.mjs');
 
 test('the model control is refused only when nothing is up to take the change', async () => {
+  const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-model-picker-recovery-'));
   const vite = await createServer({
     root: fixtureRoot,
+    cacheDir: join(temporaryUserData, 'vite'),
     configFile: false,
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom', 'qrcode-generator'],
+      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'],
     },
   });
-  const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-model-picker-recovery-'));
   const childOutput = [];
   const childError = [];
   let child;

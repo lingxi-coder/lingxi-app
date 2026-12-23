@@ -29,18 +29,19 @@ const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const modelPickerDriver = join(fixtureRoot, 'model-picker-electron.mjs');
 
 test('the model list stays inside the workspace that clips it', async () => {
+  const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-model-picker-electron-'));
   const vite = await createServer({
     root: fixtureRoot,
+    cacheDir: join(temporaryUserData, 'vite'),
     configFile: false,
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom', 'qrcode-generator'],
+      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'],
     },
   });
-  const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-model-picker-electron-'));
   const childOutput = [];
   const childError = [];
   let child;

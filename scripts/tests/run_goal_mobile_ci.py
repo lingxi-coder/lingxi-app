@@ -131,7 +131,11 @@ def android(address, port, rootfs_evidence, variant, include_regressions, regres
 def android_report_snapshot(results):
     reports = {}
     for path in results.rglob("TEST-*.xml"):
-        stat = path.stat()
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            # Gradle may replace the report directory while enumerating it.
+            continue
         reports[path] = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
     return reports
 
@@ -159,7 +163,8 @@ def android_phase(phase, command, results, *, run=None):
                 if (re.fullmatch(r"com\.lingxi\.[A-Za-z0-9_.$]{1,160}", cls)
                         and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", method)):
                     ident = f"{cls}#{method}"
-                location = android_failure_location(detail, cls) if detail.tag != "skipped" else ""
+                location = (android_failure_location(detail, cls)
+                            if ident != "unidentified" and detail.tag != "skipped" else "")
                 print(f"Android {phase} {detail.tag} {ident} {location}", flush=True)
     return execution, cases, unreadable
 
@@ -286,8 +291,8 @@ def android_regressions(command, results, paired_direct_apps):
     regression.check_returncode()
     if unreadable or any(detail.tag in {"failure", "error"} for case in cases for detail in case):
         raise RuntimeError("Android regression reports are unreadable or contain failures")
-    if not cases:
-        raise RuntimeError("No Android regression results for this run")
+    if not any(case.find("skipped") is None for case in cases):
+        raise RuntimeError("No Android regression tests executed in this run")
     if paired_direct_apps:
         full = {APP_TEST_PACKAGE + case for case in (*DIRECT_APPS, OWNER_DEATH)}
         overlap = full & {f"{case.get('classname')}#{case.get('name')}" for case in cases}

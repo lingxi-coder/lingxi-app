@@ -13,7 +13,7 @@ test('OpenAI OAuth models appear first and select the subscription binding witho
   const temporary = mkdtempSync(join(tmpdir(), 'lingxi-account-design-'));
   const vite = await createServer({ root: join(root, 'test/fixtures'), cacheDir: join(temporary, 'vite'), configFile: false,
     logLevel: 'error', server: { host: '127.0.0.1', port: 0, hmr: false }, plugins: [react()],
-    resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] } });
+    resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'] } });
   let child;
   try {
     await vite.listen();

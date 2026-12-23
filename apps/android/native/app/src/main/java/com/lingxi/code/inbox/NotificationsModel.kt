@@ -467,8 +467,10 @@ internal class NotificationsModel(
                     if (life != epoch || access == authority) throw cancelled
                 } catch (_: Exception) {
                     if (life == epoch && access == authority) {
+                        // A newer badge already superseded this count, even if its request failed.
+                        if (counting && sequence != revision) continue
                         offline = true
-                        if (!liveBadges || counting && sequence == revision) fallback = true
+                        if (!liveBadges || counting) fallback = true
                         head = head || watch
                         loading = false
                         publish()

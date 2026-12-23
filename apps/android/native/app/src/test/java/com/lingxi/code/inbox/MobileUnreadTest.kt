@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MobileUnreadTest {
+    @Test fun consecutiveNonCountingPagesDoNotDropTheBoundaryOrHideAGap() {
+        val reader = TeamReadVisibility()
+        for (first in 1L..250L step 50) {
+            assertNull(reader.observe(0, emptySet(), 0, (first until first + 50).toSet()))
+        }
+        assertNull(reader.observe(0, setOf(252L), 10))
+        assertNull(reader.observe(0, setOf(252L), 310))
+        assertEquals(252L, reader.observe(0, emptySet(), 320, setOf(251L, 253L)))
+    }
+
     @Test fun aKnownPageBoundarySurvivesPagingButAGapDoesNot() {
         for (bridge in listOf(emptySet<Long>(), setOf(50L))) {
             val reader = TeamReadVisibility()

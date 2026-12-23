@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { LOCAL_APP_SDK } from '../src/preload/localAppSdk.ts';
-import { CH_LOCAL_APP_NATIVE } from '../src/shared/localAppNative.ts';
+import { CH_LOCAL_APP_NATIVE, CH_LOCAL_APP_VOICE_STOP } from '../src/shared/localAppNative.ts';
 import { parseManifest } from '../src/main/local-apps/manifest.ts';
 
 test('Electron 43 guest preload carries AG-UI files and gates voice input on user activation', async t => {
@@ -30,6 +30,13 @@ test('Electron 43 guest preload carries AG-UI files and gates voice input on use
     window.localAppTest = (async () => {
       const denied = await localApp.agent.voice.listen().then(() => 'unexpected', error => error.code);
       if (denied !== 'user_gesture_required') throw new Error('Unprompted listen was admitted');
+      Object.defineProperty(document, 'hasFocus', {value: () => true});
+      Object.defineProperty(document, 'hidden', {value: false});
+      const malformed = await localApp.agent.voice.openRealtime(new MessageChannel().port1, { signal: {} })
+        .then(() => 'unexpected', error => error.code);
+      if (malformed !== 'invalid_request') throw new Error('Invalid cancellation handle accepted');
+      const realtime = await localApp.agent.voice.openRealtime(new MessageChannel().port1).then(() => 'unexpected', error => error.code);
+      if (realtime !== 'user_gesture_required') throw new Error('Unprompted live audio was admitted');
       if (typeof localApp.agent.voice.openRealtime !== 'function' || localApp.agent.voice.record) throw new Error('Wrong voice API');
       const [file] = await localApp.files.pick({ multiple: false, accept: '.txt' });
       const part = await localApp.agent.file(file);
@@ -50,6 +57,11 @@ test('Electron 43 guest preload carries AG-UI files and gates voice input on use
     ipcMain.handle(${JSON.stringify(CH_LOCAL_APP_NATIVE)}, (_event, { method, args }) => {
       if (method === 'files.pick') return { files: [{ name: 'picked.txt', mediaType: 'text/plain', size: 3, lastModified: 7,
         bytes: new Uint8Array([4, 5, 6]).buffer }] };
+      if (method === 'agent.voice.beginRealtime') {
+        global.__voiceToken = args.token;
+        return { ok: true };
+      }
+      if (method === 'agent.voice.endRealtime') return { ok: true };
       if (method === 'agent.voice.capabilities') return { ok: true, value: { listen: true, speak: true, realtime: true } };
       if (method.startsWith('agent.voice.')) {
         voiceCalls.push([method, args]);
@@ -88,6 +100,38 @@ test('Electron 43 guest preload carries AG-UI files and gates voice input on use
           && part?.metadata?.['com.lingxi.localApp']?.filename === 'picked.txt'
           && part?.source?.value instanceof ArrayBuffer === false
           && !global.__fileWasSentDirectly;
+        // Use a synthetic media track to check the real isolated preload without opening any device.
+        await window.webContents.executeJavaScript(\`(async () => {
+          const track = { readyState: 'live', stop: () => { window.__trackStopped = true; } };
+          navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [track], getAudioTracks: () => [track] });
+          window.AudioContext = class {
+            sampleRate = 16000; audioWorklet = { addModule: async () => {} };
+            createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+            async resume() {} async close() {}
+          };
+          window.AudioWorkletNode = class { port = { postMessage() {}, close() {} }; connect() {} disconnect() {} };
+          window.__session = await localApp.agent.voice.openRealtime(new MessageChannel().port1);
+        })()\`, true);
+        if (!global.__voiceToken) throw new Error('Live audio missing host authorization');
+        window.webContents.send(${JSON.stringify(CH_LOCAL_APP_VOICE_STOP)}, global.__voiceToken);
+        if (!await window.webContents.executeJavaScript('window.__session.done.then(() => window.__trackStopped)')) {
+          throw new Error('Revoking access did not stop the active stream');
+        }
+        const cancelled = await window.webContents.executeJavaScript(\`(async () => {
+          const controller = new AbortController();
+          let allow;
+          navigator.mediaDevices.getUserMedia = () => new Promise(resolve => {
+            allow = resolve;
+            controller.abort();
+          });
+          const result = await localApp.agent.voice.openRealtime(new MessageChannel().port1, { signal: controller.signal })
+            .then(() => 'unexpected', error => error.code);
+          let stopped = false;
+          allow({ getTracks: () => [{ stop() { stopped = true; } }] });
+          await Promise.resolve();
+          return result === 'cancelled' && stopped;
+        })()\`, true);
+        if (!cancelled) throw new Error('Pending capture was not cancelled or late track leaked');
         await window.loadFile(path.join(__dirname, 'voice.html'));
         const run = (source, gesture = false) => window.webContents.executeJavaScript(source, gesture);
         const waitFor = async source => {

@@ -750,6 +750,32 @@ test('microphone streaming and playback require the foreground application grant
   assert.equal(calls.length, 2);
 });
 
+test('realtime voice reserves the guest and revocation stops only the matching capture', async t => {
+  const { host, event, row, sent } = await fixture(t, {});
+  const token = randomUUID();
+  const invoke = (method: string, id = token) => host.native(event, { method: 'agent.voice.' + method, args: { token: id } });
+  assert.equal((await invoke('beginRealtime')).code, 'permission_denied');
+  row.manifest.capabilities.push('microphone');
+  row.grants.push('microphone');
+  await host.store.save(row);
+  host.launchGrants.set(row.id, row.grants);
+  sent.length = 0;
+  const pending = invoke('beginRealtime');
+  assert.equal((await invoke('beginRealtime', randomUUID())).code, 'busy');
+  assert.equal((await pending).ok, true);
+  await invoke('endRealtime', randomUUID());
+  assert.equal((await host.native(event, { method: 'agent.voice.listen' })).code, 'busy');
+  assert.equal(sent.length, 0);
+  await host.cancelAgentApp(row.id, 'Agent revoked');
+  assert.deepEqual(sent, [['lingxi:local-app:voice-stop', token]]);
+  host.blockedAgentApps.delete(row.id);
+  const next = randomUUID();
+  assert.equal((await invoke('beginRealtime', next)).ok, true);
+  await invoke('endRealtime');
+  assert.equal((await invoke('beginRealtime', randomUUID())).code, 'busy');
+  await invoke('endRealtime', next);
+});
+
 test('voice controls handle an early release and suppress stale results after revocation', async t => {
   let resolveListen!: (value: unknown) => void;
   const controls: string[] = [];
@@ -1053,8 +1079,9 @@ test('preload exposes only host-scoped AG-UI resource methods without event stre
   runInNewContext(result.outputFiles[0]!.text, { console, navigator: { userActivation }, require: () => ({ contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { bridge = value; } },
     ipcRenderer: { invoke: async (...args: unknown[]) => { requests.push(args); } } }) });
   assert.deepEqual(Object.keys(bridge.agent).sort(), ['chats', 'tasks', 'voice']);
-  assert.deepEqual(Object.keys(bridge.agent.voice).sort(), ['cancel', 'capabilities', 'finishListening', 'listen', 'speak']);
+  assert.deepEqual(Object.keys(bridge.agent.voice).sort(), ['beginRealtime', 'cancel', 'capabilities', 'endRealtime', 'finishListening', 'listen', 'speak']);
   assert.equal((await bridge.agent.voice.listen('zh-CN')).code, 'user_gesture_required');
+  assert.equal((await bridge.agent.voice.beginRealtime(randomUUID(), () => {})).code, 'user_gesture_required');
   assert.equal(requests.length, 0);
   assert.deepEqual(Object.keys(bridge.agent.tasks).sort(), ['cancel', 'events', 'get', 'list', 'start']);
   await bridge.agent.tasks.events({ runId: 'run-1', afterSequence: 3 });

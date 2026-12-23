@@ -484,17 +484,20 @@ const localAppBootstrap = String.raw`(() => {
     if (!(port instanceof MessagePort)) throw makeError('Pass a dedicated model port.', 'invalid_request');
     if (live) throw makeError('The microphone is busy.', 'busy');
     let context, stream, source, node, timer, stopped = false, resolveDone;
-    const signal = options.signal;
+    const signal = options?.signal;
+    if (signal != null && !(signal instanceof AbortSignal)) throw makeError('Pass an AbortSignal.', 'invalid_request');
+    const token = crypto.randomUUID();
     const done = new Promise(resolve => { resolveDone = resolve; });
     const close = () => {
       if (stopped) return;
       stopped = true;
       clearTimeout(timer);
       if (live === close) live = undefined;
+      void voiceRequest('endRealtime', token).catch(() => {});
       window.removeEventListener('pagehide', close);
       window.removeEventListener('blur', close);
       document.removeEventListener('visibilitychange', visibility);
-      signal?.removeEventListener('abort', close);
+      if (signal) EventTarget.prototype.removeEventListener.call(signal, 'abort', close);
       stream?.getTracks().forEach(track => track.stop());
       source?.disconnect();
       node?.disconnect();
@@ -509,40 +512,42 @@ const localAppBootstrap = String.raw`(() => {
         throw makeError('This live turn is no longer active.', 'cancelled');
       }
     };
+    // Device permission prompts can remain unanswered. A stopped turn must
+    // settle immediately even if a setup operation has not returned yet.
+    const duringSetup = async operation => {
+      await Promise.race([operation, done]);
+      check();
+    };
     live = close;
     try {
       check();
       window.addEventListener('pagehide', close);
       window.addEventListener('blur', close);
       document.addEventListener('visibilitychange', visibility);
-      signal?.addEventListener('abort', close, {once:true});
+      if (signal) EventTarget.prototype.addEventListener.call(signal, 'abort', close, {once:true});
       timer = setTimeout(close, 20000);
-      const caps = await voiceRequest('capabilities');
-      check();
-      if (!caps?.realtime) throw makeError('Enable Agent and microphone access.', 'permission_denied');
+      await duringSetup(voiceRequest('beginRealtime', token, close));
       context = new AudioContext({sampleRate:16000});
       if (context.sampleRate !== 16000) throw makeError('Unexpected audio format.', 'unsupported');
-      await context.audioWorklet.addModule('/__lingxi_local_app_pcm.js');
-      check();
+      await duringSetup(context.audioWorklet.addModule('/__lingxi_local_app_pcm.js'));
       node = new AudioWorkletNode(context, 'lingxi-pcm', {numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1]});
       node.onprocessorerror = close;
       node.port.postMessage(null, [port]);
-      const capture = await navigator.mediaDevices.getUserMedia({video:false, audio:{
+      await duringSetup(navigator.mediaDevices.getUserMedia({video:false, audio:{
         channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true
-      }});
-      if (stopped) { capture.getTracks().forEach(track => track.stop()); check(); }
-      stream = capture;
-      check();
+      }}).then(capture => {
+        if (stopped) capture.getTracks().forEach(track => track.stop());
+        else stream = capture;
+      }));
       const track = stream.getAudioTracks()[0];
       if (!track || track.readyState === 'ended') throw makeError('No audio input.', 'unavailable');
       track.onended = close;
+      clearTimeout(timer);
+      timer = setTimeout(close, 8000);
       source = context.createMediaStreamSource(stream);
       source.connect(node);
       node.connect(context.destination);
-      await context.resume();
-      check();
-      clearTimeout(timer);
-      timer = setTimeout(close, 8000);
+      await duringSetup(context.resume());
       return Object.freeze({close, done});
     } catch (error) { close(); throw error; }
   }

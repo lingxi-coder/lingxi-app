@@ -34,9 +34,11 @@ const unavailable = { listen: false, speak: false, realtime: false } as const;
 /** One foreground operation per guest. Controls never select an owner supplied by the page. */
 export class LocalAppVoice {
   private readonly flights = new Map<number, Flight>();
+  private readonly realtime = new Map<number, { token: string; close(): void }>();
   constructor(private readonly device?: LocalAppVoiceDevice) {}
 
   async cancel(contentsId: number): Promise<void> {
+    this.realtime.get(contentsId)?.close();
     const flight = this.flights.get(contentsId);
     if (!flight) return;
     flight.cancelled = true;
@@ -47,12 +49,12 @@ export class LocalAppVoice {
   }
 
   async dispose(): Promise<void> {
-    await Promise.allSettled([...this.flights.keys()].map(id => this.cancel(id)));
+    await Promise.allSettled([...this.flights.keys(), ...this.realtime.keys()].map(id => this.cancel(id)));
   }
 
   async invoke(
     contentsId: number, method: string, args: Record<string, unknown>,
-    access: () => Promise<Access>, foreground: () => boolean,
+    access: () => Promise<Access>, foreground: () => boolean, stopRealtime: (token: string) => void,
   ): Promise<Reply> {
     const instanceId = `local-app:${contentsId}`;
     const device = this.device;
@@ -76,9 +78,39 @@ export class LocalAppVoice {
         else current.finishRequested = true;
         return { ok: true };
       }
+      if (method === 'endRealtime') {
+        const lease = this.realtime.get(contentsId);
+        if (lease && lease.token === args.token) lease.close();
+        return { ok: true };
+      }
+      if (current || this.realtime.has(contentsId)) return failure('busy');
+      if (method === 'beginRealtime') {
+        const { token } = args;
+        if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/i.test(token)) return failure('invalid_request');
+        if (!foreground()) return failure('foreground_required');
+        // Reserve the same window as native listen/speak before awaiting grants.
+        // The token prevents a late close from retiring a newer document's stream.
+        const close = (notify = true) => {
+          if (this.realtime.get(contentsId)?.close !== close) return;
+          clearTimeout(timeout);
+          this.realtime.delete(contentsId);
+          if (notify) stopRealtime(token);
+        };
+        const timeout = setTimeout(close, 30_000);
+        this.realtime.set(contentsId, { token, close });
+        let admitted = false;
+        try {
+          const grants = await access();
+          if (!grants.agent || !grants.microphone) return failure('permission_denied');
+          if (!foreground() || this.realtime.get(contentsId)?.close !== close) return failure('cancelled');
+          admitted = true;
+          return { ok: true };
+        } finally {
+          if (!admitted) close(false);
+        }
+      }
       const operation = operationFor(method, args);
       if (!operation) return failure('invalid_request');
-      if (current) return failure('busy');
       if (!foreground()) return failure('foreground_required');
       // Reserve before the first asynchronous grant lookup so a fast release
       // or cancellation cannot get ahead of admission and strand a microphone.

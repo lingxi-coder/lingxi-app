@@ -16,7 +16,7 @@ import { LocalAppVoice, type LocalAppVoiceDevice } from './agentVoice.js';
 import { canonicalJson, LocalAppAgentError, sameAgentGrant, validateAgentSettings } from './agentPolicy.js';
 import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, LOCAL_APP_SCHEME } from '../../shared/localApps.js';
 import { localAppDataRequest, parseLocalAppDataBinding } from './dataBinding.js';
-import { CH_LOCAL_APP_NATIVE } from '../../shared/localAppNative.js';
+import { CH_LOCAL_APP_NATIVE, CH_LOCAL_APP_VOICE_STOP } from '../../shared/localAppNative.js';
 import { appId, atomicJson, containedFile } from './store.js';
 import { CoreLocalAppStore, type DesktopAuthoringGrant, type DesktopAuthoringSourceProof } from './coreStore.js';
 import { AuthoringSourceIntents, type CopyIntent } from './authoringSourceIntents.js';
@@ -1618,7 +1618,7 @@ export class LocalAppHost {
         ask: 'await localApp.agent.ask(text) returns the official {result, newMessages} for one independent text turn.',
         ...(this.options.voice ? { voice: {
           api: 'localApp.agent.voice', capabilities: 'await voice.capabilities() returns {listen, speak, realtime}.',
-          realtime: 'Use voice.openRealtime(port) to stream live mono PCM to a local audio model over a MessagePort. Close the returned session on speech end, pause or navigation.',
+          realtime: 'From a user click call voice.openRealtime(port) to stream live mono PCM to a local audio model over a MessagePort. Close the returned session on speech end, pause or navigation.',
           input: 'From a user click call await voice.listen({language}) for {text, language?}. voice.finishListening() ends capture. Requires agent and microphone grants.',
           output: 'await voice.speak(text, {language, rate}) reads a reply. voice.cancel() stops this window’s operation.',
           scope: 'Foreground desktop, system/offline dictation and playback. Use direct speech evidence for pronunciation and tone.',
@@ -2133,7 +2133,10 @@ export class LocalAppHost {
         const agent = valid() && !!row.agent?.enabled && granted('agent')
           && !!row.releaseDigest && this.runtime.owner(id)?.releaseDigest === row.releaseDigest;
         return { agent: agent && valid(), microphone: granted('microphone') };
-      }, () => valid() && window.isVisible() && window.isFocused());
+      }, () => valid() && window.isVisible() && window.isFocused(), token => {
+        try { if (!window.isDestroyed()) window.webContents.send(CH_LOCAL_APP_VOICE_STOP, token); }
+        catch { /* A destroyed guest no longer owns a live microphone. */ }
+      });
     }
     const row = await this.store.getRevision(id, revision);
     current();

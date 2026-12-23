@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { CH_LOCAL_APP_NATIVE } from '../shared/localAppNative.js';
+import { CH_LOCAL_APP_NATIVE, CH_LOCAL_APP_VOICE_STOP } from '../shared/localAppNative.js';
 import type { RunAgentInput } from '@lingxi/local-app-agui';
 import type {
   LocalAppAgentChatHistory,
@@ -13,6 +13,8 @@ import type {
 } from '../shared/localAppAgent.js';
 
 const invoke = (method: string, args?: Record<string, unknown>) => ipcRenderer.invoke(CH_LOCAL_APP_NATIVE, { method, args });
+
+let realtime: { token: string; stop(): void } | undefined;
 
 type ChatCreationInput = { requestId: string; title?: string };
 type ChatResourceResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
@@ -46,6 +48,34 @@ contextBridge.exposeInMainWorld('__lingxiLocalAppBridge', Object.freeze({
   agent: Object.freeze({
     voice: Object.freeze({
       capabilities: () => invoke('agent.voice.capabilities'),
+      beginRealtime: async (token: string, close: () => void) => {
+        if (!navigator.userActivation?.isActive) return { ok: false, code: 'user_gesture_required' };
+        if (realtime) return { ok: false, code: 'busy' };
+        const stop = () => {
+          ipcRenderer.removeListener(CH_LOCAL_APP_VOICE_STOP, receive);
+          realtime = undefined;
+        };
+        const receive = (_event: unknown, id: string) => {
+          if (id !== token) return;
+          stop();
+          close();
+        };
+        realtime = { token, stop };
+        ipcRenderer.on(CH_LOCAL_APP_VOICE_STOP, receive);
+        let admitted = false;
+        try {
+          const result = await invoke('agent.voice.beginRealtime', { token });
+          admitted = result?.ok === true;
+          return result;
+        } finally {
+          if (!admitted && realtime?.token === token) stop();
+        }
+      },
+      endRealtime: (token: string) => {
+        if (realtime?.token !== token) return;
+        realtime.stop();
+        return invoke('agent.voice.endRealtime', { token });
+      },
       // Check the isolated world's activation before any await or page-controlled IPC.
       listen: (language?: string) => navigator.userActivation?.isActive
         ? invoke('agent.voice.listen', { language })

@@ -91,8 +91,9 @@ promises by checking `error.code` and preserving the draft.
 ### Live pronunciation practice
 
 Start a lesson with an explicit action and explain when the microphone will be active.
-Wait for the spoken example to finish. When `support.realtime` is available, pass
-a dedicated `MessagePort` to `await voice.openRealtime(port, {signal})`. Give its
+Wait for the spoken example to finish. When `support.realtime` is available,
+call `await voice.openRealtime(port, {signal})` from a user click handler. Use
+a dedicated `MessagePort` and give its
 peer to the app's local speech model. The audio worklet transfers mono 16 kHz
 Float32 PCM, 640 samples per frame, without sending a file to an Agent task.
 

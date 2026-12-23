@@ -61,14 +61,13 @@ final class ImagePreviewUITests: XCTestCase {
         let save = app.buttons["DOCPicker.actionButton"]
         XCTAssertTrue(save.waitForExistence(timeout: 25), app.debugDescription)
         XCTAssertEqual(save.label, "Save")
-        let filename = app.textFields["DOCPicker.filenameTextField"]
-        XCTAssertTrue(filename.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Cancel")
-        ).firstMatch.exists, app.debugDescription)
+        let picker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10), app.debugDescription)
+        let cancel = picker.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
         capture("image-preview-ios-exporter")
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.09))
-        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        cancel.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.buttons["image-preview.close"].waitForExistence(timeout: 5))
         app.buttons["image-preview.close"].tap()
         XCTAssertTrue(app.buttons["image-preview.open"].firstMatch.waitForExistence(timeout: 5))

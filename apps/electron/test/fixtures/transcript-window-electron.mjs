@@ -8,7 +8,7 @@ app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
   await app.whenReady();
-  const window = new BrowserWindow({ show: false, width: 1000, height: 760, webPreferences: { sandbox: true, backgroundThrottling: false } });
+  const window = new BrowserWindow({ show: false, useContentSize: true, width: 1000, height: 760, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await window.loadURL(url);
     await configureFixtureWindow(window, { measureFrames: true });
@@ -94,7 +94,13 @@ async function main() {
 
     await run(`window.transcriptFixture.load(160, 'threshold')`);
     await settle();
-    await run(`document.querySelector('.desktop-stage').scrollTop = 2400`);
+    // Wait for Stage to process the native scroll before crossing the threshold.
+    await run(`new Promise(resolve => {
+      const stage = document.querySelector('.desktop-stage');
+      stage.addEventListener('scroll', () => resolve(true), { once: true });
+      stage.scrollTop = 2400;
+    })`);
+    await waitForFixture(window.webContents, 'Boolean(document.querySelector(".desktop-stage-jump"))');
     await settle();
     const thresholdProbe = `(() => { const top = document.querySelector('.desktop-stage').getBoundingClientRect().top; const row = [...document.querySelectorAll('[data-message-uuid]')].find(row => row.getBoundingClientRect().bottom > top); return { uuid: row.dataset.messageUuid, offset: row.getBoundingClientRect().top - top }; })()`;
     const thresholdBefore = await run(thresholdProbe);
@@ -142,12 +148,12 @@ async function main() {
     const anchorAfter = await run(anchor);
     assert.equal(anchorAfter.id, anchorBefore.id, 'append/delta preserves the row being read');
     const detachedDrift = Math.abs(anchorAfter.offset - anchorBefore.offset);
-    window.setSize(760, 760);
+    window.setContentSize(760, 760);
     await settle();
     const resized = await run(anchor);
     assert.equal(resized.id, anchorAfter.id, 'resizing a long transcript preserves the row being read');
     const resizeDrift = Math.abs(resized.offset - anchorAfter.offset);
-    window.setSize(1000, 760);
+    window.setContentSize(1000, 760);
     await settle();
     await run(`document.querySelector('.desktop-stage').focus({ preventScroll: true })`);
     const topBeforeKey = await run('document.querySelector(".desktop-stage").scrollTop');

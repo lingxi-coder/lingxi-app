@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { basename, dirname, sep } from 'node:path';
+import { basename, dirname, normalize, sep } from 'node:path';
 import type { BotSkillCatalog, BotSkillEntry } from '../../shared/bots.js';
 
 type Reader = () => Promise<string>;
@@ -19,15 +19,18 @@ function workspaceLabels(workspaces: readonly Workspace[]): Map<string, string> 
   const boundCount = workspaces.length;
   workspaces = [...roots.values()];
   const names = workspaces.map(folder => folder.label || basename(folder.path));
+  // Windows accepts both separators. Normalize only the display components,
+  // keeping the exact path spelling for the Bridge workspace key.
+  const components = (path: string) => normalize(path).split(sep).filter(Boolean);
   return new Map(workspaces.map(({ path, label }, index) => {
     const name = names[index]!;
-    const parts = path.split(sep).filter(Boolean);
+    const parts = components(path);
     const peers = workspaces.filter((_, i) => i !== index && names[i] === name && (index >= boundCount || i < boundCount));
     let display = name;
     for (let depth = 1; peers.length && depth <= parts.length; depth++) {
-      const suffix = parts.slice(-depth).join(sep);
+      const suffix = parts.slice(-depth).join('/');
       display = label ? label + ' · ' + suffix : suffix;
-      if (!peers.some(peer => peer.path.split(sep).slice(-depth).join(sep) === suffix)) break;
+      if (!peers.some(peer => components(peer.path).slice(-depth).join('/') === suffix)) break;
     }
     return [createHash('sha256').update(path).digest('hex').slice(0, 24), display];
   }));

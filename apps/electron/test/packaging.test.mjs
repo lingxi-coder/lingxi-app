@@ -32,6 +32,7 @@ import {
   brokerIdentifiers,
   brokerManifest,
   findMachOFiles,
+  signTestElectronFrameworks,
   renderLaunchAgentTemplate,
   resolveSwiftTarget,
   validateProvisioningProfileMetadata,
@@ -106,9 +107,9 @@ test('single-path timestamp normalization does not retouch signed descendants', 
 
 test('artifact names are versioned and architecture-specific', () => {
   const paths = artifactPaths('/tmp/desktop', { version: '1.2.3' });
-  assert.equal(paths.appPath, '/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64/LingXi Code.app');
-  assert.equal(paths.zipPath, '/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip');
-  assert.equal(paths.checksumPath, '/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip.sha256');
+  assert.equal(paths.appPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64/LingXi Code.app'));
+  assert.equal(paths.zipPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip'));
+  assert.equal(paths.checksumPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip.sha256'));
 });
 
 test('isolated Flare artifacts resolve under an external output root', () => {
@@ -693,4 +694,28 @@ test('runtime dependency copy preserves linked workspace scopes and dependency c
     assert.equal(load('shared'), 'one');
     assert.equal(existsSync(join(target, 'linked', 'node_modules', 'shared', 'node_modules', 'linked')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ad hoc packaging seals an unsigned Electron renderer helper', { skip: process.platform !== 'darwin' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'electron-unsigned-'));
+  try {
+    const helper = join(root, 'Electron Helper (Renderer).app');
+    const contents = join(helper, 'Contents');
+    const binary = join(contents, 'MacOS', 'Renderer');
+    mkdirSync(join(contents, 'MacOS'), { recursive: true });
+    copyFileSync('/usr/bin/true', binary);
+    writeFileSync(join(contents, 'Info.plist'), `<plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>test.renderer</string>
+      <key>CFBundleExecutable</key><string>Renderer</string>
+      <key>CFBundlePackageType</key><string>APPL</string>
+    </dict></plist>`);
+    const verify = () => execFileSync('/usr/bin/codesign', ['--verify', '--strict', helper], { stdio: 'pipe' });
+    execFileSync('/usr/bin/codesign', ['--remove-signature', binary]);
+    assert.throws(verify);
+    signTestElectronFrameworks(root);
+    verify();
+    assert.ok(existsSync(join(contents, '_CodeSignature', 'CodeResources')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertPrivateMode } from './private-file-permissions.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { DelegationError, type DelegationErrorCode } from '../src/main/bots/routerTools.js';
@@ -494,7 +495,7 @@ test('a Bot hands a file back while it does the task: copied into the sender\'s 
   assert.equal(attached.artifact.sha256, createHash('sha256').update('# Summary\n').digest('hex'));
   const copy = join(s.store.workspaceDir(s.Alice.bot_id), 'inbox', s.task.task_id, 'summary.md');
   assert.equal(readFileSync(copy, 'utf8'), '# Summary\n');
-  assert.equal(statSync(copy).mode & 0o777, 0o600);
+  assertPrivateMode(copy, 0o600);
   const second = await s.tasks.attachArtifact(s.doing(s.task.task_id), s.task.task_id, join(s.store.workspaceDir(s.Bob.bot_id), 'out', 'summary.md'));
   assert.equal(second.artifact.name, 'summary (2).md', 'the same name twice keeps both');
   const view = await s.view();

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { join } from 'node:path';
 
 import { collectBotSkills } from '../src/main/bots/skillCatalog.js';
 import { BotSkillsController, customSkills, selectedSkills } from '../src/renderer/bridge/botSkills';
@@ -224,14 +225,14 @@ test('missing live listing stays unknown even when another session has a complet
 });
 
 test('ancestor projects with identical names still have distinct short labels', async () => {
-  const roots = ['/tmp/alpha/repo', '/tmp/beta/repo'];
+  const roots = ['alpha', 'beta'].map(name => join('/tmp', name, 'repo'));
   const preview = read(...roots.map((root, index) => ({
     ...entry('notes', null), source: 'project', id: 'project/' + index + '/notes', workspace: 'repo',
     workspaceKey: createHash('sha256').update(root).digest('hex').slice(0, 24),
   })));
-  const result = await collectBotSkills(preview, [], roots.map(root => ({ path: root + '/app' })));
+  const result = await collectBotSkills(preview, [], roots.map(root => ({ path: join(root, 'app') })));
   assert.deepEqual(result.entries.map(row => row.workspace), ['alpha/repo', 'beta/repo']);
-  assert.ok(!JSON.stringify(result).includes('/tmp/'));
+  assert.ok(!JSON.stringify(result).includes('tmp'));
 });
 
 test('the same file retains its historical qualified name regardless of session order', async () => {

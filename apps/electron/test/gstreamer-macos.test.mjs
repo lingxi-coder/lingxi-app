@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { parseDylibDependencies, preflightMacGStreamerRuntime, relocateCerberoBuildPaths } from '../scripts/gstreamer-macos.mjs';
@@ -58,5 +58,5 @@ test('GStreamer preflight requires an SDK only for dynamic linkage', t => {
   dependency = '@rpath/libgstreamer-1.0.dylib';
   assert.throws(() => preflightMacGStreamerRuntime('/sample'), /LINGXI_GSTREAMER_SDK_MACOS/);
   process.env.LINGXI_GSTREAMER_SDK_MACOS = '/';
-  assert.deepEqual(preflightMacGStreamerRuntime('/sample'), { references: [dependency], sdkRoot: '/' });
+  assert.deepEqual(preflightMacGStreamerRuntime('/sample'), { references: [dependency], sdkRoot: resolve('/') });
 });

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { windowsPrivateStorage } from '../src/main/bots/windowsIsolation.js';
 import { readBotInput } from '../src/main/teams/historyArchive';
 import { TeamPrivateStore } from '../src/main/teams/privateStore';
 import type { ChatReadRequest, ChatSourceMessage } from '../../../packages/teams/chat-source';
@@ -59,7 +60,11 @@ test('interrupted 64+ MiB catch-up preserves originals, checks edits and deliver
     for (const name of files.filter(f => f.startsWith(type + '-')).sort((a, b) => Number(a.slice(2)) - Number(b.slice(2)))) {
       const bytes = await readFile(join(path, name)), rows: ChatSourceMessage[] = JSON.parse(bytes.toString());
       size += bytes.length;
-      assert.equal((await stat(join(path, name))).mode & 0o777, 0o600);
+      const page = join(path, name);
+      if (process.platform === 'win32') {
+        const info = await stat(page, { bigint: true });
+        assert.equal(windowsPrivateStorage(page, 'file'), info.dev + ':' + info.ino);
+      } else assert.equal((await stat(page)).mode & 0o777, 0o600);
       hash.update(createHash('sha256').update(bytes).digest());
       for (const message of rows) {
         if (type === 'm') { assert.equal(message.seq, next++); assert.equal(message.text, payload); }

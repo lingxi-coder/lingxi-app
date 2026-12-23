@@ -605,4 +605,13 @@ async function main() {
   trace('await host.dispose(); library.destroy();');
   process.stdout.write(JSON.stringify({ passed: true, library: true, backend: true, updates: true, grants: true, framework: Boolean(process.env.LINGXI_TEST_VITE_PROJECT) }) + '\n');
 }
-main().then(() => { trace('quitting completed fixture'); setTimeout(() => app.quit(), 20); }, async error => { console.error(error.stack ?? error); await host?.dispose().catch(() => undefined); app.exit(1); });
+main().then(() => { trace('quitting completed fixture'); setTimeout(() => app.quit(), 20); }, async error => {
+  // Error.stack alone loses the causes of a failed revoke/cleanup.
+  function report(cause: unknown): void {
+    console.error(cause instanceof Error ? cause.stack : String(cause));
+    if (cause instanceof AggregateError) for (const nested of cause.errors) report(nested);
+  }
+  report(error);
+  await host?.dispose().catch(() => undefined);
+  app.exit(1);
+});

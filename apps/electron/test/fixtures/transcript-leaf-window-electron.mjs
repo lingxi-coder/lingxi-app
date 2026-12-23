@@ -8,7 +8,7 @@ app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
   await app.whenReady();
-  const win = new BrowserWindow({ show: false, width: 1000, height: 760, webPreferences: { sandbox: true, backgroundThrottling: false } });
+  const win = new BrowserWindow({ show: false, useContentSize: true, width: 1000, height: 760, webPreferences: { sandbox: true, backgroundThrottling: false } });
   const run = code => win.webContents.executeJavaScript(code);
   const settle = () => delay(160);
   const wait = async (code, message) => {
@@ -77,6 +77,7 @@ async function main() {
     // Recycling never discards disclosure choices or the logical history.
     for (const fraction of [0, 0.2, 0.5, 0.8, 1]) {
       await run(`(() => { const s = document.querySelector('.desktop-stage'); s.scrollTop = (s.scrollHeight - s.clientHeight) * ${fraction}; })()`);
+      if (fraction !== 1) await waitForFixture(win.webContents, visibleLeaf);
       await settle(); await bounded();
       assert.ok(await run(visibleLeaf) || fraction === 1, `scroll fraction ${fraction} reveals real leaves`);
     }
@@ -98,12 +99,12 @@ async function main() {
       await run('document.querySelector(".desktop-stage").scrollTop += 8'); await settle();
     }
     assert.ok(Number.isFinite(beforeResize), 'the reading position has a real text range');
-    win.setSize(760, 760); await settle();
+    win.setContentSize(760, 760); await settle();
     const afterResize = await run('(() => { if (!window.leafReadingRange?.startContainer.isConnected) return null; return window.leafReadingRange.getBoundingClientRect().top - document.querySelector(".desktop-stage").getBoundingClientRect().top; })()');
     assert.ok(Number.isFinite(afterResize), 'resizing keeps the visible reasoning text mounted');
     const resizeDrift = Math.abs(afterResize - beforeResize);
     assert.ok(resizeDrift <= 2, `reasoning resize moved the reading character ${resizeDrift}px`);
-    win.setSize(1000, 760); await settle();
+    win.setContentSize(1000, 760); await settle();
     await reveal('tool-600');
     assert.equal(await run('document.querySelector("[data-transcript-leaf-id=tool-600] .tool-disclosure-trigger").getAttribute("aria-expanded")'), 'true');
     await run('document.querySelector(".transcript-activity-trigger").click()'); await settle();

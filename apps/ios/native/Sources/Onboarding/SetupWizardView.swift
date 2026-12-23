@@ -8,6 +8,10 @@ struct SetupWizardView: View {
     @Environment(AppState.self) private var app
     @Environment(\.theme) private var t
 
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var firstPresentation: TimeInterval?
+    #endif
+
     var body: some View {
         ZStack {
             t.windowBg.ignoresSafeArea()
@@ -43,6 +47,14 @@ struct SetupWizardView: View {
         .controlSize(.large)
         .tint(t.accent)
         .accessibilityIdentifier("onboarding.primaryAction")
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear {
+            if firstPresentation == nil, ProcessInfo.processInfo.environment["MEASURE_ONBOARDING"] == "1" {
+                firstPresentation = Date().timeIntervalSince1970
+            }
+        }
+        .accessibilityValue(Text(firstPresentation.map { String($0) } ?? ""))
+        #endif
         .padding(.horizontal, 30)
         .padding(.top, 14)
         .padding(.bottom, 16)

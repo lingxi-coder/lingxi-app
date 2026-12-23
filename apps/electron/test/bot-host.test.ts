@@ -241,7 +241,7 @@ test('the app\'s own data folder, and the Bots in it, cannot be added as a proje
   for (const place of places) {
     f.pickReturns(place);
     const selection = await f.call(CH_PROJECT_FOLDER_PICK);
-    assert.equal(selection.path, realpathSync(place));
+    assert.equal(selection.path, realpathSync.native(place));
     await assert.rejects(f.call(CH_PROJECT_CREATE, selection.id), /belongs to the app's own data/, place);
   }
   assert.deepEqual(f.settings.getPublic().projects, [f.project]);
@@ -262,7 +262,7 @@ test('which folders are the app\'s own data: all of userData but the folder the 
   const f = botFixture(t);
   rmSync(join(f.userData, 'settings.v1.json'));
   const settings = new SettingsStore(f.userData);
-  const real = realpathSync(f.userData);
+  const real = realpathSync.native(f.userData);
   assert.equal(settings.isAppDataFolder(real), true);
   assert.equal(settings.isAppDataFolder(join(real, 'logs')), true);
   assert.equal(settings.isAppDataFolder(join(real, 'bots')), true);
@@ -282,8 +282,8 @@ test('the app data is recognised when it is reached through a link', (t) => {
   symlinkSync(f.userData, link);
   rmSync(join(f.userData, 'settings.v1.json'));
   const settings = new SettingsStore(link);
-  assert.equal(settings.isAppDataFolder(realpathSync(join(link, 'bots'))), true);
-  assert.equal(settings.isAppDataFolder(realpathSync(f.folder('repo'))), false);
+  assert.equal(settings.isAppDataFolder(realpathSync.native(join(link, 'bots'))), true);
+  assert.equal(settings.isAppDataFolder(realpathSync.native(f.folder('repo'))), false);
 });
 
 // The routines of a Bot

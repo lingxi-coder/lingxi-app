@@ -28,7 +28,7 @@ def browser_fixture():
         raise RuntimeError("Unexpected existing browser or debug configuration")
     shell("am", "force-stop", CHROME)
     try:
-        shell(f"echo 'chrome --disable-fre --no-first-run --no-default-browser-check' > {FLAGS}")
+        shell(f"echo 'chrome --disable-fre --no-first-run --no-default-browser-check --force-renderer-accessibility' > {FLAGS}")
         shell("am", "set-debug-app", "--persistent", CHROME)
         probe_browser(shell)
         yield

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import { test as nodeTest, type TestContext } from 'node:test';
 import { applyRetiredTeamsData, inspectRetiredTeamsData, type RetiredTeamsCleanupPlan } from '../src/main/teams/retiredData';
 const id = 'a'.repeat(22), otherId = 'b'.repeat(22);
 function fixture(context: TestContext) {
@@ -21,6 +21,24 @@ function fixture(context: TestContext) {
 }
 function apply(root: string, plan = inspectRetiredTeamsData(root)) { return applyRetiredTeamsData(root, plan, { reviewedDigest: plan.digest, writersStopped: true }); }
 
+nodeTest('without POSIX ownership checks, inspection and even a confirmed cleanup fail before writes', context => {
+  const f = fixture(context), before = readFileSync(f.bot);
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'getuid');
+  if (descriptor) {
+    Object.defineProperty(process, 'getuid', { value: undefined, configurable: true });
+    context.after(() => { Object.defineProperty(process, 'getuid', descriptor); });
+  }
+  const forged: RetiredTeamsCleanupPlan = { schemaVersion: 1, userData: f.root, digest: '0'.repeat(64), actions: [] };
+  assert.throws(() => inspectRetiredTeamsData(f.root), /RETIRED_TEAMS_OWNER_CHECK_UNSUPPORTED/);
+  assert.throws(() => apply(f.root, forged), /RETIRED_TEAMS_OWNER_CHECK_UNSUPPORTED/);
+  assert.deepEqual(readFileSync(f.bot), before);
+  assert.equal(existsSync(join(f.root, '.teams-retired-cleanup.lock')), false);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'team-bot-host/old-owner/runtime/state.json'), 'utf8')), { pending: 'retired-run' });
+  f.assertPreserved();
+});
+
+// The offline mutation tests require POSIX UID, fchown and directory fsync.
+const test = process.getuid ? nodeTest : nodeTest.skip;
 test('dry-run reports exact retired root and field without changing data', context => {
   const f = fixture(context), before = readFileSync(f.bot), plan = inspectRetiredTeamsData(f.root);
   assert.deepEqual(plan.actions.map(a => [a.kind, a.relativePath]), [['delete_retired_host', 'team-bot-host'], ['remove_teams_field', `bots/${id}/bot.json`]]);

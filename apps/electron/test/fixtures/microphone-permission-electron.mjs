@@ -2,7 +2,7 @@
  * Electron driver for the microphone-permission round trip.
  *
  * Runs the PRODUCTION main-process reader (`src/main/microphoneAccess.ts`,
- * transpiled by the test into a temp directory and passed as argv) inside a
+ * transpiled by the test into a temp directory) inside a
  * real Electron main process, next to a direct read of
  * `systemPreferences.getMediaAccessStatus('microphone')` — so the test can
  * assert the production path agrees with the OS rather than assuming it.
@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
 const url = process.argv.find((argument) => argument.startsWith('http://'));
-const modulePath = process.argv.find((argument) => argument.endsWith('main/microphoneAccess.js'));
+const modulePath = process.env.LINGXI_TEST_MICROPHONE_MODULE;
 if (!url) throw new Error('fixture URL is required');
 if (!modulePath) throw new Error('the transpiled production microphoneAccess module path is required');
 

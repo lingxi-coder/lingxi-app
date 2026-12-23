@@ -861,12 +861,12 @@ test('failed terminal task journal write never publishes success or partial Chat
 
 test('task admission does not replay after a committed journal rename loses its acknowledgement', async t => {
   let executions = 0;
-  const { broker, options } = await fixture(t, { execute: async () => {
+  const { root, broker, options } = await fixture(t, { execute: async () => {
     executions++; return { result: { text: 'unexpected', attachments: [], messageId: 'unexpected' }, usage: { turns: 1 } };
   } });
   const original = fs.rename, input = runInput('ambiguous-admission');
   (fs as any).rename = async (from: unknown, to: unknown) => {
-    if (typeof to === 'string' && to.includes('/tasks/') && to.endsWith('.json')) {
+    if (typeof to === 'string' && dirname(to) === join(root, 'apps', principal.appId, 'agent', 'agui-v1', 'tasks') && to.endsWith('.json')) {
       await (original as any)(from, to);
       throw new Error('injected lost rename acknowledgement');
     }

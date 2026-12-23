@@ -53,6 +53,11 @@ struct LingxiCodeApp: App {
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["LINGXI_PROVIDER_ACCOUNT_COMPONENT_TEST"] == "1" {
                     ProviderAccountComponentTestFixture()
+                } else if IsolatedSimulatorTesting.enabled,
+                          ProcessInfo.processInfo.environment["NATIVE_UNIT_HOST"] == "1" {
+                    // Native unit fixtures own the process-wide iSH kernel.
+                    // A normal conversation here would claim its sandbox first.
+                    Color.clear
                 } else {
                     conversationRoot
                 }

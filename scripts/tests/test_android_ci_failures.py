@@ -33,3 +33,38 @@ class AndroidFailureTests(unittest.TestCase):
         detail.text = "at example.Other.run(CardTest.kt:7)\nat example.CardTest$1.invoke(CardTest.kt:8)"
         self.assertEqual(android_failure_location(detail, "example.CardTest"),
                          "java.lang.AssertionError at CardTest.kt:8")
+
+    def test_agent_browser_diagnostics_are_allowlisted(self):
+        case = "example.apps.LocalAppAgentAcceptanceTest"
+        detail = Element("failure", message="Browser-side acceptance failed: phase=R2, code=browser_, private")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=R2, category=browser_")
+        detail.set("message", "Agent gateway failed: method=agent.tasks.events, code=busy private")
+        self.assertEqual(android_failure_location(detail, case), "failure, operation=tasks.events, category=busy")
+        detail.set("message", "Agent gateway failed: method=agent.chats.private, code=private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+
+    def test_browser_timeout_discloses_only_a_known_phase(self):
+        case = "com.example.UnifiedLocalAppsAcceptanceTest"
+        detail = Element("failure", message="Browser fixture timed out at picker-ready: private page")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=picker-ready")
+        detail.set("message", "Browser fixture timed out at private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+
+    def test_guest_step_redacts_stderr_and_keeps_the_code(self):
+        case = "com.example.MobileLinuxProductAcceptanceTest"
+        detail = Element("failure", message="guest-stage=identity guest-reason=fork private expected:<0> but was:<2>")
+        self.assertEqual(android_failure_location(detail, case), "failure, exit=2, stage=identity, reason=fork")
+        for reason in ("fork-unsupported", "fork-resource", "fork-denied"):
+            detail.set("message", f"guest-stage=elevation guest-reason={reason} private")
+            self.assertEqual(android_failure_location(detail, case), f"failure, stage=elevation, reason={reason}")
+        detail.set("message", "guest-stage=identity guest-reason=fork-private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+        detail.set("message", "guest-stage=identity guest-reason=private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+
+    def test_scroll_phase_never_echoes_screen_contents(self):
+        case = "com.example.MobileScrollAcceptanceTest"
+        detail = Element("failure", message="MOBILE_SCROLL_TIMEOUT phase=directory-heavy-b stage=focus private")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=directory-heavy-b, stage=focus")
+        detail.set("message", "MOBILE_SCROLL_TIMEOUT phase=messages-400 stage=private")
+        self.assertEqual(android_failure_location(detail, case), "failure")

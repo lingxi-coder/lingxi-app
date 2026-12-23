@@ -1360,7 +1360,8 @@ class LocalAppAgentAcceptanceTest {
         }
         if (!response.optBoolean("ok")) {
             val failure = response.optJSONObject("error")
-            throw AppServiceException(failure?.optString("code") ?: "agent_error", failure?.optString("message") ?: response.toString())
+            val code = failure?.optString("code") ?: "agent_error"
+            throw AppServiceException(code, "Agent gateway failed: method=$method, code=$code")
         }
         return response.opt("value").takeUnless { it === JSONObject.NULL }
     }
@@ -1777,6 +1778,35 @@ class LocalAppAgentAcceptanceTest {
         }
     }
 
+    // CI reports only the exception class. Never attach a task, model output or credentials.
+    private class PhotoAttachmentFailure : AssertionError()
+    private class PhotoCapabilityFailure : AssertionError()
+    private class PhotoProviderAuthFailure : AssertionError()
+    private class PhotoTransportFailure : AssertionError()
+    private class PhotoRequestRejectedFailure : AssertionError()
+    private class PhotoInvalidResponseFailure : AssertionError()
+    private class PhotoMissingStructuredOutputFailure : AssertionError()
+    private class PhotoInvalidOutputFailure : AssertionError()
+    private class PhotoTaskFailure : AssertionError()
+
+    private fun assertPhotoSucceeded(task: JSONObject) {
+        if (task.optString("state") == "succeeded") return
+        throw when (task.optJSONObject("error")?.optString("code")) {
+            "invalid_attachments", "attachment_type_unsupported" -> PhotoAttachmentFailure()
+            "model_vision_unsupported", "model_structured_output_unsupported",
+            "model_capability_unsupported" -> PhotoCapabilityFailure()
+            "model_credentials_unavailable", "model_auth_failed",
+            "model_provider_http_401", "model_provider_http_403" -> PhotoProviderAuthFailure()
+            "model_transport_failed" -> PhotoTransportFailure()
+            "model_provider_http_400", "model_provider_http_413", "model_provider_http_422",
+            "model_invalid_request", "model_request_too_large" -> PhotoRequestRejectedFailure()
+            "model_invalid_response" -> PhotoInvalidResponseFailure()
+            "structured_output_missing" -> PhotoMissingStructuredOutputFailure()
+            "invalid_output", "structured_output_not_representable" -> PhotoInvalidOutputFailure()
+            else -> PhotoTaskFailure()
+        }
+    }
+
     /** Requires a real installed browser and a configured vision-capable model. */
     @Test fun externalBrowserFileTaskUsesPublicFileApi() = agentAcceptance(photo = true) {
         val apps = UnifiedLocalApps.get(context)
@@ -1811,11 +1841,14 @@ class LocalAppAgentAcceptanceTest {
                 await import('/__local_app_sdk.js');
                 phase='S';
                 bootstrap.globals={localApp:typeof window.localApp,bridge:typeof window.__lingxiLocalAppBridge,agui:typeof window.LingxiLocalAppAGUI,configuration:typeof window.__LINGXI_APP_CONFIGURATION__};
-                const bytes=Uint8Array.from(atob($quotedImage),c=>c.charCodeAt(0));
+                const originalBase64=$quotedImage;
+                const bytes=Uint8Array.from(atob(originalBase64),c=>c.charCodeAt(0));
                 const file=new File([bytes],'acceptance-photo.jpg',{type:'image/jpeg'});
                 const part=await localApp.agent.file(file);
                 phase='F';
+                // The SDK must preserve the file. Only the Runtime budgets it for the model.
                 if(part.type!=='image'||part.source?.type!=='data'||part.source?.mimeType!=='image/jpeg'||
+                   part.source.value!==originalBase64||
                    part.metadata?.['com.lingxi.localApp']?.filename!=='acceptance-photo.jpg'){
                   throw new Error('Invalid AG-UI File ContentPart.');
                 }
@@ -1952,7 +1985,7 @@ class LocalAppAgentAcceptanceTest {
                     }
                 }
                 val task = awaitTerminal(launch, listed!!.getString("runId"))
-                assertEquals(task.toString(), "succeeded", task.getString("state"))
+                assertPhotoSucceeded(task)
                 val trustedTask = apps.agentTasks(app.id, launch.run.revision).first { it.requestId == runId }
                 val usage = trustedTask.usage ?: error("Trusted native task usage is missing.")
                 assertTrue(usage.getLong("outputTokens") > 0)

@@ -785,13 +785,11 @@ final class ProviderRepositoryTests: XCTestCase {
     func testTheAnthropicPresetOnlyOffersCuratedModels() throws {
         let preset = try XCTUnwrap(Presets.llm.first(where: { $0.id == "anthropic" }))
         let curated: Set<String> = [
-            "claude-opus-5",
-            "claude-fable-5-1",
-            "claude-sonnet-5",
-            "claude-haiku-4-5",
+            "claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5",
+            "claude-fable-5-2", "claude-opus-5-5", "claude-haiku-5-5",
         ]
 
-        XCTAssertEqual(preset.models.first, "claude-opus-5",
+        XCTAssertEqual(preset.models.first, "claude-sonnet-5-6",
                        "must match traits::provider_default_model(\"anthropic\")")
         for model in preset.models {
             XCTAssertTrue(curated.contains(model), "\(model) is not curated by the engine")

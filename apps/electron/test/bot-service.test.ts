@@ -70,6 +70,7 @@ function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptio
   const catalogs = new Map<string, { configHome: string; sessions: ProjectSessionCatalogRow[]; environment: Record<string, string> }>();
   const service = new BotService({
     store: f.store,
+    platform: 'linux', // This fixture simulates installing and removing bwrap.
     sandbox: () => sandbox,
     runtimes,
     catalogFor: (configHome): BotCatalog => {

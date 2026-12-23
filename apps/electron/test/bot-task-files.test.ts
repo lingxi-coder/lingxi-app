@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertPrivateMode } from './private-file-permissions.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,7 +13,7 @@ import { resolveServerBin } from '../src/main/bridgeDiscovery.js';
 const TASK = 'Task000000000000000001';
 
 function setup(t: { after(fn: () => void): void }) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'lingxi-task-files-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-task-files-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const from = join(root, 'from');
   const to = join(root, 'to');
@@ -47,7 +48,7 @@ test('a file is copied into the inbox of the other workspace, hashed, under its 
     { name: 'notes (2).txt', path: `inbox/${TASK}/notes (2).txt`, size: 5, sha256: sha256('notes') },
   ]);
   assert.equal(readFileSync(join(s.to, 'inbox', TASK, 'report.csv'), 'utf8'), 'a,b\n1,2\n');
-  assert.equal(statSync(join(s.to, 'inbox', TASK, 'report.csv')).mode & 0o777, 0o600);
+  assertPrivateMode(join(s.to, 'inbox', TASK, 'report.csv'), 0o600);
   assert.equal(readFileSync(join(s.from, 'report.csv'), 'utf8'), 'a,b\n1,2\n', 'the original stays');
   const more = await transferFiles(s.from, ['report.csv'], s.to, TASK);
   assert.equal(more[0]!.name, 'report (2).csv', 'a name that is taken gets a number, also in a later call');
@@ -201,8 +202,10 @@ test('restart reconciles a published batch whose native receipt was lost', (t) =
 
 test('the name of a copy is one safe line', async (t) => {
   const s = setup(t);
-  s.write(join(s.from, 'tab\there.txt'), 'x');
-  const [copy] = await transferFiles(s.from, ['tab\there.txt'], s.to, TASK);
+  // Win32 rejects a literal tab in a filename. DEL is valid on both filesystems.
+  const unsafeName = process.platform === 'win32' ? 'tab\x7fhere.txt' : 'tab\there.txt';
+  s.write(join(s.from, unsafeName), 'x');
+  const [copy] = await transferFiles(s.from, [unsafeName], s.to, TASK);
   assert.equal(copy!.name, 'tabhere.txt');
   s.write(join(s.from, '.hidden'), 'x');
   assert.equal((await transferFiles(s.from, ['.hidden'], s.to, TASK))[0]!.name, '.hidden');

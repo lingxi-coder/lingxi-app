@@ -91,10 +91,17 @@ final class WorkspaceFilesUITests: XCTestCase {
         app.buttons["workspace.folder.note2.txt"].press(forDuration: 1)
         app.buttons["Export"].tap()
         func dismissPicker(returningTo control: XCUIElement) {
-            let cancel = app.buttons["Cancel"].firstMatch
-            XCTAssertTrue(cancel.waitForExistence(timeout: 8), app.debugDescription)
-            cancel.tap()
-            XCTAssertTrue(cancel.waitForNonExistence(timeout: 8), app.debugDescription)
+            let picker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 20), app.debugDescription)
+            let cancel = picker.buttons["Cancel"].firstMatch
+            if cancel.waitForExistence(timeout: 5) && cancel.isHittable {
+                cancel.tap()
+            } else {
+                // Recents can present as a sheet with no Cancel button.
+                let start = picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+                start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            }
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 10), app.debugDescription)
             XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
         }
         let actions = app.buttons["workspace.browser.actions"]

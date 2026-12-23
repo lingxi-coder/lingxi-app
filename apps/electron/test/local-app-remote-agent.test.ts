@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { LocalAppAgentBroker, type LocalAppAgentAuthorization } from '../src/main/local-apps/agentBroker.ts';
 
@@ -10,6 +10,10 @@ const model={providerId:'p',modelId:'m',label:'Model',canSelect:true,supportsAtt
 const authorization: LocalAppAgentAuthorization = {settings:{enabled:true,model,tools:[{id:'builtin:Read',kind:'builtin',name:'Read'}],skills:['extract-text'],background:false,maxTurns:20,timeoutMs:600000},requestedTools:['builtin:Read'],requestedSkills:['extract-text'],releaseRevision:1,releaseSourceDirectory:'/release',skillSpecs:[{id:'extract-text',path:'skills/extract-text/SKILL.md'}],releaseFiles:[{path:'skills/extract-text/SKILL.md',sha256:'a'.repeat(64),bytes:18,executable:false}],model};
 
 const chatCreation = (title: string) => ({ requestId: randomUUID(), title });
+
+const taskWrite = (path: string) => dirname(path).endsWith(join('/agent', 'agui-v1', 'tasks')) && path.endsWith('.tmp');
+const chatWrite = (path: string) => dirname(dirname(path)).endsWith(join('/agent', 'agui-v1', 'chats'))
+  && basename(path).startsWith('chat.json.') && path.endsWith('.tmp');
 
 // Durable Agent writes use FileHandle.writeFile, followed by fsync and a
 // beforeCommit authorization check. Gate that real write, before rename.
@@ -251,7 +255,7 @@ test('app withdrawal before task commit prevents durable admission', async t => 
   const gate=new Promise<void>(resolve=>{release=resolve;}), waiting=new Promise<void>(resolve=>{entered=resolve;});
   t.after(async()=>{release();await broker.dispose();await fs.rm(root,{recursive:true,force:true});});
   await broker.initialize();
-  const restore=holdAgentWrites(path=>path.includes('/agent/agui-v1/tasks/') && path.endsWith('.tmp'),async()=>{entered();await gate;});
+  const restore=holdAgentWrites(taskWrite,async()=>{entered();await gate;});
   try {
     const input=JSON.parse(readFileSync(new URL('../vendor/local-app-agui/spec/fixtures/run-agent-input.ag-ui-1.0.3.json',import.meta.url),'utf8'));
     const pending=assert.rejects(broker.run(owner,input,new AbortController().signal));
@@ -269,7 +273,7 @@ test('app withdrawal before chat rename cancels creation and archive', async t =
   await broker.initialize();
   let release!:()=>void, entered!:()=>void, gate:Promise<void>, waiting:Promise<void>;
   const block=()=>{gate=new Promise<void>(resolve=>{release=resolve;});waiting=new Promise<void>(resolve=>{entered=resolve;});};
-  let restore=holdAgentWrites(path=>path.includes('/agent/agui-v1/chats/') && path.includes('/chat.json.') && path.endsWith('.tmp'),async()=>{entered();await gate;});
+  let restore=holdAgentWrites(chatWrite,async()=>{entered();await gate;});
   try {
     block();const creation=assert.rejects(broker.createChat(owner,chatCreation('Revoked')));
     await waiting!;const creatingCancellation=broker.cancelApp(owner.appId);release();await Promise.all([creatingCancellation,creation]);
@@ -277,7 +281,7 @@ test('app withdrawal before chat rename cancels creation and archive', async t =
     assert.deepEqual(await fs.readdir(join(root,'apps',owner.appId,'agent','agui-v1','chats')),[]);
     restore();
     const chat=await broker.createChat(owner,chatCreation('Keep'));
-    block();restore=holdAgentWrites(path=>path.includes('/chat.json.') && path.endsWith('.tmp'),async()=>{entered();await gate;});
+    block();restore=holdAgentWrites(chatWrite,async()=>{entered();await gate;});
     const archive=assert.rejects(broker.archiveChat(owner,chat.chatId));
     await waiting!;const archiveCancellation=broker.cancelApp(owner.appId);release();await Promise.all([archiveCancellation,archive]);
     assert.equal((await broker.getChat(owner,chat.chatId)).archived,false);
@@ -291,7 +295,7 @@ test('broker shutdown aborts pending and future mutations before commit', async 
   const chat=await broker.createChat(owner,chatCreation('Keep'));
   let releaseWrite!:()=>void, writeEntered!:()=>void;
   const writeGate=new Promise<void>(resolve=>{releaseWrite=resolve;}), writing=new Promise<void>(resolve=>{writeEntered=resolve;});
-  const restore=holdAgentWrites(path=>path.includes('/agent/agui-v1/chats/') && path.includes('/chat.json.') && path.endsWith('.tmp'),async()=>{writeEntered();await writeGate;});
+  const restore=holdAgentWrites(chatWrite,async()=>{writeEntered();await writeGate;});
   t.after(async()=>{releaseWrite();restore();await broker.dispose();await fs.rm(root,{recursive:true,force:true});});
   const create=assert.rejects(broker.createChat(owner,chatCreation('Revoked')));await writing;
   const archive=assert.rejects(broker.archiveChat(owner,chat.chatId));
@@ -330,7 +334,7 @@ for (const kind of ['admission', 'chat creation'] as const) {
     await broker.initialize();
     let release!:()=>void, entered!:()=>void;
     const gate=new Promise<void>(resolve=>{release=resolve;}), waiting=new Promise<void>(resolve=>{entered=resolve;});
-    const restore=holdAgentWrites(path=>path.endsWith('.tmp') && (kind==='admission' ? path.includes('/agent/agui-v1/tasks/') : path.includes('/agent/agui-v1/chats/') && path.includes('/chat.json.')),async()=>{entered();await gate;});
+    const restore=holdAgentWrites(kind==='admission' ? taskWrite : chatWrite,async()=>{entered();await gate;});
     t.after(async()=>{release();restore();await broker.dispose();await fs.rm(root,{recursive:true,force:true});});
     const input=JSON.parse(readFileSync(new URL('../vendor/local-app-agui/spec/fixtures/run-agent-input.ag-ui-1.0.3.json',import.meta.url),'utf8'));
     const rejected=assert.rejects(kind==='admission' ? broker.run(owner,input) : broker.createChat(owner,chatCreation('Revoked')));
@@ -523,7 +527,9 @@ for (const revokedBy of ['session', 'app'] as const) {
   });
 }
 
-for (const failureAt of ['rename', 'directory-sync'] as const) {
+const deletionFaults = ['rename', 'rename-ack'];
+if (process.platform !== 'win32') deletionFaults.push('directory-sync');
+for (const failureAt of deletionFaults) {
   test(`Chat deletion remains uncertain when dispatched ${failureAt} fails despite revocation`, { timeout: 10_000 }, async t => {
     const root = await fs.mkdtemp(join(tmpdir(), 'remote-delete-dispatched-'));
     const owner = { appId: `a${'1'.repeat(32)}`, releaseDigest: '1'.repeat(64), invocationId: 'run', remoteSessionId: 's'.repeat(43) };
@@ -540,11 +546,12 @@ for (const failureAt of ['rename', 'directory-sync'] as const) {
     const directory = join(root, 'apps', owner.appId, 'agent', 'agui-v1', 'chats', original.chatId), target = join(directory, 'chat.json');
     const before = await fs.readFile(target, 'utf8');
     await fs.writeFile(join(directory, 'assets', 'preserve-until-confirmed'), 'private Chat asset');
-    if (failureAt === 'rename') {
+    if (failureAt !== 'directory-sync') {
       writable.rename = async (...args: any[]) => {
         if (args[1] !== target) return rename(...args);
-        // The durable writer has crossed its dispatch boundary. A rejection
-        // from this operation is not evidence that the prior guard rejected it.
+        // Lose the acknowledgement of a real committed rename even on
+        // Windows, where the writer cannot fsync a directory.
+        if (failureAt === 'rename-ack') await rename(...args);
         entered(); await gate; throw new Error('injected rename completion unavailable');
       };
     } else {
@@ -569,7 +576,7 @@ for (const failureAt of ['rename', 'directory-sync'] as const) {
     assert.equal(outcome.error?.code, 'chat_storage_uncertain');
     const onDisk = await fs.readFile(target, 'utf8');
     if (failureAt === 'rename') assert.equal(onDisk, before);
-    else assert.equal(JSON.parse(onDisk).deleted, true, 'the real rename committed before its directory sync acknowledgement failed');
+    else assert.equal(JSON.parse(onDisk).deleted, true, 'the real rename committed before acknowledgement failed');
     assert.equal(await fs.readFile(join(directory, 'assets', 'preserve-until-confirmed'), 'utf8'), 'private Chat asset');
     await assert.rejects(broker.getChat(reauthorized, original.chatId), { code: 'chat_storage_uncertain' });
     await assert.rejects(broker.chatCreationStatus(reauthorized, creation), { code: 'chat_storage_uncertain' });

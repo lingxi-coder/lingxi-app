@@ -208,10 +208,12 @@ test('the body must be JSON, and not too large', async (t) => {
   assert.equal((await send(s.port, { token: s.token, headers: { 'Content-Type': 'Application/JSON; charset=utf-8' }, body: ping(0) })).status, 200);
   const exact = ping(0).length;
   assert.equal((await rpc(s.port, s.token, JSON.parse(ping(1024 - exact - 11)))).status, 200, 'a body at the limit is read');
-  const big = await send(s.port, { token: s.token, headers: JSON_HEADERS, body: ping(2000) });
+  const big = await send(s.port, { token: s.token, headers: { ...JSON_HEADERS, 'Content-Length': String(Buffer.byteLength(ping(2000))) }, body: ping(2000) });
   assert.equal(big.status, 413);
   const huge = await send(s.port, { token: s.token, headers: { ...JSON_HEADERS, 'Transfer-Encoding': 'chunked' }, body: ping(200_000) });
   assert.equal(huge.status, 413, 'also when the size is not declared');
+  assert.equal(huge.headers.connection, 'close');
+  assert.equal(huge.text, 'Request too large');
   assert.equal((await rpc(s.port, s.token, { jsonrpc: '2.0', id: 2, method: 'ping' })).status, 200, 'and the router carries on');
 });
 

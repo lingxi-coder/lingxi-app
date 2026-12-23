@@ -9,7 +9,7 @@ import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
 
 test('rename retains the captured active writer across the dialog and rejects a replaced source', async () => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'lingxi-rename-')));
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-rename-')));
   const settings = new SettingsStore(join(directory, 'settings'));
   settings.addProject(directory);
   const sessionId = '11111111-2222-4333-8444-555555555555';
@@ -124,7 +124,7 @@ test('rename retains the captured active writer across the dialog and rejects a 
 });
 
 test('renderer navigation during source capture releases the lease and returns no token', async () => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'lingxi-metadata-navigation-')));
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-metadata-navigation-')));
   const settings = new SettingsStore(join(directory, 'settings')); settings.addProject(directory);
   const sessionId = '11111111-2222-4333-8444-555555555555';
   await settings.conversationSpaces.register({ projectPath: directory, projectId: directory, sessionId, mode: 'code' });
@@ -159,7 +159,7 @@ test('renderer navigation during source capture releases the lease and returns n
 });
 
 test('dispose during an internal source capture releases the lease and publishes no token', async () => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'lingxi-metadata-dispose-')));
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-metadata-dispose-')));
   const settings = new SettingsStore(join(directory, 'settings')); settings.addProject(directory);
   const sessionId = '11111111-2222-4333-8444-555555555555';
   await settings.conversationSpaces.register({ projectPath: directory, projectId: directory, sessionId, mode: 'code' });
@@ -189,7 +189,7 @@ test('dispose during an internal source capture releases the lease and publishes
 });
 
 test('metadata release waits for admitted writes and retries the same receipt', async () => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'lingxi-metadata-release-')));
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-metadata-release-')));
   const settings = new SettingsStore(join(directory, 'settings')); settings.addProject(directory);
   const sessionId = '11111111-2222-4333-8444-555555555555';
   await settings.conversationSpaces.register({ projectPath: directory, projectId: directory, sessionId, mode: 'code' });

@@ -37,7 +37,8 @@ try {
   await setDraft('');
   await until(shown);
   await show('提交修改', 2);
-  await until(shown);
+  // The previous suggestion is still visible until React commits this turn.
+  await until(`document.querySelector('.composer-prompt-suggestion')?.textContent.includes('提交修改')`);
   await press('Right');
   await until(`document.querySelector('[aria-label="Prompt"]').textContent === '提交修改'`);
   await setDraft('');

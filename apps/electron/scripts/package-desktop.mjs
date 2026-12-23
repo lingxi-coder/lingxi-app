@@ -20,6 +20,7 @@ import {
   APP_NAME,
   BUNDLE_ID,
   binaryArchitectures,
+  macBinaryArchitecture,
   bridgeClientFingerprint,
   commandAvailable,
   copyElectronApp,
@@ -47,6 +48,7 @@ import {
   BROKER_RESOURCE_DIRNAME,
   buildCredentialBrokerResources,
   signBinary,
+  signTestElectronFrameworks,
 } from './credential-broker.mjs';
 import { writeProtocolRegistration } from './protocol-registration.mjs';
 import { stageIm, prepareIm } from './stage-im.mjs';
@@ -79,8 +81,9 @@ function assertBinaryArchitecture(path, target, label) {
   }
   if (target.platform === 'darwin') {
     const architectures = binaryArchitectures(path);
-    if (!architectures.includes(target.arch)) {
-      throw new Error(`${label} has ${architectures.join(', ') || 'unknown'}; ${target.arch} is required`);
+    const required = macBinaryArchitecture(target.arch);
+    if (!architectures.includes(required)) {
+      throw new Error(`${label} has ${architectures.join(', ') || 'unknown'}; ${required} is required`);
     }
     return;
   }
@@ -156,6 +159,8 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   assertBinaryArchitecture(sourceExecutable, paths, 'Electron runtime');
   copyElectronApp(electronApp, paths.payloadRoot);
   const contents = join(paths.payloadRoot, 'Contents');
+  if (!commandAvailable('/usr/bin/codesign')) throw new Error('codesign is required for macOS package tests');
+  signTestElectronFrameworks(join(contents, 'Frameworks'));
   const resources = join(contents, 'Resources');
   rmSync(join(resources, 'default_app.asar'), { force: true });
   await createRuntimeAsar(resources, metadata);
@@ -166,7 +171,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   copyFileSync(sidecar, packagedSidecar);
   stageIm(resources);
   chmodSync(packagedSidecar, 0o755);
-  prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), paths.arch === 'arm64' ? 'arm64' : 'x86_64');
+  prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), macBinaryArchitecture(paths.arch));
   const packagedModCompiler = stageModBun(resources, modCompiler);
   const brokerResourceRoot = join(resources, BROKER_RESOURCE_DIRNAME);
   buildCredentialBrokerResources(brokerResourceRoot, {
@@ -181,7 +186,6 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   rewriteInfoPlist(join(contents, 'Info.plist'), metadata.version);
   assertBinaryArchitecture(executable, paths, `${APP_NAME} executable`);
   assertBinaryArchitecture(packagedSidecar, paths, 'packaged bridge-server sidecar');
-  if (!commandAvailable('/usr/bin/codesign')) throw new Error('codesign is required for macOS package tests');
   signBinary(packagedSidecar, '-', BRIDGE_SERVER_IDENTIFIER);
   const cliName = 'lingxi-cli';
   signBinary(join(binDir, cliName), '-', `${BUNDLE_ID}.${cliName}`);

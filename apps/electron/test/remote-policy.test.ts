@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,7 +21,6 @@ function withDirectory(run: (directory: string) => void): void {
   try {
     run(directory);
   } finally {
-    chmodSync(directory, 0o700);
     rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -93,15 +92,12 @@ test('when the file cannot be written the switch stays as it was and the caller 
   withDirectory((directory) => {
     const store = storeIn(directory);
     store.setRemoteSession(ref(SESSION_A), true);
-    chmodSync(directory, 0o500);
-    try {
-      assert.throws(() => store.setRemoteSession(ref(SESSION_B), true));
-      assert.throws(() => store.setRemoteControlAtStartup(true));
-      assert.deepEqual(store.getRemoteSessions(), [ref(SESSION_A)]);
-      assert.equal(store.getRemoteControlAtStartup(), false);
-    } finally {
-      chmodSync(directory, 0o700);
-    }
+    // Block the atomic save on every filesystem, including Windows and root-owned CI.
+    mkdirSync(join(directory, 'settings.v1.json.tmp'));
+    assert.throws(() => store.setRemoteSession(ref(SESSION_B), true));
+    assert.throws(() => store.setRemoteControlAtStartup(true));
+    assert.deepEqual(store.getRemoteSessions(), [ref(SESSION_A)]);
+    assert.equal(store.getRemoteControlAtStartup(), false);
   });
 });
 
@@ -146,7 +142,7 @@ function managedPolicy(files: Record<string, string | Error>, now: { t: number }
 
 test('only disableRemoteControl: true in the managed file vetoes Remote Control; anything doubtful does not', () => {
   const now = { t: 0 };
-  const path = '/managed/managed-settings.json';
+  const path = join('/managed', 'managed-settings.json');
   const cases: Array<[string | Error | undefined, boolean]> = [
     ['{"disableRemoteControl":true}', true],
     ['{"disableRemoteControl":false}', false],
@@ -168,16 +164,17 @@ test('only disableRemoteControl: true in the managed file vetoes Remote Control;
 
 test('the managed file is read again after five seconds, or at once by recheck, which tells the listeners', () => {
   const now = { t: 0 };
-  const files: Record<string, string> = { '/managed/managed-settings.json': '{}' };
+  const path = join('/managed', 'managed-settings.json');
+  const files: Record<string, string> = { [path]: '{}' };
   const policy = managedPolicy(files, now);
   let heard = 0;
   policy.onChange(() => { heard += 1; });
   assert.equal(policy.allows(), true);
-  files['/managed/managed-settings.json'] = '{"disableRemoteControl":true}';
+  files[path] = '{"disableRemoteControl":true}';
   assert.equal(policy.allows(), true, 'cached');
   now.t = 5_000;
   assert.equal(policy.allows(), false);
-  files['/managed/managed-settings.json'] = '{}';
+  files[path] = '{}';
   assert.equal(policy.recheck(), true);
   assert.equal(policy.allows(), true);
   assert.equal(heard, 1);

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { assertPrivateMode } from './private-file-permissions.js';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { DelegationError, type DelegationErrorCode } from '../src/main/bots/routerTools.js';
@@ -63,7 +64,7 @@ test('a task goes to a Bot that accepts it: the work starts in a new session of 
   assert.equal(record.parent_task_id, undefined);
   assert.equal(record.goal, 'Summarise the quarterly report.');
   const file = join(s.store.tasksDir(Bob.bot_id), `${task.task_id}.json`);
-  assert.equal(statSync(file).mode & 0o777, 0o600, 'private');
+  assertPrivateMode(file, 0o600);
   assert.equal(parseTask(readFileSync(file, 'utf8'), task.task_id, Bob.bot_id).goal, record.goal, 'under the receiving Bot, in a record that reads back');
   assert.equal(existsSync(s.store.tasksDir(Alice.bot_id)), false, 'nothing is kept under the sender');
 });

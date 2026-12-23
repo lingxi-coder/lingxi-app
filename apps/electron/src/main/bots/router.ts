@@ -251,7 +251,9 @@ export class BotRouter {
       body = await readBody(request, this.maxRequestBytes);
     } catch (error) {
       if (error instanceof RequestTooLarge) {
-        response.once('finish', () => request.destroy());
+        // A hard reset with unread data can discard the 413 on Windows.
+        // Discard further chunks without buffering and let HTTP close after the response.
+        request.resume();
         reply(response, 413, 'Request too large', { Connection: 'close' });
         return;
       }

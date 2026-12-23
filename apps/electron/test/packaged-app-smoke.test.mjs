@@ -323,7 +323,7 @@ test('packaged profile maps the fixture workspace into the current Code space', 
   const home = temporaryDirectory();
   const workspace = join(home, 'workspace');
   mkdirSync(workspace);
-  const canonical = realpathSync(workspace);
+  const canonical = realpathSync.native(workspace);
   const paths = runtimePathsForHome(home);
   mkdirSync(paths.userDataDir, { recursive: true });
   writeFileSync(join(paths.userDataDir, 'conversation-spaces.v2.json'), JSON.stringify(createPackagedConversationSpaces({ workspace })));

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setDirectoryPublic } from './teams-storage-permissions.js';
+import { assertPrivateMode } from './private-file-permissions.js';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import type { ChildProcess } from 'node:child_process';
 
@@ -16,6 +19,10 @@ const UID = 'user-1';
 const PASSWORD = 'S3cr3t pw "quoted" \\ # end';
 const HOST_KEY = 'A'.repeat(87);
 const BIN = '/opt/lingxi-data';
+
+function fixtureSocket(directory: string, name: string): string {
+  return process.platform === 'win32' ? '\\\\.\\pipe\\lingxi-test-' + randomUUID() : join(directory, name);
+}
 
 /** A short directory: a socket path has 103 bytes. */
 function shortDirectory(prefix: string): string { return mkdtempSync(join(tmpdir(), prefix)); }
@@ -307,8 +314,8 @@ test('adding a provider writes the keychain item and a private registry file, ch
   const [file] = readdirSync(r.registry());
   const provider = file!.replace(/\.json$/u, '');
   assert.match(provider, /^p[A-Za-z0-9_-]{16}$/u);
-  assert.equal(statSync(r.registry()).mode & 0o777, 0o700);
-  assert.equal(statSync(join(r.registry(), file!)).mode & 0o777, 0o600);
+  assertPrivateMode(r.registry(), 0o700);
+  assertPrivateMode(join(r.registry(), file!), 0o600);
   assert.deepEqual(JSON.parse(readFileSync(join(r.registry(), file!), 'utf8')), {
     provider, owner: UID, kind: 'postgres', connection: { dsn: { keychain: { service: `com.lingxi.data.${provider}`, account: 'dsn' } } },
   });
@@ -342,7 +349,7 @@ test('a credential is in no argument list, no registry file, no request to the s
   assert.ok(!everything(r).includes('id-token-value'));
   const token = r.spawned[0]![r.spawned[0]!.indexOf('--auth-file') + 1]!;
   assert.equal(readFileSync(token, 'utf8'), 'id-token-value');
-  assert.equal(statSync(token).mode & 0o777, 0o600);
+  assertPrivateMode(token, 0o600);
 });
 
 test('adding object storage writes both keys to the keychain and none of them to the registry file, the request or the answer', async t => {
@@ -555,7 +562,10 @@ test('the host is started once with a short socket, the gateway endpoint and a t
   assert.equal(flag('--endpoint'), 'https://gateway.example/v1/teams/datasets');
   assert.equal(flag('--host-key-file'), join(r.userData, 'host.key'));
   assert.ok(Buffer.byteLength(flag('--socket')) < 103);
-  assert.equal(statSync(join(flag('--socket'), '..')).mode & 0o777, 0o700);
+  const base = dirname(flag('--auth-file'));
+  if (process.platform === 'win32') assert.ok(flag('--socket').startsWith('\\\\.\\pipe\\lingxi-data-'));
+  else assert.equal(flag('--socket'), join(base, 'h.sock'));
+  assertPrivateMode(base, 0o700);
   assert.equal(flag('--registry'), r.registry());
   assert.equal(r.argv.filter(call => call[1] === 'host-key').length, 0, 'the host key is not asked for until a provider is registered');
   await r.providers.execute(UID, { action: 'add', name: 'Shop', connection: { kind: 'mysql', host: 'db.example.com', database: 'shop', user: 'ana', password: 'pw' } });
@@ -563,7 +573,6 @@ test('the host is started once with a short socket, the gateway endpoint and a t
   assert.equal(r.spawned.length, 1, 'one host per account');
   assert.equal(r.argv.filter(call => call[1] === 'host-key').length, 1, 'the host key is asked for once');
   // Sign-out: the host is stopped and its directory is gone.
-  const base = join(flag('--socket'), '..');
   r.context = undefined;
   r.changed();
   await new Promise(resolve => setTimeout(resolve, 200));
@@ -622,7 +631,7 @@ test('the token file is replaced whole, never half written', async t => {
 test('a request is one JSON line and the reply is one JSON line, whole however it arrives', async t => {
   const directory = shortDirectory('lds-');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const fake = new FakeSocket(join(directory, 's.sock'), command => ({ echoed: command.cmd, relation: command.relation }), true);
+  const fake = new FakeSocket(fixtureSocket(directory, 's.sock'), command => ({ echoed: command.cmd, relation: command.relation }), true);
   await fake.listen();
   t.after(() => fake.close());
   const result = await socketRequest(fake.path, { cmd: 'query', provider: 'p1', relation: { namespace: 'main', table: 'orders' }, query: { limit: 5 } });
@@ -636,9 +645,9 @@ test('an error of the host is its code in capitals, an unreadable or foreign rep
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   let reply = '';
   const server = createServer(socket => { socket.on('error', () => undefined); socket.on('data', () => { if (reply) socket.write(reply); else socket.end(); }); });
-  await new Promise<void>(resolve => server.listen(join(directory, 'r.sock'), resolve));
+  const path = fixtureSocket(directory, 'r.sock');
+  await new Promise<void>(resolve => server.listen(path, resolve));
   t.after(() => { server.close(); });
-  const path = join(directory, 'r.sock');
   const failure = async (line: string) => { reply = line; return socketRequest(path, { cmd: 'status' }, 2000).then(() => 'ok', (error: Error) => error.message); };
   assert.equal(await failure('{"id":null,"error":{"code":"unknown_provider"}}\n'), 'PROVIDER_NOT_FOUND');
   assert.equal(await failure('{"id":null,"error":{"code":"provider_unreachable","message":"password=hunter2"}}\n'), 'PROVIDER_UNREACHABLE');
@@ -647,7 +656,7 @@ test('an error of the host is its code in capitals, an unreadable or foreign rep
   assert.equal(await failure('{"id":999999,"result":{}}\n'), 'DATA_UNAVAILABLE', 'a reply to another request');
   reply = '';
   assert.equal(await socketRequest(path, { cmd: 'status' }, 2000).then(() => 'ok', (error: Error) => error.message), 'DATA_HOST_UNAVAILABLE');
-  assert.equal(await socketRequest(join(directory, 'nothing.sock'), { cmd: 'status' }, 2000).then(() => 'ok', (error: Error) => error.message), 'DATA_HOST_UNAVAILABLE');
+  assert.equal(await socketRequest(fixtureSocket(directory, 'nothing.sock'), { cmd: 'status' }, 2000).then(() => 'ok', (error: Error) => error.message), 'DATA_HOST_UNAVAILABLE');
   await assert.rejects(socketRequest(path, { cmd: 'query', pad: 'x'.repeat(1 << 20) }), /INVALID_INPUT/u, 'a request over 1 MiB is not sent');
 });
 
@@ -859,13 +868,18 @@ test('the keychain is written through standard input: the credential is in no ar
 test('a registry directory that is a link or too open is made safe or refused', async t => {
   const r = rig(t);
   await r.providers.execute(UID, { action: 'add', name: 'n', connection: { kind: 'mysql', host: 'db.example.com', database: 'd', user: 'u', password: 'p' } });
-  chmodSync(r.registry(), 0o755);
-  await r.providers.execute(UID, { action: 'add', name: 'm', connection: { kind: 'mysql', host: 'db.example.com', database: 'd', user: 'u', password: 'p' } });
-  assert.equal(statSync(r.registry()).mode & 0o777, 0o700);
+  const directory = r.registry();
+  setDirectoryPublic(directory, true);
+  const add = () => r.providers.execute(UID, { action: 'add', name: 'm', connection: { kind: 'mysql', host: 'db.example.com', database: 'd', user: 'u', password: 'p' } });
+  if (process.platform === 'win32') {
+    try { await assert.rejects(add(), /DATA_HOST_UNAVAILABLE/u); }
+    finally { setDirectoryPublic(directory, false); }
+  } else await add();
+  assertPrivateMode(r.registry(), 0o700);
   mkdirSync(join(r.userData, 'elsewhere'));
-  const name = r.registry().split('/').at(-1)!;
+  const name = basename(r.registry());
   rmSync(r.registry(), { recursive: true });
-  symlinkSync(join(r.userData, 'elsewhere'), join(r.userData, 'data-providers', name));
+  symlinkSync(join(r.userData, 'elsewhere'), join(r.userData, 'data-providers', name), 'dir');
   await assert.rejects(r.providers.execute(UID, { action: 'add', name: 'k', connection: { kind: 'mysql', host: 'db.example.com', database: 'd', user: 'u', password: 'p' } }), /DATA_HOST_UNAVAILABLE/u);
 });
 

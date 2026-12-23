@@ -1,3 +1,4 @@
+import { windowsPrivateStorage } from '../bots/windowsIsolation.js';
 import { mapLimited } from './mapLimited.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import { constants as fsConstants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection, isIP } from 'node:net';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join, posix } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { z } from 'zod';
 import type { BrowserWindow } from 'electron';
@@ -56,9 +57,9 @@ export interface PackagedApp { isPackaged: boolean; resourcesPath: string }
  */
 export function dataBinary(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, app?: PackagedApp): string | undefined {
   if (platform !== 'darwin') return undefined;
-  if (app?.isPackaged) return join(app.resourcesPath, 'bin', 'lingxi-data');
+  if (app?.isPackaged) return posix.join(app.resourcesPath, 'bin', 'lingxi-data');
   const bin = env.LINGXI_DATA_BIN;
-  return bin && isAbsolute(bin) ? bin : undefined;
+  return bin && posix.isAbsolute(bin) ? bin : undefined;
 }
 
 export interface RunResult { code: number | null; stdout: string; timedOut: boolean }
@@ -431,6 +432,11 @@ async function writeAtomic(path: string, text: string): Promise<void> {
 
 /** A directory that only this user can use; a symbolic link, another owner or a loose mode is refused. */
 async function privateDirectory(path: string): Promise<void> {
+  if (process.platform === 'win32') {
+    try { windowsPrivateStorage(path, 'create'); }
+    catch { throw new DataProviderError('DATA_HOST_UNAVAILABLE'); }
+    return;
+  }
   await mkdir(path, { recursive: true, mode: 0o700 });
   const entry = await lstat(path);
   const uid = process.getuid?.();
@@ -938,7 +944,8 @@ export class DataProviders {
       await this.stop();
       const root = this.options.runtimeRoot ?? tmpdir();
       const base = join(root, 'ld-' + createHash('sha256').update(`${this.options.userData}\n${context.uid}`).digest('hex').slice(0, 10));
-      const socket = join(base, 'h.sock');
+      // The shipped host is macOS-only. Injected hosts use Node's native IPC transport.
+      const socket = process.platform === 'win32' ? '\\\\.\\pipe\\lingxi-data-' + randomUUID() : join(base, 'h.sock');
       if (Buffer.byteLength(socket) > 103) throw new DataProviderError('DATA_HOST_UNAVAILABLE');
       await privateDirectory(base);
       const session: Session = { uid: context.uid, epoch: context.epoch, base, socket, authFile: join(base, 'token'),

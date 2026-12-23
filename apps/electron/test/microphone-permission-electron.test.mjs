@@ -77,14 +77,15 @@ test('the voice page reads the real OS microphone grant, not the page permission
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
     const fixtureUrl = `http://127.0.0.1:${address.port}/microphone-permission-fixture.html`;
-    child = spawn(process.execPath, [
-      electronBinary,
-      electronDriver,
-      fixtureUrl,
-      join(transpiledRoot, 'main/microphoneAccess.js'),
-    ], {
+    // Electron on Windows rejects a positional argument following a URL.
+    // Keep the fixture URL last and pass the compiled reader separately.
+    child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
       cwd: electronRoot,
-      env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: temporaryUserData },
+      env: {
+        ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
+        LINGXI_TEST_USER_DATA: temporaryUserData,
+        LINGXI_TEST_MICROPHONE_MODULE: join(transpiledRoot, 'main/microphoneAccess.js'),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', (chunk) => childOutput.push(String(chunk)));

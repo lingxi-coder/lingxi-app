@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { assertPrivateMode } from './private-file-permissions.js';
 import { b64uDecode, idFromKey, signBytes, utf8Encode, verifyBytes } from '@lingxi/bridge-client/remote';
 
 import {
@@ -103,8 +104,8 @@ test('without a broker the key is written encrypted, atomically and readable by 
     const onDisk = await readFile(path, 'utf8');
     assert.ok(!onDisk.includes('top-secret-key-material'), 'the file must not hold the key in the clear');
     assert.deepEqual(await readdir(join(directory, 'remote-control')), ['host-key.enc'], 'no temporary file is left behind');
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
-    assert.equal((await stat(join(directory, 'remote-control'))).mode & 0o777, 0o700);
+    assertPrivateMode(path, 0o600);
+    assertPrivateMode(join(directory, 'remote-control'), 0o700);
     assert.equal(await store.read(), 'top-secret-key-material');
 
     await store.write('replacement');

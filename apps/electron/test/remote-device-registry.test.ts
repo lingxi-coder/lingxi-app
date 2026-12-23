@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { assertPrivateMode } from './private-file-permissions.js';
 import { ManualClock, b64uEncode, randomBytes, randomId } from '@lingxi/bridge-client/remote';
 
 import { DeviceRegistry, type ApprovedDeviceInput } from '../src/main/remoteControl/deviceRegistry.js';
@@ -83,8 +84,8 @@ test('approved devices survive a restart, in a file only the user can read', asy
     assert.equal(saved.version, 1);
     assert.deepEqual(Object.keys(saved.users), ['uid-1']);
     assert.equal(saved.users['uid-1']!.length, 1);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
-    assert.equal((await stat(join(directory, 'remote-control'))).mode & 0o777, 0o700);
+    assertPrivateMode(path, 0o600);
+    assertPrivateMode(join(directory, 'remote-control'), 0o700);
     assert.deepEqual(await readdir(join(directory, 'remote-control')), ['devices.json'], 'no temporary file is left behind');
 
     second.revoke('uid-1', phone.device_id);

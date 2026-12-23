@@ -9,7 +9,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function main() {
   await app.whenReady();
-  const win = new BrowserWindow({ show: false, width: 1000, height: 800, webPreferences: { sandbox: true, backgroundThrottling: false } });
+  const win = new BrowserWindow({ show: false, useContentSize: true, width: 1000, height: 800, webPreferences: { sandbox: true, backgroundThrottling: false } });
   const run = source => win.webContents.executeJavaScript(source);
   try {
     await win.loadURL(url);

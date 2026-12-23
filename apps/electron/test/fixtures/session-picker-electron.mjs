@@ -9,7 +9,7 @@ app.commandLine.appendSwitch('disable-gpu');
 
 async function main() {
   await app.whenReady();
-  const win = new BrowserWindow({ show: false, width: 1200, height: 800,
+  const win = new BrowserWindow({ show: false, useContentSize: true, width: 1200, height: 800,
     webPreferences: { sandbox: true, backgroundThrottling: false } });
   const web = win.webContents;
   const js = source => web.executeJavaScript(source);
@@ -37,7 +37,8 @@ async function main() {
   }
   try {
     await win.loadURL(url);
-    await configureFixtureWindow(win);
+    // Xvfb needs a mapped window for settle() frames and native Tab traversal.
+    await configureFixtureWindow(win, { measureFrames: true, nativeInput: true });
     await wait(`Boolean(${fixture} && ${prompt}?.isContentEditable && document.querySelector('[data-session-id="${sessionB}"]'))`);
     await setDraft('/resume '); await press('Enter');
     await wait(`Boolean(${modal} && ${search} === document.activeElement && !${search}.disabled && document.querySelector('.session-picker-row'))`);

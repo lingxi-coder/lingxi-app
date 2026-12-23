@@ -78,7 +78,25 @@ class ProviderAccountsAppUiTest {
         compose.onNodeWithText(entry.displayName).performScrollTo().performClick()
     }
 
-    private fun formFields() = compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))
+    // The scrollable sheet adds the optional name below the key when expanded,
+    // but puts the display name above the key when editing an existing account.
+    private fun sheetControl(labelId: Int, action: SemanticsMatcher): SemanticsNodeInteraction {
+        val control = hasText(label(labelId)) and action and hasAnyAncestor(isDialog())
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(control and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        return compose.onNode(control).performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
+
+    private fun fillField(labelId: Int, value: String) {
+        // Use the SetText action we matched, independent of cursor position.
+        sheetControl(labelId, hasSetTextAction()).performTextReplacement(value)
+    }
+
+    private fun clickSheetButton(labelId: Int) {
+        sheetControl(labelId, hasClickAction()).performClick()
+    }
+
     private fun capture(name: String) {
         val file = File(context.getExternalFilesDir("provider-accounts-app-ui"), "$name.png")
         file.parentFile!!.mkdirs()
@@ -98,11 +116,11 @@ class ProviderAccountsAppUiTest {
         var ownedAccountId: String? = null
         var completed = false
         try {
-            compose.onNodeWithText(label(R.string.provider_account_add_key)).performScrollTo().performClick()
-            formFields().onFirst().performTextInput("synthetic-no-upstream-${UUID.randomUUID()}")
-            compose.onNode(hasText(label(R.string.settings_section_advanced)) and hasAnyAncestor(isDialog())).performClick()
-            formFields().onLast().performTextInput(originalName)
-            compose.onNode(hasText(label(R.string.provider_account_add_key)) and hasAnyAncestor(isDialog())).performClick()
+            compose.onNodeWithText(label(R.string.provider_account_add_key)).performScrollTo().assertIsEnabled().performClick()
+            fillField(R.string.settings_provider_api_key, "synthetic-no-upstream-${UUID.randomUUID()}")
+            clickSheetButton(R.string.settings_section_advanced)
+            fillField(R.string.provider_account_optional_name, originalName)
+            clickSheetButton(R.string.provider_account_add_key)
             compose.waitUntil(30_000) { store.providerAccounts.state.value.accounts.any { it.displayName == originalName } }
             val added = store.providerAccounts.state.value.accounts.single { it.displayName == originalName }
             ownedAccountId = added.accountId
@@ -111,8 +129,8 @@ class ProviderAccountsAppUiTest {
             assertTrue(runBlocking { AndroidSecureStorageAdapter(context).list("provider-accounts.${store.providerAccounts.state.value.storeScope}") }
                 .contains("acct.${added.accountId}"))
             compose.onNodeWithText(label(R.string.provider_account_edit)).performScrollTo().performClick()
-            formFields().onFirst().performTextReplacement(finalName)
-            compose.onNodeWithText(label(R.string.voice_save_button)).performClick()
+            fillField(R.string.settings_display_name, finalName)
+            clickSheetButton(R.string.voice_save_button)
             compose.waitUntil(30_000) { store.providerAccounts.state.value.accounts.single().displayName == finalName }
             compose.onNodeWithContentDescription("1. $finalName").performScrollTo().assertIsOn().performClick()
             compose.waitUntil(30_000) { !store.providerAccounts.state.value.accounts.single().enabled }
@@ -140,11 +158,15 @@ class ProviderAccountsAppUiTest {
         val restored = state.accounts.single()
         assertEquals(fixture.getString("accountId"), restored.accountId)
         assertEquals(fixture.getString("displayName"), restored.displayName)
+        assertEquals(fixture.getString("executionBindingId"), restored.executionBindingId)
+        assertEquals("api_key", restored.authKind)
         assertFalse(restored.enabled)
+        assertTrue(runBlocking { AndroidSecureStorageAdapter(context).list("provider-accounts.${state.storeScope}") }
+            .contains("acct.${restored.accountId}"))
         compose.onNodeWithContentDescription("1. ${restored.displayName}").performScrollTo().assertIsOff()
         capture("restored-after-process-restart")
         compose.onNodeWithText(label(R.string.provider_account_edit)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.provider_account_remove)).performClick()
+        clickSheetButton(R.string.provider_account_remove)
         val confirmation = context.getString(R.string.provider_account_remove_confirmation, restored.displayName)
         compose.onNode(hasText(label(R.string.provider_account_remove)) and hasClickAction() and
             hasAnyAncestor(isDialog() and hasAnyDescendant(hasText(confirmation)))).performClick()

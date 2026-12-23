@@ -2,9 +2,10 @@ import { gatewayFixture, FakeRuntime, PNG_BASE64, SESSION_A, SESSION_B, Recordin
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { assertPrivateMode } from './private-file-permissions.js';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { FileChannel, FILE_CHUNK_BYTES, decodeFileFrame, encodeFileFrame, hashFile, validateFileOffer, type FragmentLink, type FileOffer, type FileSink } from '@lingxi/bridge-client/remote';
 import { REMOTE_ATTACHMENT_PREFIX, RemoteFileStore } from '../src/main/remoteControl/fileStore.js';
 import { SessionRuntime } from '../src/main/bridge.js';
@@ -55,10 +56,10 @@ test('explicit prompt creates an independent named working copy without trusting
   const ref = await store.promptReference('owner', 'session', info.transfer_id, workspace, authorize);
   const path = JSON.parse(ref.text.split('Local path: ')[1]!);
   assert.equal(dirname(dirname(path)), await realpath(workspace));
-  assert.equal(path.split('/').at(-1), info.name);
+  assert.equal(basename(path), info.name);
   assert.deepEqual(new Uint8Array(await readFile(path)), bytes);
-  assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assertPrivateMode(dirname(path), 0o700);
+  assertPrivateMode(path, 0o600);
   await writeFile(path, 'model edit');
   const original = await store.source('owner', 'session', info.transfer_id);
   try { assert.equal(await hashFile(original.source), info.sha256, 'working copy cannot mutate the verified transfer'); }
@@ -279,6 +280,24 @@ test('durable resume after store recreation; account and session isolation', asy
   const recovered = new RemoteFileStore(path); const sink = await recovered.accept('owner1', info, authorize); assert.equal(sink.offset, FILE_CHUNK_BYTES);
   await sink.write(sink.offset, await pattern(info.size).read(sink.offset, info.size - sink.offset)); await sink.finish();
   await assert.rejects(recovered.receipt('owner2', 'session', info.transfer_id)); await assert.rejects(recovered.receipt('owner1', 'other', info.transfer_id)); assert.equal((await recovered.list('owner1', 'session')).length, 1);
+}));
+test('resume truncates an uncheckpointed tail and preserves the verified prefix', async () => withStore(async (store, root) => {
+  const info = await offer(6);
+  const first = await store.accept('owner', info, authorize);
+  await first.write(0, Uint8Array.of(0, 1));
+  await first.close();
+  const [scope] = await readdir(root);
+  const path = join(root, scope!, info.transfer_id, 'data.part');
+  await appendFile(path, Uint8Array.of(7, 8, 9));
+  const resumed = await new RemoteFileStore(root).accept('owner', info, authorize);
+  try {
+    assert.equal(resumed.offset, 2);
+    assert.deepEqual(await readFile(path), Buffer.from([0, 1]));
+    await assert.rejects(resumed.write(0, Uint8Array.of(42)), /invalid file chunk/);
+    await resumed.write(2, Uint8Array.of(2, 3));
+    await resumed.write(4, Uint8Array.of(4, 5));
+    assert.equal((await resumed.finish()).sha256, info.sha256);
+  } finally { await resumed.close(); }
 }));
 test('corruption never publishes; cancellation discards incomplete checkpoint', async () => withStore(async store => {
   const info = await offer(2); const sink = await store.accept('owner', info, authorize); await sink.write(0, new Uint8Array([7, 8])); await assert.rejects(sink.finish(), /checksum/);

@@ -63,7 +63,9 @@ jobs:
     steps:
       - name: Enable long Git paths on Windows
         if: runner.os == 'Windows'
-        run: git config --global core.longpaths true
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
 
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v7
@@ -232,6 +234,18 @@ jobs:
       - name: Resolve shared UI imports from the locked Desktop dependencies
         working-directory: apps/electron
         run: node scripts/link-shared-test-dependencies.mjs
+
+      - name: Use a canonical private Windows test directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tempRoot = Join-Path $env:RUNNER_TEMP "lx"
+          New-Item -ItemType Directory -Path $tempRoot -ErrorAction Stop | Out-Null
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls $tempRoot /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { throw "Cannot restrict Desktop test directory" }
+          "TEMP=$tempRoot" >> $env:GITHUB_ENV
+          "TMP=$tempRoot" >> $env:GITHUB_ENV
 
       - name: Typecheck and test Desktop
         shell: bash

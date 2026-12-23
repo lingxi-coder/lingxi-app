@@ -45,6 +45,7 @@ final class LingxiCodeUITests: XCTestCase {
     func testCompactTranscriptSpacingAndIconOnlyCopy() {
         app.terminate()
         app.launchEnvironment["LINGXI_UI_TEST_COMPACT_TRANSCRIPT"] = "1"
+        app.launchEnvironment["UI_TEST_HOLD_COPY_FEEDBACK"] = "1"
         for theme in ["light", "dark"] {
             app.launchArguments = ["-AppleLanguages", "(en)", "-theme", theme]
             app.launch()
@@ -64,8 +65,7 @@ final class LingxiCodeUITests: XCTestCase {
             screenshot.lifetime = .keepAlways
             add(screenshot)
             copy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
-            // Inspect immediately: the native success feedback lasts 1.5s.
-            XCTAssertEqual(copy.label, "Copied")
+            XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copied", timeout: 5))
             XCTAssertFalse(copy.staticTexts["Copied"].exists)
             let feedback = XCTAttachment(screenshot: app.screenshot())
             feedback.name = "Compact-transcript-copied-\(theme)"
@@ -342,7 +342,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(waitUntilHittable(voiceGroup, timeout: 5), app.debugDescription)
         voiceGroup.tap()
 
-        XCTAssertTrue(app.navigationBars["语音"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["语音与音频"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["语音输入"].exists, app.debugDescription)
         XCTAssertTrue(app.staticTexts["朗读"].exists, app.debugDescription)
 
@@ -422,6 +422,14 @@ final class LingxiCodeUITests: XCTestCase {
     func testKeyboardPreservesComposerLayout() {
         let input = app.textViews["composer.input"]
         let ids = ["composer.attachment", "composer.model", "composer.controls", "composer.voice", "composer.flow"]
+        // A restored unsent draft occupies the Flow button's slot with Send.
+        if app.buttons["composer.send"].exists, let draft = input.value as? String {
+            input.tap()
+            input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.utf16.count))
+            app.buttons["composer.keyboard.dismiss"].tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(app.buttons["composer.flow"].waitForExistence(timeout: 5))
         let inputFrame = input.frame
         let frames = ids.map { app.buttons[$0].frame }
         for frame in frames {
@@ -550,7 +558,7 @@ final class LingxiCodeUITests: XCTestCase {
         app.buttons["composer.voice"].tap()
         XCTAssertTrue(guidance.waitForExistence(timeout: 5), app.debugDescription)
         guidance.tap()
-        XCTAssertTrue(app.navigationBars["语音"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["语音与音频"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["语音输入"].exists, app.debugDescription)
         XCTAssertTrue(app.staticTexts["朗读"].exists, app.debugDescription)
     }
@@ -1407,23 +1415,24 @@ final class LingxiCodeUITests: XCTestCase {
 /// of seconds installing the bundled Linux rootfs; onboarding must remain usable
 /// while that work continues in the background.
 final class StartupResponsivenessUITests: XCTestCase {
-    func testOnboardingRemainsInteractiveDuringEngineBootstrap() {
+    func testOnboardingRemainsInteractiveDuringEngineBootstrap() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_FORCE_ONBOARDING"] = "1"
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
 
+        // XCTest waits for the automation session and app idleness even after
+        // the button appears. Time its first presentation in the app process.
+        app.launchEnvironment["MEASURE_ONBOARDING"] = "1"
         let launchStarted = Date()
         app.launch()
-        XCTAssertLessThan(
-            Date().timeIntervalSince(launchStarted),
-            8,
-            "real engine bootstrap must not delay presentation of the setup UI"
-        )
-
         let primaryAction = app.buttons["onboarding.primaryAction"]
         XCTAssertTrue(primaryAction.waitForExistence(timeout: 3), app.debugDescription)
         XCTAssertTrue(primaryAction.isHittable, app.debugDescription)
+        let appeared = try XCTUnwrap((primaryAction.value as? String).flatMap { Double($0) })
+        let elapsed = appeared - launchStarted.timeIntervalSince1970
+        XCTAssertGreaterThanOrEqual(elapsed, 0)
+        XCTAssertLessThan(elapsed, 8, "real engine bootstrap must not delay presentation of the setup UI")
 
         let tapStarted = Date()
         primaryAction.tap()

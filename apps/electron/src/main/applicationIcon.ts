@@ -22,13 +22,19 @@ export async function applicationIcon(bundleId: unknown): Promise<string | null>
   if (!validBundleId(bundleId) || process.platform !== 'darwin') return null;
   const existing = cache.get(bundleId);
   if (existing) return existing;
-  const pending = (async () => {
+  const pending: Promise<string | null> = Promise.resolve().then(async () => {
     try {
-      const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', resolveScript, bundleId], { timeout: 3000, maxBuffer: 128 * 1024 });
+      const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', resolveScript, bundleId], { timeout: 10_000, maxBuffer: 128 * 1024 });
       const png = stdout.trim();
       return png.startsWith('iVBORw0KGgo') && /^[A-Za-z0-9+/]+=*$/.test(png) ? `data:image/png;base64,${png}` : null;
-    } catch { return null; }
-  })();
+    } catch {
+      // A cold AppKit launch can time out. Keep negative caching for a
+      // successful missing-app lookup, but let later requests recover if the
+      // helper failed. Never evict a newer lookup after cache rotation.
+      if (cache.get(bundleId) === pending) cache.delete(bundleId);
+      return null;
+    }
+  });
   // Bound memory while coalescing concurrent transcript requests.
   if (cache.size >= 128) cache.delete(cache.keys().next().value!);
   cache.set(bundleId, pending);

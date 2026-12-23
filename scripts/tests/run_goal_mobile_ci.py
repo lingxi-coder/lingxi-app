@@ -34,6 +34,7 @@ DIRECT_APPS = (
 )
 OWNER_DEATH = "UnifiedLocalAppProcessDeathTest#hostSigkillRequiresFreshRunAndPreservesData"
 APP_TEST_PACKAGE = "com.lingxi.code.apps."
+IOS_ISOLATION_KEY = "LINGXI_ISOLATED_SIM_TEST"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
 
@@ -160,13 +161,20 @@ def guest_exit_detail(trace, classname):
     """Report only an exit code and fixed guest error categories, never raw stderr."""
     if classname.rsplit(".", 1)[-1] not in {
         "UnifiedLocalAppsAcceptanceTest", "MobileLinuxProductAcceptanceTest",
-        "MobileLinuxProductColdStartAcceptanceTest",
+        "MobileLinuxProductColdStartAcceptanceTest", "MobileLinuxProductUiAcceptanceTest",
     }:
         return ""
     match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
+    stage = re.search(
+        r"\bguest-stage=(identity|elevation|project|persist|cold|terminal|tools|ordinary) "
+        r"guest-reason=(no-output|fork-unsupported|fork-resource|fork-denied|fork|permission|not-found|io|syntax|cwd|policy|proot|other|closed|no-echo|no-result|no-proof|missing-marker)(?![\w-])",
+        trace,
+    )
+    detail = f", exit={match[1]}" if match else ""
+    if stage:
+        return f"{detail}, stage={stage[1]}, reason={stage[2]}"
     if not match:
         return ""
-    detail = f", exit={match[1]}"
     # This trace can contain credentials, paths and UI contents. Never
     # interpolate the matched text or print the command line.
     for marker, category in (
@@ -204,6 +212,26 @@ def android_failure_location(detail, classname):
     if not frame and re.fullmatch(r"\w+Test", test):
         frame = re.search(r"\bat [\w.$-]+\((" + re.escape(test) + r"\.(?:kt|java):\d+)\)", trace)
     location = f" at {frame[1]}" if frame else ""
+    if test == "LocalAppAgentAcceptanceTest":
+        # Browser messages and request bodies are private. Only report known
+        # phases and operations from the test harness.
+        phase = re.search(r"Browser-side acceptance failed: phase=(R2|[BSFRHOQILEPVM]), code=", trace)
+        operation = re.search(r"Agent gateway failed: method=agent[.](tasks[.](?:get|events|list)|chats[.](?:list|history)), code=", trace)
+        if phase:
+            location += f", phase={phase[1]}"
+        if operation:
+            location += f", operation={operation[1]}"
+        code = re.search(r", code=(busy|notFound|not_found|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde)(?=,|\s|$)", trace)
+        if (phase or operation) and code:
+            location += f", category={code[1]}"
+    if test == "UnifiedLocalAppsAcceptanceTest":
+        phase = re.search(r"Browser fixture timed out at (documents-grant|browser-open|picker-ready|documents-select|file-return|storage-read)\b", trace)
+        if phase:
+            location += f", phase={phase[1]}"
+    if test == "MobileScrollAcceptanceTest":
+        stage = re.search(r"\bMOBILE_SCROLL_TIMEOUT phase=(directory-(?:light|heavy)-[ab]|messages-400) stage=(layout|focus|root|dataset)\b", trace)
+        if stage:
+            location += f", phase={stage[1]}, stage={stage[2]}"
     return kind + location + guest_exit_detail(trace, classname)
 
 
@@ -254,13 +282,6 @@ def ios(address, simulator, include_regressions, regressions_only=False):
         ], cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")
         command = ["xcodebuild", "test-without-building", *destination]
-        regressions = [
-            *command, "-xctestrun", str(run_file), f"-skip-testing:{IOS_GOAL_TEST}",
-            "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
-        ]
-        if regressions_only:
-            subprocess.run(regressions, cwd=IOS, check=True)
-            return
         with run_file.open("rb") as source:
             test_run = plistlib.load(source)
         if "TestConfigurations" in test_run:
@@ -272,11 +293,25 @@ def ios(address, simulator, include_regressions, regressions_only=False):
                       or "LingxiCodeTests.xctest" in target.get("TestBundlePath", "")]
         if not unit_tests:
             raise RuntimeError("Xcode generated no LingxiCodeTests target")
+        # Only the unit-test host shares its process with the native fixture.
+        # The UI tests must still launch the real conversation root.
         for target in unit_tests:
             target.setdefault("EnvironmentVariables", {}).update({
-                "GOAL_ORACLE": address,
-                "LINGXI_ISOLATED_SIM_TEST": "1",
+                IOS_ISOLATION_KEY: "1",
+                "NATIVE_UNIT_HOST": "1",
             })
+        regression_file = run_file.with_name("Regressions.xctestrun")
+        with regression_file.open("wb") as output:
+            plistlib.dump(test_run, output)
+        regressions = [
+            *command, "-xctestrun", str(regression_file), f"-skip-testing:{IOS_GOAL_TEST}",
+            "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
+        ]
+        if regressions_only:
+            subprocess.run(regressions, cwd=IOS, check=True)
+            return
+        for target in unit_tests:
+            target["EnvironmentVariables"]["GOAL_ORACLE"] = address
         goal_run_file = run_file.with_name("Goal.xctestrun")
         with goal_run_file.open("wb") as output:
             plistlib.dump(test_run, output)

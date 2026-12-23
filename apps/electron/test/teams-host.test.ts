@@ -1,12 +1,13 @@
+import { setDirectoryPublic } from './teams-storage-permissions.js';
 import { datasetExecutorFixture, hasDatasetFixture } from './fixtures/dataset-task-staging.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, linkSync, chmodSync, existsSync, lstatSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, linkSync, existsSync, lstatSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import { basename, dirname, join, sep } from 'node:path';
+import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { TeamsApiError } from '../../../packages/teams';
 import { ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS } from '../../../packages/teams/attachments';
 import { TeamsService, type TeamAccountContext } from '../src/main/teams/service';
@@ -59,7 +60,7 @@ function fixture(t:any,run?:TeamHostProcessOptions extends never?never:(o:TeamHo
   // The fixture's mocked Host owns only directories inside this temporary test root.
   const workspace = readFileSync(join(occurrence, 'scheduled-workspace'), 'utf8');
   const work = join(workspace, 'work');
-  if (!workspace.startsWith(join(f.userData, 'bots') + '/') || !existsSync(work) || realpathSync(work) !== work) return;
+  if (!workspace.startsWith(join(f.userData, 'bots') + sep) || !existsSync(work) || realpathSync(work) !== work) return;
   const info = lstatSync(work, { bigint: true });
   const [workIdentity, outputsIdentity] = readFileSync(join(occurrence, 'scheduled-directory-identities'), 'utf8').split('\n');
   if (workIdentity !== `${info.dev}:${info.ino}`) return;
@@ -162,7 +163,7 @@ test('chooser rejects symlinks, hardlinks and tokens after account switch',async
 });
 test('snapshots reject content tampering and store modes reject public directories',async t=>{
  const f=fixture(t),value=snapshot(),key=await f.privateStore.saveSnapshot('owner',value),paths=await f.privateStore.owner('owner');writeFileSync(join(paths.snapshots,key),'{}');await assert.rejects(f.privateStore.snapshot('owner',key),/INVALID_TEAM_SNAPSHOT/);
- chmodSync(paths.bindings,0o755);await assert.rejects(f.privateStore.bindings('owner'),/UNSAFE_TEAM_STORAGE/);
+ setDirectoryPublic(paths.bindings,true);await assert.rejects(f.privateStore.bindings('owner'),/UNSAFE_TEAM_STORAGE/);
 });
 test('large input is a verified private transport reference, not a JSONL frame',async t=>{
  const f=fixture(t),value={messages:Array.from({length:450},(_,i)=>({seq:i+1,text:'x'.repeat(1000)}))},ref=await f.privateStore.dataRef('owner',value);assert.ok(ref.bytes>256*1024);assert.ok(ref.path.startsWith((await f.privateStore.owner('owner')).runtime));assert.equal(digest(readFileSync(ref.path,'utf8')),ref.sha256);await f.privateStore.releaseDataRef('owner',ref);assert.equal(existsSync(ref.path),false);
@@ -173,7 +174,7 @@ test('Bot model preflight uses its isolated run and commits admission before wor
     const boot = options.bootstrap;
     assert.equal(boot.type, 'run_private');
     assert.equal(boot.scope.conversationId, boot.taskId);
-    assert.match(boot.storageRoot, /data-private\/[-\w]+$/u);
+    assert.match(boot.storageRoot, /data-private[\\/][-\w]+$/u);
     assert.ok(existsSync(join(boot.storageRoot, 'admission.json')));
     assert.equal(options.readChat, undefined);
     assert.equal(options.operate, undefined);
@@ -3020,11 +3021,36 @@ test('a wait for a reply from a Bot the run was not offered, or with a call that
  }
 });
 
+function scheduleProbe(root: string, role: 'host' | 'worker', behavior: 'old' | 'capable' | 'timeout'): string {
+  const path = join(root, process.platform === 'win32' ? role + '.exe' : role);
+  if (process.platform === 'win32') {
+    // Use the same toolchain as the bridge to exercise execFile, including real timeout/kill.
+    const program = [
+      'fn main() {',
+      'assert_eq!(std::env::args().nth(1).as_deref(), Some("--chat-schedules-capability"));',
+      'if cfg!(timeout) {',
+      '  let marker = std::env::current_exe().unwrap().with_file_name("probe-was-called");',
+      '  if !marker.exists() {',
+      '    std::fs::write(marker, b"").unwrap();',
+      '    std::thread::sleep(std::time::Duration::from_secs(6));',
+      '  }',
+      '}',
+      'println!("chat-schedules-v{}", if cfg!(old) { 2 } else { 3 });',
+      '}',
+    ].join('\n');
+    execFileSync('rustc', ['--crate-name', role, '--cfg', behavior, '-', '-o', path], { input: program, windowsHide: true });
+  } else {
+    const marker = join(root, 'probe-was-called');
+    const wait = behavior === 'timeout' ? 'if [ ! -f "' + marker + '" ]; then\n touch "' + marker + '"\n exec /bin/sleep 6\nfi\n' : '';
+    writeFileSync(path, '#!/bin/sh\n[ "$1" = "--chat-schedules-capability" ] || exit 1\n' + wait +
+      'echo chat-schedules-' + (behavior === 'old' ? 'v2' : 'v3') + '\n', { mode: 0o700 });
+  }
+  return path;
+}
+
 test('chat schedule capability needs both installed executables and detects replacement', async t => {
-  const { root } = botFixture(t), host = join(root, 'host'), worker = join(root, 'worker');
-  const capable = '#!/bin/sh\n[ "$1" = "--chat-schedules-capability" ] && echo chat-schedules-v3\n';
-  writeFileSync(host, capable, { mode: 0o700 });
-  writeFileSync(worker, '#!/bin/sh\necho chat-schedules-v2\n', { mode: 0o700 });
+  const { root } = botFixture(t);
+  const host = scheduleProbe(root, 'host', 'capable'), worker = scheduleProbe(root, 'worker', 'old');
   const pair = { host, worker };
   const check = async (probe: typeof supportsChatSchedules, expected: boolean) => {
     let result = await probe(pair);
@@ -3035,15 +3061,15 @@ test('chat schedule capability needs both installed executables and detects repl
     assert.equal(result, expected);
   };
   await check(supportsChatSchedules, false);
-  writeFileSync(worker, capable);
+  rmSync(worker);
+  scheduleProbe(root, 'worker', 'capable');
   await check(supportsChatSchedules, true);
 });
 
 test('a timed-out schedule capability is unknown, backs off, and can succeed with the same binaries', async t => {
-  const { root } = botFixture(t), host = join(root, 'host'), worker = join(root, 'worker');
+  const { root } = botFixture(t);
+  const host = scheduleProbe(root, 'host', 'capable'), worker = scheduleProbe(root, 'worker', 'timeout');
   const marker = join(root, 'probe-was-called');
-  writeFileSync(host, '#!/bin/sh\necho chat-schedules-v3\n', { mode: 0o700 });
-  writeFileSync(worker, `#!/bin/sh\nif [ ! -f '${marker}' ]; then\n touch '${marker}'\n exec /bin/sleep 6\nfi\necho chat-schedules-v3\n`, { mode: 0o700 });
   const pair = { host, worker };
   assert.equal(await supportsChatSchedules(pair), 'unknown');
   assert.ok(existsSync(marker));
@@ -3520,11 +3546,11 @@ test('occurrence recovery reaps abandoned preparation while keeping live runs, d
   await f.privateStore.reapOccurrences('owner', id => id === ids[1]);
   assert.deepEqual(runtimes.map(existsSync), [false, true, true, true]);
   const root = join(runtimes[3], '..');
-  chmodSync(root, 0o755);
+  setDirectoryPublic(root, true);
   try {
     await assert.rejects(f.privateStore.delivered('owner', delivery.taskId), /UNSAFE_TEAM_STORAGE/u);
     assert.deepEqual(await f.privateStore.deliveries('owner'), [delivery]);
-  } finally { chmodSync(root, 0o700); }
+  } finally { setDirectoryPublic(root, false); }
   assert.equal(await f.privateStore.delivered('owner', delivery.taskId), true);
   assert.equal(existsSync(runtimes[3]), false);
   assert.deepEqual(await f.privateStore.deliveries('owner'), []);
@@ -3639,7 +3665,7 @@ test('a scheduled occurrence can recover a lost grant acknowledgment using the s
   await f.connector.idle();
   assert.equal(runs.length, 0);
   capability = true; f.mock.wake(); await finished(f);
-  assert.deepEqual(runs,[{scheduleId:occurrence.scheduleId,scheduledFor:occurrence.scheduledFor,prompt:occurrence.prompt}]); assert.equal(new Set(roots).size,1); assert.match(roots[0]!,/occurrences\/task00001$/u);
+  assert.deepEqual(runs,[{scheduleId:occurrence.scheduleId,scheduledFor:occurrence.scheduledFor,prompt:occurrence.prompt}]); assert.equal(new Set(roots).size,1); assert.match(roots[0]!,/occurrences[\\/]task00001$/u);
   assert.equal(f.mock.commands.filter(c => c.action === 'startTask').length,1);
 });
 

@@ -47,7 +47,10 @@ export class RemoteFileStore {
       let offset = receipt ? offer.size : (await readJson(join(dir, 'checkpoint.json')) as { offset?: number } | undefined)?.offset ?? 0;
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > offer.size) throw new Error('invalid saved checkpoint');
       if (!receipt) {
-        handle = await open(join(dir, 'data.part'), 'a+', 0o600);
+        // Windows append handles lack FILE_WRITE_DATA, required by ftruncate
+        // when recovering bytes written after the last durable checkpoint.
+        const flags = process.platform === 'win32' ? constants.O_CREAT | constants.O_RDWR : 'a+';
+        handle = await open(join(dir, 'data.part'), flags, 0o600);
         if ((await handle.stat()).size < offset) throw new Error('incomplete checkpoint');
         await handle.truncate(offset); // Discard bytes written before a lost checkpoint.
       }
@@ -74,10 +77,12 @@ export class RemoteFileStore {
         write: async (at, bytes) => {
           authorize();
           if (done || receipt || at !== received || bytes.length === 0 || received + bytes.length > offer.size) throw new Error('invalid file chunk');
-          // O_APPEND permits only sequential writes; do not trust a remote offset as a seek.
+          // Keep O_APPEND on POSIX. On Windows position writes from our own
+          // contiguous byte count, never from a viewer-supplied seek offset.
           let written = 0;
           while (written < bytes.length) {
-            const result = await handle!.write(bytes, written, bytes.length - written);
+            const position = process.platform === 'win32' ? received + written : null;
+            const result = await handle!.write(bytes, written, bytes.length - written, position);
             if (result.bytesWritten === 0) throw new Error('short file write');
             written += result.bytesWritten;
           }

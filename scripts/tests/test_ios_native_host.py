@@ -1,0 +1,42 @@
+import plistlib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import run_goal_mobile_ci as ci
+
+
+class NativeHostTests(unittest.TestCase):
+    def run_suite(self, regressions_only):
+        seen = []
+
+        def xcode(command, **kwargs):
+            if "build-for-testing" in command:
+                root = Path(command[command.index("-derivedDataPath") + 1]) / "Build/Products"
+                root.mkdir(parents=True)
+                targets = [{"BlueprintName": name, "EnvironmentVariables": {"KEEP": "1"}}
+                           for name in (ci.IOS_GOAL_TEST.split("/")[0], "AppUITests")]
+                (root / "App.xctestrun").write_bytes(plistlib.dumps({
+                    "TestConfigurations": [{"TestTargets": targets}]
+                }))
+                return
+            path = Path(command[command.index("-xctestrun") + 1])
+            targets = plistlib.loads(path.read_bytes())["TestConfigurations"][0]["TestTargets"]
+            unit, ui = (target["EnvironmentVariables"] for target in targets)
+            self.assertEqual(ui, {"KEEP": "1"})
+            self.assertEqual(unit["KEEP"], "1")
+            self.assertEqual(unit[ci.IOS_ISOLATION_KEY], "1")
+            self.assertEqual(unit["NATIVE_UNIT_HOST"], "1")
+            seen.append(unit.get("GOAL_ORACLE"))
+            return ci.subprocess.CompletedProcess(command, 0)
+
+        with patch.object(ci.subprocess, "run", side_effect=xcode), \
+                patch.object(ci, "run_goal", side_effect=xcode), patch.object(ci, "verify_ios_goal"):
+            ci.ios("http://127.0.0.1:1234", "sim", True, regressions_only)
+        return seen
+
+    def test_regression_host_does_not_start_a_conversation_or_oracle(self):
+        self.assertEqual(self.run_suite(True), [None])
+
+    def test_goal_oracle_is_not_inherited_by_regressions(self):
+        self.assertEqual(self.run_suite(False), ["http://127.0.0.1:1234", None])

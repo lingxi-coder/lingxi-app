@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertPrivateMode } from './private-file-permissions.js';
 import { chmodSync, existsSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -25,7 +26,7 @@ test('a configuration that does not exist is made with the entry alone', async (
   const s = setup(t);
   await ensureRouterEntry(s.path);
   assert.deepEqual(s.read(), { mcpServers: { bots: routerServerEntry() } });
-  assert.equal(statSync(s.path).mode & 0o777, 0o600);
+  assertPrivateMode(s.path, 0o600);
   assert.deepEqual(readdirSync(s.dir), ['config.json'], 'no temporary file is left');
 });
 
@@ -61,7 +62,7 @@ test('a file that already has the entry is not written again', async (t) => {
   writeFileSync(s.path, JSON.stringify({ mcpServers: { bots: routerServerEntry() } }));
   chmodSync(s.path, 0o400);
   await ensureRouterEntry(s.path);
-  assert.equal(statSync(s.path).mode & 0o777, 0o400);
+  assertPrivateMode(s.path, 0o400);
 });
 
 test('a configuration that is a link is not followed or replaced', async (t) => {

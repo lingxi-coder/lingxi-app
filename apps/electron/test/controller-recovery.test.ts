@@ -478,7 +478,8 @@ for (const failing of [false, true]) {
     await h.disconnect();
     h.holdSnapshot = true;
     const starting = h.runtime.start();
-    for (let attempt = 0; attempt < 50 && !h.pendingSnapshots; attempt++) await new Promise((resolve) => setImmediate(resolve));
+    const deadline = Date.now() + 5_000;
+    while (!h.pendingSnapshots && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(h.pendingSnapshots, 1);
     assert.equal(h.runtime.connectionState.status, 'connecting');
     const callers = [starting, h.runtime.start(), h.manager.ensure(ref, true), h.manager.openSession(ref), h.manager.restart(ref)];

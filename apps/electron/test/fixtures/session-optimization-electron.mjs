@@ -9,7 +9,7 @@ app.commandLine.appendSwitch('disable-gpu');
 
 async function main() {
   await app.whenReady();
-  const win = new BrowserWindow({ show: false, width: 1200, height: 800,
+  const win = new BrowserWindow({ show: false, useContentSize: true, width: 1200, height: 800,
     webPreferences: { sandbox: true, backgroundThrottling: false } });
   const web = win.webContents;
   const js = source => web.executeJavaScript(source);
@@ -67,11 +67,11 @@ async function main() {
     assert.match(await js('document.querySelector(".session-picker-count").textContent'), /5002/);
 
     // Narrow/zoomed layout must retain the exact height used by the window math.
-    win.setSize(500, 700); web.setZoomFactor(1.5); await settle();
+    win.setContentSize(500, 700); web.setZoomFactor(1.5); await settle();
     const narrow = await geometry();
     assert.deepEqual(narrow.rowHeights, [66]); assert.equal(narrow.clipped, false);
     assert.equal(narrow.activeMounted, true); assert.equal(narrow.focused, true);
-    web.setZoomFactor(1); win.setSize(1200, 800); await settle();
+    web.setZoomFactor(1); win.setContentSize(1200, 800); await settle();
 
     // A mapped window can receive a real hover when the viewport moves.
     // Establish the same starting selection before exercising manual scroll.

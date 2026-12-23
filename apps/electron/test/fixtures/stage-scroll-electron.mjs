@@ -8,7 +8,7 @@ app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function main() {
   await app.whenReady();
-  const window = new BrowserWindow({ show: false, width: 1000, height: 800, webPreferences: { sandbox: true, backgroundThrottling: false } });
+  const window = new BrowserWindow({ show: false, useContentSize: true, width: 1000, height: 800, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await window.loadURL(url);
     await configureFixtureWindow(window, { measureFrames: true });
@@ -227,6 +227,7 @@ async function main() {
     result.controlParked = await run('Boolean(document.querySelector(".desktop-stage-jump"))');
     await run(`(() => { const node = document.querySelector('.desktop-stage'); node.scrollTop = 0; })()`);
     await settle();
+    await waitForFixture(window.webContents, 'Boolean(document.querySelector(".desktop-stage-jump"))');
     result.controlAway = await run(`(() => {
       const stage = document.querySelector('.desktop-stage');
       const control = document.querySelector('.desktop-stage-jump');
@@ -301,7 +302,7 @@ async function main() {
     result.anchorAfterResize = await run(anchorProbe);
 
     await run('window.stageScrollFixture.readingWithInspector()');
-    window.setSize(1400, 800);
+    window.setContentSize(1400, 800);
     await settle();
     await run(`(() => {
       const stage = document.querySelector('.desktop-stage');
@@ -325,7 +326,7 @@ async function main() {
     const readingOffset = `window.readingRange.getBoundingClientRect().top - document.querySelector('.desktop-stage').getBoundingClientRect().top`;
     result.textResizeOffsets = [await run(readingOffset)];
     for (const width of [1200, 1101, 1099, 900, 1400]) {
-      window.setSize(width, 800);
+      window.setContentSize(width, 800);
       await settle();
       result.textResizeOffsets.push(await run(readingOffset));
     }

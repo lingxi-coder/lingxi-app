@@ -93,7 +93,6 @@ import com.lingxi.code.model.ModelOption
 import com.lingxi.code.model.ModelProviderStatus
 import com.lingxi.code.settings.ModelRecentsStore
 import com.lingxi.code.settings.ProviderAccountModelAvailability
-import com.lingxi.code.settings.accountModelPermissionLabel
 import com.lingxi.code.settings.findModelAvailability
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.LXRadius
@@ -720,18 +719,12 @@ private fun ModelChip(
                     }
                     groups.forEach { group ->
                         item(key = "header:${group.id}") {
-                            val status = EngineModelCatalog.providerStatus(group.id, providerStatuses)
                             ListItem(
                                 headlineContent = { Text(when (group.id) {
                                     "openai-chatgpt" -> "OpenAI · " + stringResource(R.string.provider_account_auth_chatgpt)
                                     "openai" -> "OpenAI · " + stringResource(R.string.provider_account_auth_api_key)
                                     else -> group.name
                                 }, style = androidx.compose.material3.MaterialTheme.typography.titleSmall) },
-                                supportingContent = if (remoteModelSelection) null else {{
-                                    Text(if (group.models.any { m -> findModelAvailability(accountAvailability, m.id)?.hasEligibleAccounts == true })
-                                        stringResource(R.string.settings_provider_status_configured)
-                                    else status?.displayLabel ?: stringResource(R.string.settings_provider_unconfigured))
-                                }},
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             )
                         }
@@ -787,40 +780,31 @@ private fun ModelPickerRow(
     onOpenProviderSettings: (String?) -> Unit,
 ) {
     val t = LingXiTheme.palette
-    val providerStatus = EngineModelCatalog.providerStatus(model.providerId, providerStatuses)
-    val availability = findModelAvailability(accountAvailability, model.id)
-    val canSelect = availability?.hasEligibleAccounts == true
+    val canSelect = findModelAvailability(accountAvailability, model.id)?.hasEligibleAccounts == true
     val currentLabel = stringResource(R.string.composer_current_model)
     ListItem(
         headlineContent = { Text(model.name) },
         supportingContent = {
-            Column {
-                Text(model.id.substringAfter('/'), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (availability == null) stringResource(R.string.provider_account_status_unknown)
-                    else if (availability.eligibleAccountIds.isEmpty() && availability.forbiddenAccountIds.isEmpty()
-                        && availability.unverifiedAccountIds.isEmpty() && availability.confirmedAccountIds.isEmpty())
-                        stringResource(R.string.provider_account_model_no_eligible)
-                    else accountModelPermissionLabel(availability.permissionStatus))
-                if (!canSelect) {
-                    Text(stringResource(R.string.provider_account_model_no_eligible))
-                }
-            }
+            Text(model.id.substringAfter('/'), maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
         leadingContent = { RadioButton(selected = active, onClick = null, enabled = canSelect) },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 model.details?.let { details -> ModelDetailsInfoButton(onClick = { onShowDetails(details) }) }
-                if (!canSelect && !remoteModelSelection) Text(
-                    stringResource(R.string.composer_configure_button),
+                if (!canSelect && !remoteModelSelection) LXIcon(
+                    LXIconName.Cog,
+                    size = 20.dp,
                     color = t.accent,
-                    style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                    contentDescription = stringResource(R.string.composer_configure_button),
                 )
             }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.fillMaxWidth()
             .selectable(selected = active, role = Role.RadioButton) {
-                if (canSelect) onSelected() else if (!remoteModelSelection) onOpenProviderSettings(providerStatus?.settingsId)
+                if (canSelect) onSelected() else if (!remoteModelSelection) {
+                    onOpenProviderSettings(EngineModelCatalog.providerStatus(model.providerId, providerStatuses)?.settingsId)
+                }
             }
             .semantics { if (active) contentDescription = currentLabel },
     )

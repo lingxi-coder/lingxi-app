@@ -106,7 +106,7 @@ class ModelPickerUiTest {
     )
 
     @Test
-    fun pickerShowsConnectionStatus_andSearchFiltersRows() {
+    fun pickerHidesAccountStatusAndFiltersRows() {
         setIsolatedContent {
             LingXiTheme(darkTheme = true) {
                 var selected by remember { mutableStateOf(models.last()) }
@@ -125,8 +125,11 @@ class ModelPickerUiTest {
 
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
         rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).assertIsDisplayed()
-        rule.onNodeWithText("连接失败").assertIsDisplayed()
-        rule.onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.settings_provider_status_configured)).assertIsDisplayed()
+        rule.onNodeWithText("DeepSeek Flash").assertIsDisplayed()
+        rule.onNodeWithText("连接失败").assertDoesNotExist()
+        rule.onNodeWithText(fixtureContext.getString(R.string.settings_provider_status_configured)).assertDoesNotExist()
+        rule.onNodeWithText(fixtureContext.getString(R.string.provider_account_model_no_eligible)).assertDoesNotExist()
+        rule.onNodeWithText(fixtureContext.getString(R.string.composer_configure_button)).assertDoesNotExist()
         rule.onNodeWithText("Thinking · Tools · 1M context").assertDoesNotExist()
 
         rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).performTextInput("sonnet")
@@ -219,7 +222,7 @@ class ModelPickerUiTest {
     }
 
     @Test
-    fun hostModelProjectionShowsPermissionsAndIncludesAccountOnlyModel() {
+    fun hostModelProjectionHidesPermissionsAndIncludesAccountOnlyModel() {
         val selectedModel = AtomicReference<String?>(null)
         val availability = listOf(
             ProviderAccountModelAvailability("anthropic", "anthropic", "claude-sonnet-5",
@@ -240,10 +243,12 @@ class ModelPickerUiTest {
         }
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        rule.onAllNodes(hasText(context.getString(R.string.provider_account_model_confirmed))).onFirst().assertIsDisplayed()
-        rule.onAllNodes(hasText(context.getString(R.string.provider_account_model_forbidden))).onFirst().assertIsDisplayed()
+        rule.onNodeWithText("Claude Sonnet 5").assertIsDisplayed()
+        rule.onNodeWithText("DeepSeek Flash").assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.provider_account_model_confirmed)).assertDoesNotExist()
+        rule.onNodeWithText(context.getString(R.string.provider_account_model_forbidden)).assertDoesNotExist()
         rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).performTextInput("account-exclusive")
-        rule.onNodeWithText(context.getString(R.string.provider_account_model_unverified)).assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.provider_account_model_unverified)).assertDoesNotExist()
         rule.onNodeWithText("Account Exclusive Model").performClick()
         assertEquals("anthropic/account-exclusive-model", selectedModel.get())
     }

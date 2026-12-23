@@ -132,6 +132,22 @@ async function main() {
     assert.equal(focusStyle.outline, 'none');
     assert.notEqual(focusStyle.border, focusStyle.restingBorder);
     assert.equal(focusStyle.background, 'rgba(0, 0, 0, 0)');
+    const draft = '/plan 我们项目现在';
+    const insertText = (text) => webContents.debugger.sendCommand('Input.insertText', { text });
+    await insertText(draft);
+    await waitFor(webContents, `document.querySelector('.composer-command-prefix')?.textContent === '/plan'`);
+    await webContents.debugger.sendCommand('Input.imeSetComposition', { text: 'y', selectionStart: 1, selectionEnd: 1 });
+    const checkCommand = async (value) => {
+      await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]').textContent === ${JSON.stringify(value)}`);
+      assert.deepEqual(await webContents.executeJavaScript(`(() => {
+        const mirror = document.querySelector('.composer-command-mirror');
+        return [mirror?.textContent, mirror && getComputedStyle(mirror.querySelector('.composer-command-slash')).visibility];
+      })()`), [value, 'hidden']);
+    };
+    await checkCommand(draft + 'y');
+    await insertText('有');
+    await checkCommand(draft + '有');
+    await setPrompt(webContents, '');
     await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
     webContents.debugger.detach();
 

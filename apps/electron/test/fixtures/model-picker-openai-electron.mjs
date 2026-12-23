@@ -20,10 +20,11 @@ async function main() {
       const list = document.querySelector('[aria-label="Available models"]');
       const sections = list.querySelectorAll('section');
       const first = list.querySelector('[role="menuitemradio"]');
-      const grouped = sections.length === 1 && sections[0].textContent.includes('OpenAI') && sections[0].textContent.includes('Configured');
+      const grouped = sections.length === 1 && document.getElementById(sections[0].getAttribute('aria-labelledby'))?.textContent === 'OpenAI';
+      const labels = Array.from(list.querySelectorAll('[role="menuitemradio"]'), row => row.textContent.trim());
       const subscriptionFirst = first && !first.disabled && !first.querySelector('svg') && list.textContent.indexOf('ChatGPT subscription') < list.textContent.indexOf('API key');
       first.click();
-      return { grouped, subscriptionFirst };
+      return { grouped, labels, subscriptionFirst };
     })()`);
     await until(`window.__selectedModel === 'openai-chatgpt/gpt-6.1-sol'`);
     result.selectedOAuth = await js(`window.__selectedModel === 'openai-chatgpt/gpt-6.1-sol'`);

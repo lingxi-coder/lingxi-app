@@ -965,11 +965,16 @@ mod tests {
         assert!(text.contains("Select model"), "{text}");
         // The search filter row sits above the list.
         assert!(text.contains("Search:"), "search row present: {text}");
-        // Models group under a dim provider header; rows show just the model.
-        assert!(text.contains("Anthropic"), "provider header: {text}");
-        assert!(text.contains("Opus"), "{text}");
+        // Provider and model labels stay free of account status text.
+        let labels: Vec<_> = text
+            .lines()
+            .filter_map(|line| line.split('│').nth(1))
+            .map(str::trim)
+            .collect();
+        assert!(labels.contains(&"Anthropic"), "provider header: {text}");
+        assert!(labels.contains(&"Opus"), "{text}");
         // Sonnet is both current (●) and the starting highlight (›).
-        assert!(text.contains("› ● Sonnet"), "{text}");
+        assert!(labels.contains(&"› ● Sonnet"), "{text}");
         // The footer hint advertises the filter affordance.
         assert!(text.contains("type to filter"), "{text}");
     }

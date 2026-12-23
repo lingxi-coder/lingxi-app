@@ -1267,6 +1267,10 @@ final class LingxiCodeUITests: XCTestCase {
         search.typeText("sonnet")
         let sonnet = providerRow("anthropic/claude-sonnet-5")
         XCTAssertTrue(sonnet.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertTrue(sonnet.label.contains("Claude Sonnet 5"), sonnet.label)
+        XCTAssertFalse(sonnet.label.contains("状态待验证"), sonnet.label)
+        XCTAssertFalse(sheet.staticTexts["未配置"].exists, app.debugDescription)
+        XCTAssertFalse(sheet.staticTexts["已配置"].exists, app.debugDescription)
         // `List` is lazy, so an off-screen row was never materialised either —
         // scroll the filtered list to the bottom and confirm DeepSeek is absent
         // from it rather than merely undrawn.

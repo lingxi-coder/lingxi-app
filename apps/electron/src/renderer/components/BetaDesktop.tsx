@@ -3,7 +3,6 @@ import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } 
 import { PermissionMenuChoice } from '../../../../../packages/chat-ui/PermissionMenuChoice';
 import { CommandResultPanel } from './CommandResultPanel';
 import './CommandResultPanel.css';
-import { providerAccountSummary } from '../../shared/providerAccounts';
 import { providerAccountUnavailableReasons } from '../bridge/credentialRecovery';
 import { reasoningSelectionLabel } from '../model/reasoningLabel';
 import { tr } from '../i18n/locale';
@@ -3828,7 +3827,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     selection?.addRange(range);
   };
   const draftCommand = parseSlashCommandPrefix(text);
-  const decorateCommand = Boolean(draftCommand && !promptComposing && !hasMentionTokens);
+  const decorateCommand = Boolean(draftCommand && !hasMentionTokens);
   const promptTextStyle: CSSProperties = draftCommand ? { paddingLeft: 50 } : {};
   const copyDecoratedPrompt = (event: ClipboardEvent<HTMLDivElement>) => {
     const selection = window.getSelection();
@@ -4448,7 +4447,7 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
     ({ selection }) => selection.type !== 'automatic' && selection.type !== 'disabled',
   );
   const selectedReasoning = reasoningControls?.effective ?? reasoningControls?.requested;
-  const providerAccountSnapshot = bridge.bootstrap?.providerAccountSnapshot;
+  const modelAvailability = bridge.bootstrap?.providerAccountSnapshot?.modelAvailability;
   const permissionModes = permissionModeOptions();
   const permissionMode = permissionModes.find((mode) => mode.id === bridge.desktop.permissionMode) ?? {
     label: tr('desktop_chat_permission_existing'), shortLabel: tr('desktop_chat_permission_existing'), icon: 'lock', danger: false,
@@ -4693,32 +4692,22 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
             </div>
             <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 3px 3px', scrollbarGutter: 'stable' }}>
               {filteredModelGroups.map((group, groupIndex) => {
-                const statusProviderId = group.providerId === 'builtin' ? 'anthropic' : group.providerId;
-                const knownProvider = Boolean(statusProviderId && providerById(statusProviderId));
-                const configuration = providerAccountSnapshot && statusProviderId ? providerAccountSummary(providerAccountSnapshot, statusProviderId) : undefined;
-                const connected = configuration?.status === 'configured';
-                const connectionLabel = knownProvider
-                  ? configuration ? tr(`provider_accounts_configuration_${configuration.status}`) : tr('cron_reconciling_progress')
-                  : undefined;
+                const providerHeadingId = `${pickerId}-model-provider-${group.providerId ?? 'other'}`;
                 return (
-                  <section key={group.providerId ?? 'unqualified'} aria-labelledby={`${pickerId}-model-provider-${group.providerId ?? 'other'}`} style={groupIndex === 0 ? undefined : { marginTop: 5, paddingTop: 5, borderTop: `0.5px solid ${t.border}` }}>
-                    <div id={`${pickerId}-model-provider-${group.providerId ?? 'other'}`} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px 5px', color: t.text3, fontSize: 10.5, fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>
-                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{group.providerLabel}</span>
-                      {connectionLabel && <span title={`${group.providerLabel}: ${connectionLabel}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, color: connected ? t.ok : connectionLabel === tr('cron_reconciling_progress') ? t.text4 : t.warn, fontSize: 9.5, fontWeight: 600, letterSpacing: 0, textTransform: 'none' }}><span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: 99, background: 'currentColor' }} />{connectionLabel}</span>}
+                  <section key={group.providerId ?? 'unqualified'} aria-labelledby={providerHeadingId} style={groupIndex === 0 ? undefined : { marginTop: 5, paddingTop: 5, borderTop: `0.5px solid ${t.border}` }}>
+                    <div id={providerHeadingId} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '7px 10px 5px', color: t.text3, fontSize: 10.5, fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>
+                      {group.providerLabel}
                     </div>
-                    {modelBillingGroups(group, bridge.desktop.modelDetails, providerAccountSnapshot?.modelAvailability).map((billingGroup, billingIndex) => (
+                    {modelBillingGroups(group, bridge.desktop.modelDetails, modelAvailability).map((billingGroup, billingIndex) => (
                       <div key={billingGroup.label ?? 'all'} style={billingIndex === 0 ? undefined : { marginTop: 4, paddingTop: 4, borderTop: `0.5px solid ${t.border}` }}>
                         {billingGroup.label && <div style={{ padding: '5px 10px 3px', color: t.text4, fontSize: 9.5, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase' }}>{billingGroup.label === 'subscription' ? tr('provider_accounts_subscription') : billingGroup.label === 'api_key' ? tr('provider_accounts_key') : billingGroup.label}</div>}
                         {billingGroup.models.map((entry) => {
                           const active = entry.reference === bridge.desktop.currentModel;
                           const entryDetail = modelDetailsByReference.get(entry.reference);
-                          const entrySupportsFastMode = modelReference(entry.reference).providerId === 'anthropic'
+                          const entrySupportsFastMode = entry.providerId === 'anthropic'
                             && modelSupportsFastMode(entryDetail);
-                          const availability = accountModelAvailability(entry.reference, bridge.bootstrap?.providerAccountSnapshot?.modelAvailability);
-                          const selection = resolveModelSelection(entry.reference, bridge.providerAccountsRefreshing && !availability ? undefined : bridge.bootstrap?.providerAccountSnapshot?.modelAvailability);
-                          const binding = modelReference(entry.reference).providerId;
-                          const hasAccount = providerAccountSnapshot?.accounts.some(account => account.enabled && account.executionBindingId === (binding === 'builtin' ? 'anthropic' : binding));
-                          const accessLabel = selection.kind === 'connect' && !hasAccount ? tr('provider_accounts_configuration_unconfigured') : availability?.confirmedAccountIds.length ? tr('provider_accounts_model_confirmed') : availability?.forbiddenAccountIds.length && !availability.unverifiedAccountIds.length ? tr('provider_accounts_model_forbidden') : tr('provider_accounts_model_unverified');
+                          const awaitingAvailability = bridge.providerAccountsRefreshing && !accountModelAvailability(entry.reference, modelAvailability);
+                          const selection = resolveModelSelection(entry.reference, awaitingAvailability ? undefined : modelAvailability);
                           const unavailable = selection.kind === 'loading';
                           const requiresConnection = selection.kind === 'connect';
                           return (
@@ -4731,7 +4720,6 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
                             }} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: unavailable ? t.text4 : requiresConnection ? t.text2 : t.text, textAlign: 'left', cursor: unavailable ? 'wait' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: unavailable ? .68 : 1 }} onMouseEnter={(event) => { if (!active && !unavailable) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !unavailable) event.currentTarget.style.background = 'transparent'; }}>
                               {unavailable ? <span className="beta-spinner" aria-hidden="true" style={{ width: 11, height: 11, borderWidth: 1.5, color: t.text4 }} /> : requiresConnection ? <Icon name="lock" size={14} color={t.warn} /> : entrySupportsFastMode && <Icon name="bolt" size={14} color={active ? t.text : t.text3} />}
                               <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: active ? 650 : 500 }}>{modelDisplayLabel(entry, bridge.desktop.modelDetails)}</span>
-                              <span style={{ flexShrink: 0, color: requiresConnection ? t.warn : t.text3, fontSize: 10 }}>{accessLabel}</span>
                               {active && <Icon name="check" size={14} color={t.text} stroke={2.2} />}
                             </button>
                           );

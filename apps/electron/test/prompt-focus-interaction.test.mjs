@@ -98,11 +98,11 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
       },
       initialPicker: {
         sections: ['Paid', 'Free'],
-        models: ['OpenRouter AutoAccess unverified', 'Anthropic: Claude Opus LatestAccess unverified', 'OpenRouter FreeAccess unverified', 'InclusionAI: Ling 3.0 Flash Fin (free)Access unverified'],
+        models: ['OpenRouter Auto', 'Anthropic: Claude Opus Latest', 'OpenRouter Free', 'InclusionAI: Ling 3.0 Flash Fin (free)'],
       },
       filteredPicker: {
         focused: 'Search models',
-        models: ['InclusionAI: Ling 3.0 Flash Fin (free)Access unverified'],
+        models: ['InclusionAI: Ling 3.0 Flash Fin (free)'],
         clearVisible: true,
       },
       restoredA: 'draft for A',

@@ -97,10 +97,6 @@ struct ModelPickerSheet: View {
                             }
                         } header: {
                             Text(section.name)
-                        } footer: {
-                            if usesLocalAccountCatalog {
-                                Text(ProviderAccountRepository.shared.configurationDescription(executionBindingId: section.providerId))
-                            }
                         }
                     }
                 }
@@ -251,11 +247,6 @@ struct ModelPickerSheet: View {
                         Text(item.name)
                             .font(.body)
                             .foregroundStyle(Color.primary)
-                        if usesLocalAccountCatalog {
-                            Text(ProviderAccountRepository.shared.modelAccessDescription(
-                                bindingId: String(reference.split(separator: "/", maxSplits: 1).first ?? ""), modelId: item.modelId))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
                         // The provider header supplies context; repeat only
                         // a distinct wire ID so similar model names stay clear.
                         if item.name != item.modelId {

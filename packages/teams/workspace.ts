@@ -690,7 +690,6 @@ export class TeamsWorkspace {
   private teamPreview?: TeamListPreview;
   private previewExpiry?: ReturnType<typeof setTimeout>;
   private initialTeamId: string;
-  private initialSavedConversation?: { teamId: string; generation: number; id: string };
   private readonly stops: (() => void)[] = [];
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -730,7 +729,8 @@ export class TeamsWorkspace {
   private botFeedDown = false;
   private botsUnverified = false;
   private botsError = '';
-  private readonly conversationByTeam = new Map<string, string>();
+  // A cached preview can outlive a membership. Keep its generation through listener replacement.
+  private readonly conversationByTeam = new Map<string, { id: string; generation?: number }>();
   private readonly confirmedAdmissions = new Map<string, { id: string; generation?: number }>();
   private readonly drafts = new Map<string, TeamDraft>();
   private writingDraft = false;
@@ -751,8 +751,7 @@ export class TeamsWorkspace {
     this.maxWatchedTeams = options.maxWatchedTeams ?? 0;
     this.initialTeamId = options.initialTeamId ?? '';
     if (this.initialTeamId && options.initialConversationId) {
-      if (options.initialTeamGeneration === undefined) this.conversationByTeam.set(this.initialTeamId, options.initialConversationId);
-      else this.initialSavedConversation = { teamId: this.initialTeamId, generation: options.initialTeamGeneration, id: options.initialConversationId };
+      this.conversationByTeam.set(this.initialTeamId, { id: options.initialConversationId, generation: options.initialTeamGeneration });
     }
     this.pair = options.pair;
     if (!this.pair) {
@@ -772,7 +771,7 @@ export class TeamsWorkspace {
     if (this.pair) {
       const { team, members, conversationId } = this.pair;
       this.teams = [team]; this.selection = team.id; this.listed = true;
-      this.directories.set(team.id, members); this.conversationByTeam.set(team.id, conversationId);
+      this.directories.set(team.id, members); this.conversationByTeam.set(team.id, { id: conversationId, generation: team.generation });
       this.openMessaging(team);
     }
     this.current = this.build();
@@ -1144,7 +1143,7 @@ export class TeamsWorkspace {
    */
   openConversation = (teamId: string, conversationId: string, options?: { joined?: boolean; channelGeneration?: number }): void => {
     if (this.closed || this.pair) return;
-    this.conversationByTeam.set(teamId, conversationId);
+    this.conversationByTeam.set(teamId, { id: conversationId });
     if (options?.joined) this.confirmedAdmissions.set(teamId, { id: conversationId, generation: options.channelGeneration });
     if (this.selection === teamId && this.messaging) {
       if (options?.joined) {
@@ -1385,9 +1384,9 @@ export class TeamsWorkspace {
     this.messagingTeam = 'role' in team ? team : undefined;
     this.botTransportDown = this.botChannelsDown = 0; this.botFeedDown = false; this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = ''; this.actionError = '';
     void messaging.start().catch(() => { if (this.messaging === messaging) { this.actionError = 'STORAGE_FAILED'; this.publish(); } });
-    const saved = this.initialSavedConversation;
-    if (saved?.teamId === team.id) this.initialSavedConversation = undefined;
-    const remembered = this.conversationByTeam.get(team.id) ?? (saved?.teamId === team.id && saved.generation === team.generation ? saved.id : undefined);
+    const saved = this.conversationByTeam.get(team.id);
+    const remembered = saved?.generation === undefined || saved.generation === team.generation ? saved?.id : undefined;
+    if (!remembered) this.conversationByTeam.delete(team.id);
     const admission = this.confirmedAdmissions.get(team.id);
     this.confirmedAdmissions.delete(team.id);
     if (remembered) messaging.select(remembered, admission?.id === remembered, admission?.generation);
@@ -1407,7 +1406,7 @@ export class TeamsWorkspace {
     const model = this.messaging, team = this.messagingTeam;
     if (model) {
       if (team) this.unread.set(team.id, totalUnreadOf(model.state.conversations));
-      if (model.selected) this.conversationByTeam.set(model.scope.teamId, model.selected);
+      if (model.selected) this.conversationByTeam.set(model.scope.teamId, { id: model.selected, generation: model.scope.generation });
     }
     this.releaseMessaging?.();
     this.botCards?.close();

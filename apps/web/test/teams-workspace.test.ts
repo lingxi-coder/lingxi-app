@@ -255,12 +255,16 @@ test('cached rows and selected messages are usable while HTTP is pending, then r
 test('a different membership generation replaces the preview listener and rejects late cache results', async context => {
   const cache = teamListCache('demo', uid, previewStorage());
   cache.save([team('team-aaaa', { generation: 7 })], 'team-aaaa');
-  const { workspace, snapshot, fake } = workspaceFixture(undefined, { listCache: cache });
+  const { workspace, snapshot, fake } = workspaceFixture(undefined, {
+    listCache: cache, initialTeamId: 'team-aaaa', initialTeamGeneration: 7, initialConversationId: 'chan-a',
+  });
   context.after(() => workspace.close());
+  assert.equal(snapshot().selectedConversationId, 'chan-a');
   const old = fake.watches[0]!;
   await until(() => !!snapshot().detail);
   assert.equal(old.open, false);
   assert.equal(snapshot().messaging?.scope.generation, 1);
+  assert.equal(snapshot().selectedConversationId, '', 'the previous membership cannot choose a chat in the new one');
   old.next({ ...old.scope, uid, kind: 'directory', conversations: [conversation('obsolete')], fromCache: true });
   assert.equal(snapshot().conversations.some(row => row.id === 'obsolete'), false);
 });

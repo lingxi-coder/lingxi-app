@@ -1003,13 +1003,15 @@ try {
     await wait(`JSON.parse(localStorage.getItem('${key}'))?.teamId === 'team-bbbb'`);
     await win.loadURL(`${url}${query}`);
     await expectConversation('chan-b');
-    for (const [generation, conversationId] of [[2, 'removed-channel'], [1, 'chan-b']]) {
+    for (const [generation, conversationId] of [[2, 'removed-channel'], [1, 'chan-b'], [2, 'bad/id']]) {
       const saved = JSON.stringify({ teamId: 'team-bbbb', generation, conversationId });
       await run(`localStorage.setItem('${key}', ${JSON.stringify(saved)})`);
       await win.loadURL(`${url}${query}`);
       await expectEmpty('Choose a conversation');
       assert.equal(await shown(`${sidebar} [data-row][aria-current="page"]`), false);
     }
+    await win.loadURL(`${url}${query}&signedOut=1`);
+    await wait(`document.querySelector('.teams-sidebar .workspace-sign-in') && !localStorage.getItem('${key}')`);
     await load(`${query}&emptyConversations=1`);
     await expectEmpty('No conversations yet');
     assert.deepEqual(errors, []);
@@ -1048,19 +1050,23 @@ try {
   const addButtons = `${sidebar} .tw-section-head button`;
   const visibleAdds = () => run(`Array.from(document.querySelectorAll('${addButtons}'), button => getComputedStyle(button).opacity)`);
   const movePointer = (x, y) => win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const hoverOnly = await run("matchMedia('(hover: hover) and (pointer: fine) and (not (any-pointer: coarse))').matches");
+  const idleAdds = Array(3).fill(hoverOnly ? '0' : '1');
   await movePointer(900, 400);
-  assert.deepEqual(await visibleAdds(), ['0', '0', '0']);
+  assert.deepEqual(await visibleAdds(), idleAdds);
   for (const index of [0, 1, 2]) {
-    const expected = ['0', '0', '0'];
+    const expected = [...idleAdds];
     expected[index] = '1';
     const heading = `document.querySelectorAll('${sidebar} .tw-section-head')[${index}]`;
-    const { x, y } = await run(`${heading}.getBoundingClientRect().toJSON()`);
-    await movePointer(x + 12, y + 16);
-    await wait(`${heading}.matches(':hover')`);
-    assert.deepEqual(await visibleAdds(), expected);
-    await movePointer(900, 400);
-    await wait(`!${heading}.matches(':hover')`);
-    assert.deepEqual(await visibleAdds(), ['0', '0', '0']);
+    if (hoverOnly) {
+      const { x, y } = await run(`${heading}.getBoundingClientRect().toJSON()`);
+      await movePointer(x + 12, y + 16);
+      await wait(`${heading}.matches(':hover')`);
+      assert.deepEqual(await visibleAdds(), expected);
+      await movePointer(900, 400);
+      await wait(`!${heading}.matches(':hover')`);
+      assert.deepEqual(await visibleAdds(), idleAdds);
+    }
     await run(`${heading}.querySelector('button').focus()`);
     assert.deepEqual(await visibleAdds(), expected);
     const title = await run('document.activeElement.title');
@@ -1070,7 +1076,7 @@ try {
     await wait(`!document.querySelector('dialog.tw-dialog[open]')`);
     await run('document.activeElement.blur()');
   }
-  assert.deepEqual(await visibleAdds(), ['0', '0', '0']);
+  assert.deepEqual(await visibleAdds(), idleAdds);
   assert.deepEqual(await rows(), ['chan-general', 'chan-design', 'lunch-group', 'bot-chat']);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} .tw-row-excerpt'), excerpt =>
     [excerpt.querySelector('.tw-row-byline')?.textContent, excerpt.querySelector('.tw-row-preview').textContent])`),

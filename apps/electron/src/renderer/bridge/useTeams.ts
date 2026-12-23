@@ -7,15 +7,15 @@ import { useAccountState } from './useAccountState';
 import { desktopTeamsApi, holdDesktopTeamsOutbox, type HostBackground } from './desktopTeamsApi';
 export { desktopTeamsApi, registerDesktopInboxReads, type HostBackground } from './desktopTeamsApi';
 
-const conversationKey = (project: string, uid: string) => `lingxi.teams.last-conversation.v1:${project}:${uid}`;
+const conversationPrefix = (project: string) => `lingxi.teams.last-conversation.v1:${project}:`;
+const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(id);
 
 function readLastConversation(key: string): TeamsWorkspaceOptions {
   try {
     const raw = window.localStorage.getItem(key);
     if (raw) {
       const { teamId, generation, conversationId } = JSON.parse(raw);
-      if (typeof teamId === 'string' && teamId && Number.isSafeInteger(generation) && generation > 0 &&
-          typeof conversationId === 'string' && conversationId) {
+      if (validId(teamId) && Number.isSafeInteger(generation) && generation > 0 && validId(conversationId)) {
         return { initialTeamId: teamId, initialTeamGeneration: generation, initialConversationId: conversationId };
       }
     }
@@ -36,14 +36,21 @@ export function useTeams(options: TeamsWorkspaceOptions = {}, setKeepAwake?: (en
   }, [project, uid]);
   useEffect(() => {
     // A null state is still restoring the account. Only a resolved sign-out clears the preview.
-    if (state && !uid) listCache?.clear();
-  }, [listCache, state, uid]);
+    if (!state || uid || !project) return;
+    listCache?.clear();
+    try {
+      const prefix = conversationPrefix(project);
+      for (const name of Object.keys(window.localStorage)) {
+        if (name.startsWith(prefix)) window.localStorage.removeItem(name);
+      }
+    } catch { /* Optional storage may be unavailable. */ }
+  }, [listCache, project, state, uid]);
   // The keep-awake switch is a setting the window holds, so the window's own writer is used; the login item is the system's and is asked directly.
   const background = useMemo<HostBackground | undefined>(() => setKeepAwake && loginItem
     ? { setKeepAwake, setOpenAtLogin: enabled => loginItem.set(enabled), openLoginItems: () => loginItem.openSettings() } : undefined, [setKeepAwake, loginItem]);
   const api = useMemo(() => desktop && uid ? desktopTeamsApi(desktop, uid, background) : undefined, [desktop, uid, background]);
   useEffect(() => { if (desktop && uid && api) return holdDesktopTeamsOutbox(desktop, uid, api); }, [desktop, uid, api]);
-  const key = project && uid ? conversationKey(project, uid) : undefined;
+  const key = project && uid ? conversationPrefix(project) + uid : undefined;
   const initial = useMemo(() => {
     if (!key || !api || options.initialTeamId) return {};
     const saved = readLastConversation(key);

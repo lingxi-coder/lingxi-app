@@ -50,7 +50,7 @@ const bridge = {
   refreshSettingsSnapshot: async () => undefined,
   refreshDiagnostics: async () => [],
   providerAccounts: providerAccountsMock({
-    initial: [{ accountId: '11111111-1111-4111-8111-111111111111', providerId: 'anthropic', executionBindingId: 'anthropic', displayName: 'Test account', authKind: 'api_key', enabled: true, userPriority: 0, configRevision: 0, identityGeneration: 1, credentialRef: { storeScope: 'renderer-fixture', secretRef: 'acct.11111111-1111-4111-8111-111111111111' } }],
+    initial: fixtureAccountSnapshot(['anthropic', 'anthropic']).accounts,
     write: async () => { persistencePending = true; await new Promise(resolve => { resolvePersistence = resolve; }); },
     probe: async () => { connectionTestCalls++; throw new Error('test credential rejected'); },
   }),
@@ -94,6 +94,7 @@ function Fixture() {
         const test = document.querySelector<HTMLButtonElement>('[data-testid^="provider-account-test-"]');
         if (!test) throw new Error('Anthropic provider connection test button is not mounted');
         if (test.disabled) throw new Error('Anthropic provider connection test button is disabled');
+        document.querySelector<HTMLElement>('.pa-account .pa-more summary')?.click();
         test.click();
       },
       connectionTestButtonState: () => {

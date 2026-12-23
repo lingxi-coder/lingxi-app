@@ -57,6 +57,15 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   ready: () => document.querySelectorAll('.pa-account').length === 2,
   show: async (dark: boolean, directory = false) => { show(dark, directory); await new Promise(resolve => setTimeout(resolve, 80)); },
   open: async () => { click('.pa-toolbar .pa-primary'); await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form'))); },
+  holdRefresh: () => {
+    const original = api.snapshot;
+    const stale = structuredClone(state);
+    api.snapshot = () => new Promise(resolve => {
+      api.snapshot = original;
+      (window as any).accountDesign.releaseRefresh = () => resolve(stale);
+    });
+    click('.pa-toolbar .pa-icon-button');
+  },
   run: async () => {
     const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
     assert(!document.querySelector('.pa-permissions'), 'Account cards omit model access');
@@ -68,6 +77,18 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     assert(!document.querySelector(`${usageInfo}:popover-open`), 'Usage guidance can be closed');
     const openaiMark = getComputedStyle(document.querySelector('.pa-account-icon .provider-brand-mask')!).maskImage;
     assert(openaiMark.startsWith('url('), 'OpenAI account uses a bundled brand mask');
+    bridge.running = true;
+    await (window as any).accountDesign.show(true);
+    click('.pa-toolbar .pa-primary');
+    await until(() => Boolean(document.querySelector('.pa-account-dialog[open] [role=status]')));
+    assert(document.activeElement?.matches('.pa-segment [aria-pressed=true]'), 'Locked form focuses the current method');
+    assert(document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled, 'Active request protects credential writes');
+    assert(document.querySelector<HTMLButtonElement>('.pa-account .pa-rank')!.disabled, 'Active request protects priority writes');
+    bridge.running = false;
+    await (window as any).accountDesign.show(false);
+    await until(() => !document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled);
+    click('.pa-account-dialog[open] form footer button[type=button]');
+    await until(() => !document.querySelector('.pa-account-dialog[open] form'));
     click('.pa-toolbar .pa-primary');
     await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form')));
     assert(document.activeElement === document.querySelector('.pa-account-dialog[open] form button[type=submit]'), 'The primary authentication action receives focus');
@@ -102,24 +123,43 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     click('.pa-segment button:last-child'); await until(() => Boolean(document.querySelector('input[type=password]')));
     assert(document.querySelector<HTMLInputElement>('input[type=password]')!.value === '', 'Reopening never retains the previous secret');
     click('.pa-account-dialog[open] form footer button[type=button]'); await until(() => !document.querySelector('.pa-account-dialog[open] form'));
-    click('.pa-account:first-child .pa-test'); await until(() => Boolean(document.querySelector('.pa-test .pa-spinner')));
-    pending!.resolve(); pending = undefined; await until(() => !document.querySelector('.pa-test .pa-spinner'));
+  },
+  testActions: async () => {
+    const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
+    const row = document.querySelector<HTMLElement>('.pa-account:first-child')!;
+    assert(!row.querySelector('.pa-account-actions > button'), 'No standalone test button');
+    const pointer = (type: string, x = 0) => row.querySelector('.pa-account-icon')!.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x }));
+    const testId = row.querySelector<HTMLElement>('[data-testid^="provider-account-test-"]')!.dataset.testid;
+    const beforePress = calls.length;
+    pointer('pointerdown'); pointer('pointerup');
+    pointer('pointerdown'); pointer('pointermove', 16);
+    assert(!row.dataset.pressing, 'Movement cancels a hold');
+    pointer('pointerdown'); window.dispatchEvent(new Event('scroll'));
+    await new Promise(resolve => setTimeout(resolve, 550));
+    assert(calls.length === beforePress, 'Short click and movement cancel the connection test');
+    pointer('pointerdown');
+    await until(() => Boolean(row.querySelector('.pa-health .pa-spinner')));
+    pointer('pointerup');
+    assert(calls.length === beforePress + 1 && testId === `provider-account-test-${pending?.request.accountId}`, 'Hold tests the pressed account once');
+    pending!.resolve(); pending = undefined; await until(() => !row.querySelector('.pa-health .pa-spinner'));
     const toast = '.pa-toast:popover-open';
     assert(document.querySelector(`${toast} .pa-toast-success`), 'Test success opens a popover');
     assert(!document.querySelector('.pa-panel > .pa-feedback'), 'Test feedback does not add inline content');
     click(`${toast} .pa-icon-button`);
     assert(!document.querySelector(toast), 'Test feedback can be dismissed');
-    click('.pa-account:first-child .pa-test');
+    click('.pa-account:first-child .pa-more summary');
+    click('.pa-account:first-child .pa-menu [data-testid^="provider-account-test-"]');
     await until(() => Boolean(pending));
+    assert(document.activeElement === row.querySelector('summary'), 'Menu action returns focus to its trigger');
     pending!.reject(new Error('Synthetic connection failure')); pending = undefined;
     await until(() => document.querySelector(`${toast} .pa-toast-error`)?.textContent?.includes('Synthetic connection failure') === true);
     click(`${toast} .pa-icon-button`);
-    click('.pa-account:first-child .pa-reorder button:last-child');
-    await until(() => document.querySelector<HTMLInputElement>('.pa-name')?.value === '备用 API');
-    assert(calls.at(-1)?.action === 'reorder', 'Priority update issued');
+    assert(!document.querySelector('.pa-reorder'), 'Priority uses only the numbered handle');
+    const beforeRemoval = calls.length;
     click('.pa-account:first-child .pa-more summary'); click('.pa-account:first-child .pa-destructive');
     await until(() => Boolean(document.querySelector('dialog[open]')));
-    assert(calls.at(-1)?.action === 'reorder', 'Remove requires confirmation');
+    assert(calls.length === beforeRemoval, 'Remove requires confirmation');
     click('dialog[open] footer button:first-child'); await until(() => !document.querySelector('dialog[open]'));
     await (window as any).accountDesign.show(false, true);
     const providerStatus = (id: string) => document.querySelector(`[data-testid="provider-list-item-${id}"] .provider-directory-status`);

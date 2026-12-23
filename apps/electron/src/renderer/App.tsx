@@ -1217,12 +1217,16 @@ export function App() {
                   instanceId={`ask-user-question:${askQuestion.request_id}`}
                   props={nativeAskUserQuestionProps(askQuestion)}
                   engineFallback={({ responseProps }) => <AskUserQuestionPrompt
+                    key={settledSession?.sessionId}
+                    audio={bridge}
                     request={askUserQuestionWithResponseProps(askQuestion, responseProps)}
                     onSubmit={(requestId, answers) => { void bridge.answerAskUserQuestion(requestId, answers).catch(() => undefined); }}
                     onCancel={(requestId) => { void bridge.cancelAskUserQuestion(requestId).catch(() => undefined); }}
                   />}
                 >
                   <AskUserQuestionPrompt
+                    key={settledSession?.sessionId}
+                    audio={bridge}
                     request={askQuestion}
                     onSubmit={(requestId, answers) => { void bridge.answerAskUserQuestion(requestId, answers).catch(() => undefined); }}
                     onCancel={(requestId) => { void bridge.cancelAskUserQuestion(requestId).catch(() => undefined); }}

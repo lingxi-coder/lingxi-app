@@ -44,7 +44,13 @@ export function useTeams(options: TeamsWorkspaceOptions = {}, setKeepAwake?: (en
   const api = useMemo(() => desktop && uid ? desktopTeamsApi(desktop, uid, background) : undefined, [desktop, uid, background]);
   useEffect(() => { if (desktop && uid && api) return holdDesktopTeamsOutbox(desktop, uid, api); }, [desktop, uid, api]);
   const key = project && uid ? conversationKey(project, uid) : undefined;
-  const initial = useMemo(() => key && !options.initialTeamId ? readLastConversation(key) : {}, [key, api, options.initialTeamId]);
+  const initial = useMemo(() => {
+    if (!key || !api || options.initialTeamId) return {};
+    const saved = readLastConversation(key);
+    // Switching teams without opening a chat must supersede the last conversation.
+    const selected = listCache?.read()?.selectedTeamId;
+    return selected && selected !== saved.initialTeamId ? {} : saved;
+  }, [key, api, listCache, options.initialTeamId]);
   const teams = useTeamsWorkspace(api, uid, { listCache, ...initial, ...options });
   const teamId = teams.snapshot?.team?.id;
   const generation = teams.snapshot?.team?.generation;

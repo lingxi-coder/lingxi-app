@@ -277,7 +277,7 @@ import XCTest
             XCTAssertEqual(sections.last?.models.first?.name, "K3")
             XCTAssertEqual(
                 Presets.llm.first(where: { $0.id == "kimi-code" })?.models.first,
-                "k3"
+                "k3.2-flash"
             )
         }
 

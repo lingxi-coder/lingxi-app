@@ -1213,6 +1213,11 @@ private struct UserMessageActions: View {
         .foregroundStyle(t.text3)
         .task(id: copyRevision) {
             guard copyRevision > 0 else { return }
+            #if DEBUG && targetEnvironment(simulator)
+            // XCTest may spend the entire transient interval waiting for idle.
+            // Keep the real tap result visible for the fixture screenshot.
+            if ProcessInfo.processInfo.environment["UI_TEST_HOLD_COPY_FEEDBACK"] == "1" { return }
+            #endif
             do { try await Task.sleep(for: .milliseconds(1_500)) } catch { return }
             copied = false
         }

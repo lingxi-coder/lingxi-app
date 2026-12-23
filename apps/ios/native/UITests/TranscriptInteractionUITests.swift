@@ -78,6 +78,9 @@ final class TranscriptInteractionUITests: XCTestCase {
 
     func testHistoryReadingSurvivesStreamingAndKeyboardThenQueuedSendRejoins() {
         startStreaming()
+        app.buttons["composer.keyboard.dismiss"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        assertTailVisible()
         transcript.swipeDown()
         XCTAssertTrue(jump.waitForExistence(timeout: 5), app.debugDescription)
         let markers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Scroll history "))

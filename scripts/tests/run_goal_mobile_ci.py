@@ -34,6 +34,7 @@ DIRECT_APPS = (
 )
 OWNER_DEATH = "UnifiedLocalAppProcessDeathTest#hostSigkillRequiresFreshRunAndPreservesData"
 APP_TEST_PACKAGE = "com.lingxi.code.apps."
+IOS_ISOLATION_KEY = "LINGXI_ISOLATED_SIM_TEST"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
 
@@ -269,13 +270,6 @@ def ios(address, simulator, include_regressions, regressions_only=False):
         ], cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")
         command = ["xcodebuild", "test-without-building", *destination]
-        regressions = [
-            *command, "-xctestrun", str(run_file), f"-skip-testing:{IOS_GOAL_TEST}",
-            "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
-        ]
-        if regressions_only:
-            subprocess.run(regressions, cwd=IOS, check=True)
-            return
         with run_file.open("rb") as source:
             test_run = plistlib.load(source)
         if "TestConfigurations" in test_run:
@@ -287,11 +281,25 @@ def ios(address, simulator, include_regressions, regressions_only=False):
                       or "LingxiCodeTests.xctest" in target.get("TestBundlePath", "")]
         if not unit_tests:
             raise RuntimeError("Xcode generated no LingxiCodeTests target")
+        # Only the unit-test host shares its process with the native fixture.
+        # The UI tests must still launch the real conversation root.
         for target in unit_tests:
             target.setdefault("EnvironmentVariables", {}).update({
-                "GOAL_ORACLE": address,
-                "LINGXI_ISOLATED_SIM_TEST": "1",
+                IOS_ISOLATION_KEY: "1",
+                "NATIVE_UNIT_HOST": "1",
             })
+        regression_file = run_file.with_name("Regressions.xctestrun")
+        with regression_file.open("wb") as output:
+            plistlib.dump(test_run, output)
+        regressions = [
+            *command, "-xctestrun", str(regression_file), f"-skip-testing:{IOS_GOAL_TEST}",
+            "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
+        ]
+        if regressions_only:
+            subprocess.run(regressions, cwd=IOS, check=True)
+            return
+        for target in unit_tests:
+            target["EnvironmentVariables"]["GOAL_ORACLE"] = address
         goal_run_file = run_file.with_name("Goal.xctestrun")
         with goal_run_file.open("wb") as output:
             plistlib.dump(test_run, output)

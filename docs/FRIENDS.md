@@ -1,9 +1,9 @@
 # Friends implementation contract
 
-Status: phase F0 (backend core), the friend-list summaries and phases F3 (Bots in a friendship) and F4 (team offers) are
-source only. Nothing is deployed: the API, rules, indexes, Hosting routes, scheduled prune and the two summary triggers
-below need the user's explicit approval (see [Deployment gates](#deployment-gates)). Client behaviour (phases F1 to F4)
-is specified in [FRIENDS-CLIENTS.md](FRIENDS-CLIENTS.md).
+The release log records deployment of F0 to F4 to `lingxi-5e4b2` (2026-11-11, from main `f4e6262d5`): `(default)` rules and indexes,
+`teamsApi`, `onTeamMessage`, the two summary triggers, `prunePushRegistrations` and Hosting (`/friends`, `/v1/friends`,
+`/open/friend/add`). Client behaviour (phases F1 to F4) is specified in [FRIENDS-CLIENTS.md](FRIENDS-CLIENTS.md); the
+deployment notes are under [Deployment gates](#deployment-gates).
 
 A friendship is a hidden two-person **pair team** in the Teams stack described in [TEAMS.md](TEAMS.md).
 Friends therefore reuse its membership rules, message mutation protocol, offline caches, push trigger and
@@ -365,6 +365,19 @@ Deploying any of this requires explicit approval; F0 deploys nothing.
 3. Android and iOS learn the three routes (`DeepLink.kt`, `PushRoute.kt`, `CanonicalDeepLink`, `PushMessagePolicy`, with
    the typed `FriendLink` in both) in the client step; the shared fixture corpus tests pass with them. Until the Friends
    screens are wired, a friend link or friend push reaches the existing "unavailable" path.
+
+### Deployment record for 2026-11-11
+
+These notes describe that release. Check current routing and IAM configuration before any future deployment.
+
+- `teamsapi` and `onteammessage` had their Cloud Run traffic pinned to a named revision by the 2026-11-06 cutover, so a
+  new deploy creates a revision with 0% traffic; move it with `gcloud run services update-traffic <service> --to-latest`.
+- The Firestore triggers are deployed with `gcloud functions deploy` (trigger location `nam5`, `--trigger-service-account`
+  `push-api`, `FUNCTION_SIGNATURE_TYPE=cloudevent`, no retry), not the Firebase CLI, so no project-wide IAM is
+  bootstrapped. A new trigger service needs `roles/run.invoker` for `push-api` on that service only.
+- `teamsApi` and `prunePushRegistrations` go through `firebase deploy --only functions:backend:<name>`.
+- Hosting is a full deploy of `apps/web/dist`; the live `/.well-known/apple-app-site-association` also lists the
+  `com.lingxi.code.teamsm1qa` QA app, which the repository copy lacks, so the live file was kept.
 
 ### Username substring index
 

@@ -120,6 +120,13 @@ async function main() {
     // A resize reaches the renderer before ResizeObserver restores fit mode.
     await waitForFixture(wc, `window.innerWidth < ${originalWidth} &&
       document.querySelector('.image-viewer-percentage').textContent !== '100%'`);
+    await waitForFixture(wc, `(() => {
+      const image = document.querySelector('.image-viewer-image').getBoundingClientRect();
+      const viewport = document.querySelector('.image-viewer-viewport').getBoundingClientRect();
+      return image.width <= viewport.width + 1 && image.height <= viewport.height + 1
+        && Math.abs(image.left + image.right - viewport.left - viewport.right) < 2
+        && Math.abs(image.top + image.bottom - viewport.top - viewport.bottom) < 2;
+    })()`);
     const resized = await inspect();
     wc.sendInputEvent({ type: 'mouseDown', x: 3, y: 300, button: 'left', clickCount: 1 });
     wc.sendInputEvent({ type: 'mouseUp', x: 3, y: 300, button: 'left', clickCount: 1 }); await delay(50);

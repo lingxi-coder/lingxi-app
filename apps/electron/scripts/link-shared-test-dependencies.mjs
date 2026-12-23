@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 // direct Node imports and browser fixtures run through Vite.
 const modules = resolve('../../packages/node_modules');
 mkdirSync(modules, { recursive: true });
-for (const name of ['react', 'react-dom', 'qrcode-generator']) {
+for (const name of ['react', 'react-dom', 'qrcode-generator', 'livekit-client']) {
   const source = realpathSync(resolve('node_modules', name));
   const target = resolve(modules, name);
   try {

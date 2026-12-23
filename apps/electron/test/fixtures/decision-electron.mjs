@@ -106,7 +106,7 @@ async function main(){
   await wait(`document.body.textContent.includes('Settings changed in another window')`);
   assert.equal(await run(`document.querySelector('form[aria-labelledby$="-service"] button[type=submit]').disabled`),true);
   await button('Reload');await wait(`document.querySelector('input[readonly]')?.value==='https://api.typesafe.ai/v1/systemone'`);
-  win.setSize(430,1000);await delay(80);
+  win.setSize(430,1000);await wait('window.innerWidth <= 430');
   assert.equal(await run('document.documentElement.scrollWidth<=window.innerWidth'),true);
   await run('document.querySelector("details:not(.decision-test)").open=true');
   assert.equal(await run('document.querySelector(".decision-pair").children[0].getBoundingClientRect().bottom <= document.querySelector(".decision-pair").children[1].getBoundingClientRect().top'),true);

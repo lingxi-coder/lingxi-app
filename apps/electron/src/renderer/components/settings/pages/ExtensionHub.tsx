@@ -228,6 +228,17 @@ export function ExtensionCatalogTabs({ label, value, onChange, scopes, locked = 
   </div>;
 }
 
+// Static URLs let Vite emit assets directly. A template glob turns each JPEG
+// into an eager module import, which fails when served with its image MIME type.
+const categoryArtwork: Record<PublicExtensionCategory, string> = {
+  design: new URL('../../../../../../../resources/extension-artwork/drawable-nodpi/extension_design.jpg', import.meta.url).href,
+  graphics: new URL('../../../../../../../resources/extension-artwork/drawable-nodpi/extension_graphics.jpg', import.meta.url).href,
+  development: new URL('../../../../../../../resources/extension-artwork/drawable-nodpi/extension_development.jpg', import.meta.url).href,
+  database: new URL('../../../../../../../resources/extension-artwork/drawable-nodpi/extension_database.jpg', import.meta.url).href,
+  browser: new URL('../../../../../../../resources/extension-artwork/drawable-nodpi/extension_browser.jpg', import.meta.url).href,
+  productivity: new URL('../../../../../../../resources/extension-artwork/drawable-nodpi/extension_productivity.jpg', import.meta.url).href,
+};
+
 export function ExtensionRecommendationGroups({ items, children }: {
   items: readonly PublicExtensionItem[];
   children: (item: PublicExtensionItem) => ReactNode;
@@ -236,7 +247,7 @@ export function ExtensionRecommendationGroups({ items, children }: {
     const group = items.filter((item) => item.category === category);
     if (!group.length) return null;
     const title = tr(`extension_directory_category_${category}`);
-    const artwork = new URL(`../../../../../../../resources/extension-artwork/drawable-nodpi/extension_${category}.jpg`, import.meta.url).href;
+    const artwork = categoryArtwork[category];
     return <section key={category} className="extension-catalog-section extension-collection" aria-label={title} data-category={category}>
       <h2 className="extension-collection-heading">
         <img src={artwork} width={46} height={46} alt="" draggable={false} />

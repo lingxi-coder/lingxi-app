@@ -22,6 +22,7 @@ test('archived settings lists all projects, searches, and restores with failure 
     cacheDir: viteCacheDir,
     configFile: false,
     logLevel: 'error',
+    optimizeDeps: { entries: ['archived-settings-fixture.html'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
     resolve: {

@@ -1383,7 +1383,9 @@ test('realtime startup and its adopted lane both retain the exact runtime until 
   const readiness = new Promise(resolve => { resume = resolve; });
   (f.host as any).nativeAudio = { request: () => { entered(); return readiness; }, onEvent: () => () => {} };
   const getPublic = f.settings.getPublic.bind(f.settings);
-  (f.settings as any).getPublic = () => ({ ...getPublic(), voice: audioConfigurationDefaults() });
+  const voice = audioConfigurationDefaults();
+  voice.conversation.mode = 'realtime';
+  (f.settings as any).getPublic = () => ({ ...getPublic(), voice });
   const frame = { url: 'http://127.0.0.1:4242' };
   const sender = { id: 1, mainFrame: frame, isDestroyed: () => false, once() {}, send() {} };
   f.host.registerWindow(sender as any, frame.url); f.host.registerIpc();

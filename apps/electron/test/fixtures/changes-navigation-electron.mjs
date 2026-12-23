@@ -26,18 +26,18 @@ try {
   await run(`window.changesFixture.showSideChat()`);
   await wait(`document.querySelector('[aria-label="Reopen Side Chat"]')`);
   await click('[aria-label="Reopen Side Chat"]');
-  await wait(`document.querySelector('.side-chat-panel')`);
-  await run(`(() => { const editor = document.querySelector('.side-chat-panel textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, 'Keep my side draft'); editor.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  await run(`(() => { const editor = document.querySelector('.beta-rich-prompt'); editor.textContent = 'Keep my draft'; editor.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
+  await wait(`document.querySelector('.side-chat-panel .beta-rich-prompt')`);
+  await run(`(() => { const editor = document.querySelector('.side-chat-panel .beta-rich-prompt'); editor.focus(); editor.textContent = 'Keep my side draft'; editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })); })()`);
+  await run(`(() => { const editor = document.querySelector('.beta-rich-prompt:not(.side-chat-panel *)'); editor.textContent = 'Keep my draft'; editor.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
   await click(review);
   await wait(`document.querySelector('.desktop-changes-page .git-hunk')`);
   // Review is a page. The rail distinguishes the active page from workspace navigation.
   assert.equal(await run(`document.querySelector('${review}').getAttribute('aria-current') === 'page' && !document.querySelector('.desktop-rail-projects[aria-current]') && !document.querySelector('.side-chat-panel')`), true);
   result.sideChatDoesNotHideReview = true;
   await click('.desktop-nav-rail [aria-label="Projects"]');
-  await wait(`document.querySelector('.side-chat-panel')`);
-  assert.equal(await run(`document.querySelector('.beta-rich-prompt').textContent === 'Keep my draft'`), true);
-  assert.equal(await run(`document.querySelector('.side-chat-panel textarea').value === 'Keep my side draft'`), true);
+  await wait(`document.querySelector('.side-chat-panel .beta-rich-prompt')`);
+  assert.equal(await run(`document.querySelector('.beta-rich-prompt:not(.side-chat-panel *)').textContent === 'Keep my draft'`), true);
+  assert.equal(await run(`document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === 'Keep my side draft'`), true);
   result.chatStatePreserved = true;
 
   await win.loadURL(`${url}?scenario=draft`);
@@ -51,7 +51,7 @@ try {
   result.liveCountAndCleanState = true;
 
   await win.loadURL(`${url}?scenario=empty`);
-  await wait(`document.querySelector('${review}') && document.querySelector('.beta-rich-prompt')`);
+  await wait(`document.querySelector('${review}') && document.querySelector('.beta-rich-prompt:not(.side-chat-panel *)')`);
   await click(review);
   await wait(`document.querySelector('.desktop-changes-page [role="status"]')?.textContent.includes('Select a project')`);
   assert.equal(await run('window.changesFixture.scopes.length'), 0);

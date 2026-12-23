@@ -423,6 +423,7 @@
 .bots-skill-files summary { cursor: pointer; border-radius: .375rem; padding-block: .25rem; }
 .bots-skill-selection .bots-skills-toolbar { min-height: 2rem; }
 .bots-skills-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+.bots-skills-toolbar .bots-row-actions { max-inline-size: 100%; flex-wrap: wrap; }
 .bots-skills-modes { display: flex; padding: .1875rem; background: var(--bots-field-surface); border-radius: .625rem; }
 .bots-page--settings .bots-skills-modes button[data-variant='quiet'] { min-inline-size: 4.25rem; min-block-size: 1.75rem; color: var(--bots-muted); }
 .bots-page--settings .bots-skills-modes button[aria-pressed='true'] { color: var(--bots-text); background: var(--bots-background); font-weight: 590; }

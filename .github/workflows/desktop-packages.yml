@@ -153,6 +153,10 @@ jobs:
         working-directory: packages/bridge-client
         run: npm ci
 
+      - name: Install channel dependencies for Desktop listener tests
+        working-directory: apps/cli/channels
+        run: bun install --frozen-lockfile --ignore-scripts
+
       - name: Install Desktop dependencies
         working-directory: apps/electron
         run: npm ci

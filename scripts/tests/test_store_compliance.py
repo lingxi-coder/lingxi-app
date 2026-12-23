@@ -18,6 +18,7 @@ POLICY_FILES = (
     "apps/android/native/app/build.gradle.kts",
     "apps/android/native/app/src/main/AndroidManifest.xml",
     "apps/android/native/app/src/direct/AndroidManifest.xml",
+    "apps/android/native/app/src/voiceFixture/AndroidManifest.xml",
     "apps/ios/native/project.yml",
     "apps/ios/native/Info.plist",
     "apps/ios/native/Sources/Cron/CronModels.swift",
@@ -73,6 +74,28 @@ class StoreComplianceTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_voice_fixture_cannot_add_permissions_services_or_override_release(self):
+        fixture = self.root / "apps/android/native/app/src/voiceFixture/AndroidManifest.xml"
+        original = fixture.read_text()
+        for change in (
+            original.replace('tools:node="removeAll"', 'android:name="android.permission.INTERNET"', 1),
+            original.replace('</application>', '<service android:name=".Extra"/></application>'),
+            original.replace('android:allowBackup="false"', 'android:allowBackup="true"'),
+        ):
+            with self.subTest(change=change):
+                fixture.write_text(change)
+                result = self.scan("play")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("permission-free voice fixture", result.stderr)
+        fixture.write_text(original)
+        release = fixture.parents[1] / "release/AndroidManifest.xml"
+        release.parent.mkdir(exist_ok=True)
+        release.write_text(original)
+        for mode in ("play", "direct"):
+            result = self.scan(mode)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("manifest merger directive", result.stderr)
 
     def test_shared_sources_are_scanned_by_both_release_modes(self):
         cases = (

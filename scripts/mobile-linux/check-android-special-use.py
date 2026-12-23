@@ -31,6 +31,7 @@ CONTROL = ".computeruse.ComputerUseSessionService"
 LOCAL_APP = ".apps.LocalAppProcessService"
 MAIN = Path("apps/android/native/app/src/main/AndroidManifest.xml")
 DIRECT = Path("apps/android/native/app/src/direct/AndroidManifest.xml")
+VOICE_FIXTURE = MAIN.parent.parent / "voiceFixture/AndroidManifest.xml"
 TOKEN = re.compile(r"FOREGROUND_SERVICE_(?:TYPE_)?SPECIAL_USE|PROPERTY_SPECIAL_USE_FGS_SUBTYPE|specialUse")
 CONSTANT = "ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE"
 
@@ -45,12 +46,33 @@ def service_name(name):
     return name[len(prefix):] if name.startswith(prefix + ".") else name
 
 
+def validate_voice_fixture(path, tree):
+    # voice-fixture.init.gradle replaces the debug application for PlayDebug.
+    # Require both permission removals and exactly one fixture activity.
+    expected = [
+        ("manifest", {}),
+        ("uses-permission", {TOOLS + "node": "removeAll"}),
+        ("uses-permission-sdk-23", {TOOLS + "node": "removeAll"}),
+        ("application", {TOOLS + "node": "replace", ANDROID + "name": "android.app.Application",
+                         ANDROID + "allowBackup": "false",
+                         ANDROID + "label": branding_constant("PRODUCT_NAME") + " Voice Fixture",
+                         ANDROID + "theme": "@style/Theme." + branding_constant("PRODUCT_NAME") + "Code"}),
+        ("activity", {ANDROID + "name": android_package() + ".teams.VoiceFixtureActivity",
+                      ANDROID + "exported": "true"}),
+    ]
+    if ([(node.tag, node.attrib) for node in tree.iter()] != expected
+            or len(tree) != 3 or tree.find("application/activity") is None):
+        reject(path, "expected a permission-free voice fixture with only the reviewed activity")
+
+
 def validate_manifest(path, repo_root, mode):
     tree = ET.parse(path).getroot()
     if tree.tag != "manifest":
         reject(path, "expected manifest XML")
     parents = {child: parent for parent in tree.iter() for child in parent}
     relative = path.relative_to(repo_root) if path.is_relative_to(repo_root) else None
+    if relative == VOICE_FIXTURE:
+        validate_voice_fixture(path, tree)
     expected = {}
     if relative == MAIN:
         expected[CONVERSATION] = ("specialUse", "User-started LLM inference and agent tool execution")
@@ -100,7 +122,8 @@ def validate_manifest(path, repo_root, mode):
             reject(path, "specialUse declaration outside the reviewed service / permission")
         # Merger directives on ancestors can silently remove/replace the service.
         if node.tag in ("manifest", "application") and any(key.startswith(TOOLS) for key in node.attrib):
-            reject(path, "manifest merger directive requires policy review")
+            if relative != VOICE_FIXTURE or node is not tree.find("application"):
+                reject(path, "manifest merger directive requires policy review")
     if mode == "direct" and relative == DIRECT:
         accessibility = ".computeruse." + branding_constant("PRODUCT_NAME") + "AccessibilityService"
         bindings = [node for node in tree.findall("application/service")

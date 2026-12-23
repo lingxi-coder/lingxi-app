@@ -15,6 +15,7 @@ test('real renderer keeps streaming catalogs stable and windows the complete ses
   const cacheDir = mkdtempSync(join(tmpdir(), 'lingxi-session-optimization-vite-'));
   const userData = mkdtempSync(join(tmpdir(), 'lingxi-session-optimization-electron-'));
   const vite = await createServer({ root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
+    optimizeDeps: { entries: ['session-optimization-fixture.html'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false }, plugins: [react()],
     resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom'] } });
   let child;

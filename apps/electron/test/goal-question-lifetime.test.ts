@@ -147,7 +147,7 @@ function evaluateCallback<T>(source: string, context: Record<string, unknown>): 
 
 function rendererEvent(state: RuntimeState, event: ClientEvent): RuntimeState {
   return evaluateCallback<(state: RuntimeState) => RuntimeState>(eventReducer, {
-    event, sessionId: 'session', restoringFusion: false, pendingFusion: undefined,
+    event, startedPrompt: undefined, sessionId: 'session', restoringFusion: false, pendingFusion: undefined,
     bootstrapRef: { current: { runtimes: [] } }, Set,
     reduceEventWithPendingFusion: (value: unknown) => value,
     reduceDesktopEvent: (value: unknown) => value,

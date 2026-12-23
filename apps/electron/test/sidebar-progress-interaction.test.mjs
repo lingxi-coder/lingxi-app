@@ -22,6 +22,7 @@ test('sidebar running progress stays right aligned and vertically centered', asy
     cacheDir: viteCacheDir,
     configFile: false,
     logLevel: 'error',
+    optimizeDeps: { entries: ['sidebar-progress-fixture.html'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
     resolve: {

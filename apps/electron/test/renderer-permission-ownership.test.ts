@@ -50,7 +50,7 @@ function harness() {
     ['B', runtime.emptyRuntimeState({ status: 'connected' })]]);
   const calls: Array<{ action: string; sessionId: string; requestId?: number }> = [], visibleErrors: string[] = [];
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...runtime, ...conversation, ...desktop, ...center, ...tracked,
-    bootstrapRequest: 0,
+    approvalListeners: { current: new Set() }, bootstrapRequest: 0,
     accountSnapshotRefresh: { refresh: async () => {} },
     useCallback: (callback: any) => callback, isPermissionRequestGone, messageFrom,
     runtimeStatesRef: { current: states }, activeSessionIdRef: { current: 'A' }, sessionLoadingRef: { current: false },

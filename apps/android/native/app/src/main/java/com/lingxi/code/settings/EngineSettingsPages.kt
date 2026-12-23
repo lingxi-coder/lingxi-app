@@ -86,6 +86,7 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
     val scope = rememberCoroutineScope()
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (route == SettingsRoutes.TOOLS_AGENT) PendingMessagesSection()
         if (!state.connected) {
             Text(settingsLabel("Connect an engine to view and edit its configuration. Device settings remain available."), color = LingXiTheme.palette.text4)
             return@Column
@@ -139,19 +140,26 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
             SkillManager(bridge, onBrowseSkills = onBrowseSkills)
             return@Column
         }
-        Text(settingsLabel("Edits replace only the chosen key in this layer. Effective values can include other layers. Use null to inherit."), color = LingXiTheme.palette.text4)
+        if (route != SettingsRoutes.TOOLS_AGENT) Text(settingsLabel("Edits replace only the chosen key in this layer. Effective values can include other layers. Use null to inherit."), color = LingXiTheme.palette.text4)
         if (route == SettingsRoutes.CUSTOM_PROVIDERS) ProviderBulkImport(bridge,layer)
         val raw = runCatching { JSONObject(snapshot.layersJson ?: "{}").optJSONObject(layer) }.getOrNull()
         val effective = JSONObject(snapshot.effectiveJson)
         val provenance = JSONObject(snapshot.provenanceJson)
-        layeredPageKeys[route].orEmpty().filter { route != SettingsRoutes.HOOKS }.forEach { key ->
+        val toolsPage = route == SettingsRoutes.TOOLS_AGENT
+        if (toolsPage) ToolFlagGroups(bridge, state, layer, raw, effective, provenance)
+        layeredPageKeys[route].orEmpty().filter { route != SettingsRoutes.HOOKS && (!toolsPage || it !in booleanSettings) }.forEach { key ->
             val readOnly = layer == "managed" || key in snapshot.locked.orEmpty() || raw == null
             val rawValue = raw?.opt(key)?.let { prettyJsonValue(it) } ?: "null"
             val draft = remember(state.generation, route, layer, key) { SettingsValueDraft(rawValue) }
             LaunchedEffect(rawValue) { draft.observe(rawValue) }
             ReportSettingsDraft("$route/$layer/$key",draft.dirty)
             var error by remember(layer, key) { mutableStateOf<String?>(null) }
-            SettingsSection(label = key) {
+            SettingsSection(label = when (key) {
+                "enabledTools" -> stringResource(R.string.settings_tools_enabled)
+                "outputStyle" -> stringResource(R.string.settings_parity_output_style)
+                "modelOverrides" -> stringResource(R.string.settings_model_overrides)
+                else -> key
+            }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (key in snapshot.mergedKeys.orEmpty()) stringResource(R.string.settings_effective_merged) else stringResource(R.string.settings_source_fmt, settingsLabel(provenance.optString(key, "defaults"))))
                     SelectionContainer { Text("${settingsLabel("Effective value")}: ${prettyJsonValue(effective.opt(key))}", color = LingXiTheme.palette.text4) }
@@ -222,5 +230,79 @@ internal fun NativeAboutPage(onLicenses: () -> Unit) {
         Text(stringResource(R.string.settings_about_version_fmt, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toString()))
         Text(settingsLabel("Android · ${BuildConfig.DISTRIBUTION_CHANNEL}"))
         TextButton(onClick = onLicenses) { Text(settingsLabel("Open-source licenses")) }
+    }
+}
+
+@Composable
+private fun ToolFlagGroups(
+    bridge: SettingsEngineBridge,
+    state: SettingsEngineBridge.State,
+    layer: String,
+    raw: JSONObject?,
+    effective: JSONObject,
+    provenance: JSONObject,
+) {
+    val snapshot = state.snapshot ?: return
+    val groups = listOf(
+        R.string.settings_tools_behavior to listOf(
+            "promptSuggestionEnabled" to R.string.settings_tools_prompt_suggestions,
+            "alwaysThinkingEnabled" to R.string.settings_tools_always_thinking,
+            "showThinkingSummaries" to R.string.settings_tools_thinking_summaries,
+            "visionDelegationEnabled" to R.string.settings_provider_vision_delegation),
+        R.string.settings_tools_builtin to listOf(
+            "disableArtifact" to R.string.settings_tools_disable_artifacts,
+            "disableAgentView" to R.string.settings_tools_disable_agent_view,
+            "disableAllHooks" to R.string.settings_tools_disable_hooks,
+            "skipWebFetchPreflight" to R.string.settings_tools_skip_fetch_preflight),
+    )
+    for ((heading, flags) in groups) {
+        SettingsSection(label = stringResource(heading)) {
+            for ((field, label) in flags) key(state.generation, layer, field) {
+                val readOnly = layer == "managed" || field in snapshot.locked.orEmpty() || raw == null
+                val original = raw?.opt(field)?.toString() ?: "null"
+                val draft = remember { SettingsValueDraft(original) }
+                LaunchedEffect(original) { draft.observe(original) }
+                ReportSettingsDraft("${SettingsRoutes.TOOLS_AGENT}/$layer/$field", draft.dirty)
+                val scope = rememberCoroutineScope()
+                var failure by remember { mutableStateOf<String?>(null) }
+                val saving = state.savingSettings
+                val inherited = draft.value == "null"
+                val enabled = if (inherited) effective.optBoolean(field, field == "promptSuggestionEnabled") else draft.value == "true"
+                val source = if (field in snapshot.mergedKeys.orEmpty()) stringResource(R.string.settings_effective_merged)
+                    else stringResource(R.string.settings_source_fmt, settingsLabel(provenance.optString(field, "defaults")))
+                SettingsRow(label = stringResource(label), chevron = false, isLast = true,
+                    sub = when {
+                        readOnly -> settingsLabel(if (raw == null) "Layer data unavailable" else "Managed policy: read-only")
+                        inherited -> settingsLabel("Inherited") + " · " + source
+                        else -> source
+                    },
+                    trailing = { Switch(checked = enabled, enabled = !readOnly && !saving,
+                        onCheckedChange = { draft.edit(it.toString()); failure = null }) })
+                if (draft.externalChange) Text(settingsLabel("This layer changed while you were editing. Review your draft before saving."))
+                failure?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
+                if (!readOnly && (!inherited || draft.dirty)) {
+                    FlowRow(Modifier.padding(horizontal = 8.dp)) {
+                        if (!inherited) TextButton(enabled = !saving, onClick = { draft.edit("null") }) { Text(settingsLabel("Inherit")) }
+                        if (draft.dirty) {
+                            TextButton(enabled = !saving, onClick = { draft.reset(original); failure = null }) { Text(settingsLabel("Discard draft and reload")) }
+                            TextButton(enabled = !saving, onClick = {
+                                val value = draft.value
+                                scope.launch {
+                                    try {
+                                        if (bridge.state.value.generation != state.generation) return@launch
+                                        bridge.update(layer, JSONObject().put(field, if (value == "null") JSONObject.NULL else value.toBooleanStrict()))
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        failure = error.message
+                                    }
+                                }
+                            }) { Text(stringResource(R.string.settings_save_to_layer_fmt, settingsLabel(layer))) }
+                        }
+                    }
+                }
+                if (field != flags.last().first) HorizontalDivider(color = LingXiTheme.palette.border)
+            }
+        }
     }
 }

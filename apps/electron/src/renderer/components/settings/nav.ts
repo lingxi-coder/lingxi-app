@@ -25,7 +25,7 @@ export interface NavPage {
 
 const settingsPages: NavPage[] = [
   { id: 'general', label: '通用', group: '个人', icon: 'cog', needsEngine: false, layered: false,
-    searchKeys: ['general', '通用', 'pending messages', 'pendingMessagePriority', 'queue', '待发送消息', '消息优先级', '排队', '中断', 'Now', 'Next', 'Later'], implemented: true },
+    searchKeys: ['general', '通用', 'language', '语言'], implemented: true },
   { id: 'account', label: '账户', group: '个人', icon: 'key', needsEngine: false, layered: false, searchKeys: ['account', 'auth', 'login', 'logout', 'credential', '凭据', 'secure storage'], implemented: true },
   { id: 'usage', label: '用量', group: '个人', icon: 'activity', needsEngine: false, layered: false, searchKeys: ['usage', '用量', '配额', '额度', 'limit', 'quota', 'token', 'cache', '缓存', 'API key'], implemented: true },
   { id: 'appearance', label: '外观', group: '个人', icon: 'sun', needsEngine: false, layered: false, searchKeys: ['theme', '主题', '外观', 'appearance', 'dark', 'light', 'system'], implemented: true },
@@ -49,7 +49,7 @@ const settingsPages: NavPage[] = [
 
   { id: 'computer-use', label: 'Computer use', group: '编码', icon: 'pointer', needsEngine: false, layered: false, searchKeys: ['computer use', 'computer-use', '电脑控制', '计算机', '应用控制', 'browser', '浏览器', 'chrome', 'edge', 'brave', 'chromium', 'safari', 'firefox', 'extension', '扩展', 'locked use', 'always-allowed apps'], implemented: true },
   { id: 'permissions', label: '权限', group: '编码', icon: 'shield', needsEngine: true, layered: true, searchKeys: ['permissions', '权限', 'allow', 'deny', 'ask', 'additionalDirectories', 'bypassPermissions'], implemented: true },
-  { id: 'tools-agent', label: '工具与 Agent 行为', group: '编码', icon: 'sliders', needsEngine: true, layered: true, searchKeys: ['promptSuggestionEnabled', 'enabledTools', 'outputStyle', 'modelOverrides', 'alwaysThinkingEnabled', 'showThinkingSummaries', 'visionDelegationEnabled', 'disableAllHooks', 'skipWebFetchPreflight'], implemented: true },
+  { id: 'tools-agent', label: '工具与 Agent 行为', group: '编码', icon: 'sliders', needsEngine: true, layered: true, searchKeys: ['pending messages', 'pendingMessagePriority', 'queue', '待发送消息', '消息优先级', '排队', '中断', 'Now', 'Next', 'Later', 'disableArtifact', 'disableAgentView', 'disableAllHooks', 'promptSuggestionEnabled', 'enabledTools', 'outputStyle', 'modelOverrides', 'alwaysThinkingEnabled', 'showThinkingSummaries', 'visionDelegationEnabled', 'disableAllHooks', 'skipWebFetchPreflight'], implemented: true },
   { id: 'skills', label: 'Skills', group: '编码', icon: 'sparkle', needsEngine: true, layered: false, searchKeys: ['skills', 'lingxi.ai', 'sync', '同步', 'reload'], implemented: true },
   // 组↔layered 的例外 3/3：在 编码 组内，但不 layered。MCP server 活在三个
   // 与设置层无关的独立存储位置，页面自带域选择器，绝不能复用四层切换器——
@@ -69,7 +69,9 @@ export function searchNav(query: string): NavPage[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   return SETTINGS_NAV.filter((page) =>
-    (page.id === 'general' && tr('desktop_pending_messages').toLowerCase().includes(needle)) ||
+    (page.id === 'general' && ['desktop_interface_language', 'desktop_quick_links']
+      .some(key => tr(key).toLowerCase().includes(needle))) ||
+    (page.id === 'tools-agent' && tr('desktop_pending_messages').toLowerCase().includes(needle)) ||
     page.label.toLowerCase().includes(needle) ||
     navPageLabel(page).toLowerCase().includes(needle) ||
     page.id.includes(needle) ||

@@ -47,6 +47,8 @@ class QueuedConversationOwnershipTest {
         val activation = MutableStateFlow<ActivatedSession?>(ActivatedSession("session-a", initial,
             if (resumed) SessionActivationKind.Resumed else SessionActivationKind.Started, SessionMode.Code))
         val commands = mutableListOf<ClientCommand>()
+        var priority = "later"
+        val followUps = mutableListOf<Pair<ULong, String>>()
         val capture = AtomicReference<HeadlessSnapshotCapture?>(null)
         var live: Long? = null
         var autoStart = true
@@ -64,6 +66,10 @@ class QueuedConversationOwnershipTest {
                 beforeQuery(++queryCount)
                 queryFailure?.let { throw it }
                 return turnIds.map { facts[it.toLong()] ?: MobileTurnAdmissionDto(it, false, false, false, false, null) }
+            }
+            override suspend fun submitFollowUp(command: ClientCommand, ownerTurnId: ULong, priority: String) {
+                followUps += ownerTurnId to priority
+                submit(command)
             }
             override suspend fun submit(command: ClientCommand) {
                 commands += command
@@ -122,7 +128,7 @@ class QueuedConversationOwnershipTest {
             mcp = MutableStateFlow(emptyList()), strings = DefaultConversationStrings,
             durableTurns = store, durableReplayGate = DurableTurnReplayGate(), autoAttachDurableTurns = false,
             resumeOnUiAttach = false, initialRecoverySpec = spec, userHomePath = "/home", userHomeGuestPath = "/home",
-            queuedTurns = turns, snapshotCapture = capture,
+            queuedTurns = turns, snapshotCapture = capture, pendingPriority = { priority },
         )
         private val viewModels = ViewModelStore()
         fun vm(): ChatViewModel = ChatViewModel(source).also { viewModels.put("chat", it) }
@@ -148,6 +154,25 @@ class QueuedConversationOwnershipTest {
             }, history.size.toULong(), 1uL))
         }
         fun close() { viewModels.clear(); source.close() }
+    }
+
+    @Test fun followUpCapturesPriorityAndOwnerOnlyForBusyPrompts() = runTest(dispatcher) {
+        for (choice in listOf("now", "next", "later")) {
+            val h = Harness()
+            try {
+                val vm = h.vm()
+                runCurrent()
+                vm.send("A")
+                runCurrent()
+                assertTrue(h.followUps.isEmpty())
+                val owner = h.commands.filterIsInstance<ClientCommand.SendPrompt>().single().turnId!!
+                h.priority = choice
+                vm.send("B")
+                runCurrent()
+                h.priority = "later"
+                assertEquals(listOf(owner to choice), h.followUps)
+            } finally { h.close() }
+        }
     }
 
     @Test fun busyIndependentBHasCorrectUiOrderDurableStopGuardAndTargetAfterATerminal() = runTest(dispatcher) {

@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
 import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
 
-test('search finds pending messages under General by priority and by label', () => {
+test('search routes language to General and pending messages to Tools and Agent', () => {
+  for (const term of ['Language', '语言']) assert.equal(searchNav(term)[0]?.id, 'general');
   for (const term of ['Now', 'Next', 'Later', 'Pending messages', '待发送消息', '消息优先级']) {
-    assert.equal(searchNav(term)[0]?.id, 'general');
+    assert.equal(searchNav(term)[0]?.id, 'tools-agent');
+    assert.ok(!searchNav(term).some(page => page.id === 'general'));
   }
 });
 

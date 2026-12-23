@@ -2301,6 +2301,13 @@
     <string name="settings_diagnostics_export">設定ファイルの診断をエクスポート</string>
     <string name="settings_build_number">ビルド</string>
     <string name="settings_ios_updates">iOS のアップデートは App Store またはインストール元の配信チャネルから提供されます。</string>
+    <string name="settings_pending_messages">送信待ちのメッセージ</string>
+    <string name="settings_pending_now">現在のタスクを中断して処理</string>
+    <string name="settings_pending_next">中断せず次のステップで追加</string>
+    <string name="settings_pending_later">今回の応答が終わったら送信</string>
+    <string name="settings_pending_hint">このデバイスに保存済み。メインチャットで応答中に送るテキストと音声の文字起こしに適用されます。送信待ちのメッセージの優先度は変わりません。</string>
+    <string name="settings_tools_behavior">Agentの動作</string>
+    <string name="settings_tools_builtin">組み込みツールの切り替え</string>
     <string name="settings_tools_enabled">有効なツール</string>
     <string name="settings_tools_merge_hint">空欄は制限なしです。ツール一覧はレイヤー間で結合されます。</string>
     <string name="settings_tools_save">ツールを保存</string>

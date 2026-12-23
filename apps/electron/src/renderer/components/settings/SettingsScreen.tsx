@@ -1,3 +1,4 @@
+import { PendingMessages } from './PendingMessages';
 import { useI18n } from '../../i18n/useI18n';
 import { tr } from '../../i18n/locale';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
@@ -705,6 +706,13 @@ export function SettingsScreen({
   }
   const showLayerSwitcher = !isExtensionPage && activePage.layered && canWriteHere;
   const pageTitle = navPageLabel(activePage);
+  const toolsPage = page === 'tools-agent';
+  const layerSwitcher = showLayerSwitcher && (
+    <LayerSwitcher value={editingLayer} onChange={setEditingLayer} hasProject={hasProject} locked={layerLocked} />
+  );
+  const layerContext = showLayerSwitcher && (
+    <LayerContext bridge={bridge} layer={editingLayer} projectDir={selectedProject ?? projectDir} locked={layerLocked} onProject={setSelectedProject} />
+  );
 
   return (
     <div
@@ -800,18 +808,23 @@ export function SettingsScreen({
         <div className="settings-content-viewport">
           <div ref={contentScrollRef} className="settings-content-scroll settings-scroll-area"
             style={page === 'mcp' ? { scrollbarGutter: 'stable' } : undefined}>
-            <div className={page === 'computer-use' ? 'settings-content-inner settings-computer-use-content' : 'settings-content-inner'}>
+            <div className={toolsPage ? 'settings-content-inner tools-content' : page === 'computer-use' ? 'settings-content-inner settings-computer-use-content' : 'settings-content-inner'}>
               {page !== 'computer-use' && page !== 'provider-credentials' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
                 <div>
                   <div className="settings-page-title" style={{ fontSize: 20, fontWeight: 550, letterSpacing: '-0.025em' }}>{pageTitle}</div>
                 </div>
-                {showLayerSwitcher && (
-                  <LayerSwitcher value={editingLayer} onChange={setEditingLayer} hasProject={hasProject} locked={layerLocked} />
-                )}
+                {!toolsPage && layerSwitcher}
               </div>}
-              {showLayerSwitcher && (
-                <LayerContext bridge={bridge} layer={editingLayer} projectDir={selectedProject ?? projectDir} locked={layerLocked} onProject={setSelectedProject} />
-              )}
+              {toolsPage && <PendingMessages bridge={liveBridge} />}
+              {toolsPage && showLayerSwitcher ? (
+                <div className="tools-scope">
+                  <div style={{ flex: '1 1 16rem', minWidth: 0 }}>
+                    <h2 className="tools-heading">{tr('desktop_shell_storage_scope')}</h2>
+                    {layerContext}
+                  </div>
+                  {layerSwitcher}
+                </div>
+              ) : layerContext}
               {settingsReadError && (
                 <div data-testid="settings-snapshot-error" role="alert" style={{
                   padding: '10px 14px', marginBottom: 18, background: t.surface, color: t.danger,

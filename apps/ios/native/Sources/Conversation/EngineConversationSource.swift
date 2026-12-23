@@ -2127,6 +2127,7 @@ final class EngineConversationSource: ConversationSource {
     }
 
     private func submitCommand(_ command: ClientCommand, expectedSessionEpoch: UInt64? = nil,
+                               followUp: (owner: UInt64, priority: String)? = nil,
                                beforePromptDispatch: (() -> Bool)? = nil) async throws {
         try Task.checkCancellation()
         let ownsTurnAdmission: Bool
@@ -2164,6 +2165,8 @@ final class EngineConversationSource: ConversationSource {
         do {
             if let sideID {
                 try await handle.submitSideChat(sideId: sideID, command: command)
+            } else if let followUp {
+                try await handle.submitFollowUp(command: command, ownerTurnId: followUp.owner, priority: followUp.priority)
             } else {
                 try await handle.submit(command: command)
             }
@@ -2461,6 +2464,7 @@ final class EngineConversationSource: ConversationSource {
         _ command: ClientCommand,
         epoch: UInt64,
         generation: UUID,
+        followUp: (owner: UInt64, priority: String)? = nil,
         admit: @escaping () -> ConversationTurnToken?,
         onSuccess: @escaping (ConversationTurnToken) -> Void = { _ in },
         onFailure: @escaping (ConversationTurnToken, Error) -> Void
@@ -2469,7 +2473,7 @@ final class EngineConversationSource: ConversationSource {
             Task { @MainActor [self] in
                 var admittedToken: ConversationTurnToken?
                 do {
-                    try await submitCommand(command, expectedSessionEpoch: epoch) {
+                    try await submitCommand(command, expectedSessionEpoch: epoch, followUp: followUp) {
                         guard !Task.isCancelled, generation == promptAdmissionGeneration,
                               epoch == sessionEpoch, !model.isCancelling,
                               !isRetiredForReconnect, !sessionOwnerRejected, isAvailableForPrompts,
@@ -2762,6 +2766,7 @@ final class EngineConversationSource: ConversationSource {
                 }
             }
             guard exactSlashCommand == nil, let token = activeConversationTurnToken else { return nil }
+            let priority = PendingMessagePriority.selected.rawValue
             await waitForNativeSubmission(turnID: token.clientTurnId, epoch: token.sessionEpoch)
             guard admissionEpoch == sessionEpoch, admissionGeneration == promptAdmissionGeneration,
                   model.streaming, activeConversationTurnToken == token else { return nil }
@@ -2813,7 +2818,8 @@ final class EngineConversationSource: ConversationSource {
                 text: ClientTextDto(codeUnits: promptSourceCodeUnits), promptMode: promptMode,
                 images: images, turnId: queuedTurnID,
                 visualizationContext: chip.map { VisualizationRefDto(id: $0.id, revision: $0.revision) }),
-                epoch: admissionEpoch, generation: admissionGeneration, admit: { [self] in
+                epoch: admissionEpoch, generation: admissionGeneration,
+                followUp: isBashInput ? nil : (token.clientTurnId, priority), admit: { [self] in
                     guard model.streaming, activeConversationTurnToken == token,
                           pauseAcknowledgements.isEmpty, unresolvedRecoveryTurnID == nil,
                           !model.isSelectedAgentReadOnly else { return nil }

@@ -390,6 +390,7 @@ mod concurrency_tests {
             .move_new("stage", &directory, "persona")
             .unwrap_err();
 
+        assert_eq!(std::fs::read(root.join("stage")).unwrap(), b"release");
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(
             std::fs::read_to_string(root.join("persona")).unwrap(),

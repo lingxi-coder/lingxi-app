@@ -18,6 +18,7 @@ test('settings owner teardown during pending credential persistence ignores the 
   const viteCacheDir = mkdtempSync(join(tmpdir(), 'lingxi-settings-transaction-vite-'));
   const vite = await createServer({
     root: fixtureRoot,
+    optimizeDeps: { entries: ['settings-transaction-fixture.html'] },
     cacheDir: viteCacheDir,
     configFile: false,
     logLevel: 'error',

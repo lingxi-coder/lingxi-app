@@ -169,6 +169,7 @@ function imageHarness() {
   const revoked: string[] = [], notices: unknown[] = [];
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     ready: true, activeSessionId: 'A', imageAttachments: [], MAX_IMAGE_ATTACHMENTS: 4,
+    sideChat: false, setImageReads: () => {},
     tr: (key: string, ...args: (string | number)[]) => translate(key, 'en', ...args),
     draftSessionId: { current: 'A' }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageFileToAttachment,
     URL: { revokeObjectURL: (url: string) => revoked.push(url) },
@@ -226,6 +227,7 @@ test('the real useBridge event handler settles A after the UI navigates to B', a
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: { runtimes: [] } }, pendingSessionRef: { current: null },
     sideQuestionTurns: { current: new Map() }, pendingFusionDispatches: { current: new Map() }, isPendingFusionSessionRestore: () => false,
+    host: {}, approvalListeners: { current: new Set() },
     updateRuntime: () => {}, activeSessionIdRef: { current: 'B' }, pendingConfigurationOperations: { current: pending }, settleConfigurationOperation,
     setConfigurationOperations: () => { throw new Error('A result cannot paint B UI'); },
   };
@@ -340,7 +342,7 @@ test('an intentional runtime replacement remains routable and does not surface a
     sharedDesktopCacheRef: { current: new Map() }, updateRuntime: () => {}, shouldClearPendingPermissions,
     clearSlashTurnClaim, completeTrackedSpeech: () => {}, activeSessionIdRef: { current: 'A' },
     setError: (message: string) => errors.push(message) };
-  for (const name of ['turnActiveRefs', 'engineTurnActiveRefs', 'slashPendingRefs', 'pendingFusionDispatches',
+  for (const name of ['pendingTrackedTurns', 'activeTrackedTurns', 'turnActiveRefs', 'engineTurnActiveRefs', 'slashPendingRefs', 'pendingFusionDispatches',
     'sideQuestionTurns', 'cancellingRefs', 'cancellationTasks']) context[name] = { current: new Map() };
   context.host ??= {};
   evaluate(`globalThis.handleState = ${call.arguments[0].getText(file)};`, context);

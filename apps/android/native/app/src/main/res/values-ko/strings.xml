@@ -2301,6 +2301,13 @@
     <string name="settings_diagnostics_export">설정 파일 진단 내보내기</string>
     <string name="settings_build_number">빌드</string>
     <string name="settings_ios_updates">iOS 업데이트는 App Store 또는 설치에 사용한 배포 채널을 통해 제공됩니다.</string>
+    <string name="settings_pending_messages">대기 중인 메시지</string>
+    <string name="settings_pending_now">현재 작업을 중단하고 처리</string>
+    <string name="settings_pending_next">중단 없이 다음 단계에서 추가</string>
+    <string name="settings_pending_later">현재 응답이 끝난 후 전송</string>
+    <string name="settings_pending_hint">이 기기에 저장됨. 기본 대화에서 응답 중에 보내는 텍스트와 음성 변환 메시지에 적용됩니다. 대기 중인 메시지의 우선순위는 유지됩니다.</string>
+    <string name="settings_tools_behavior">Agent 동작</string>
+    <string name="settings_tools_builtin">내장 도구 전환</string>
     <string name="settings_tools_enabled">활성화된 도구</string>
     <string name="settings_tools_merge_hint">비워 두면 제한이 없습니다. 도구 목록은 계층 간에 병합됩니다.</string>
     <string name="settings_tools_save">도구 저장</string>

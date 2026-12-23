@@ -159,6 +159,7 @@ class EngineConversationSource internal constructor(
     private val authoringSessionBoundary: AuthoringSessionBoundary? = null,
     private val queuedTurns: QueuedConversationTurns = QueuedConversationTurns(durableTurns,
         { activeSession.value?.sessionId }, { session, ids -> queryQueuedAdmissions(handle, session, ids) }),
+    private val pendingPriority: () -> String = { "later" },
     private val snapshotCapture: java.util.concurrent.atomic.AtomicReference<HeadlessSnapshotCapture?> = java.util.concurrent.atomic.AtomicReference(null),
 ) : ConversationSource, SlashCommandConversationSource, BackgroundRetainableConversationSource, DurableTranscriptSource, NativePromptReceiptSource {
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -400,7 +401,11 @@ class EngineConversationSource internal constructor(
                                            tryBeginNative: () -> Boolean, onNotAdmitted: () -> Unit) {
         check(turnAdmissionReady) { "Authoring binding is not ready" }
         try {
-            queuedTurns.submit(command, ownerTurnId, tryBeginNative, onNotAdmitted) { handle.submit(command) }
+            val priority = pendingPriority()
+            queuedTurns.submit(command, ownerTurnId, tryBeginNative, onNotAdmitted) {
+                if (command.promptMode == null) handle.submitFollowUp(command, ownerTurnId.toULong(), priority)
+                else handle.submit(command)
+            }
         } finally {
             eventScope.launch { repairQueuedDelivery() }
         }
@@ -1422,6 +1427,7 @@ class EngineConversationSource internal constructor(
                     // Status is best-effort; a later foreground refresh retries.
                 }
             }
+            val appContext = context.applicationContext
             val source = EngineConversationSource(
                 handle = handle,
                 mediaHost = mediaHost,
@@ -1450,6 +1456,7 @@ class EngineConversationSource internal constructor(
                 authoringSourceIdentity = authoringIdentity,
                 authoringSessionBoundary = authoringBoundary,
                 queuedTurns = queuedTurns,
+                pendingPriority = { com.lingxi.code.settings.PendingMessages.read(appContext) },
                 snapshotCapture = snapshotCapture,
             )
             sourceReady.complete(source)

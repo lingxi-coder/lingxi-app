@@ -90,32 +90,32 @@ export const desktopCatalog: Record<string, Record<string, string>> = {
     "ko": "에이전트가 응답하는 동안"
   },
   "desktop_pending_description": {
-    "zh-Hans": "适用于主对话中新发的文字和语音转写。已排队的消息保持原来的优先级。",
-    "zh-Hant": "適用於主對話中新送出的文字和語音轉錄。已排隊的訊息保留原本的優先順序。",
-    "en": "Applies to new text and voice transcripts in the main chat. Messages already queued keep their priority.",
-    "ja": "メインのチャットで新しく送信するテキストと音声の文字起こしに適用されます。送信待ちのメッセージの優先度は変わりません。",
-    "ko": "기본 대화에서 새로 보내는 텍스트와 음성 변환 메시지에 적용됩니다. 이미 대기 중인 메시지의 우선순위는 유지됩니다."
+    "zh-Hans": "Agent 回复时，按此处理主对话的文字和语音转写。已排队的消息不变。",
+    "zh-Hant": "Agent 回覆時，依此處理主對話的文字和語音轉錄。已排隊的訊息不變。",
+    "en": "Applies to text and voice transcripts sent while the agent replies in the main chat. Queued messages keep their priority.",
+    "ja": "メインチャットで応答中に送るテキストと音声の文字起こしに適用されます。送信待ちのメッセージの優先度は変わりません。",
+    "ko": "기본 대화에서 응답 중에 보내는 텍스트와 음성 변환 메시지에 적용됩니다. 대기 중인 메시지의 우선순위는 유지됩니다."
   },
   "desktop_pending_now": {
-    "zh-Hans": "Now · 中断当前任务，立即处理",
-    "zh-Hant": "Now · 中斷目前任務，立即處理",
-    "en": "Now · Interrupt the current task",
-    "ja": "Now · 現在のタスクを中断して処理",
-    "ko": "Now · 현재 작업을 중단하고 처리"
+    "zh-Hans": "中断当前任务，立即处理",
+    "zh-Hant": "中斷目前任務，立即處理",
+    "en": "Interrupt the current task",
+    "ja": "現在のタスクを中断して処理",
+    "ko": "현재 작업을 중단하고 처리"
   },
   "desktop_pending_next": {
-    "zh-Hans": "Next · 下一步补充，不中断任务",
-    "zh-Hant": "Next · 下一步補充，不中斷任務",
-    "en": "Next · Add at the next available step",
-    "ja": "Next · 次の処理ステップで追加",
-    "ko": "Next · 다음 가능한 단계에서 추가"
+    "zh-Hans": "下一步补充，不中断任务",
+    "zh-Hant": "下一步補充，繼續目前任務",
+    "en": "Add at the next available step",
+    "ja": "中断せず次のステップで追加",
+    "ko": "중단 없이 다음 단계에서 추가"
   },
   "desktop_pending_later": {
-    "zh-Hans": "Later · 当前轮结束后发送",
-    "zh-Hant": "Later · 目前回合結束後傳送",
-    "en": "Later · Wait for the turn to finish",
-    "ja": "Later · ターン終了後に送信",
-    "ko": "Later · 현재 응답이 끝난 후 전송"
+    "zh-Hans": "本轮回复结束后发送",
+    "zh-Hant": "本輪回覆結束後傳送",
+    "en": "Send after the current turn",
+    "ja": "今回の応答が終わったら送信",
+    "ko": "현재 응답이 끝난 후 전송"
   },
   "desktop_quick_links": {
     "zh-Hans": "快速入口",
@@ -152,26 +152,12 @@ export const desktopCatalog: Record<string, Record<string, string>> = {
     "ja": "バージョン情報",
     "ko": "버전 정보"
   },
-  "desktop_current_theme": {
-    "zh-Hans": "当前：%1$s",
-    "zh-Hant": "目前：%1$s",
-    "en": "Current: %1$s",
-    "ja": "現在：%1$s",
-    "ko": "현재: %1$s"
-  },
   "desktop_added_projects": {
     "zh-Hans": "已添加 %1$d 个项目",
     "zh-Hant": "已加入 %1$d 個專案",
-    "en": "%1$d projects added",
+    "en": "%1$d added",
     "ja": "追加済みプロジェクト：%1$d",
-    "ko": "추가한 프로젝트: %1$d개"
-  },
-  "desktop_language_hint": {
-    "zh-Hans": "选择界面语言；选择“跟随系统”后自动使用系统首选的受支持语言。",
-    "zh-Hant": "選擇介面語言；選擇「跟隨系統」後會自動使用系統偏好的支援語言。",
-    "en": "Choose the interface language, or follow the first supported system language.",
-    "ja": "表示言語を選択するか、対応するシステムの優先言語に従います。",
-    "ko": "화면 언어를 선택하거나 시스템에서 지원하는 첫 번째 기본 언어를 따릅니다."
+    "ko": "추가한 프로젝트 %1$d개"
   },
   "desktop_settings_categories": {
     "zh-Hans": "设置分类",

@@ -298,6 +298,51 @@ struct SettingsLayerPicker: View {
     }
 }
 
+enum PendingMessagePriority: String, CaseIterable {
+    case now, next, later
+    static let key = "pendingMessagePriority"
+    static var selected: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .later
+    }
+    var detail: String {
+        switch self {
+        case .now: String(localized: "settings_pending_now")
+        case .next: String(localized: "settings_pending_next")
+        case .later: String(localized: "settings_pending_later")
+        }
+    }
+}
+
+private struct PendingMessageSettings: View {
+    @AppStorage(PendingMessagePriority.key) private var priority = PendingMessagePriority.later.rawValue
+    var body: some View {
+        GroupBox(String(localized: "settings_pending_messages")) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(PendingMessagePriority.allCases, id: \.self) { option in
+                    let selected = (PendingMessagePriority(rawValue: priority) ?? .later) == option
+                    if option != .now { Divider() }
+                    Button {
+                        priority = option.rawValue
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: option.rawValue.capitalized).font(.body.weight(.medium))
+                                Text(option.detail).foregroundStyle(.secondary).font(.subheadline)
+                            }
+                            Spacer()
+                            if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true) }
+                        }.frame(minHeight: 44).padding(.vertical, 6).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("settings.pending." + option.rawValue)
+                }
+                Text("settings_pending_hint").foregroundStyle(.secondary).font(.footnote).padding(.top, 8)
+            }
+        }
+    }
+}
+
 struct DesktopToolsAgentPage: View {
     @State private var repository = DesktopSettingsRepository.shared
     @State private var layer = DesktopSettingsLayer.user
@@ -305,20 +350,35 @@ struct DesktopToolsAgentPage: View {
     @State private var outputStyle = ""
     @State private var overrideFrom = ""
     @State private var overrideTo = ""
-    private let flags = ["promptSuggestionEnabled", "disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled"]
+    private func switches(_ title: String, _ keys: [String]) -> some View {
+        GroupBox(title) {
+            VStack(spacing: 0) {
+                ForEach(keys, id: \.self) { key in
+                    if key != keys.first { Divider() }
+                    Toggle(isOn: Binding(get: {
+                        repository.ownValue(key: key, layer: layer) as? Bool ?? (key == "promptSuggestionEnabled")
+                    }, set: { value in save(key, value) })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(toolFlagLabel(key))
+                            Text(repository.provenanceLabel(for: key)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!repository.canEdit(key: key, layer: layer))
+                    .padding(.vertical, 8)
+                }
+            }
+        }
+    }
     private var overrides: [String: String] { repository.ownValue(key: "modelOverrides", layer: layer) as? [String: String] ?? [:] }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            PendingMessageSettings()
             SettingsConnectionStatus()
             SettingsLayerPicker(selection: $layer)
-            ForEach(flags, id: \.self) { key in
-                VStack(alignment: .leading) {
-                    Toggle(toolFlagLabel(key), isOn: Binding(get: { repository.ownValue(key: key, layer: layer) as? Bool ?? (key == "promptSuggestionEnabled") },
-                                              set: { value in save(key, value) }))
-                        .disabled(!repository.canEdit(key: key, layer: layer))
-                    Text(repository.provenanceLabel(for: key)).font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            switches(String(localized: "settings_tools_behavior"),
+                     ["promptSuggestionEnabled", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled"])
+            switches(String(localized: "settings_tools_builtin"),
+                     ["disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight"])
             GroupBox(String(localized: "settings_tools_enabled")) {
                 VStack(alignment: .leading) {
                     TextField("Bash, Read, Edit", text: $tools).textFieldStyle(.roundedBorder)
@@ -364,7 +424,15 @@ struct DesktopToolsAgentPage: View {
         default: key
         }
     }
-    private func save(_ key: String, _ value: Any) { Task { await repository.save(key: key, json: DesktopSettingsRepository.json(value), layer: layer) } }
+    private func save(_ key: String, _ value: Any) {
+        let generation = repository.sourceGeneration
+        let destination = layer
+        let json = DesktopSettingsRepository.json(value)
+        Task {
+            guard repository.sourceGeneration == generation else { return }
+            await repository.save(key: key, json: json, layer: destination)
+        }
+    }
     private func reload() {
         tools = (repository.ownValue(key: "enabledTools", layer: layer) as? [String] ?? []).joined(separator: ", ")
         outputStyle = repository.ownValue(key: "outputStyle", layer: layer) as? String ?? ""

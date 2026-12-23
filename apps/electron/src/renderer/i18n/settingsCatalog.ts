@@ -2115,18 +2115,18 @@ export const settingsCatalog: Record<string, Record<string, string>> = {
     "ko": "현재 엔진이 불러온 Agent 정의를 표시합니다."
   },
   "desktop_settings_945680cc85": {
-    "zh-Hans": "刷新 Catalog",
-    "zh-Hant": "重新整理目錄",
-    "en": "Refresh catalog",
-    "ja": "カタログを再読み込み",
-    "ko": "카탈로그 새로 고침"
+    "zh-Hans": "当前会话",
+    "zh-Hant": "目前對話",
+    "en": "Current session",
+    "ja": "現在のセッション",
+    "ko": "현재 세션"
   },
   "desktop_settings_459132b9d0": {
-    "zh-Hans": "运行时 Agent Catalog",
-    "zh-Hant": "執行階段 Agent 目錄",
-    "en": "Runtime Agent catalog",
-    "ja": "実行時Agentカタログ",
-    "ko": "런타임 Agent 카탈로그"
+    "zh-Hans": "已加载的 Agent",
+    "zh-Hant": "已載入的 Agent",
+    "en": "Loaded agents",
+    "ja": "読み込み済みのエージェント",
+    "ko": "로드된 에이전트"
   },
   "desktop_settings_7d37f05964": {
     "zh-Hans": "替换为",
@@ -2143,60 +2143,60 @@ export const settingsCatalog: Record<string, Record<string, string>> = {
     "ko": "원본 모델 ID"
   },
   "desktop_settings_90b3bfb6be": {
-    "zh-Hans": "新增覆盖",
-    "zh-Hant": "新增覆寫",
+    "zh-Hans": "添加替换规则",
+    "zh-Hant": "新增替換規則",
     "en": "Add override",
-    "ja": "上書きを追加",
+    "ja": "置換ルールを追加",
     "ko": "재정의 추가"
   },
   "desktop_settings_9863316cf9": {
-    "zh-Hans": "还没有模型覆盖。",
-    "zh-Hant": "尚無模型覆寫。",
-    "en": "No model overrides yet.",
-    "ja": "モデルの上書きはありません。",
-    "ko": "아직 모델 재정의가 없습니다."
+    "zh-Hans": "尚未设置替换规则",
+    "zh-Hant": "尚未設定替換規則",
+    "en": "No model overrides yet",
+    "ja": "モデルの上書きはありません",
+    "ko": "모델 재정의가 없습니다"
   },
   "desktop_settings_f496376d26": {
-    "zh-Hans": "模型覆盖 (modelOverrides)",
-    "zh-Hant": "模型覆寫 (modelOverrides)",
+    "zh-Hans": "模型替换",
+    "zh-Hant": "模型替換",
     "en": "Model overrides",
     "ja": "モデルの上書き",
     "ko": "모델 재정의"
   },
   "desktop_settings_5bf55e39c3": {
-    "zh-Hans": "标量字段，后写入的层直接覆盖，不参与合并。",
-    "zh-Hant": "此為純量欄位，後寫入的層會直接覆寫，不參與合併。",
-    "en": "A scalar value. Later layers override it instead of merging.",
-    "ja": "スカラー値です。後のレイヤーで統合されずに上書きされます。",
-    "ko": "스칼라 값입니다. 이후 계층이 병합하지 않고 재정의합니다."
+    "zh-Hans": "填写风格名称，留空可清除此层的设置。",
+    "zh-Hant": "輸入風格名稱，留空可清除此層的設定。",
+    "en": "Enter a style name or leave blank to clear it at this level.",
+    "ja": "スタイル名を入力します。空欄でこの層の設定を解除します。",
+    "ko": "스타일 이름을 입력하세요. 비워 두면 이 계층의 설정이 지워집니다."
   },
   "desktop_settings_8704130f07": {
-    "zh-Hans": "输出风格 (outputStyle)",
-    "zh-Hant": "輸出風格 (outputStyle)",
+    "zh-Hans": "输出风格",
+    "zh-Hant": "輸出風格",
     "en": "Output style",
     "ja": "出力スタイル",
     "ko": "출력 스타일"
   },
   "desktop_settings_da3c948583": {
-    "zh-Hans": "允许把图像理解委派给视觉模型。",
-    "zh-Hant": "允許將影像理解委派給視覺模型。",
-    "en": "Allow image understanding to be delegated to a vision model.",
-    "ja": "画像理解をビジョンモデルに委任することを許可します。",
-    "ko": "이미지 이해를 비전 모델에 위임하도록 허용합니다."
+    "zh-Hans": "允许视觉模型分析图片",
+    "zh-Hant": "允許視覺模型分析圖片",
+    "en": "Allow vision models to analyze images",
+    "ja": "画像の分析を視覚モデルに委任する",
+    "ko": "시각 모델에 이미지 분석 허용"
   },
   "desktop_settings_d8c4cb8eb1": {
-    "zh-Hans": "展示模型思考过程的摘要。",
-    "zh-Hant": "顯示模型思考過程的摘要。",
-    "en": "Show summaries of model reasoning.",
-    "ja": "モデルの思考過程の要約を表示します。",
-    "ko": "모델 사고 과정의 요약을 표시합니다."
+    "zh-Hans": "显示思考摘要",
+    "zh-Hant": "顯示思考摘要",
+    "en": "Show thinking summaries",
+    "ja": "思考の要約を表示",
+    "ko": "사고 요약 표시"
   },
   "desktop_settings_6e694a1522": {
-    "zh-Hans": "总是启用扩展思考。",
-    "zh-Hant": "一律啟用延伸思考。",
-    "en": "Always enable extended thinking.",
-    "ja": "拡張思考を常に有効にします。",
-    "ko": "항상 확장 사고를 활성화합니다."
+    "zh-Hans": "始终启用扩展思考",
+    "zh-Hant": "一律啟用延伸思考",
+    "en": "Always use extended thinking",
+    "ja": "常に拡張思考を使う",
+    "ko": "항상 확장 사고 사용"
   },
   "desktop_settings_9eab68f6d4": {
     "zh-Hans": "回合结束后在输入框显示建议。",
@@ -2213,32 +2213,32 @@ export const settingsCatalog: Record<string, Record<string, string>> = {
     "ko": "Agent 동작"
   },
   "desktop_settings_4272f3edbc": {
-    "zh-Hans": "跳过 WebFetch 的预检请求。",
-    "zh-Hant": "略過 WebFetch 的預檢請求。",
-    "en": "Skip WebFetch preflight requests.",
-    "ja": "WebFetchの事前確認リクエストを省略します。",
-    "ko": "WebFetch 사전 확인 요청을 건너뜁니다."
+    "zh-Hans": "跳过 WebFetch 预检",
+    "zh-Hant": "略過 WebFetch 預檢",
+    "en": "Skip WebFetch preflight",
+    "ja": "WebFetch の事前確認をスキップ",
+    "ko": "WebFetch 사전 확인 건너뛰기"
   },
   "desktop_settings_cc32c17384": {
-    "zh-Hans": "禁用所有 hooks，无论它们在哪一层定义。",
-    "zh-Hant": "停用所有 hooks，不論其定義於哪一層。",
-    "en": "Disable all hooks, regardless of their configuration layer.",
-    "ja": "設定レイヤーに関係なく、すべてのhooksを無効にします。",
-    "ko": "구성 계층과 관계없이 모든 hooks를 비활성화합니다."
+    "zh-Hans": "禁用所有层级的 Hooks",
+    "zh-Hant": "停用所有層級的 Hooks",
+    "en": "Disable hooks at all levels",
+    "ja": "すべての階層のフックを無効にする",
+    "ko": "모든 계층의 훅 사용 안 함"
   },
   "desktop_settings_c4142ed999": {
-    "zh-Hans": "禁用 Agent 视图工具。",
-    "zh-Hant": "停用 Agent 檢視工具。",
-    "en": "Disable Agent view tools.",
-    "ja": "Agentビューツールを無効にします。",
-    "ko": "Agent 보기 도구를 비활성화합니다."
+    "zh-Hans": "禁用 Agent 视图工具",
+    "zh-Hant": "停用 Agent 檢視工具",
+    "en": "Disable Agent view tools",
+    "ja": "エージェント表示ツールを無効にする",
+    "ko": "에이전트 보기 도구 사용 안 함"
   },
   "desktop_settings_7ef868c639": {
-    "zh-Hans": "禁用 Artifact 工具。",
-    "zh-Hant": "停用 Artifact 工具。",
-    "en": "Disable Artifact tools.",
-    "ja": "Artifactツールを無効にします。",
-    "ko": "Artifact 도구를 비활성화합니다."
+    "zh-Hans": "禁用 Artifact 工具",
+    "zh-Hant": "停用 Artifact 工具",
+    "en": "Disable Artifact tools",
+    "ja": "Artifact ツールを無効にする",
+    "ko": "Artifact 도구 사용 안 함"
   },
   "desktop_settings_d08bf2421b": {
     "zh-Hans": "内建工具开关",
@@ -2248,18 +2248,18 @@ export const settingsCatalog: Record<string, Record<string, string>> = {
     "ko": "내장 도구 전환"
   },
   "desktop_settings_34d18f886d": {
-    "zh-Hans": "留空表示不限制；按名称列出工具会把可用工具限制在这个列表内。此键跨层做并集去重，不是覆盖。",
-    "zh-Hant": "留白表示不限制；列出工具名稱會將可用工具限制於此清單。此設定會跨層合併並移除重複項目。",
-    "en": "Leave blank for no restriction. Listing tool names restricts available tools to this list. Values are combined across layers with duplicates removed.",
-    "ja": "空欄では制限しません。名前を列挙すると利用可能なツールをこの一覧に限定します。値はレイヤー間で重複を除いて統合されます。",
-    "ko": "비우면 제한하지 않습니다. 도구 이름을 나열하면 이 목록의 도구만 사용할 수 있습니다. 계층 간 값은 중복을 제거하여 합쳐집니다."
+    "zh-Hans": "用逗号分隔工具名。留空表示此层不限制工具，各层列表会合并去重。",
+    "zh-Hant": "用逗號分隔工具名稱。留空表示此層不限制工具，各層清單會合併去重。",
+    "en": "Separate tool names with commas. Leave blank for no limit at this level. Lists from all levels are combined.",
+    "ja": "ツール名はカンマで区切ります。空欄ならこの層では制限しません。各層のリストは統合されます。",
+    "ko": "도구 이름을 쉼표로 구분하세요. 비워 두면 이 계층에서는 제한하지 않습니다. 모든 계층의 목록이 합쳐집니다."
   },
   "desktop_settings_6fac5943aa": {
-    "zh-Hans": "启用的工具 (enabledTools)",
-    "zh-Hant": "啟用的工具 (enabledTools)",
-    "en": "Enabled tools",
-    "ja": "有効なツール",
-    "ko": "활성 도구"
+    "zh-Hans": "可用工具",
+    "zh-Hant": "可用工具",
+    "en": "Available tools",
+    "ja": "使用可能なツール",
+    "ko": "사용 가능한 도구"
   },
   "desktop_settings_50fe1f20b6": {
     "zh-Hans": "无法保存设置。",

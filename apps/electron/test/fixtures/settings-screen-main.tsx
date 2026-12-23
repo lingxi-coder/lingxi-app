@@ -1,4 +1,5 @@
 import { fixtureAccountSnapshot, providerAccountsMock } from './provider-accounts-mock';
+import { version as desktopVersion } from '../../package.json';
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { useI18n } from '../../src/renderer/i18n/useI18n';
 import { LANGUAGE_STORAGE_KEY, invalidateLanguagePreference } from '../../src/renderer/i18n/locale';
@@ -215,7 +216,7 @@ function Fixture() {
       providerAccountSnapshot,
       workspace: hasProject ? { path: '/test/project', trusted: true } : { trusted: false },
       runtimes: [] as never[],
-      versions: { app: 'test-app', electron: 'test-electron' },
+      versions: { app: desktopVersion, electron: 'test-electron' },
     },
     desktop: {
       sessions: [],

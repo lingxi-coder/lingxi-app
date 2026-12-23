@@ -51,7 +51,8 @@ test('native dependency diagnostics omit build paths and retain caller compiler 
     });
     for (const [name, flag] of [['c-probe', 7], ['cxx-probe', 9]]) {
       const binary = join(target, name + extension);
-      assert.equal(execFileSync(binary, { encoding: 'utf8' }).trim(), `${flag} /cargo-home/dependency.c`);
+      // Clang emits __FILE__ using the target platform's path separators.
+      assert.equal(execFileSync(binary, { encoding: 'utf8' }).trim(), `${flag} ${join('/cargo-home', 'dependency.c')}`);
       const bytes = readFileSync(binary);
       for (const path of new Set([directory, inputs[0]])) assert.equal(bytes.includes(Buffer.from(path)), false);
     }

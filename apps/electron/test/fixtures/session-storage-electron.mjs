@@ -1,4 +1,4 @@
-import { waitForFixture } from './electron-test-environment.mjs';
+import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -9,9 +9,13 @@ mkdirSync(process.env.LINGXI_TEST_USER_DATA, { recursive: true });
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 async function main() {
 await app.whenReady();
-const window = new BrowserWindow({ width: 420, height: 400, show: false, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, offscreen: true } });
+const window = new BrowserWindow({ width: 420, height: 400, useContentSize: true, show: false, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
 try {
+  window.webContents.on('console-message', ({ level, message }) => {
+    if (level === 'error') console.error('Storage renderer:', message);
+  });
   await window.loadURL(process.argv.find((arg) => arg.startsWith('http://')));
+  await configureFixtureWindow(window, { measureFrames: true });
   const run = (source) => window.webContents.executeJavaScript(source, true);
   const settle = () => run('new Promise(resolve => setTimeout(resolve, 30))');
   await waitForFixture(window.webContents, 'Boolean(window.storageFixture && document.querySelector("button"))');

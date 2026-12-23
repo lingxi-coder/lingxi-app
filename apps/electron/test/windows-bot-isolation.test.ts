@@ -34,6 +34,7 @@ if (process.platform === 'win32') {
     assert.equal(windowsBotAvailable(), true);
     const input = [
       "if ($env:BOT_ISOLATION_SENTINEL) { exit 11 }",
+      "if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { exit 14 }",
       "if (Test-Path -LiteralPath '" + file.replaceAll("'", "''") + "' -ErrorAction SilentlyContinue) { exit 12 }",
       "try { Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -Wait -ErrorAction Stop; exit 13 } catch {}",
       'exit 23',

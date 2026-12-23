@@ -13,7 +13,8 @@ test('storage recovery notice retries safely in a real Electron renderer', async
   const temporary = mkdtempSync(join(tmpdir(), 'lingxi-storage-recovery-'));
   const vite = await createServer({ root: join(root, 'test/fixtures'), cacheDir: join(temporary, 'cache'), configFile: false,
     logLevel: 'error', plugins: [react()], server: { host: '127.0.0.1', port: 0, hmr: false },
-    optimizeDeps: { entries: [join(root, 'test/fixtures/session-storage-fixture.html')] },
+    // Vite interprets entries as globs relative to its root, including on Windows.
+    optimizeDeps: { entries: ['session-storage-fixture.html'] },
     resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom'] } });
   let child;
   try {

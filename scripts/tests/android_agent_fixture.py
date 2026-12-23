@@ -1,5 +1,7 @@
 """Loopback contracts for Android local app tool and chat tests."""
 
+import base64
+import hashlib
 import json
 import re
 import secrets
@@ -12,6 +14,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def tool(name, args):
     return {"id": "call_" + secrets.token_hex(8), "type": "function",
             "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+PHOTO_PROMPT = "Identify the visible food in English in food and one visible detail in detail."
+PHOTO_SHA256 = "bfbaf6828607d9b94fb54056877497ac32926aa75c09de4abd61bc05ba24e2a7"
+
+
+def photo_reply(content):
+    """Only answer the reviewed test photo, received in the actual user turn."""
+    if not isinstance(content, list):
+        return None
+    images = [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
+    if len(images) != 1 or not any(isinstance(part, dict) and part.get("type") == "text"
+                                   and PHOTO_PROMPT in part.get("text", "") for part in content):
+        return None
+    image = images[0].get("image_url")
+    url = image.get("url") if isinstance(image, dict) else None
+    prefix = "data:image/jpeg;base64,"
+    if not isinstance(url, str) or not url.startswith(prefix):
+        return None
+    try:
+        data = base64.b64decode(url[len(prefix):], validate=True)
+    except ValueError:
+        return None
+    if hashlib.sha256(data).hexdigest() != PHOTO_SHA256:
+        return None
+    return tool("StructuredOutput", {"food": "apple", "detail": "round fruit"})
 
 
 def agent_reply(body):
@@ -29,6 +57,8 @@ def agent_reply(body):
 
     names = {t["function"]["name"] for t in body.get("tools", []) if t["type"] == "function"}
     results = [m["content"] for m in messages if m["role"] == "tool"]
+    if PHOTO_PROMPT in prompt and "StructuredOutput" in names:
+        return photo_reply(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
     if "Call the authorized acceptance_nonce tool" in prompt:
         if not results:
             allowed = [n for n in names if n.endswith("__acceptance_nonce")]

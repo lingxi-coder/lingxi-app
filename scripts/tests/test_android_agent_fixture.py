@@ -1,10 +1,13 @@
+import base64
 import json
+from pathlib import Path
 import threading
 import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 
-from android_agent_fixture import agent_reply, McpHandler
+from android_agent_fixture import agent_reply, McpHandler, PHOTO_PROMPT
+from android_skill_fixture import MODEL, skill_server
 
 
 def payload(text, tools=(), result=None):
@@ -15,6 +18,40 @@ def payload(text, tools=(), result=None):
 
 
 class AgentTests(unittest.TestCase):
+    def test_photo_requires_the_approved_jpeg_in_the_current_user_turn(self):
+        image = Path(__file__).resolve().parents[2] / "fixtures/local-apps/v2/agent/public-apple.jpg"
+        url = "data:image/jpeg;base64," + base64.b64encode(image.read_bytes()).decode()
+        text = {"type": "text", "text": PHOTO_PROMPT}
+        jpeg = {"type": "image_url", "image_url": {"url": url}}
+        tools = ["StructuredOutput"]
+        self.assertIsNone(agent_reply(payload([text, jpeg])))
+        for value in ("https://example.invalid/photo.jpg", url.replace("jpeg", "png"),
+                      "data:image/jpeg;base64,!", "data:image/jpeg;base64,AA=="):
+            wrong = {"type": "image_url", "image_url": {"url": value}}
+            self.assertIsNone(agent_reply(payload([text, wrong], tools)))
+        self.assertIsNone(agent_reply(payload([text, jpeg, jpeg], tools)))
+        body = payload([text, jpeg], tools)
+        body["messages"].append({"role": "user", "content": [text]})
+        self.assertIsNone(agent_reply(body))
+        body["messages"].pop()
+        with skill_server(delay=0) as port:
+            conn = HTTPConnection("127.0.0.1", port, timeout=5)
+            self.addCleanup(conn.close)
+            for stream in (False, True):
+                conn.request("POST", "/v1/chat/completions", json.dumps(dict(body, model=MODEL, stream=stream)))
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                raw = response.read().decode()
+                chunks = ([json.loads(line[6:]) for line in raw.splitlines()
+                           if line.startswith("data: {")] if stream else [json.loads(raw)])
+                message = chunks[0]["choices"][0]["delta" if stream else "message"]
+                call, = message["tool_calls"]
+                self.assertEqual(call["function"]["name"], "StructuredOutput")
+                result = json.loads(call["function"]["arguments"])
+                self.assertEqual(result["food"], "apple")
+                self.assertTrue(result["detail"])
+                self.assertGreater(chunks[-1]["usage"]["completion_tokens"], 0)
+
     def test_chat_history_is_the_only_source_of_the_answer(self):
         marker = "ANDROID_CHAT_CONTEXT_abc123456789"
         data = payload(f"Remember this marker for my next message: {marker}")

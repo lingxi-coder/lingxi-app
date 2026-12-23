@@ -82,6 +82,8 @@ class SkillHandler(BaseHTTPRequestHandler):
         if row["marker"] and self.server.stop.wait(self.server.delay):
             return
         common = {"id": "chatcmpl-skill", "model": MODEL, "created": int(time.time())}
+        # A deterministic provider usage receipt for the native task ledger.
+        usage = {"prompt_tokens": 32, "completion_tokens": 12, "total_tokens": 44}
         is_text = isinstance(call, str)
         message = {"role": "assistant"}
         if is_text:
@@ -92,12 +94,15 @@ class SkillHandler(BaseHTTPRequestHandler):
         if body.get("stream"):
             def chunk(delta, finish=None):
                 choice = {"index": 0, "delta": delta, "finish_reason": finish}
-                return "data: " + json.dumps(dict(common, object="chat.completion.chunk", choices=[choice])) + "\n\n"
+                part = dict(common, object="chat.completion.chunk", choices=[choice])
+                if finish:
+                    part["usage"] = usage
+                return "data: " + json.dumps(part) + "\n\n"
             data = chunk(message)
             self.respond(200, data + chunk({}, reason) + "data: [DONE]\n\n", "text/event-stream")
         else:
             choice = {"index": 0, "message": message, "finish_reason": reason}
-            self.respond(200, dict(common, object="chat.completion", choices=[choice]))
+            self.respond(200, dict(common, object="chat.completion", choices=[choice], usage=usage))
         with self.server.lock:
             row["status"] = 200
 

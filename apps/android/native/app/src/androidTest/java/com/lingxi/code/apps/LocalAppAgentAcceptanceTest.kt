@@ -11,6 +11,8 @@ import com.lingxi.code.model.canonicalSessionId
 import com.lingxi.code.model.ConnStatus
 import com.lingxi.code.model.GenericProvider
 import com.lingxi.code.model.ProviderKind
+import com.lingxi.code.runtimeintegration.NativeEngineFactory
+import com.lingxi.code.runtimeintegration.NativeEngineScenario
 import com.lingxi.code.settings.ProviderSettingsRepository
 import com.lingxi.code.settings.ProviderAccountsRepository
 import com.lingxi.code.secure.AndroidSecureStorageAdapter
@@ -1749,20 +1751,34 @@ class LocalAppAgentAcceptanceTest {
         return value.getJSONObject("record").appRecord()
     }
 
-    @Test fun stageCalorieAppForInteractiveAcceptance() = runBlocking<Unit> {
+    @Test fun stageCalorieAppForInteractiveAcceptance() = agentAcceptance(photo = true) {
         val apps = UnifiedLocalApps.get(context)
         val sources = mutableListOf<File>()
         val app = publish(apps, sources)
-        configure(apps, app.id)
-        val catalog = apps.agentHost(JSONObject().put("op", "catalog")) as JSONObject
-        File(context.filesDir, "local-app-agent-interactive-acceptance.json").writeText(
-            JSONObject().put("appId", app.id).put("sourcePath", sources.single().absolutePath).toString())
-        android.util.Log.i("LocalAppAgentAcceptance", "INTERACTIVE_APP appId=${app.id}")
-        android.util.Log.i("LocalAppAgentAcceptance", "CONFIGURED_MODELS ${catalog.getJSONArray("models")}")
+        try {
+            val selected = configure(apps, app.id)
+            val catalog = apps.agentHost(JSONObject().put("op", "catalog")) as JSONObject
+            if (loopbackSelection == null) {
+                // Manual acceptance leaves a usable installation for the operator.
+                File(context.filesDir, "local-app-agent-interactive-acceptance.json").writeText(
+                    JSONObject().put("appId", app.id).put("sourcePath", sources.single().absolutePath).toString())
+                android.util.Log.i("LocalAppAgentAcceptance", "INTERACTIVE_APP appId=${app.id}")
+                android.util.Log.i("LocalAppAgentAcceptance", "CONFIGURED_MODELS ${catalog.getJSONArray("models")}")
+            } else {
+                val settings = apps.agentHost(JSONObject().put("op", "settings").put("appId", app.id)) as JSONObject
+                val saved = settings.getJSONObject("model")
+                assertEquals(selected.getString("providerId"), saved.getString("providerId"))
+                assertEquals(selected.getString("modelId"), saved.getString("modelId"))
+            }
+        } finally {
+            if (loopbackSelection != null) {
+                try { apps.remove(app.id) } finally { sources.forEach { it.deleteRecursively() } }
+            }
+        }
     }
 
     /** Requires a real installed browser and a configured vision-capable model. */
-    @Test fun externalBrowserFileTaskUsesPublicFileApi() = runBlocking<Unit> {
+    @Test fun externalBrowserFileTaskUsesPublicFileApi() = agentAcceptance(photo = true) {
         val apps = UnifiedLocalApps.get(context)
         val sources = mutableListOf<File>(); val ids = mutableListOf<String>()
         val photo = File(localAppFixtures(context), "test-photo.jpg").readBytes()
@@ -2486,7 +2502,33 @@ class LocalAppAgentAcceptanceTest {
 
     private var loopbackSelection: JSONObject? = null
 
-    private fun agentAcceptance(block: suspend () -> Unit) = runBlocking<Unit> {
+    private suspend fun withVisionFixture(resources: SkillFixtureResources, block: suspend () -> Unit) {
+        // Mobile custom profiles omit vision by default. Install the loopback model's
+        // capability on the native app-agent host only, without editing user settings.
+        val provider = resources.fixtureProvider
+        require(provider.model == "lingxi-local-app-fixture")
+        val config = resources.providerSettings.engineLaunchConfig()
+        val profiles = JSONObject(config.providerProfilesJson)
+        val profile = profiles.getJSONObject(provider.id)
+        require(profile.getString("baseUrl") == resources.providerBaseUrl)
+        val models = profile.getJSONArray("models")
+        require(models.length() == 1 && models.getJSONObject(0).getString("id") == provider.model)
+        models.getJSONObject(0).put("capabilities", JSONObject().put("vision", true).put("tools", true))
+
+        // Bind the current settings first so the next catalog call doesn't rebuild
+        // the host. NativeEngineFactory replaces the service's previous generation.
+        resources.apps.agentHost(JSONObject().put("op", "catalog"))
+        val host = withContext(Dispatchers.IO) {
+            checkNotNull(NativeEngineFactory.build(
+                context = context, scenario = NativeEngineScenario.LocalAppAgent,
+                model = config.defaultModel, providerProfilesJson = profiles.toString(),
+                routingJson = config.routingJson, sessionMode = com.lingxi.code.model.SessionMode.Code,
+            ))
+        }
+        try { block() } finally { host.destroy() }
+    }
+
+    private fun agentAcceptance(photo: Boolean = false, block: suspend () -> Unit) = runBlocking<Unit> {
         val args = InstrumentationRegistry.getArguments()
         if (args.getString("seedInterruptedSkillFixture") != "true") {
             block()
@@ -2503,7 +2545,7 @@ class LocalAppAgentAcceptanceTest {
             val provider = resources.fixtureProvider
             loopbackSelection = JSONObject().put("providerId", provider.id).put("modelId", provider.model)
             try {
-                block()
+                if (photo) withVisionFixture(resources, block) else block()
             } finally {
                 loopbackSelection = null
             }

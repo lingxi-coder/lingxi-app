@@ -7,7 +7,7 @@
 #
 # All engine round-trip tests are KEYLESS: with no ANTHROPIC_API_KEY the engine
 # is expected to terminate in an Error / TurnEnded event, which is exactly what
-# the round-trip tests assert. Only the main push Market checkout needs a read-only token.
+# the round-trip tests assert. Only the main push Market checkout uses a repository-scoped read-only deploy key.
 
 name: clients
 
@@ -355,7 +355,7 @@ jobs:
           repository: lingxi-coder/local-app-market
           ref: ec2ff728b3625487554df8e016ec9aa5e2e5cd7d
           path: .ci-market
-          token: ${{ secrets.LOCAL_APP_MARKET_READ_TOKEN }}
+          ssh-key: ${{ secrets.LOCAL_APP_MARKET_READ_SSH_KEY }}
           persist-credentials: false
 
       - name: Full distribution app lifecycle, repair and process recovery
@@ -445,7 +445,7 @@ jobs:
           repository: lingxi-coder/local-app-market
           ref: ec2ff728b3625487554df8e016ec9aa5e2e5cd7d
           path: .ci-market
-          token: ${{ secrets.LOCAL_APP_MARKET_READ_TOKEN }}
+          ssh-key: ${{ secrets.LOCAL_APP_MARKET_READ_SSH_KEY }}
           persist-credentials: false
 
       # Exercise Goal on API 30 and guest runtime regressions on the same

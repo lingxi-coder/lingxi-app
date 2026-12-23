@@ -48,6 +48,7 @@ import {
   BROKER_RESOURCE_DIRNAME,
   buildCredentialBrokerResources,
   signBinary,
+  signTestElectronFrameworks,
 } from './credential-broker.mjs';
 import { writeProtocolRegistration } from './protocol-registration.mjs';
 import { stageIm, prepareIm } from './stage-im.mjs';
@@ -158,6 +159,8 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   assertBinaryArchitecture(sourceExecutable, paths, 'Electron runtime');
   copyElectronApp(electronApp, paths.payloadRoot);
   const contents = join(paths.payloadRoot, 'Contents');
+  if (!commandAvailable('/usr/bin/codesign')) throw new Error('codesign is required for macOS package tests');
+  signTestElectronFrameworks(join(contents, 'Frameworks'));
   const resources = join(contents, 'Resources');
   rmSync(join(resources, 'default_app.asar'), { force: true });
   await createRuntimeAsar(resources, metadata);
@@ -183,7 +186,6 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   rewriteInfoPlist(join(contents, 'Info.plist'), metadata.version);
   assertBinaryArchitecture(executable, paths, `${APP_NAME} executable`);
   assertBinaryArchitecture(packagedSidecar, paths, 'packaged bridge-server sidecar');
-  if (!commandAvailable('/usr/bin/codesign')) throw new Error('codesign is required for macOS package tests');
   signBinary(packagedSidecar, '-', BRIDGE_SERVER_IDENTIFIER);
   const cliName = 'lingxi-cli';
   signBinary(join(binDir, cliName), '-', `${BUNDLE_ID}.${cliName}`);

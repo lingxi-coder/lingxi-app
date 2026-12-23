@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -183,6 +183,20 @@ export function findMachOFiles(root) {
     const description = execFileSync('/usr/bin/file', ['-b', path], { encoding: 'utf8' });
     return description.includes('Mach-O');
   }).sort((left, right) => right.length - left.length || left.localeCompare(right));
+}
+
+// The generic CI bundle uses ad hoc signing. Sign the Electron payload
+// inside out before staging any project-specific frameworks or helpers.
+export function signTestElectronFrameworks(root) {
+  const sign = path => execFileSync('/usr/bin/codesign', [
+    '--force', '--sign', '-', '--timestamp=none', path,
+  ], { stdio: 'inherit' });
+  for (const path of findMachOFiles(root)) sign(path);
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory() && /\.(app|framework)$/.test(entry.name)) {
+      sign(join(root, entry.name));
+    }
+  }
 }
 
 export function readProvisioningProfile(path) {

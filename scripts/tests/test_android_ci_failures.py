@@ -35,7 +35,7 @@ class AndroidFailureTests(unittest.TestCase):
                          "java.lang.AssertionError at CardTest.kt:8")
 
     def test_agent_browser_diagnostics_are_allowlisted(self):
-        case = "com.lingxi.code.apps.LocalAppAgentAcceptanceTest"
+        case = "example.apps.LocalAppAgentAcceptanceTest"
         detail = Element("failure", message="Browser-side acceptance failed: phase=R2, code=browser_, private")
         self.assertEqual(android_failure_location(detail, case), "failure, phase=R2, category=browser_")
         detail.set("message", "Agent gateway failed: method=agent.tasks.events, code=busy private")

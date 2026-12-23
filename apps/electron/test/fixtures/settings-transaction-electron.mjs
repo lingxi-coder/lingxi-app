@@ -75,7 +75,7 @@ async function runCloseScenario(webContents) {
 
 async function main() {
   await app.whenReady();
-  const window = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { sandbox: true } });
+  const window = new BrowserWindow({ show: false, useContentSize: true, width: 900, height: 700, webPreferences: { sandbox: true } });
   try {
     await window.loadURL(url);
     const { webContents } = window;

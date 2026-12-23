@@ -30,7 +30,9 @@ test('one refresh scans once and returns the matching current branch and files',
 
 test('a quoted untracked hunk previews only its selected path and rejects scope changes', async t => {
   const f = await fixture(t);
-  const name = '中文 "quoted" file.txt';
+  // Windows disallows ASCII double quotes. Git still C-quotes the UTF-8 path.
+  f.run('config', 'core.quotePath', 'true');
+  const name = process.platform === 'win32' ? '中文 “quoted” file.txt' : '中文 "quoted" file.txt';
   for (const file of [name, 'another', 'third']) await writeFile(path.join(f.root, file), 'new\n');
   const preview = (await f.service.request(f.scope, { kind: 'diff', mode: 'working', path: name })).diff!;
   assert.match(preview.patch, /^diff --git "/);

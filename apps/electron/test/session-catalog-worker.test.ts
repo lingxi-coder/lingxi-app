@@ -21,7 +21,7 @@ const frame = (id: number, body: string, kind = 'output') => Buffer.concat([
 ]);
 
 function project(t: TestContext) {
-  const path = realpathSync(mkdtempSync(join(tmpdir(), 'catalog-worker-')));
+  const path = realpathSync.native(mkdtempSync(join(tmpdir(), 'catalog-worker-')));
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }

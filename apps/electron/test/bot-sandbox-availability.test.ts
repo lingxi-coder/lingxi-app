@@ -65,7 +65,13 @@ test('this computer is asked by default, through its PATH and /proc/version', (t
   mkdirSync(join(bin, 'socat'));
   process.env['PATH'] = [empty, '', bin].join(delimiter);
   assert.equal(systemSandboxHost.onPath('bwrap'), true, 'an executable file further along the PATH');
-  assert.equal(systemSandboxHost.onPath('sandbox-exec'), false, 'a file that cannot be run is not a program');
+  if (process.platform === 'win32') {
+    // Windows X_OK checks existence only. PATH results cannot authorize a Bot.
+    assert.deepEqual(sandboxAvailability('win32', { ...systemSandboxHost, windowsIsolation: () => false }),
+      { available: false, reason: SANDBOX_REASON.platform });
+  } else {
+    assert.equal(systemSandboxHost.onPath('sandbox-exec'), false, 'a file that cannot be run is not a program');
+  }
   assert.equal(systemSandboxHost.onPath('socat'), false, 'nor is a folder');
   assert.equal(systemSandboxHost.onPath('missing'), false);
   process.env['PATH'] = empty;

@@ -180,7 +180,7 @@ test('the memory folder is the same whichever folder a session works in, and is 
   const bot = makeBot(f, { name: 'Remembers', workspaces: [{ path: f.folder('one'), mode: 'write' }, { path: f.folder('two'), mode: 'read' }] });
   const memory = f.store.memoryDir(bot.bot_id);
   assert.equal(settingsOf(f, bot).autoMemoryDirectory, memory);
-  assert.match(memory, /\/home\/projects\/[^/]+\/memdir$/, 'the folder the Bot has always kept it in: nothing is moved');
+  assert.equal(memory, join(f.store.botDir(bot.bot_id), 'home', 'projects', projectDirName(f.store.workspaceDir(bot.bot_id)), 'memdir'), 'the folder the Bot has always kept it in: nothing is moved');
   assert.deepEqual(readFileSync(settingsPath(f, bot), 'utf8').includes('autoMemoryDirectory'), true);
   // Someone else's value is replaced while the Bot is, and what LingXi wrote is not left behind when it no longer writes it.
   writeFileSync(settingsPath(f, bot), JSON.stringify({ autoMemoryDirectory: '/somewhere/else', theme: 'x' }));

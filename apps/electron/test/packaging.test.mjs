@@ -106,9 +106,9 @@ test('single-path timestamp normalization does not retouch signed descendants', 
 
 test('artifact names are versioned and architecture-specific', () => {
   const paths = artifactPaths('/tmp/desktop', { version: '1.2.3' });
-  assert.equal(paths.appPath, '/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64/LingXi Code.app');
-  assert.equal(paths.zipPath, '/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip');
-  assert.equal(paths.checksumPath, '/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip.sha256');
+  assert.equal(paths.appPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64/LingXi Code.app'));
+  assert.equal(paths.zipPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip'));
+  assert.equal(paths.checksumPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip.sha256'));
 });
 
 test('isolated Flare artifacts resolve under an external output root', () => {

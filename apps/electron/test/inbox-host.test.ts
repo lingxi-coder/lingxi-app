@@ -19,6 +19,12 @@ import { desktopTeamEnvironment } from '../src/main/teams/environment.js';
 import { FriendsService } from '../src/main/teams/friends.js';
 import { TeamsService } from '../src/main/teams/service.js';
 
+// Windows keeps SQLite files locked until the service closes.
+function closeAndRemove(dir: string, service: { close(): void }): void {
+  service.close();
+  rmSync(dir, { recursive: true, force: true });
+}
+
 const key = 'assistant:source:session';
 function row(id = 'session', time = 100): DesktopInboxSession {
   return {
@@ -201,7 +207,6 @@ test('Desktop Messages receives the exact count while its list is blocked and cl
 
 test('signed-out local reads survive restart, keep manual revision, count only semantic ordinals, preserve pending actions and exact open ref', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-local-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rows = [row(), { ...row('legacy'), row: { ...row('legacy').row, activity_json: undefined } }];
   const f = fixture(null, rows, dir);
   const first = await f.service.request<InboxPage>(null, { action: 'list' });
@@ -216,7 +221,7 @@ test('signed-out local reads survive restart, keep manual revision, count only s
   await assert.rejects(f.service.request(null, { ...read, through: 13 }), /INVALID_READ_CURSOR/);
   f.service.close();
   const g = fixture(null, rows, dir);
-  t.after(() => g.service.close());
+  t.after(() => closeAndRemove(dir, g.service));
   const { item } = await g.service.request<{ item: InboxItem }>(null, { action: 'get', key });
   assert.deepEqual(
     [item.readThrough, item.unreadCount, item.manualUnread, item.manualUnreadRevision, item.pendingActionCount],
@@ -230,10 +235,9 @@ test('signed-out local reads survive restart, keep manual revision, count only s
 
 test('local pages preserve equal-time ordering and frozen batch scope after a new event', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-page-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rows = Array.from({ length: 101 }, (_, i) => row('s' + String(i).padStart(3, '0'), 100));
   const f = fixture(null, rows, dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   const first = await f.service.request<InboxPage>(null, { action: 'list' });
   const next = await f.service.request<InboxPage>(null, { action: 'list', after: first.next! });
   assert.equal(first.items.length, 50);
@@ -257,7 +261,6 @@ test('local pages preserve equal-time ordering and frozen batch scope after a ne
 
 test('account switch fences a previous HTTP response and local cursor scopes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-account-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let finish!: (value: Response) => void, issued!: () => void;
   const started = new Promise<void>((r) => (issued = r));
   const f = fixture('a', [row()], dir, {
@@ -266,7 +269,7 @@ test('account switch fences a previous HTTP response and local cursor scopes', a
       return new Promise<Response>((r) => (finish = r));
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   await f.service.request('a', { action: 'markRead', key, generation: 1, through: 12, manualUnreadRevision: 0 });
   const request = f.service.request('a', { action: 'accountPreferences' });
   await started;
@@ -346,13 +349,12 @@ test('a catalog batch keeps valid action proofs isolated from other sources, sta
 
 test('explicit source opt-in publishes sanitized metadata and securely derived stable credentials, disable revokes it', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-publish-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row();
   r.cloudTitle = 'Owner chosen';
   r.sourceLabel = '/private/host';
   r.remoteHostId = 'a'.repeat(22);
   const f = fixture('owner', [r], dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   await f.service.request('owner', { action: 'list' });
   assert.deepEqual(
     f.calls.map((c) => c.action),
@@ -376,11 +378,10 @@ test('explicit source opt-in publishes sanitized metadata and securely derived s
 
 test('legacy archive migrates once and a unified unarchive survives repeated catalog refresh', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-archive-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row();
   r.archived = true;
   const f = fixture(null, [r], dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   assert.equal((await f.service.request<InboxPage>(null, { action: 'list' })).items.length, 0);
   await f.service.request(null, {
     action: 'preferences',
@@ -424,14 +425,13 @@ test('IPC denies a subframe and foreign WebContents before dispatch', async () =
 
 test('persistent delivery ledger is account and device scoped and expires after seven days', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-ledger-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let uid: string | null = 'a';
   const clock = 100000;
   const a = new NotificationDeliveryLedger(dir, () => uid);
   a.remember(['event'], clock);
   a.close();
   const b = new NotificationDeliveryLedger(dir, () => uid);
-  t.after(() => b.close());
+  t.after(() => closeAndRemove(dir, b));
   assert.ok(b.has('event', clock + 1));
   uid = 'b';
   assert.equal(b.has('event', clock + 1), false);
@@ -675,6 +675,9 @@ test('a burst checks at most 50 IDs per request and ignores alerts withdrawn in 
 
 test('an active but unobserved conversation still delivers after the exact-read grace period', async t => {
   const at = Date.now();
+  // Both candidates must enter the same grace window to exercise the batch read.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: at });
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
   const notices = ['shown', 'below-fold'].map(id => ({
     id, key, kind: 'reply', generation: 1, lastActivityAt: at, deliverAfter: at, deliverable: true,
   }));
@@ -691,14 +694,17 @@ test('an active but unobserved conversation still delivers after the exact-read 
   }, () => true, () => true, () => true, notice => { sent.push(notice.id!); return true; }, 'device-1');
   t.after(() => delivery.reset());
   delivery.changed('owner', 1, { count: 2, shards: { '0': { revision: 1 } } });
-  for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  await tick(125);
+  await tick(499);
+  assert.deepEqual(checked, []);
+  assert.deepEqual(sent, []);
+  await tick(1);
   assert.deepEqual(checked, ['shown', 'below-fold']);
   assert.deepEqual(sent, ['below-fold']);
 });
 
 test('one shared remote subscription is closed on account switch and late signals cannot update the new badge', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-watch-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const callbacks = new Map<string, (count: number) => void>();
   const closed: string[] = [];
   const f = fixture('a', [], dir, {
@@ -709,7 +715,7 @@ test('one shared remote subscription is closed on account switch and late signal
       };
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   const waitFor = async (fn: () => boolean) => {
     for (let i = 0; i < 150; i++) {
       if (fn()) return;
@@ -731,7 +737,6 @@ test('one shared remote subscription is closed on account switch and late signal
 
 test('activity page resolves only a current host catalog ref and passes the authoritative project and mode', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-activity-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row(),
     page = {
       items: [{ cursor: 11, resultUuids: ['r1'], kind: 'reply', at: 2 }],
@@ -746,7 +751,7 @@ test('activity page resolves only a current host catalog ref and passes the auth
       return page;
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   assert.deepEqual(await f.service.activityPage(key, 10), page);
   await assert.rejects(f.service.activityPage('assistant:other:session', 10), /SOURCE_ACCESS_REQUIRED/);
   await assert.rejects(f.service.activityPage(key, -1), /INVALID_INPUT/);
@@ -754,10 +759,9 @@ test('activity page resolves only a current host catalog ref and passes the auth
 
 test('pin order and archived views paginate the same composite ordering as cloud', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-order-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rows = Array.from({ length: 52 }, (_, i) => row('s' + i, i));
   const f = fixture(null, rows, dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   for (let i = 0; i < 51; i++)
     await f.service.request(null, {
       action: 'preferences',
@@ -789,7 +793,6 @@ test('pin order and archived views paginate the same composite ordering as cloud
 
 test('a signed-in account can open its private Assistant catalog offline, while denial never becomes an offline page', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-partial-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let denied = false;
   const f = fixture('owner', [row()], dir, {
     fetcher: async () => {
@@ -797,7 +800,7 @@ test('a signed-in account can open its private Assistant catalog offline, while 
       throw new TypeError('fetch failed');
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   const page = await f.service.request<InboxPage & { partialOffline: boolean }>('owner', { action: 'list' });
   assert.ok(page.partialOffline);
   assert.equal(page.items[0].key, key);
@@ -807,7 +810,6 @@ test('a signed-in account can open its private Assistant catalog offline, while 
 
 test('signed-in local notifications are independently visible while cloud is blocked, offline or denied', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-private-notifications-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const now = Date.now(), store = new LocalNotifications(dir, now);
   const local: InboxNotice = { id: 'a'.repeat(64), key, kind: 'completion', generation: 1,
     lastActivityAt: now, seenAt: null, title: 'Private result', sourceLabel: '' };
@@ -823,7 +825,7 @@ test('signed-in local notifications are independently visible while cloud is blo
       throw new TypeError('fetch failed');
     },
   });
-  t.after(() => service.close());
+  t.after(() => closeAndRemove(dir, service));
   const request = service.request<NotificationPage>('owner', { action: 'notices' });
   await fetched;
   assert.deepEqual((await service.localNotificationPage('owner')).items, [local]);
@@ -974,7 +976,6 @@ test('SQLite receipt cutoff marks only the selected generation of the same sessi
 
 test('SQLite retention rejects an evicted event across restart including same-time ordering', t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-retention-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const now = Date.now(), scope = JSON.stringify('owner');
   const event = (i: number): InboxNotice => ({ id: i.toString(16).padStart(64, '0'), key, kind: 'reply',
     generation: 1, lastActivityAt: now, seenAt: null, sourceLabel: '', title: '' });
@@ -983,7 +984,7 @@ test('SQLite retention rejects an evicted event across restart including same-ti
   assert.deepEqual(first.trim(scope), [event(1000).id]);
   first.close();
   const second = new LocalNotifications(dir, now);
-  t.after(() => second.close());
+  t.after(() => closeAndRemove(dir, second));
   assert.equal(second.record(scope, event(1000), now), false);
   assert.equal(second.record(scope, event(1002), now), false);
   assert.equal(second.page(scope, undefined, 1001, now).length, 1000);
@@ -995,7 +996,6 @@ test('SQLite retention rejects an evicted event across restart including same-ti
 test('enabling Assistant summary sync retains local notice history and its exact routing', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-private-notice-promotion-'));
   const now = Date.now(), uid = 'owner', scope = JSON.stringify(uid);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const history = new LocalNotifications(dir, now);
   const prior = [11, 12].map(through => ({
     id: localNotificationID(scope, key, 'result:' + through),
@@ -1006,7 +1006,7 @@ test('enabling Assistant summary sync retains local notice history and its exact
     for (const notice of prior) assert.ok(history.record(scope, notice, now));
   } finally { history.close(); }
   const { service, calls } = fixture(uid, [row('session', now + 2)], dir);
-  t.after(() => service.close());
+  t.after(() => closeAndRemove(dir, service));
 
   assert.equal((await service.notificationSnapshot(uid)).localCount, 1);
   await service.setSummarySync(uid, true);
@@ -1086,11 +1086,10 @@ test('local result notifications fence cutover history, preserve muted records a
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
   const dir = mkdtempSync(join(tmpdir(), 'inbox-result-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row('session', Date.now() - 5100),
     received: string[] = [];
   const f = fixture(null, [r], dir, { notify: (n) => { received.push(n.key); } });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   f.service.start();
   await tick(220);
   assert.deepEqual(received, []);
@@ -1127,14 +1126,13 @@ test('local result notifications fence cutover history, preserve muted records a
 
 test('title prefix paging searches beyond the first activity page in Unicode-normalized order', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-search-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rows = Array.from({ length: 61 }, (_, i) => {
     const r = row('s' + i, i);
     r.row.title = 'Ａlpha ' + String(i).padStart(2, '0');
     return r;
   });
   const f = fixture(null, rows, dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   const first = await f.service.request<InboxPage>(null, { action: 'list', searchPrefix: ' ALPHA ' });
   assert.equal(first.items.length, 50);
   assert.equal(first.next?.titleSort, 'alpha 49');
@@ -1145,7 +1143,6 @@ test('title prefix paging searches beyond the first activity page in Unicode-nor
 
 test('first-turn failures with zero results alert immediately, keep zero unread and dedupe across restarts', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-failure-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row(),
     notices: { key: string; through?: number }[] = [];
   const activity = {
@@ -1176,7 +1173,7 @@ test('first-turn failures with zero results alert immediately, keep zero unread 
   );
   a.service.close();
   const b = create();
-  t.after(() => b.service.close());
+  t.after(() => closeAndRemove(dir, b.service));
   b.service.start();
   await new Promise((r) => setTimeout(r, 230));
   assert.equal(notices.length, 1);
@@ -1188,7 +1185,6 @@ test('first-turn failures with zero results alert immediately, keep zero unread 
 
 test('per-conversation summary exclusion survives restart, forgets only the server row and supports a fenced re-enable', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-consent-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row();
   r.cloudTitle = 'Private';
   const rows = [r, row('other')];
@@ -1210,7 +1206,7 @@ test('per-conversation summary exclusion survives restart, forgets only the serv
   );
   f.service.close();
   const g = fixture('owner', rows, dir);
-  t.after(() => g.service.close());
+  t.after(() => closeAndRemove(dir, g.service));
   assert.equal(await g.service.conversationSummarySync('owner', key), false);
   await g.service.setSummarySync('owner', true);
   assert.ok(!g.calls.some((c) => c.action === 'assistantPublish' && c.conversationId === 'session'));
@@ -1223,9 +1219,8 @@ test('per-conversation summary exclusion survives restart, forgets only the serv
 
 test('a never-synced excluded conversation does not disclose even its ID when global publication starts', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-first-private-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const f = fixture('owner', [row('never-publish'), row('public')], dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   await f.service.setConversationSummarySync('owner', 'assistant:source:never-publish', false);
   await f.service.setSummarySync('owner', true);
   assert.ok(!f.calls.some((c) => c.conversationId === 'never-publish'));
@@ -1234,7 +1229,6 @@ test('a never-synced excluded conversation does not disclose even its ID when gl
 
 test('global job freezes unpaged local rows at admission, never absorbs later rows or a subsequent manual flag on replay', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-global-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rows = Array.from({ length: 121 }, (_, i) => row('s' + i)),
     id = 'batch-id';
   let issued!: () => void, release!: () => void;
@@ -1278,7 +1272,7 @@ test('global job freezes unpaged local rows at admission, never absorbs later ro
   assert.equal((await get(f.service, 's120')).readThrough, 12);
   f.service.close();
   const g = fixture('owner', rows, dir, { fetcher: server });
-  t.after(() => g.service.close());
+  t.after(() => closeAndRemove(dir, g.service));
   const status = await g.service.request<{ processed: number }>('owner', { action: 'readBatchStatus', jobId: id });
   assert.equal(status.processed, 123);
   assert.equal((await get(g.service, 'new')).readThrough, 10);
@@ -1295,7 +1289,6 @@ test('global job freezes unpaged local rows at admission, never absorbs later ro
 
 test('personal preferences reject stale or blind edits while reads and refreshes preserve the observed revision', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-preferences-cas-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row(),
     f = fixture(null, [r], dir);
   const pref = {
@@ -1319,7 +1312,7 @@ test('personal preferences reject stale or blind edits while reads and refreshes
   );
   f.service.close();
   const g = fixture(null, [r], dir);
-  t.after(() => g.service.close());
+  t.after(() => closeAndRemove(dir, g.service));
   const current = await g.service.request<{ item: InboxItem }>(null, {
     ...pref,
     expectedPreferencesRevision: 1,
@@ -1331,9 +1324,8 @@ test('personal preferences reject stale or blind edits while reads and refreshes
 
 test('global local batch refuses an expired initial click and cannot create a missing job through status', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-batch-expiry-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const f = fixture(null, [row()], dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   await assert.rejects(
     f.service.request(null, {
       action: 'markAllReadSnapshot',
@@ -1367,7 +1359,6 @@ test('global local batch refuses an expired initial click and cannot create a mi
 
 test('exact local preview stays source-scoped, bounded and read-only and fences an in-flight account switch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-exact-preview-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row();
   let size = 4,
     invalidate = false;
@@ -1384,7 +1375,7 @@ test('exact local preview stays source-scoped, bounded and read-only and fences 
       };
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   assert.ok((await f.service.activityPreview(key, 11)).available);
   assert.equal((await f.service.request<{ item: InboxItem }>('owner', { action: 'get', key })).item.readThrough, 10);
   size = 32769;
@@ -1396,7 +1387,6 @@ test('exact local preview stays source-scoped, bounded and read-only and fences 
 
 test('acknowledging exactly the observed failure suppresses its reminder and never clears failed attention', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-observed-failure-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row(),
     notices: string[] = [];
   const a = {
@@ -1417,7 +1407,7 @@ test('acknowledging exactly the observed failure suppresses its reminder and nev
   await f.service.request(null, { ...read, observedFailureRevision: 2 });
   f.service.close();
   const g = fixture(null, [r], dir, { notify: (n) => { notices.push(n.key); } });
-  t.after(() => g.service.close());
+  t.after(() => closeAndRemove(dir, g.service));
   g.service.start();
   await new Promise((r) => setTimeout(r, 220));
   const page = await g.service.request<InboxPage>(null, { action: 'list', filter: 'attention' });
@@ -1434,7 +1424,6 @@ test('acknowledging exactly the observed failure suppresses its reminder and nev
 
 test('a private row promoted during a global read receives the frozen cursor without clearing a newer cloud manual mark', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-promoted-batch-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let start!: () => void, release!: () => void;
   const started = new Promise<void>((r) => (start = r)),
     hold = new Promise<void>((r) => (release = r));
@@ -1460,7 +1449,7 @@ test('a private row promoted during a global read receives the frozen cursor wit
       return Response.json({ ok: true });
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   const batch = f.service.request('owner', {
     action: 'markAllReadSnapshot',
     operationId: 'promote-test',
@@ -1482,9 +1471,8 @@ test('a private row promoted during a global read receives the frozen cursor wit
 
 test('Unread and Needs attention include muted archived chats, while All, badges and preferences retain archive behavior', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-archived-filters-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const f = fixture(null, [row(), row('active')], dir);
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   await f.service.request(null, {
     action: 'preferences',
     key,
@@ -1520,9 +1508,8 @@ test('Unread and Needs attention include muted archived chats, while All, badges
 
 test('transient Inbox outage preserves signed-in local conversations', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-outage-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const f = fixture('owner', [row()], dir, { fetcher: async () => new Response(null, { status: 503 }) });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   const page = await f.service.request<InboxPage>('owner', { action: 'list' });
   assert.equal(page.partialOffline, true);
   assert.equal(page.items[0].key, key);
@@ -1586,7 +1573,6 @@ test('Desktop Assistant mirrors merge personal versions independently and isolat
 
 test('Inbox refreshes a rejected token once while preserving permission denial', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-token-refresh-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const refreshes: boolean[] = [];
   let calls = 0, status = 401;
   const f = fixture('owner', [row()], dir, {
@@ -1600,7 +1586,7 @@ test('Inbox refreshes a rejected token once while preserving permission denial',
       return Response.json({ error: status === 401 ? 'INVALID_SESSION' : 'SOURCE_ACCESS_REQUIRED' }, { status });
     },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   await f.service.request('owner', { action: 'list' });
   assert.deepEqual(refreshes, [false, true]);
   assert.equal(calls, 2);
@@ -1611,13 +1597,12 @@ test('Inbox refreshes a rejected token once while preserving permission denial',
 
 test('an HTTP outage leaves the account subscription enabled', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-cloud-watch-recovery-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   let available = false, watches = 0;
   const f = fixture('owner', [row()], dir, {
     fetcher: async () => available ? Response.json({ items: [], next: null }) : new Response(null, { status: 503 }),
     watch: () => { watches++; return () => {}; },
   });
-  t.after(() => f.service.close());
+  t.after(() => closeAndRemove(dir, f.service));
   f.service.start();
   assert.equal((await f.service.request<InboxPage>('owner', { action: 'list' })).partialOffline, true);
   for (let i = 0; i < 100 && !watches; i++) await new Promise(resolve => setTimeout(resolve, 10));

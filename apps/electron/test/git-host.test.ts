@@ -8,7 +8,7 @@ import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
 import { CH_GIT_REQUEST } from '../src/shared/git';
 test('Git IPC requires known session and trusted main frame, works without model, and releases watches', async () => {
- const dir=mkdtempSync(join(tmpdir(),'lingxi-git-host-'));const project=realpathSync(dir);
+ const dir=mkdtempSync(join(tmpdir(),'lingxi-git-host-'));const project=realpathSync.native(dir);
  const settings=new SettingsStore(join(dir,'settings'));settings.addProject(project);
  const scope={projectPath:project,sessionId:'11111111-2222-4333-8444-555555555555'};settings.setActiveSessionDraft(scope);
  const handlers=new Map<string,Function>();const ipc={handle:(key:string,fn:Function)=>handlers.set(key,fn),removeHandler:(key:string)=>handlers.delete(key)};
@@ -42,7 +42,7 @@ test('Git IPC requires known session and trusted main frame, works without model
  */
 test('removing a project releases the Git watch it left running', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-git-remove-'));
-  const project = realpathSync(dir);
+  const project = realpathSync.native(dir);
   const settings = new SettingsStore(join(dir, 'settings'));
   settings.addProject(project);
   const scope = { projectPath: project, sessionId: '11111111-2222-4333-8444-555555555555' };

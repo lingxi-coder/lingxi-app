@@ -1,6 +1,7 @@
+import { assertPrivateMode } from './private-file-permissions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ test('device policy persists atomically and permanently removing access revokes 
   const f = fixture();
   try {
     let state = f.store.snapshot();
-    assert.equal(statSync(f.store.policyPath).mode & 0o777, 0o600);
+    assertPrivateMode(f.store.policyPath, 0o600);
     state = await f.store.execute({ action: 'setApplication', revision: state.revision, bundleId: 'org.example.test', permission: 'allow' });
     assert.equal(state.apps[0]?.permission, 'allow');
     state = await f.store.execute({ action: 'removeApplication', revision: state.revision, bundleId: 'org.example.test' });

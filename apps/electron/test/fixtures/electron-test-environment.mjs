@@ -1,8 +1,9 @@
 // Hidden fixtures need a frame clock and focus independent of CI host settings.
 export async function configureFixtureWindow(window, { measureFrames = false, nativeInput = false } = {}) {
-  // Xvfb needs a mapped window for compositor frames and native input.
+  // Xvfb and the Windows CI desktop need a mapped renderer for a live
+  // frame clock and pointer capture. Focus emulation alone does neither.
   // Viewport-only fixtures must not steal focus from other tests.
-  if (process.platform === 'linux' && process.env.CI) {
+  if (['linux', 'win32'].includes(process.platform) && process.env.CI) {
     if (nativeInput) {
       window.show();
       window.focus();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,7 +12,6 @@ function withDirectory(run: (directory: string) => void): void {
   try {
     run(directory);
   } finally {
-    chmodSync(directory, 0o700);
     rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -53,13 +52,10 @@ test('when the file cannot be written the setting stays as it was and the caller
   withDirectory((directory) => {
     const store = new SettingsStore(directory);
     store.setRemoteControlEnabled(true);
-    chmodSync(directory, 0o500);
-    try {
-      assert.throws(() => store.setRemoteControlEnabled(false));
-      assert.equal(store.getRemoteControlEnabled(), true);
-    } finally {
-      chmodSync(directory, 0o700);
-    }
+    // Block the atomic save on every filesystem, including Windows and root-owned CI.
+    mkdirSync(join(directory, 'settings.v1.json.tmp'));
+    assert.throws(() => store.setRemoteControlEnabled(false));
+    assert.equal(store.getRemoteControlEnabled(), true);
   });
 });
 

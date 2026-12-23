@@ -11,7 +11,7 @@ assert.equal(fixtureUrl.pathname, '/bots-sidebar-fixture.html');
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 async function main() {
 await app.whenReady();
-const win = new BrowserWindow({ show: false, width: 1280, height: 850, webPreferences: { sandbox: true, backgroundThrottling: false } });
+const win = new BrowserWindow({ show: false, useContentSize: true, width: 1280, height: 850, webPreferences: { sandbox: true, backgroundThrottling: false } });
 const errors = [];
 win.webContents.on('console-message', details => { if (details.level === 'error' || details.level === 3) errors.push(details.message); });
 const run = script => {
@@ -250,7 +250,7 @@ try {
   assert.deepEqual(await layout(), general, 'switching back from scrolled Tasks restores the common inset');
   await run('window.fixtureScope()');
   for (const [width, direction] of [[1280, 'vertical'], [760, 'horizontal'], [430, 'horizontal']]) {
-    win.setSize(width, 850);
+    win.setContentSize(width, 850);
     await wait(orientation(direction));
     await selectSettingsTab('General');
     const sharedLayout = await layout();
@@ -267,7 +267,7 @@ try {
       assert.deepEqual(await layout(), sharedLayout, `${direction} layout for ${name}`);
     }
   }
-  win.setSize(1280, 850);
+  win.setContentSize(1280, 850);
   await wait(orientation('vertical'));
   await selectSettingsTab('General');
   // Exercise localization without selecting sections by translated display text.
@@ -339,7 +339,7 @@ try {
   await click('.bots-market-secondary');
   await wait(`Boolean(document.querySelector('.bots-market-form'))`);
   assert.equal(await run(`document.querySelector('input[name="skills"]').checked`), true, 'selection is kept when leaving review');
-  win.setSize(760, 850);
+  win.setContentSize(760, 850);
   await wait(orientation('horizontal'));
   assert.equal(await run(`getComputedStyle(document.querySelector('.bots-market-grid')).gridTemplateColumns.split(' ').length`), 1);
   await run(`document.querySelector('${tabs}[aria-selected="true"]').focus()`);
@@ -347,7 +347,7 @@ try {
   await wait(`document.activeElement?.textContent === 'Voice' && document.activeElement.getAttribute('aria-selected') === 'true'`);
   await press('ArrowLeft');
   await wait(`document.activeElement?.textContent === 'Auto-reply' && document.activeElement.getAttribute('aria-selected') === 'true'`);
-  win.setSize(1280, 850);
+  win.setContentSize(1280, 850);
   await wait(orientation('vertical'));
   await run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent === 'General').click()`);
   await wait(`document.querySelector('${tabs}[aria-selected="true"]')?.textContent === 'General'`);

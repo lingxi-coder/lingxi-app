@@ -11,7 +11,7 @@ import { BotStore } from '../src/main/bots/store.js';
  * real one does on macOS) with some private entries, and folders to bind.
  */
 export function botFixture(t: { after(fn: () => void): void }, options: { ids?: boolean } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'lingxi-bots-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-bots-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   const defaultConfigHome = join(home, '.lingxi');
@@ -31,7 +31,7 @@ export function botFixture(t: { after(fn: () => void): void }, options: { ids?: 
   const folder = (name: string): string => {
     const path = join(root, 'work', name);
     mkdirSync(path, { recursive: true });
-    return realpathSync(path);
+    return realpathSync.native(path);
   };
   return { root, home, defaultConfigHome, defaultWorkspaceRoot, userData, store, folder };
 }

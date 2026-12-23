@@ -159,7 +159,9 @@ export async function supportsChatSchedules(binaries: { host: string; worker: st
   const supports = async (role: 'host' | 'worker'): Promise<ChatScheduleCapability> => {
     const path = binaries[role];
     const info = await lstat(path, { bigint: true }).catch(() => undefined);
-    if (!info?.isFile() || (info.mode & 0o111n) === 0n) return 'unknown';
+    if (!info?.isFile()) return 'unknown';
+    // Windows has no execute bits. Probe native executables only, without a shell.
+    if (process.platform === 'win32' ? !isAbsolute(path) || !/\.exe$/iu.test(path) : (info.mode & 0o111n) === 0n) return 'unknown';
     const identity = [info.dev, info.ino, info.size, info.ctimeNs].join('/');
     const cached = capabilityCache.get(path);
     if (cached?.identity === identity && cached.retryAt > performance.now()) return cached.result;

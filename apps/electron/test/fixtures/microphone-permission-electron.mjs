@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
 const url = process.argv.find((argument) => argument.startsWith('http://'));
-const modulePath = process.argv.find((argument) => argument.endsWith('main/microphoneAccess.js'));
+const modulePath = process.argv.find((argument) => argument.endsWith(join('main', 'microphoneAccess.js')));
 if (!url) throw new Error('fixture URL is required');
 if (!modulePath) throw new Error('the transpiled production microphoneAccess module path is required');
 

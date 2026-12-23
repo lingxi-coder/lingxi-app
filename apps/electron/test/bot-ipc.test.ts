@@ -339,7 +339,7 @@ test('the answer to whether Bots can be used says whether this computer can give
   assert.deepEqual(await s.call(CH_BOTS_AVAILABILITY), { available: true, sandbox: { available: true } });
   const f = botFixture(t);
   const service = new BotService({
-    store: f.store, sandbox: () => ({ available: false, reason: 'bots_sandbox_why_platform' }),
+    store: f.store, platform: 'linux', sandbox: () => ({ available: false, reason: 'bots_sandbox_why_platform' }),
     runtimes: { ...fakeRuntimes([]), newSession: async () => { throw new Error('unused'); } },
     catalogFor: () => ({ list: async () => ({ sessions: [] }), find: async () => undefined, select: async () => undefined, workspaceSettings: async () => ({ environment: {}, configHome: '/x' }), invalidate: () => undefined }),
   });
@@ -350,7 +350,7 @@ test('the answer to whether Bots can be used says whether this computer can give
 test('a Bot cannot be made with its sandbox on where the computer has none, and the window is told in the words it knows', async (t) => {
   const f = botFixture(t);
   const service = new BotService({
-    store: f.store, sandbox: () => ({ available: false, reason: 'bots_sandbox_why_no_bwrap' }),
+    store: f.store, platform: 'linux', sandbox: () => ({ available: false, reason: 'bots_sandbox_why_no_bwrap' }),
     runtimes: { ...fakeRuntimes([]), newSession: async () => { throw new Error('unused'); } },
     catalogFor: () => ({ list: async () => ({ sessions: [] }), find: async () => undefined, select: async () => undefined, workspaceSettings: async () => ({ environment: {}, configHome: '/x' }), invalidate: () => undefined }),
   });

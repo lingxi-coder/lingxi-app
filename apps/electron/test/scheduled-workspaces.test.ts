@@ -14,7 +14,7 @@ test('layout uses the supplied brand root and preserves memory across independen
   const first = await createScheduledRunWorkspace(home, '../../task', sessionId, '../晨间 简报', new Date(2026, 9, 30));
   assert.equal(first.directory, join(home, 'cron', createHash('sha256').update('../../task').digest('hex'), 'runs', '2026-10-30', `晨间-简报-${sessionId}`));
   assert.deepEqual((await readdir(first.directory)).sort(), ['outputs', 'work']);
-  assert.ok(first.memory.startsWith(join(home, 'cron') + '/'));
+  assert.equal(first.memory, join(home, 'cron', createHash('sha256').update('../../task').digest('hex'), 'memory.md'));
   await writeFile(first.memory, 'Keep this task memory');
   const second = await createScheduledRunWorkspace(home, '../../task', '22222222-3333-4444-8555-666666666666', 'Other run', new Date(2026, 9, 31));
   assert.equal(second.memory, first.memory);

@@ -311,12 +311,12 @@ export function commandAvailable(path) {
 }
 
 function packageRootFor(name, fromRoot) {
-  let candidate = realpathSync(fromRoot);
+  let candidate = realpathSync.native(fromRoot);
   for (;;) {
     const dependencyRoot = join(candidate, 'node_modules', ...name.split('/'));
     const manifest = join(dependencyRoot, 'package.json');
     if (existsSync(manifest) && readJson(manifest).name === name) {
-      return realpathSync(dependencyRoot);
+      return realpathSync.native(dependencyRoot);
     }
     const parent = dirname(candidate);
     if (parent === candidate) {

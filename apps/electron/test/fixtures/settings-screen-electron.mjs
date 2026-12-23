@@ -24,7 +24,7 @@ async function waitFor(webContents, expression, timeout = 8000) {
 
 async function runUsageScenario(window, webContents) {
   const run = expression => webContents.executeJavaScript(expression);
-  window.setSize(1060, 860);
+  window.setContentSize(1060, 860);
   await run('window.__settingsScreenTest.selectPage("usage")');
   await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard meter").length === 2');
   const limits = await run('Array.from(document.querySelectorAll("meter"), m => m.value)');
@@ -51,7 +51,7 @@ async function runUsageScenario(window, webContents) {
   if (await run('!!document.querySelector(".usage-credential, .usage-provider-line")')) {
     throw new Error('Desktop must not ask for a provider reporting credential');
   }
-  window.setSize(760, 640);
+  window.setContentSize(760, 640);
   await delay(80);
   const fits = await run('document.querySelector(".settings-content-scroll").scrollWidth <= document.querySelector(".settings-content-scroll").clientWidth + 1');
   return { limits, fits };
@@ -337,7 +337,7 @@ async function runWindowChromeScenario(window, webContents) {
   await run('window.__settingsScreenTest.selectPage("voice")');
   await waitFor(webContents, 'Boolean(document.querySelector(\'[aria-label="语音会话模式"]\')) && document.querySelector(".settings-content-scroll").scrollTop === 0');
   const returned = await measure();
-  window.setSize(760, 720);
+  window.setContentSize(760, 720);
   await waitFor(webContents, 'window.innerWidth === 760');
   const narrow = await measure();
   await capture('narrow');
@@ -738,7 +738,7 @@ async function runCustomProvidersScenario(window, webContents) {
   await delay(50);
   const clearedOnSwitch = await run('!document.querySelector(\'[aria-label="JSON 配置"]\')');
   await click('编辑');
-  window.setSize(760, 720);
+  window.setContentSize(760, 720);
   await delay(70);
   const overflow = await run('(() => { const d = document.querySelector(\'[role="dialog"]\'); return d.scrollWidth > d.clientWidth + 1; })()');
   await capture('narrow');
@@ -886,7 +886,7 @@ async function runConfigurationNavigation(window, webContents) {
 }
 
 async function runCustomizeScenario(window, webContents) {
-  window.setSize(1512, 982);
+  window.setContentSize(1512, 982);
   const run = (code) => webContents.executeJavaScript(code);
   const click = async (selector) => {
     await run(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('missing ' + ${JSON.stringify(selector)}); el.click(); })()`);
@@ -1067,7 +1067,7 @@ async function runCustomizeScenario(window, webContents) {
   await click('[data-nav-page="skills"]');
   const pluginDraftGuard = await run('document.body.textContent.includes("丢弃并切换") && Boolean(document.querySelector(".extension-plugin-page"))');
   await button('丢弃并切换');
-  window.setSize(760, 720);
+  window.setContentSize(760, 720);
   await delay(80);
   await capture('narrow');
   const narrow = await run('getComputedStyle(document.querySelector(".extension-hub-list")).gridTemplateColumns.split(" ").length === 1 && document.querySelector(".extension-hub-main").scrollWidth <= document.querySelector(".extension-hub-main").clientWidth + 1');
@@ -1831,7 +1831,7 @@ async function main() {
   const scenario = process.env.LINGXI_SETTINGS_SCREEN_SCENARIO ?? 'layer-switcher';
   const withNativeTitlebar = ['window-chrome', 'extension-recommendations', 'extension-project-tabs', 'back-click'].includes(scenario);
   const window = new BrowserWindow({
-    show: false, width: 1000, height: 720, webPreferences: { sandbox: true },
+    show: false, useContentSize: true, width: 1000, height: 720, webPreferences: { sandbox: true },
     ...(withNativeTitlebar && process.platform === 'darwin' && {
       titleBarStyle: 'hiddenInset', titleBarOverlay: true, trafficLightPosition: { x: 14, y: 14 },
     }),

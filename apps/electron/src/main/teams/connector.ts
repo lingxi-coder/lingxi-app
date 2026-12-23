@@ -679,13 +679,17 @@ export class TeamConnector implements LocalTeamHost {
       if (typeof path !== 'string' || resolve(path) !== path || !['.md','.txt','.csv','.json'].includes(extname(path).toLowerCase())) throw new Error('INVALID_SHARED_FILE');
       // Refuse links at every path component. Only the captured bytes are published.
       let parent = dirname(path); while (parent !== parse(parent).root) { if (!(await lstat(parent)).isDirectory()) throw new Error('INVALID_SHARED_FILE'); parent = dirname(parent); }
+      // Windows does not implement O_NOFOLLOW. Bind the opened handle to the checked leaf.
+      const entry = await lstat(path, { bigint: true });
+      if (!entry.isFile() || entry.nlink !== 1n) throw new Error('INVALID_SHARED_FILE');
       const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
       let text: string;
-      try { const info = await handle.stat(); if (!info.isFile() || info.nlink !== 1 || info.size > 256 * 1024) throw new Error('INVALID_SHARED_FILE');
+      try { const info = await handle.stat({ bigint: true });
+        if (!info.isFile() || info.dev !== entry.dev || info.ino !== entry.ino || info.nlink !== 1n || info.size > 256 * 1024) throw new Error('INVALID_SHARED_FILE');
         const bytes = Buffer.alloc(256 * 1024 + 1); let length=0;
         while (length<bytes.length) { const part=await handle.read(bytes,length,bytes.length-length,length); if (!part.bytesRead) break; length+=part.bytesRead; }
-        const after=await handle.stat();
-        if (length>256*1024 || after.size!==length || after.nlink!==1 || after.mtimeMs!==info.mtimeMs || after.ctimeMs!==info.ctimeMs) throw new Error('INVALID_SHARED_FILE');
+        const after=await handle.stat({ bigint: true });
+        if (length>256*1024 || after.size!==BigInt(length) || after.nlink!==1n || after.mtimeNs!==info.mtimeNs || after.ctimeNs!==info.ctimeNs) throw new Error('INVALID_SHARED_FILE');
         text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0,length)); }
       finally { await handle.close(); }
       this.assert(context); total += Buffer.byteLength(text); if (!text.trim() || text.includes('\0') || total > 2 * 1024 * 1024) throw new Error('INVALID_SHARED_FILE');

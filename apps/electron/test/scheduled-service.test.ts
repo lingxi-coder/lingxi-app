@@ -2,7 +2,7 @@ import { datasetExecutorFixture, hasDatasetFixture } from './fixtures/dataset-ta
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { CronAutomationDto, CronJobDto, CronRequestDto } from '@lingxi/bridge-client';
 import { DUE_SOON_MS, ScheduledTaskService, type RoutineBot, type RoutineBots, type RoutineCatalog, type ScheduledTaskServiceOptions } from '../src/main/scheduled';
@@ -517,8 +517,9 @@ test('no-project runs use branded per-run workspaces, stable task memory, and re
   const one = h.managedSessions.get(first.sessionId)!;
   const two = h.managedSessions.get(second.sessionId)!;
   assert.notEqual(one.projectPath, two.projectPath);
-  assert.ok(one.projectPath.startsWith(join(h.directory, '.test-brand-workspaces', 'cron') + '/'));
-  assert.match(one.projectPath, /\/\d{4}-\d{2}-\d{2}\/Morning-brief-[a-f0-9-]+$/);
+  assert.ok(one.projectPath.startsWith(join(h.directory, '.test-brand-workspaces', 'cron') + sep));
+  assert.match(basename(dirname(one.projectPath)), /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(basename(one.projectPath), /^Morning-brief-[a-f0-9-]+$/);
   assert.deepEqual((await readdir(one.projectPath)).sort(), ['outputs', 'work']);
   assert.equal(one.memory, two.memory, 'runs of the same task share durable memory');
   assert.equal(await readFile(one.memory, 'utf8'), '');
@@ -529,7 +530,7 @@ test('no-project runs use branded per-run workspaces, stable task memory, and re
   assert.deepEqual(h.notifications[0].ref, { ...publicRef, mode: 'code' });
   assert.equal(h.projects.size, 1, 'generated directories are not user projects');
   assert.match(h.turns[0].task.prompt, /Task memory:/);
-  assert.ok(h.turns[0].task.prompt.includes(join(one.projectPath, 'outputs')));
+  assert.ok(h.turns[0].task.prompt.includes(JSON.stringify(join(one.projectPath, 'outputs'))));
   assert.equal(saved.prompt, '# Morning brief\n\nSummarize the project.', 'host guidance does not mutate the persisted prompt');
   assert.equal(h.grants.get(first.sessionId)?.[0], dirname(one.memory));
   h.catalogRows.set(one.projectPath, [{ uuid: first.sessionId, title: 'Generated run' }]);
@@ -927,8 +928,9 @@ test('an entry kept for the folder of a Bot is never offered as an unavailable p
   b.remove();
   assert.deepEqual(service.scopes().filter((scope) => scope.unavailable).map((scope) => scope.id), [h.project]);
   service.releaseScope(b.workspace);
-  await until(async () => !(await readFile(cacheFile, 'utf8')).includes(b.workspace));
-  assert.deepEqual((JSON.parse(await readFile(cacheFile, 'utf8')) as { path: string }[]).map((row) => row.path), [h.project], 'what was kept for the project is kept');
+  const cachedPaths = async () => (JSON.parse(await readFile(cacheFile, 'utf8')) as { path: string }[]).map(row => row.path);
+  await until(async () => !(await cachedPaths()).includes(b.workspace));
+  assert.deepEqual(await cachedPaths(), [h.project], 'what was kept for the project is kept');
 });
 
 test('releasing a scope lets go of its controller at once, and the scheduler may start another when the scope is listed again', async (t) => {

@@ -9,7 +9,7 @@ app.commandLine.appendSwitch('disable-gpu');
 
 async function main() {
   await app.whenReady();
-  const win = new BrowserWindow({ show: false, width: 1200, height: 800,
+  const win = new BrowserWindow({ show: false, useContentSize: true, width: 1200, height: 800,
     webPreferences: { sandbox: true, backgroundThrottling: false } });
   const web = win.webContents;
   const js = source => web.executeJavaScript(source);

@@ -8,7 +8,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   await app.whenReady();
-  const window = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { sandbox: true, preload: fileURLToPath(new URL('./image-preview-preload.cjs', import.meta.url)) } });
+  const window = new BrowserWindow({ show: false, useContentSize: true, width: 1440, height: 960, webPreferences: { sandbox: true, preload: fileURLToPath(new URL('./image-preview-preload.cjs', import.meta.url)) } });
   const wc = window.webContents;
   wc.session.on('will-download', event => event.preventDefault());
   let saveMode = 'save';
@@ -108,15 +108,15 @@ async function main() {
     await key('Escape');
     const focusRestored = await run(`!document.querySelector('.image-viewer') && document.activeElement.matches('#portrait .image-preview-trigger')`);
     const backgroundScrollRestored = await run(`document.body.style.overflow !== 'hidden'`);
-    window.setSize(375, 812); await delay(100);
+    window.setContentSize(375, 812); await delay(100);
     await open('portrait'); const narrow = await inspect(); await screenshot('portrait-narrow');
     await run(`document.querySelector('.image-viewer-control[aria-label="Close preview (Esc)"]').click()`);
     const buttonClosed = await run(`!document.querySelector('.image-viewer')`);
-    window.setSize(1440, 960); await delay(100);
+    window.setContentSize(1440, 960); await delay(100);
     await open('landscape'); const landscape = await inspect(); await screenshot('landscape-desktop');
     await key('1');
     const originalWidth = await run('window.innerWidth');
-    window.setSize(768, 600);
+    window.setContentSize(768, 600);
     // A resize reaches the renderer before ResizeObserver restores fit mode.
     await waitForFixture(wc, `window.innerWidth < ${originalWidth} &&
       document.querySelector('.image-viewer-percentage').textContent !== '100%'`);

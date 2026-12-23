@@ -1,6 +1,7 @@
+import { assertPrivateMode } from './private-file-permissions.js';
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -432,8 +433,8 @@ test('Mod UI Bun resolution uses the packaged sidecar and otherwise only an expl
     resolveModBunExecutable({ isPackaged: true, resourcesPath: '/app/resources', configuredPath: '/ignored/bun' }),
     join('/app/resources', 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun'),
   );
-  assert.equal(resolveModBunExecutable({ isPackaged: true, resourcesPath: '/app/resources', platform: 'win32' }), '/app/resources/bin/bun.exe');
-  assert.equal(resolveModBunExecutable({ isPackaged: true, resourcesPath: '/app/resources', platform: 'darwin' }), '/app/resources/bin/bun');
+  assert.equal(resolveModBunExecutable({ isPackaged: true, resourcesPath: '/app/resources', platform: 'win32' }), join('/app/resources', 'bin', 'bun.exe'));
+  assert.equal(resolveModBunExecutable({ isPackaged: true, resourcesPath: '/app/resources', platform: 'darwin' }), join('/app/resources', 'bin', 'bun'));
   assert.equal(resolveModBunExecutable({ isPackaged: false, resourcesPath: '/app/resources', configuredPath: '/custom/bun' }), '/custom/bun');
   assert.equal(resolveModBunExecutable({ isPackaged: false, resourcesPath: '/app/resources' }), undefined, 'undefined keeps Host PATH resolution');
   assert.equal(resolveModBunExecutable({ isPackaged: false, configuredPath: '\0bad' }), undefined);
@@ -543,8 +544,8 @@ test('sanitized diagnostics persist across host restarts without secret plaintex
   await first.flush();
   const persisted = readFileSync(logPath, 'utf8');
   assert.doesNotMatch(persisted, /persisted-secret/);
-  assert.equal(statSync(logPath).mode & 0o777, 0o600);
-  assert.equal(statSync(`${logPath}.errors`).mode & 0o777, 0o600);
+  assertPrivateMode(logPath, 0o600);
+  assertPrivateMode(`${logPath}.errors`, 0o600);
   const second = new DiagnosticBuffer(logPath);
   assert.equal(second.snapshot().length, 1);
   assert.match(second.snapshot()[0]?.message ?? '', /REDACTED/);
@@ -618,7 +619,7 @@ test('live diagnostic rotation includes each in-flight and future entry once', a
   assert.deepEqual(rows.map(row => row.message), ['before rotation', ...Array.from({ length: 100 }, (_, i) => `during rotation ${i}`)]);
   assert.equal(readFileSync(`${logPath}.1`, 'utf8').length, 2_000_000);
   assert.equal(new DiagnosticBuffer(logPath).snapshot().length, 101);
-  assert.equal(statSync(logPath).mode & 0o777, 0o600);
+  assertPrivateMode(logPath, 0o600);
 });
 
 test('unwritable diagnostic targets do not reject flush and can recover on a later batch', async () => {

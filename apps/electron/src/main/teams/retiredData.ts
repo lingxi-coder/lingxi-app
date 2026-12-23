@@ -36,6 +36,8 @@ function checked(path: string, kind: Entry['kind']): BigIntStats {
 }
 function canonicalRoot(userData: string): string {
   if (!isAbsolute(userData) || resolve(userData) !== userData || userData === parse(userData).root) fail('UNSAFE_ROOT');
+  // This offline cleanup requires POSIX ownership and durable directory operations.
+  owner();
   // Reject links in every existing ancestor, including a symlink spelling of /tmp.
   let cursor = userData;
   while (cursor !== parse(cursor).root) { const s = info(cursor); if (!s?.isDirectory() || s.isSymbolicLink() || ((s.mode & 0o022n) !== 0n && ((s.mode & 0o1000n) === 0n || (s.uid !== 0n && s.uid !== owner())))) fail('UNSAFE_PATH'); cursor = dirname(cursor); }

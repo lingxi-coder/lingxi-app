@@ -11,7 +11,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   await app.whenReady();
-  const window = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { sandbox: true } });
+  const window = new BrowserWindow({ show: false, useContentSize: true, width: 900, height: 700, webPreferences: { sandbox: true } });
   const web = window.webContents;
   const js = (source) => web.executeJavaScript(source);
   const shown = `document.querySelector('.composer-slash-argument-hint')`;
@@ -36,6 +36,10 @@ async function main() {
     await window.loadURL(`${url}?slash-hints`);
     await configureFixtureWindow(window, { nativeInput: true });
     await until(`Boolean(window.__composerDraftTest && ${prompt})`);
+    // Leave room for the normal sidebar so even narrower Windows system
+    // fonts overflow the available hint width in this desktop viewport.
+    await js('window.__composerDraftTest.setSidebarWidth(260)');
+    await until(`document.querySelector('.desktop-composer-dock')?.getBoundingClientRect().left === 260`);
     await setDraft('/code-review ');
     await until(`Boolean(${shown})`);
     assert.equal(await hintText(), reviewHint);
@@ -88,12 +92,16 @@ async function main() {
       return data.getData('text/plain');
     })()`);
     assert.equal(copied, '/code-review ');
+    // Leave room for the normal sidebar so even narrower Windows system
+    // fonts overflow the available hint width in this desktop viewport.
+    await js('window.__composerDraftTest.setSidebarWidth(260)');
+    await until(`document.querySelector('.desktop-composer-dock')?.getBoundingClientRect().left === 260`);
     await setDraft('/code-review ');
     await press('Right');
     assert.equal(await js(`${prompt}.textContent`), '/code-review ');
     assert.equal(await js(`window.__composerDraftTest.sendPending()`), false);
-    await js(`window.__composerDraftTest.setTheme('light')`);
-    window.setSize(480, 700);
+    await js(`window.__composerDraftTest.setTheme('light'); window.__composerDraftTest.setSidebarWidth(0)`);
+    window.setContentSize(480, 700);
     await delay(100);
     assert.equal(await js(`getComputedStyle(${shown}).visibility`), 'visible');
     await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-slash-argument-hint-desktop-light-narrow.png'), (await web.capturePage()).toPNG());

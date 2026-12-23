@@ -10,7 +10,7 @@ import { CH_TERMINAL_REQUEST, type TerminalScope, type TerminalSnapshot } from '
 
 test('terminal IPC validates sender, scope and window attachment without a connected model', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'lingxi-terminal-host-'));
-  const project = realpathSync(directory);
+  const project = realpathSync.native(directory);
   const settings = new SettingsStore(join(directory, 'settings'));
   settings.addProject(project);
   const sessionId = '11111111-2222-4333-8444-555555555555';
@@ -61,7 +61,7 @@ test('terminal IPC validates sender, scope and window attachment without a conne
  */
 test('the host tells the terminal manager when a chat or project goes away', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'lingxi-terminal-lifecycle-'));
-  const project = realpathSync(directory);
+  const project = realpathSync.native(directory);
   const settings = new SettingsStore(join(directory, 'settings'));
   settings.addProject(project);
   const sessionId = '11111111-2222-4333-8444-555555555555';
@@ -132,7 +132,7 @@ test('the host tells the terminal manager when a chat or project goes away', asy
 
 test('a shell opened in the draft scope follows the chat the New-chat action creates', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'lingxi-terminal-draft-'));
-  const project = realpathSync(directory);
+  const project = realpathSync.native(directory);
   const settings = new SettingsStore(join(directory, 'settings'));
   settings.addProject(project);
   await settings.conversationSpaces.addProject(project, 'chat');

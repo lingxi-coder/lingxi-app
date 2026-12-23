@@ -22,6 +22,15 @@ if (process.platform === 'win32') {
     assert.throws(() => windowsPrivateStorage(file, 'file'), /UNSAFE_TEAM_STORAGE/);
     unlinkSync(alias);
     assert.equal(windowsPrivateStorage(file, 'file'), String(info.dev) + ':' + String(info.ino));
+    // Test the native probe protocol separately from the cached availability
+    // check. Never include paths, environments or raw subprocess output in CI.
+    const probe = spawnSync(resolveServerBin(), ['--windows-bot-probe'], {
+      encoding: 'utf8', windowsHide: true, timeout: 15_000, maxBuffer: 4096,
+    });
+    const category = /Windows Bot isolation unavailable: ((?:setup|shell) [0-9A-F]{8})/u
+      .exec(probe.stderr ?? '')?.[1] ?? (probe.error ? 'spawn' : 'protocol');
+    assert.equal(probe.status, 0, `isolated PowerShell probe failed (${category})`);
+    assert.equal(probe.stdout.trim() === 'OK', true, 'unexpected probe response');
     assert.equal(windowsBotAvailable(), true);
     const input = [
       "if ($env:BOT_ISOLATION_SENTINEL) { exit 11 }",

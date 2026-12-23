@@ -19,7 +19,8 @@ export async function runFusionFixture(driver, url, cwd, userData) {
       child.once('error', reject);
       child.stdout.on('data', chunk => {
         output += chunk;
-        if (output.endsWith('\n')) resolve(output.trim());
+        // The Windows Electron launcher can print a blank line before startup.
+        if (output.endsWith('\n') && output.trim()) resolve(output.trim());
       });
       child.once('close', code => reject(new Error(`Fixture exited without a result (${code})\n${errors}`)));
     });

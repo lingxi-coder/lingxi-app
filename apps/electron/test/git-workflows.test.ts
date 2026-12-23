@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import test from 'node:test';
 import { GitService } from '../src/main/git';
 import type { GitRequest, GitStatus } from '../src/shared/git';
@@ -18,6 +18,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   git(root, 'config', 'user.name', 'Git Workflow Test');
   git(root, 'config', 'user.email', 'git-workflow@example.invalid');
   git(root, 'config', 'commit.gpgsign', 'false');
+  git(root, 'config', 'core.autocrlf', 'false');
   await writeFile(join(root, 'file.txt'), 'base\n');
   git(root, 'add', '.'); git(root, 'commit', '-m', 'base');
   const service = new GitService();
@@ -39,6 +40,7 @@ test('remote workflow sets upstream, fetches, fast-forwards, and rejects diverge
   git(f.directory, 'clone', '-b', 'main', remote, peer);
   git(peer, 'config', 'user.name', 'Peer'); git(peer, 'config', 'user.email', 'peer@example.invalid');
   git(peer, 'config', 'commit.gpgsign', 'false');
+  git(peer, 'config', 'core.autocrlf', 'false');
   await writeFile(join(peer, 'remote.txt'), 'remote\n');
   git(peer, 'add', '.'); git(peer, 'commit', '-m', 'remote'); git(peer, 'push');
   await f.request({ kind: 'fetch', remote: 'origin' });
@@ -125,7 +127,9 @@ test('occupied worktree branch cannot be checked out', async t => {
   const other = join(f.directory, 'other');
   git(f.root, 'worktree', 'add', '-b', 'occupied', other);
   const branches = (await f.request({ kind: 'status' })).branches!;
-  assert.equal(branches.find(b => b.name === 'occupied')?.worktree, await realpath(other));
+  const worktree = branches.find(b => b.name === 'occupied')?.worktree;
+  assert.ok(worktree);
+  assert.equal(normalize(worktree), await realpath(other));
   await assert.rejects(f.request({ kind: 'checkout', branch: 'occupied', token: (await f.status()).token }));
   assert.equal((await f.status()).branch, 'main');
 });
@@ -143,7 +147,11 @@ test('stale index token rejects commit without consuming draft changes', async t
 
 test('literal odd paths, rename, and binary files survive status and staging', async t => {
   const f = await fixture(t);
-  const names = ['中文 空格.txt', 'line\nbreak.txt', ':(glob)*.txt', '-option.txt'];
+  // Win32 rejects LF, ':' and '*'. Keep a line separator and a literal
+  // character class alongside a filename that would match it as a glob.
+  const names = process.platform === 'win32'
+    ? ['中文 空格.txt', 'line\u2028break.txt', '[glob].txt', '-option.txt', 'g.txt']
+    : ['中文 空格.txt', 'line\nbreak.txt', ':(glob)*.txt', '-option.txt'];
   for (const name of names) await writeFile(join(f.root, name), 'text\n');
   await writeFile(join(f.root, 'binary.bin'), Buffer.from([0, 255, 0, 127]));
   const state = await f.status();

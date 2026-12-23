@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
@@ -515,7 +516,7 @@ test('packaged permissions use the outer app for microphone and foreground helpe
 
     const after = await envelopeAt(helper, 1);
     assert.deepEqual(launches, [{
-      appPath: '/resources/LingXiAudioHelper.app',
+      appPath: resolve('/resources/LingXiAudioHelper.app'),
       permissions: ['speech'],
     }]);
     assert.deepEqual(microphoneRequests, ['microphone']);

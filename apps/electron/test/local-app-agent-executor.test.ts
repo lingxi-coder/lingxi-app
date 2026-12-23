@@ -169,9 +169,16 @@ test('a child that ignores cancellation is signalled only after the bounded drai
  let shown!:()=>void;const prompt=new Promise<void>(resolve=>{shown=resolve;});
  const {root,executor,execution,controller,children}=await fixture(t,'wait_ignore_cancel',{cancelDrainGraceMs:50,permission:async()=>{shown();return false;}});
  const task=executor.execute(execution), rejection=assert.rejects(task,{code:'cancelled'});
- await prompt;controller.abort();await rejection;
+ await prompt;
+ // Windows terminates the child immediately on SIGTERM. Observe the real
+ // kill request there, since the child cannot run its signal handler.
+ const kill=t.mock.method(children.at(-1)!,'kill');
+ controller.abort();
+ assert.equal(kill.mock.callCount(),0);
+ await rejection;
  assert.equal(await fs.readFile(join(taskCwd(root,execution),'cancel_received'),'utf8'),'cancel received');
- assert.equal(await fs.readFile(join(taskCwd(root,execution),'sigterm'),'utf8'),'signalled');
+ if(process.platform==='win32') assert.deepEqual(kill.mock.calls.map(call=>call.arguments),[['SIGTERM']]);
+ else assert.equal(await fs.readFile(join(taskCwd(root,execution),'sigterm'),'utf8'),'signalled');
  assert.ok(children.every(child=>child.exitCode!==null || child.signalCode!==null));
 });
 

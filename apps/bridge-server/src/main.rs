@@ -50,9 +50,13 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(app_container::run(script)? as i32);
             }
             Some("--windows-bot-probe") if args.len() == 1 => {
+                let status = app_container::run("exit 0").map_err(|error| {
+                    let code = error.raw_os_error().unwrap_or_default();
+                    anyhow::anyhow!("Windows Bot isolation unavailable: setup {code:08X}")
+                })?;
                 anyhow::ensure!(
-                    app_container::run("exit 0")? == 0,
-                    "Windows Bot isolation unavailable"
+                    status == 0,
+                    "Windows Bot isolation unavailable: shell {status:08X}"
                 );
                 println!("OK");
                 return Ok(());

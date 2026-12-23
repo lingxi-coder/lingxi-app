@@ -89,7 +89,7 @@ async function screenshot(window, suffix) {
 async function main() {
   await app.whenReady();
   const window = new BrowserWindow({
-    show: false,
+    show: false, useContentSize: true,
     width: 900,
     height: 700,
     webPreferences: { sandbox: true },

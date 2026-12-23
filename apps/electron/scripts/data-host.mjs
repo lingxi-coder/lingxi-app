@@ -63,7 +63,8 @@ export function buildDataHost() {
   mkdirSync(source);
   const archive = join(target, 'data-host-source.tar');
   execFileSync('git', ['-C', checkout, 'archive', `--output=${archive}`, revision, ...SOURCES], { stdio: 'inherit' });
-  execFileSync('tar', ['-xf', archive, '-C', source], { stdio: 'inherit' });
+  // GNU tar interprets a Windows drive prefix in the archive name as a remote host.
+  execFileSync('tar', ['-xf', relative(target, archive), '-C', relative(target, source)], { cwd: target, stdio: 'inherit' });
   rmSync(archive);
   // The source sits under the product's target directory, inside the product's Cargo workspace, where Cargo refuses a crate
   // that is not a member. An empty table makes the archived Core crate the root of its own workspace.

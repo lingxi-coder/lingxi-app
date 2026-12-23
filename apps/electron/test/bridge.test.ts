@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveDesktopTelemetry } from '../src/main/telemetryPolicy.js';
@@ -3108,8 +3109,16 @@ test('audio queue rejection proves no dispatch only after reserving the exact id
 test('account-only bridge launch writes the canonical private envelope even with no plugin secrets', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'lingxi-account-envelope-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const binary = join(directory, 'mock-bridge');
-  writeFileSync(binary, `#!${process.execPath}\nlet input='';process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>input+=chunk);process.stdin.on('end',()=>process.stdout.write(JSON.stringify({args:process.argv.slice(2),input:JSON.parse(input)})));\n`, { mode: 0o700 });
+  const binary = join(directory, 'mock-bridge.cjs');
+  writeFileSync(binary, `let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>input+=chunk);process.stdin.on('end',()=>process.stdout.write(JSON.stringify({args:process.argv.slice(2),input:JSON.parse(input)})));`);
+  // Invoke the fixture with Node explicitly. Windows cannot execute a shebang.
+  const originalSpawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: childProcess.SpawnOptions) => {
+    assert.equal(file, binary);
+    return originalSpawn(process.execPath, [binary, ...args], options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const runtime = new SessionRuntime({ serverBin: binary, launchConfig: () => ({ workspace: directory, trusted: true }) });
   const id = '11111111-1111-4111-8111-111111111111';
   const snapshot = { storeScope: 'mock-broker-development', configRevision: 1, accounts: [{ accountId: id, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key', displayName: 'Mock account', credentialRef: { storeScope: 'mock-broker-development', secretRef: `acct.${id}` }, enabled: true, userPriority: 0, configRevision: 1, identityGeneration: 1 }], health: [], modelEntitlements: [], modelAvailability: [] };

@@ -336,8 +336,12 @@ test('a preparing publication with missing original input remains visible and is
   assert.equal(publishes, 0);
 });
 
-for (const takeoverFails of [false, true]) {
-  test(`preparing intent fsync failure preserves or safely repairs staging when takeover ${takeoverFails ? 'also fails' : 'succeeds'}`, async t => {
+// Windows cannot fsync a directory. Losing the acknowledgement after the
+// real rename exercises recovery from a committed preparing intent everywhere.
+const intentFaults = ['rename acknowledgement'];
+if (process.platform !== 'win32') intentFaults.push('directory fsync');
+for (const fault of intentFaults) for (const takeoverFails of [false, true]) {
+  test(`preparing intent ${fault} failure preserves or safely repairs staging when takeover ${takeoverFails ? 'also fails' : 'succeeds'}`, async t => {
     const root = await fs.mkdtemp(join(tmpdir(), 'local-app-publish-fsync-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const requestId = randomUUID(), sessionId = randomUUID(), config = join(root, 'config', 'local-apps', 'v2');
@@ -361,20 +365,18 @@ for (const takeoverFails of [false, true]) {
     await fs.mkdir(inputPath); await fs.writeFile(join(inputPath, 'index.html'), '<p>captured</p>');
     const publication = { requestId, sourceDirectory: '/ordinary/project', authoringSessionId: sessionId };
     const originalOpen = fs.open, originalRename = fs.rename;
-    let failedSync = false;
-    (fs as any).open = async (...args: any[]) => {
-      if (!failedSync && args[0] === intentDirectory && args[1] === 'r') {
-        failedSync = true; throw Object.assign(new Error('simulated intent directory fsync failure'), { code: 'EIO' });
-      }
+    const injected = Object.assign(new Error(`simulated intent ${fault} failure`), { code: 'EIO' });
+    if (fault === 'directory fsync') (fs as any).open = async (...args: any[]) => {
+      if (args[0] === intentDirectory && args[1] === 'r') throw injected;
       return (originalOpen as any)(...args);
     };
     (fs as any).rename = async (...args: any[]) => {
       if (takeoverFails && args[0] === inputPath && args[1] === fixedPath) throw Object.assign(new Error('simulated takeover failure'), { code: 'EIO' });
-      return (originalRename as any)(...args);
+      await (originalRename as any)(...args);
+      if (fault === 'rename acknowledgement' && args[1] === join(intentDirectory, `${requestId}.json`)) throw injected;
     };
-    try { await assert.rejects(store.publish({ name: 'App', staged_path: inputPath, publication }), /simulated intent directory fsync failure/); }
+    try { await assert.rejects(store.publish({ name: 'App', staged_path: inputPath, publication }), error => error === injected); }
     finally { (fs as any).open = originalOpen; (fs as any).rename = originalRename; }
-    assert.equal(failedSync, true);
     assert.equal(sent, 0, 'the SDK mutation was not admitted');
     assert.equal((await store.pendingPublications())[0]?.requestId, requestId);
     if (takeoverFails) {

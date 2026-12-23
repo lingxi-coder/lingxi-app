@@ -1,3 +1,4 @@
+import { desktopHost } from '../bridge/bridgeConnection';
 import { useI18n } from '../i18n/useI18n';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AskQuestionDto, AskUserQuestionRequestDto } from '@lingxi/bridge-client';
@@ -248,7 +249,7 @@ export function AskUserQuestionPrompt({ audio, request, onSubmit, onCancel }: As
         {dictation.error && <div role="alert" className="ask-dialog-error">{dictation.error}</div>}
         <div className="ask-dialog-composer">
           {expandedQuestion !== null && <>
-            {busy && <DictationWaveform audio={window.lingxi?.audio} height={28} />}
+            {busy && <DictationWaveform audio={desktopHost()?.audio} height={28} />}
             <svg style={{ display: busy ? 'none' : undefined }} width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 17l1.2-4.7L13.5 3a2.5 2.5 0 0 1 3.5 3.5l-9.3 9.3L3 17ZM12 4.5 15.5 8" />
             </svg>

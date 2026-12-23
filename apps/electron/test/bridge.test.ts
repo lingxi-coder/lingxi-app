@@ -541,6 +541,15 @@ test('resumed usage and cumulative status reach the renderer and survive replay 
   const status = { type: 'status_snapshot', snapshot: { session_id: sessionId, input_tokens: 120000, output_tokens: 10000, total_cost_usd: 0.5 } };
 
   client.emit('event', { type: 'session_resumed', session_id: sessionId, messages: [] });
+  const cost = { type: 'cost_update', total_usd: 0.5, input_tokens: 120000, output_tokens: 10000,
+    api_calls: 3, session_duration_secs: 60, formatted: '$0.5000', by_account: [{
+      attribution: { provider_id: 'openai', account_id: 'account-a', identity_generation: 2, auth_kind: 'oauth' },
+      model: 'model-a', input_tokens: 120000, output_tokens: 10000, cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0, reasoning_tokens: 0, web_search_requests: 0, total_nano_usd: 500000000, request_count: 3,
+    }] };
+  client.emit('event', cost);
+  client.emit('event', { ...cost, input_tokens: 999999 });
+  assert.deepEqual(delivered.filter(({ payload }) => payload.type === 'cost_update').map(({ payload }) => payload), [cost]);
   client.emit('event', usage);
   client.emit('event', status);
   client.emit('event', { type: 'model_changed', model: 'claude-opus-4-6' });
@@ -548,7 +557,7 @@ test('resumed usage and cumulative status reach the renderer and survive replay 
   assert.ok(delivered.some(({ payload }) => payload.type === 'usage_update'));
   assert.ok(delivered.some(({ payload }) => payload.type === 'status_snapshot'));
   assert.deepEqual(runtime.replaySnapshot().map(({ event }) => event), [
-    { type: 'session_resumed', session_id: sessionId, messages: [] }, usage, status,
+    { type: 'session_resumed', session_id: sessionId, messages: [] }, cost, usage, status,
   ]);
 
   client.emit('event', { ...status, snapshot: { ...status.snapshot, input_tokens: 130000 } });

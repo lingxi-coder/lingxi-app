@@ -84,6 +84,7 @@ export const TRANSCRIPT_REPLAY_EVENTS = new Set<ClientEvent['type']>([
   'plan_updated',
   'message_complete',
   'usage_update',
+  'cost_update',
   'status_snapshot',
   'compaction_status',
   'compaction_completed',

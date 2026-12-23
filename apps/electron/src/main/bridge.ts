@@ -3319,6 +3319,9 @@ export class SessionRuntime {
     }
     // Restored usage is explicitly marked by the engine and may be separated
     // from SessionResumed by other connection events. Live deltas still need a turn.
+    // The router emits at most one account cost snapshot between the accepted
+    // session base and its status. Live cost frames still need a turn owner.
+    let awaitingResumeCost = false;
     let deferred: { owner: PendingSessionResume; events: ClientEvent[] } | undefined;
     const onEvent = (event: ClientEvent) => {
       if (generation !== this.generation || client !== this.client || this.disposed) return;
@@ -3567,11 +3570,6 @@ export class SessionRuntime {
         this.usageBaseline = false;
       }
       const resumedUsage = event.type === 'usage_update' && event.is_snapshot === true;
-      if (event.type === 'turn_ended') this.lastKnownCost = event.cost;
-      else if (event.type === 'cost_update') {
-        const { type: _type, ...cost } = event;
-        this.lastKnownCost = cost;
-      }
       this.gitActivity.accept(event);
       if (event.type === 'cron_run_bound') {
         const pending = this.pendingRunBindings.get(event.run_id);
@@ -3628,9 +3626,19 @@ export class SessionRuntime {
       }
       const resumeOwner = this.currentResumeOwner();
       const sessionQuestion = event.type === 'ask_user_question' && event.request.sessionOwned === true && !this.sessionEnded;
-      if (isTurnOwnedEvent(event) && !sessionQuestion && !this.activeTurn && this.pendingSlashCommands.size === 0 && !resumeOwner && !resumedUsage) {
+      const resumedCost = awaitingResumeCost && event.type === 'cost_update' && event.by_account.length > 0;
+      if (event.type === 'cost_update' || event.type === 'status_snapshot' || event.type === 'turn_started'
+        || event.type === 'session_started' || event.type === 'session_ended' || event.type === 'turn_ended') {
+        awaitingResumeCost = false;
+      }
+      if (isTurnOwnedEvent(event) && !resumedCost && !sessionQuestion && !this.activeTurn && this.pendingSlashCommands.size === 0 && !resumeOwner && !resumedUsage) {
         this.diagnostics.add('warn', 'bridge', `dropped unowned turn event: ${event.type}`);
         return;
+      }
+      if (event.type === 'turn_ended') this.lastKnownCost = event.cost;
+      else if (event.type === 'cost_update') {
+        const { type: _type, ...cost } = event;
+        this.lastKnownCost = cost;
       }
       if (resumeOwner) {
         if (event.type === 'tool_use_started') resumeOwner.activeTools.add(event.id);
@@ -3708,6 +3716,7 @@ export class SessionRuntime {
           this.fail('engine resumed a session in a different mode');
           return;
         }
+        awaitingResumeCost = true;
         this.sessionEnded = false;
         this.sessionMode = event.mode;
         this.requestAudioSessionContext(client, generation);

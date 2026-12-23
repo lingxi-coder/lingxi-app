@@ -36,6 +36,10 @@ final class GoalNativeLifecycleTests: XCTestCase {
                     providerProfilesJson: "{}", routingJson: #"{"mobileEnabledProfiles":["anthropic"]}"#
                 )
             )
+            let capability = probeIosMobileLinux(config: try XCTUnwrap(config.mobileLinux))
+            guard capability.bindMounts else {
+                throw FixtureFailure(message: "Goal workspace requires host-backed mounts: \(capability.reason ?? "unavailable")")
+            }
             engine = fixture.track(try buildIosEngineWithConfig(
                 config: config, listener: listener, mediaHost: media, share: ShareImpl(),
                 notifications: NotificationImpl(), clipboard: ClipboardImpl(),

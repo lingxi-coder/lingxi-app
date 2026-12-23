@@ -53,6 +53,13 @@ struct LingxiCodeApp: App {
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["LINGXI_PROVIDER_ACCOUNT_COMPONENT_TEST"] == "1" {
                     ProviderAccountComponentTestFixture()
+                } else if IsolatedSimulatorTesting.enabled,
+                          let address = ProcessInfo.processInfo.environment["GOAL_ORACLE"],
+                          let oracle = URL(string: address), oracle.scheme == "http", oracle.host == "127.0.0.1" {
+                    // iSH permits one kernel identity per process. The isolated Goal
+                    // test owns its own native engine and sandbox, so RootView must
+                    // not claim the kernel first for the app's normal conversation.
+                    Color.clear
                 } else {
                     conversationRoot
                 }

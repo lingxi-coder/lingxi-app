@@ -60,6 +60,7 @@ function agentKey(id: string): string {
 }
 
 export function anchorTranscriptAgents(previous: AgentAnchors, items: readonly RunItem[], agents: readonly SessionAgentSummaryDto[]): AgentAnchors {
+  if (!previous.size && !agents.some(agent => agent.agent_id !== 'main')) return new Map();
   const live = new Set(items.map(item => item.id));
   // Carry forward only anchors whose row still exists. An anchor is a real tool
   // id now, not always the last item, so a transcript that no longer holds it
@@ -88,6 +89,16 @@ export function anchorTranscriptAgents(previous: AgentAnchors, items: readonly R
 export type AgentTranscriptRow = TranscriptRow | { type: 'agents'; id: string; agents: SessionAgentSummaryDto[]; launches: ReadonlyMap<string, ToolRunItem>; sourceIds: string[] };
 
 export function placeTranscriptAgents(inputRows: readonly TranscriptRow[], items: readonly RunItem[], agents: readonly SessionAgentSummaryDto[], anchors: AgentAnchors): AgentTranscriptRow[] {
+  // Most sessions have no child agents. Avoid building multiple full-history
+  // indexes and rebuilding tool groups when nothing can be placed or merged.
+  if (!agents.some(agent => agent.agent_id !== 'main')) return inputRows.slice();
+  const byId = new Map<string, SessionAgentSummaryDto>();
+  const byKey = new Map<string, SessionAgentSummaryDto>();
+  for (const agent of agents) {
+    if (agent.agent_id === 'main') continue;
+    if (!byId.has(agent.agent_id)) byId.set(agent.agent_id, agent);
+    byKey.set(agentKey(agent.agent_id), agent);
+  }
   // A successful launch receipt adds no information once its agent card exists.
   // Keep the stored event, unmatched receipts, errors, and any additional output.
   const rows = inputRows.filter(row => {
@@ -107,7 +118,7 @@ export function placeTranscriptAgents(inputRows: readonly TranscriptRow[], items
     boundaries.set(item.id, boundary);
   }
   for (const [id, anchor] of anchors) {
-    const agent = agents.find(candidate => candidate.agent_id === id);
+    const agent = byId.get(id);
     if (!agent || id === 'main') continue;
     const target = anchor === null ? null : boundaries.get(anchor) ?? null;
     const group = groups.get(target) ?? [];
@@ -122,7 +133,6 @@ export function placeTranscriptAgents(inputRows: readonly TranscriptRow[], items
     if (item.type === 'narration') segment++;
     segments.set(item.id, segment);
   }
-  const byKey = new Map(agents.filter(agent => agent.agent_id !== 'main').map(agent => [agentKey(agent.agent_id), agent]));
   const merged = new Set<string>();
   const mergedByAgent = new Map<string, string[]>();
   const launches = new Map<string, ToolRunItem>();

@@ -30,11 +30,19 @@ def browser_fixture():
     try:
         shell(f"echo 'chrome --disable-fre --no-first-run --no-default-browser-check --force-renderer-accessibility' > {FLAGS}")
         shell("am", "set-debug-app", "--persistent", CHROME)
+        # Chrome can report a ready DOM behind its notification onboarding.
+        # On this fresh API 35 AVD avoid the overlay and keep camera access
+        # denied so Chrome opens DocumentsUI for the real file selection.
+        shell("pm", "grant", CHROME, "android.permission.POST_NOTIFICATIONS")
+        shell("pm", "revoke", CHROME, "android.permission.CAMERA")
+        shell("pm", "set-permission-flags", CHROME, "android.permission.CAMERA", "user-set", "user-fixed")
         probe_browser(shell)
         yield
     finally:
         shell("am", "force-stop", CHROME)
         shell("am", "clear-debug-app")
+        shell("pm", "clear-permission-flags", CHROME, "android.permission.CAMERA", "user-set", "user-fixed")
+        shell("pm", "revoke", CHROME, "android.permission.POST_NOTIFICATIONS")
         shell("rm", "-f", FLAGS)
 
 

@@ -23,13 +23,20 @@ class BrowserTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"GITHUB_ACTIONS": "true"})
     def test_resets_fixture_after_test_failure(self):
-        with patch.object(fixture.subprocess, "check_output", side_effect=["1", "package:chrome", "", "null"] + [""] * 6) as adb, patch.object(fixture, "probe_browser") as probe:
+        with patch.object(fixture.subprocess, "check_output", side_effect=["1", "package:chrome", "", "null"] + [""] * 11) as adb, patch.object(fixture, "probe_browser") as probe:
             with self.assertRaisesRegex(RuntimeError, "late failure"), fixture.browser_fixture():
                 probe.assert_called_once()
                 raise RuntimeError("late failure")
             commands = [c.args[0][3:] for c in adb.call_args_list]
-            self.assertEqual(commands[-3:], [
-                ["am", "force-stop", fixture.CHROME], ["am", "clear-debug-app"], ["rm", "-f", fixture.FLAGS],
+            camera = "android.permission.CAMERA"
+            notifications = "android.permission.POST_NOTIFICATIONS"
+            self.assertNotIn(["pm", "grant", fixture.CHROME, camera], commands)
+            self.assertIn(["pm", "grant", fixture.CHROME, notifications], commands)
+            self.assertIn(["pm", "set-permission-flags", fixture.CHROME, camera, "user-set", "user-fixed"], commands)
+            self.assertEqual(commands[-5:], [
+                ["am", "force-stop", fixture.CHROME], ["am", "clear-debug-app"],
+                ["pm", "clear-permission-flags", fixture.CHROME, camera, "user-set", "user-fixed"],
+                ["pm", "revoke", fixture.CHROME, notifications], ["rm", "-f", fixture.FLAGS],
             ])
 
     def test_loopback_probe_is_served_and_forward_removed(self):

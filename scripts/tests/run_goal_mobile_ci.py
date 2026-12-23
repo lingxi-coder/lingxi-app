@@ -217,7 +217,8 @@ def android_regressions(command, results, paired_direct_apps):
     if paired_direct_apps:
         from android_skill_fixture import android_skill
         from android_agent_fixture import android_mcp
-        with android_skill() as args, android_mcp() as mcp:
+        from android_browser_fixture import browser_fixture
+        with browser_fixture(), android_skill() as args, android_mcp() as mcp:
             args.update(mcp)
             flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
             regression = subprocess.run([*command, *filters, *flags], cwd=ANDROID, check=False)

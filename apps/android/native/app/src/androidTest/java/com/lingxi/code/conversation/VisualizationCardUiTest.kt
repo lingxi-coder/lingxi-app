@@ -184,11 +184,23 @@ class VisualizationCardUiTest {
                 }
             }
         }
+        val loading = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.visualization_loading)
+        rule.onNodeWithText(loading).assertIsDisplayed()
+        rule.onNodeWithTag("conversation.visualization").assertDoesNotExist()
         rule.runOnIdle {
             assertEquals(0, host.mounts.get())
             sessionId.value = "session"
         }
-        rule.waitUntil(10_000) { host.mounts.get() == 1 }
+        waitForReadyWidget(host)
+        rule.runOnIdle {
+            assertEquals("session", host.mountedSessionId)
+            assertEquals(0, host.releases.get())
+            sessionId.value = "new"
+        }
+        rule.onNodeWithText(loading).assertIsDisplayed()
+        rule.onNodeWithTag("conversation.visualization").assertDoesNotExist()
+        rule.waitUntil(10_000) { host.releases.get() == 1 }
+        assertEquals(1, host.mounts.get())
     }
 
     @Test fun storedWidgetRendersThroughTheRealNativeHost() {
@@ -286,18 +298,24 @@ class VisualizationCardUiTest {
                 }
             }
         }
-        // mount() increments its counter before the WebView receives the ticket.
-        // Switch only after the first widget has acknowledged that ticket.
+        waitForReadyWidget(first)
+        rule.runOnIdle { host.value = second }
+        waitForReadyWidget(second)
+        rule.waitUntil(10_000) { first.releases.get() == 1 }
+    }
+
+    private fun waitForReadyWidget(host: ShellHost) {
+        // mount() starts on an IO thread before the WebView receives the ticket.
+        // Wait for the shell's ready message before switching or disposing it.
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val loading = context.getString(R.string.visualization_loading)
         val unavailable = context.getString(R.string.visualization_unavailable)
-        fun ready(target: ShellHost): Boolean =
-            target.mounts.get() == 1 &&
+        rule.waitUntil(30_000) {
+            host.mounts.get() == 1 &&
                 rule.onAllNodesWithText(loading).fetchSemanticsNodes().isEmpty() &&
                 rule.onAllNodesWithText(unavailable).fetchSemanticsNodes().isEmpty()
-        rule.waitUntil(30_000) { ready(first) }
-        rule.runOnIdle { host.value = second }
-        rule.waitUntil(30_000) { ready(second) && first.releases.get() == 1 }
+        }
+        rule.onNodeWithTag("conversation.visualization").assertIsDisplayed()
     }
 
     @Test fun leavingWhileMountIsInFlightReleasesItsLateTicket() {
@@ -328,6 +346,8 @@ class VisualizationCardUiTest {
     private class ShellHost(private val gate: CountDownLatch? = null, private val failFirstMount: Boolean = false) : VisualizationHost(NoHandle) {
         val mounts = AtomicInteger()
         val releases = AtomicInteger()
+        @Volatile var mountedSessionId: String? = null
+            private set
 
         override fun shellUrl(): String = "$VISUALIZATION_ORIGIN/shell.html"
 
@@ -339,6 +359,7 @@ class VisualizationCardUiTest {
             locale: String,
             expanded: Boolean,
         ): VisualizationMountDto {
+            mountedSessionId = sessionId
             val attempt = mounts.incrementAndGet()
             if (failFirstMount && attempt == 1) error("Mount unavailable")
             gate?.await(10, TimeUnit.SECONDS)

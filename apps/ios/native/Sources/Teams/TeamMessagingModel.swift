@@ -609,8 +609,11 @@ final class TeamMessagingModel {
                 let seq = (data?["generation"] as? NSNumber)?.intValue == self.generation
                     ? (data?["lastReadSeq"] as? NSNumber)?.intValue ?? 0 : 0
                 if let index = self.cache?.conversations.firstIndex(where: { $0.id == id }),
-                   let current = self.cache?.conversations[index].lastReadSeq, seq > current {
-                    self.cache?.conversations[index].lastReadSeq = seq
+                   let current = self.cache?.conversations[index] {
+                    if seq > current.lastReadSeq { self.cache?.conversations[index].lastReadSeq = seq }
+                    if !mark.metadata.isFromCache && !mark.metadata.hasPendingWrites && seq > current.confirmedReadSeq {
+                        self.cache?.conversations[index].confirmedReadSeq = seq
+                    }
                 }
             }
         }
@@ -1455,6 +1458,8 @@ final class TeamMessagingModel {
         if let index = cache?.conversations.firstIndex(where: { $0.id == id }) {
             let lastReadSeq = max(cache?.conversations[index].lastReadSeq ?? 0, value.lastReadSeq ?? 0)
             cache?.conversations[index].lastReadSeq = lastReadSeq
+            let confirmed = max(cache?.conversations[index].confirmedReadSeq ?? 0, value.lastReadSeq ?? 0)
+            cache?.conversations[index].confirmedReadSeq = confirmed
         }
     }
     private func observeInboxSignals(life: Int, viewingEpoch: Int) {
@@ -1542,7 +1547,8 @@ final class TeamMessagingModel {
     }
 
     func unread(of conversation: TeamMessageConversation) -> InboxUnread {
-        inboxRow(for: conversation)?.unread ?? InboxUnread()
+        guard let row = inboxRow(for: conversation) else { return InboxUnread() }
+        return conversation.badge(row, directoryCursor: directoryReads.states[conversation.id]?.unreadSourceCursor)
     }
     /// Every listed conversation has delivered its read mark.
     var readsReady: Bool { directoryReady && readsPending.isEmpty }

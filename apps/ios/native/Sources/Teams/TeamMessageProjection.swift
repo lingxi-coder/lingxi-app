@@ -30,6 +30,7 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
     var lastSeq: Int
     var lastChangeSeq: Int
     var lastReadSeq: Int
+    var confirmedReadSeq = 0
     /// The `sharedBotId` field of a Bot DM document.
     var sharedBotId: String? = nil
     var channelDescription: String = ""
@@ -55,6 +56,7 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
         guard let old else { return self }
         var value = self
         value.lastReadSeq = max(old.lastReadSeq, lastReadSeq)
+        value.confirmedReadSeq = max(old.confirmedReadSeq, confirmedReadSeq)
         if (lastSeq, lastChangeSeq) < (old.lastSeq, old.lastChangeSeq) {
             value.lastSeq = old.lastSeq
             value.lastChangeSeq = old.lastChangeSeq
@@ -62,6 +64,13 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
         }
         return value
     }
+    func badge(_ row: InboxRow, directoryCursor: Int?) -> InboxUnread {
+        let upper = max(row.sourceCursor, directoryCursor ?? 0)
+        guard row.sourceRevision <= lastChangeSeq || directoryCursor != nil else { return row.unread }
+        return InboxUnread(count: InboxReadPolicy.count(kind: kind, messages: row.unreadCount,
+            confirmed: confirmedReadSeq, upper: upper), manual: row.manualUnread)
+    }
+
     var unread: Int { max(0, lastSeq - lastReadSeq) }
     /// The raw SharedBot ID stored on a DM or carried by its explicit `shared_bot:` participant.
     var effectiveSharedBotId: String? { sharedBotId ?? participants.first { $0.hasPrefix("shared_bot:") }.map { String($0.dropFirst(11)) } }

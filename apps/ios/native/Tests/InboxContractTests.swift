@@ -510,6 +510,10 @@ private final class NotificationAPIFixture: NotificationAPI {
     var rows = (0..<500).map(fixtureNotice)
     var requests: [[String: Any]] = []
     var serverCount = 9
+    var holdNextReceipt = false
+    var receiptGate: CheckedContinuation<Void, Never>?
+    var holdNextCount = false
+    var countGate: CheckedContinuation<Void, Never>?
     var holdNextPage = false
     var pageGate: CheckedContinuation<Void, Never>?
 
@@ -533,8 +537,17 @@ private final class NotificationAPIFixture: NotificationAPI {
         case "notice":
             let row = try XCTUnwrap(rows.first(where: { $0.id == body["id"] as? String }))
             bytes = try JSONEncoder().encode(Detail(item: row))
-        case "notificationCount": bytes = try JSONEncoder().encode(["count": serverCount])
+        case "notificationCount":
+            bytes = try JSONEncoder().encode(["count": serverCount])
+            if holdNextCount {
+                holdNextCount = false
+                await withCheckedContinuation { countGate = $0 }
+            }
         case "notificationSeen", "notificationObserved":
+            if holdNextReceipt {
+                holdNextReceipt = false
+                await withCheckedContinuation { receiptGate = $0 }
+            }
             let ids = Set(body["ids"] as? [String] ?? [])
             let messageIDs = Set(body["messageIds"] as? [String] ?? [])
             let stamp = InboxPush.now
@@ -602,6 +615,95 @@ extension InboxContractTests {
         XCTAssertEqual(center.items.first { $0.id == pureReceipt }?.seenAt, 123)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notificationItems" }.count, 1)
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testReceiptBeforeHistoryRefreshesTheBadgeWithoutAListenerChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        api.serverCount = 18
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        let snapshot = ["0": NotificationBadgeShard(data: ["count": 18, "revision": 1, "changes": []])]
+        center.receive(snapshot)
+        XCTAssertEqual(center.count, 18)
+        let saved = await center.observe(try XCTUnwrap(api.rows[0].ref), messageID: "m0")
+        XCTAssertTrue(saved)
+        try await awaitNotification { center.count == 17 }
+        center.receive(snapshot)
+        XCTAssertEqual(center.count, 17)
+        XCTAssertTrue(center.items.isEmpty)
+        XCTAssertEqual(api.requests.compactMap { $0["action"] as? String }, ["notificationObserved", "notificationCount"])
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testHistoryArrivingDuringReceiptStillReconcilesBadge() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        api.serverCount = 18
+        api.holdNextReceipt = true
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 18, "revision": 1, "changes": []])])
+        let saved = await center.observe(try XCTUnwrap(api.rows[0].ref), messageID: "m0")
+        XCTAssertTrue(saved)
+        try await awaitNotification { api.receiptGate != nil }
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        api.receiptGate?.resume()
+        try await awaitNotification { center.count == 17 }
+        XCTAssertNotNil(center.items.first?.seenAt)
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testLoadedReceiptDuringCountRequiresFreshCount() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        api.serverCount = 18
+        api.holdNextCount = true
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 18, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        let ref = try XCTUnwrap(api.rows[0].ref)
+        let first = await center.observe(ref, messageID: "m70")
+        XCTAssertTrue(first)
+        try await awaitNotification { api.countGate != nil }
+        let second = await center.observe(ref, messageID: "m0")
+        XCTAssertTrue(second)
+        try await awaitNotification { api.serverCount == 16 }
+        api.countGate?.resume()
+        try await awaitNotification { center.count == 16 }
+        XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notificationCount" }.count, 2)
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testNewerBadgeWinsOverDelayedReadReconciliation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        api.serverCount = 18
+        api.holdNextCount = true
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 18, "revision": 1, "changes": []])])
+        let saved = await center.observe(try XCTUnwrap(api.rows[0].ref), messageID: "m0")
+        XCTAssertTrue(saved)
+        try await awaitNotification { api.countGate != nil }
+        center.receive(["0": .init(data: ["count": 16, "revision": 2,
+            "changes": [["id": api.rows[0].id, "state": "seen", "seenAt": InboxPush.now]]])])
+        api.countGate?.resume()
+        center.show(true)
+        try await awaitNotification { !center.items.isEmpty && !center.loading }
+        XCTAssertEqual(center.count, 16)
         await center.configure(nil)
     }
 

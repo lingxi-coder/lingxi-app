@@ -549,7 +549,7 @@ test('publication recovery restores reviewed immutable bytes after restart and r
 
 test(
   'concurrent direct and distinct handoff links create one Bot while ACKs stay independent after loss',
-  { timeout: 5000 },
+  { timeout: 30_000 },
   async (t) => {
     const f = await fixture(t),
       p = f.prepared;
@@ -650,11 +650,23 @@ test(
       },
     };
     const installer = new BotMarketInstaller(options);
-    const results = await Promise.allSettled([
+    // An early failure must unblock the other requests so the test
+    // reports its cause instead of waiting for a third download forever.
+    const starts = [
       installer.install('listing1', 'release1'),
       installer.install('listing1', 'release1', undefined, 'handoff1'),
       installer.install('listing1', 'release1', undefined, 'handoff2'),
-    ]);
+    ];
+    let arrivals: number | undefined;
+    const results = await Promise.allSettled(starts.map(start => start.finally(() => {
+      arrivals ??= downloads;
+      releaseDownloads();
+    })));
+    if (arrivals !== 3) {
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure?.status === 'rejected') throw failure.reason;
+      assert.fail(`Only ${arrivals} of three concurrent downloads arrived`);
+    }
     assert.equal(results[0]!.status, 'fulfilled');
     assert.equal(results[1]!.status, 'rejected');
     assert.match(

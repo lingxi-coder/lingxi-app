@@ -135,6 +135,7 @@ internal class NotificationsModel(
     private var shards: Map<String, NotificationShard>? = null
     private var liveBadges = false
     private var sequence = 0L
+    private var receiptVersion = 0L
     private val edits = mutableMapOf<String, Long>()
     private val receiptsInFlight = mutableSetOf<String>()
     private val opening = mutableMapOf<String, Int>()
@@ -290,6 +291,8 @@ internal class NotificationsModel(
     fun badges(snapshot: Map<String, NotificationShard>) {
         if (needsAccountAuthorization) return
         val previous = shards
+        // Metadata-only callbacks must not undo a newer HTTP reconciliation.
+        if (liveBadges && snapshot == previous) return
         shards = snapshot
         liveBadges = true
         fallback = false
@@ -308,8 +311,8 @@ internal class NotificationsModel(
         }
         val removed = mutableSetOf<String>()
         val updated = mutableListOf<LeasedNotification>()
+        sequence++
         if (!gap && changes.isNotEmpty()) {
-            sequence++
             for ((id, state) in changes) {
                 val exactReceipt = state == "seen" && id in exactSeen
                 if (exactReceipt) {
@@ -417,12 +420,20 @@ internal class NotificationsModel(
             while (life == epoch && connected && (fallback || watch && (head || append || changedIds.isNotEmpty()))) {
                 val access = authority
                 val revision = sequence
+                val counting = fallback
                 try {
-                    if (fallback) {
+                    if (counting) {
                         fallback = false
+                        val beforeCount = receiptVersion
                         val result = request(owner, JSONObject().put("action", "notificationCount")).getInt("count")
-                        if (access == authority && life == epoch && !liveBadges) {
+                        if (access == authority && life == epoch && connected && revision == sequence) {
+                            // A later local receipt can also make this response stale.
+                            if (beforeCount != receiptVersion) {
+                                fallback = true
+                                continue
+                            }
                             needsAccountAuthorization = false
+                            // A fresh total already includes completed writes.
                             optimistic.retainAll(pendingDiscounts.keys)
                             setCount(result)
                             offline = false
@@ -457,7 +468,7 @@ internal class NotificationsModel(
                 } catch (_: Exception) {
                     if (life == epoch && access == authority) {
                         offline = true
-                        if (!liveBadges) fallback = true
+                        if (!liveBadges || counting && sequence == revision) fallback = true
                         head = head || watch
                         loading = false
                         publish()
@@ -660,6 +671,7 @@ internal class NotificationsModel(
         val life = epoch
         val partition = account
         sending = scope.launch {
+            var reconcile = false
             while (!commands.isEmpty() && connected && life == epoch) {
                 try {
                     val expired = onDisk(partition) { disk.admit(partition, emptyList(), clock()) }
@@ -684,12 +696,19 @@ internal class NotificationsModel(
                             id to (seenAt + NOTIFICATION_HISTORY_MS) else null
                     }.toMap() else emptyMap()
                     val keys = batch.toSet()
+                    // A source observation can commit before its notification has been paged in.
+                    // Only the server can tell whether this event actually contributed to the badge.
+                    val needsTally = confirmed.keys.any { id ->
+                        InboxReadPolicy.needsTally(cloudCount, (confirmedSeen[id] ?: 0L) <= now, id in optimistic)
+                    }
                     val accepted = optimistic.count { it in confirmed && pendingDiscounts[it] in keys }
                     val previousAccepted = optimistic.count { it !in pendingDiscounts }
                     val badge = if (accepted == 0 || countAt == 0L) null else
                         NotificationCountLease((cloudCount - accepted - previousAccepted).coerceAtLeast(0), countAt)
                     onDisk(partition) { disk.acknowledge(partition, batch, confirmed, now, badge) }
                     if (life != epoch) return@launch
+                    if (confirmed.isNotEmpty()) receiptVersion++
+                    if (liveBadges && !needsAccountAuthorization && needsTally) reconcile = true
                     confirmedSeen.entries.removeIf { it.value <= now }
                     confirmedSeen.putAll(confirmed)
                     commands.removeAll(keys)
@@ -704,6 +723,10 @@ internal class NotificationsModel(
                 catch (_: Exception) { delay(5_000) }
             }
             if (life == epoch && !liveBadges) listenerUnavailable()
+            else if (life == epoch && connected && reconcile && !needsAccountAuthorization) {
+                fallback = true
+                refresh()
+            }
         }
     }
 

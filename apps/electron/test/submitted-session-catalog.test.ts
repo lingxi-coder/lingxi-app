@@ -26,6 +26,12 @@ test('first submission is visible before the saved catalog exists and survives s
   assert.equal(stale['/project'].sessions[0].message_count, 0);
 });
 
+test('a provisional row keeps the transcript path learned before the first saved message', () => {
+  const saved = { ...row, message_count: 0, path: '/session.jsonl' };
+  const catalogs = { '/project': { sessions: [saved] } };
+  assert.deepEqual(submittedSessionCatalogs(catalogs, submitted, [])['/project'].sessions, [{ ...row, path: saved.path }]);
+});
+
 test('persisted catalog takes over without duplicate rows or overwriting server titles', () => {
   const saved = { ...row, title: 'Generated title', message_count: 3, path: '/session.jsonl' };
   const catalogs = { '/project': { sessions: [saved] } };

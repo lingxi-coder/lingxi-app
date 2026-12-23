@@ -18,7 +18,7 @@ internal data class TeamLastMessage(val id: String, val seq: Long, val atMs: Lon
 internal data class TeamDirectoryRead(
     val shard: String, val signalRevision: Long, val lastReadSeq: Long, val unreadCount: Int?, val manualUnread: Boolean,
     val manualRevision: Long, val pendingRevision: Long?, val failureRevision: Long?,
-    val sourceRevision: Long?, val stateRevision: Long?, val personalMissing: Boolean,
+    val sourceRevision: Long?, val stateRevision: Long?, val personalMissing: Boolean, val sourceCursor: Long? = null,
 ) {
     fun supersedes(row: com.lingxi.code.inbox.InboxItem?): Boolean = row == null || personalMissing ||
         ((sourceRevision ?: -1) >= row.sourceRevision && (stateRevision ?: -1) >= row.stateRevision &&
@@ -56,7 +56,7 @@ internal data class TeamDirectoryRead(
             return TeamDirectoryRead(shard, signals[shard] ?: 0, row.getLong("lastReadSeq"),
                 revision("unreadCount")?.coerceIn(0, 100)?.toInt(), row.optBoolean("manualUnread"),
                 row.optLong("manualUnreadRevision"), revision("pendingActionRevision"), revision("failureRevision"),
-                revision("unreadSourceRevision"), revision("unreadStateRevision"), row.optBoolean("personalMissing"))
+                revision("unreadSourceRevision"), revision("unreadStateRevision"), row.optBoolean("personalMissing"), revision("unreadSourceCursor"))
         }
     }
 }
@@ -79,6 +79,7 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
     val channelMemberGenerations: Map<String, Long> = emptyMap(),
     val inviteRevision: Long = 0,
     val applicationRevision: Long = 0,
+    val confirmedReadSeq: Long = 0,
 ) {
     fun channelGeneration(principal: String): Long =
         channelMemberGenerations[principal]?.takeIf { principal in participants && it > 0 } ?: 0L
@@ -89,9 +90,18 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
             lastSeq = maxOf(old.lastSeq, lastSeq),
             lastChangeSeq = maxOf(old.lastChangeSeq, lastChangeSeq),
             lastReadSeq = maxOf(old.lastReadSeq, lastReadSeq),
+            confirmedReadSeq = maxOf(old.confirmedReadSeq, confirmedReadSeq),
             lastMessage = if (lastSeq < old.lastSeq || lastChangeSeq < old.lastChangeSeq) old.lastMessage else lastMessage,
         )
     }
+    fun badge(row: com.lingxi.code.inbox.InboxItem?, directory: TeamDirectoryRead?): com.lingxi.code.inbox.ConversationUnread {
+        val compact = directory?.takeIf { it.supersedes(row) }
+        val value = compact?.badge(lastSeq) ?: row?.unreadBadge ?: return com.lingxi.code.inbox.ConversationUnread(0)
+        val upper = if (compact == null) row?.sourceCursor ?: lastSeq else compact.sourceCursor ?:
+            if ((compact.sourceRevision ?: 0) <= lastChangeSeq) lastSeq else Long.MAX_VALUE
+        return value.copy(count = com.lingxi.code.inbox.InboxReadPolicy.count(kind, value.count, confirmedReadSeq, upper))
+    }
+
     val unread get() = (lastSeq - lastReadSeq).coerceAtLeast(0)
     /** The raw SharedBot ID carried by the Chat's explicit `shared_bot:` participant. */
     val sharedBotId: String? get() = sharedBotIds.firstOrNull()

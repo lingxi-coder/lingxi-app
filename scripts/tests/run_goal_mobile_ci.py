@@ -219,6 +219,9 @@ def android_failure_location(detail, classname):
         operation = re.search(r"Agent gateway failed: method=agent[.](tasks[.](?:get|events|list)|chats[.](?:list|history)), code=", trace)
         if phase:
             location += f", phase={phase[1]}"
+        http = re.search(r"Agent gateway operation agent[.](tasks[.](?:get|events|list)|chats[.](?:list|history)) returned HTTP ([45][0-9]{2}) ", trace)
+        if http:
+            location += f", operation={http[1]}, status={http[2]}"
         if operation:
             location += f", operation={operation[1]}"
         code = re.search(r", code=(busy|notFound|not_found|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde)(?=,|\s|$)", trace)

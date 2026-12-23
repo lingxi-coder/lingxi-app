@@ -1,6 +1,7 @@
 package com.lingxi.code
 
 import android.view.WindowManager
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -107,7 +108,10 @@ class AppFlowUiTest {
 
     private fun openDrawer() {
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_options)).performClick()
-        rule.onNodeWithText(rule.activity.getString(R.string.session_details_workspace)).performClick()
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithTag(UiTags.INBOX_WORKSPACE_ACTION).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag(UiTags.INBOX_WORKSPACE_ACTION).assertIsDisplayed().performClick()
         rule.waitForIdle()
     }
 
@@ -271,15 +275,15 @@ class AppFlowUiTest {
         // Chat / Code are only a filter on the one recents list.
         rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.Code.key)).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.Code.key)).assertIsDisplayed()
+        rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.Code.key)).assertIsDisplayed().assertIsSelected()
 
         rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.Chat.key)).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.Chat.key)).assertIsDisplayed()
+        rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.Chat.key)).assertIsDisplayed().assertIsSelected()
 
         rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.All.key)).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.All.key)).assertIsDisplayed()
+        rule.onNodeWithTag(UiTags.drawerFilter(RecentsFilter.All.key)).assertIsDisplayed().assertIsSelected()
     }
 
     // --- 2. settings push-nav + system back -------------------------------

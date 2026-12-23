@@ -518,7 +518,7 @@ test('pinned or archived sidebar rows absent from the Current catalog retain the
   }
 });
 
-test('a refreshed Current catalog replaces the sidebar callback selection instead of retaining its previous copy', async () => {
+test('sidebar opens a provisional session by ID and follows exact paths as the Current catalog refreshes', async () => {
   let cached: unknown, dependencies: unknown[] | undefined;
   const calls: unknown[] = [];
   const useCallback = (callback: unknown, nextDependencies: unknown[]) => {
@@ -529,7 +529,7 @@ test('a refreshed Current catalog replaces the sidebar callback selection instea
   };
   const openSession = async (...args: unknown[]) => { calls.push(structuredClone(args)); return true; };
   const onOpenChat = () => {};
-  for (const path of ['/saved/old-A.jsonl', '/saved/fresh-B.jsonl']) {
+  for (const path of ['', '/saved/old-A.jsonl', '/saved/fresh-B.jsonl']) {
     // Each render gets its own closure, while React's dependency cache persists.
     const context: any = { useCallback, onOpenChat, setOpeningSessionKey() {},
       bridge: { openSession, bootstrap: { projectCatalogs: { '/current': { sessions: [{ uuid: 'same-id', path }] } } } } };
@@ -538,6 +538,7 @@ test('a refreshed Current catalog replaces the sidebar callback selection instea
     await new Promise<void>(resolve => setImmediate(resolve));
   }
   assert.deepEqual(calls, [
+    ['/current', 'same-id'],
     ['/current', 'same-id', { scope: 'current', transcriptPath: '/saved/old-A.jsonl' }],
     ['/current', 'same-id', { scope: 'current', transcriptPath: '/saved/fresh-B.jsonl' }],
   ]);

@@ -266,9 +266,9 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                                 put(item.ref.conversationId, item.unreadBadge)
                         }
                         for (conversation in messaging.cache?.conversations.orEmpty()) {
-                            val read = directoryReads[conversation.id] ?: continue
+                            val read = directoryReads[conversation.id]
                             val row = inboxProjection["team:${team.id}:${conversation.id}"]?.takeIf { it.ref.generation == team.generation }
-                            if (read.supersedes(row)) put(conversation.id, read.badge(conversation.lastSeq))
+                            put(conversation.id, conversation.badge(row, read))
                         }
                     }
                 }

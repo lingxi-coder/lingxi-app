@@ -44,7 +44,10 @@ class MobileLinuxProductUiAcceptanceTest {
         }
         val name = "product-ui-${UUID.randomUUID()}"
         val proof = File(directories.home, name)
-        val command = "clear; printf 'PRODUCT_UI:%s:%s:%s\\n' \"\$(id -u)\" \"\$HOME\" \"\$PWD\"; printf '%s:%s:%s' \"\$(id -u)\" \"\$HOME\" \"\$PWD\" > \"\$HOME/$name\"\n"
+        // ConfirmCommand appends the line ending. Read the uid once for both the
+        // displayed result and its independent host-side proof.
+        val command = "uid=\$(id -u) && printf 'PRODUCT_UI:%s:%s:%s\\n' \"\$uid\" \"\$HOME\" \"\$PWD\" && " +
+            "printf '%s:%s:%s' \"\$uid\" \"\$HOME\" \"\$PWD\" > \"\$HOME/$name\""
         val url = Uri.parse(com.lingxi.code.navigation.DeepLink.build("terminal/$name", payload = mapOf("command" to command)))
         val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(url)
         try {
@@ -65,6 +68,7 @@ class MobileLinuxProductUiAcceptanceTest {
                 val run = context.getString(com.lingxi.code.R.string.terminal_run)
                 var approved = false
                 var shellReady = false
+                var session: String? = null
                 while (System.currentTimeMillis() < deadline && !approved) {
                     // A connected PTY means the process was spawned. Wait for guest output
                     // before submitting the command to the interactive shell.
@@ -72,6 +76,7 @@ class MobileLinuxProductUiAcceptanceTest {
                         for (event in LinuxRuntimeBridge.readEvents(context, mode, cursor, 256u)) {
                             cursor = event.sequence
                             if (event.kind == MobileLinuxEventKindFfi.PTY_OUTPUT && event.data?.isNotEmpty() == true) {
+                                session = event.sessionId
                                 shellReady = true
                             }
                         }
@@ -93,10 +98,29 @@ class MobileLinuxProductUiAcceptanceTest {
                 assertTrue("The real PTY must emit shell output before input", shellReady)
                 assertTrue("The terminal must ask for command approval", approved)
                 val proofDeadline = System.currentTimeMillis() + 30_000
-                while (System.currentTimeMillis() < proofDeadline &&
-                    !runCatching { proof.readText().startsWith("1000:${directories.guestHome}:${directories.configGuestPath}") }.getOrDefault(false)) delay(100)
-                assertTrue("Public terminal route must execute on the real PTY", proof.exists())
-                assertTrue(proof.readText(), proof.readText().startsWith("1000:${directories.guestHome}:${directories.configGuestPath}"))
+                val expected = "1000:${directories.guestHome}:${directories.configGuestPath}"
+                val output = StringBuilder()
+                var closed = false
+                while (System.currentTimeMillis() < proofDeadline) {
+                    for (event in LinuxRuntimeBridge.readEvents(context, mode, cursor, 256u)) {
+                        cursor = event.sequence
+                        if (event.sessionId != session) continue
+                        if (event.kind == MobileLinuxEventKindFfi.PTY_CLOSED) closed = true
+                        if (event.kind == MobileLinuxEventKindFfi.PTY_OUTPUT) {
+                            output.append(event.data?.decodeToString().orEmpty())
+                        }
+                    }
+                    if (runCatching { proof.readText() }.getOrNull() == expected || closed) break
+                    delay(100)
+                }
+                val reason = when {
+                    closed -> "closed"
+                    output.isEmpty() -> "no-echo"
+                    "PRODUCT_UI:$expected" in output -> "no-proof"
+                    else -> guestFailureReason(output.toString()).takeUnless { it == "other" } ?: "no-result"
+                }
+                assertTrue("guest-stage=terminal guest-reason=$reason", proof.isFile)
+                assertTrue("Public terminal must use the configured user, home and cwd", proof.readText() == expected)
                 delay(300)
                 val screenshot = File(context.getExternalFilesDir("runtime-acceptance"), "real-product-terminal.png")
                 screenshot.parentFile!!.mkdirs()

@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.os.Trace
 import android.view.FrameMetrics
 import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -15,6 +16,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -88,6 +91,9 @@ class MobileScrollAcceptanceTest {
             Message(Role.Ai, "Hidden chat message $it. This transcript remains composed while Teams is selected.")
         }, model = EngineModelCatalog.pending)
         val mode = mutableIntStateOf(0)
+        var laidOutMode = -1
+        // Connect before the first composition so the accessibility service sees its initial tree.
+        val automation = instrumentation.uiAutomation
         val samples = mutableListOf<LongArray>()
         val samplesLock = Any()
         var capture = false
@@ -112,25 +118,29 @@ class MobileScrollAcceptanceTest {
                 it.window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
                 it.setContent {
                     LingXiTheme(darkTheme = false) {
-                        key(mode.intValue) {
-                            if (mode.intValue == 2) TeamConversationScreen(workspace, uid, team, teams, messaging, "c1", false, {})
+                        val target = mode.intValue
+                        key(target) {
+                            val screen = Modifier.onGloballyPositioned { coordinates ->
+                                if (coordinates.size.width > 0 && coordinates.size.height > 0) laidOutMode = target
+                            }
+                            if (target == 2) TeamConversationScreen(workspace, uid, team, teams, messaging, "c1", false, {}, modifier = screen)
                             else MainTabShell(remember { TabShellState(AppTab.Teams) }, false,
-                                chats = { if (mode.intValue == 1) ChatScreen(hiddenChats, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false) else Text("Baseline Chats") },
+                                chats = { if (target == 1) ChatScreen(hiddenChats, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false) else Text("Baseline Chats") },
                                 settings = {}, bots = {}, botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)),
-                                teams = { TeamsListScreen(uid, teams, messaging, emptySet(), emptyMap(), "", rememberLazyListState(), {}, {}, {}, {}, {}, {}, {}) })
+                                teams = { TeamsListScreen(uid, teams, messaging, emptySet(), emptyMap(), "", rememberLazyListState(), {}, {}, {}, {}, {}, {}, {}, modifier = screen) })
                         }
                     }
                 }
             }
-            fun visibleText(prefix: String): Boolean {
+            fun visibleText(root: AccessibilityNodeInfo, prefix: String): Boolean {
                 // Traverse the real accessibility tree. Compose virtual nodes do not implement
                 // AccessibilityNodeProvider's optional find-by-text shortcut on every version.
-                fun contains(node: android.view.accessibility.AccessibilityNodeInfo, depth: Int): Boolean {
+                fun contains(node: AccessibilityNodeInfo, depth: Int): Boolean {
                     if (node.isVisibleToUser && (node.text?.contains(prefix) == true || node.contentDescription?.contains(prefix) == true)) return true
                     if (depth >= 30) return false
                     return (0 until node.childCount).any { child -> node.getChild(child)?.let { contains(it, depth + 1) } == true }
                 }
-                return instrumentation.uiAutomation.rootInActiveWindow?.let { contains(it, 0) } == true
+                return contains(root, 0)
             }
             fun swipe(up: Boolean) {
                 val size = activity.resources.displayMetrics
@@ -140,17 +150,39 @@ class MobileScrollAcceptanceTest {
                 // Use the input executable available on the Android 11 CI image.
                 val command = "input swipe $x ${if (up) bottom else top} $x ${if (up) top else bottom} 350"
                 val response = android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                    instrumentation.uiAutomation.executeShellCommand(command)
+                    automation.executeShellCommand(command)
                 ).bufferedReader().use { it.readText() }
                 assertTrue("Unexpected swipe output: $response", response.isBlank())
                 SystemClock.sleep(120)
             }
+            fun pendingStage(target: Int): String? {
+                // Light and heavy directories have identical row titles. Only inspect the tree
+                // once this workload has actually been laid out in the focused window.
+                var stage: String? = null
+                instrumentation.runOnMainSync {
+                    if (laidOutMode != target) stage = "layout"
+                    else if (!activity.hasWindowFocus()) stage = "focus"
+                }
+                if (stage != null) return stage
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                val root = automation.rootInActiveWindow ?: return "root"
+                if (root.packageName?.toString() != context.packageName) return "root"
+                val prefix = if (target == 2) "Performance message " else "Conversation "
+                return if (visibleText(root, prefix)) null else "dataset"
+            }
             fun phase(name: String, target: Int, cookie: Int) {
                 instrumentation.runOnMainSync { mode.intValue = target }
-                val deadline = SystemClock.uptimeMillis() + 10_000
-                val prefix = if (target == 2) "Performance message" else "Conversation"
-                while (!visibleText(prefix) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
-                assertTrue("$name did not render its dataset", visibleText(prefix))
+                val started = SystemClock.uptimeMillis()
+                val deadline = started + 10_000
+                // Keep the successful snapshot. A second Binder traversal during recomposition
+                // can lose a virtual child that was present in the first one.
+                var stage = pendingStage(target)
+                while (stage != null && SystemClock.uptimeMillis() < deadline) {
+                    SystemClock.sleep(50)
+                    stage = pendingStage(target)
+                }
+                val renderMs = SystemClock.uptimeMillis() - started
+                assertTrue("MOBILE_SCROLL_TIMEOUT phase=$name stage=$stage elapsedMs=$renderMs", stage == null)
                 SystemClock.sleep(750)
                 synchronized(samplesLock) { samples.clear(); capture = true }
                 Trace.beginAsyncSection("mobile-port/$name", cookie)
@@ -159,7 +191,7 @@ class MobileScrollAcceptanceTest {
                 val frames = synchronized(samplesLock) { capture = false; samples.toList() }
                 val times = frames.map { it[0] / 1_000_000.0 }.sorted()
                 val memory = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
-                val result = JSONObject().put("name", name).put("frames", times.size)
+                val result = JSONObject().put("name", name).put("renderMs", renderMs).put("frames", times.size)
                     .put("pssMiB", memory.totalPss / 1024.0).put("callbackDrops", frames.sumOf { it[2] })
                 if (times.isNotEmpty()) result.put("p50Ms", times[times.size / 2]).put("p95Ms", times[((times.size - 1) * .95).toInt()])
                     .put("overDeadlineFrames", frames.count { it[1] > 0 && it[0] > it[1] })

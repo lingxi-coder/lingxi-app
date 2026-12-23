@@ -160,13 +160,20 @@ def guest_exit_detail(trace, classname):
     """Report only an exit code and fixed guest error categories, never raw stderr."""
     if classname.rsplit(".", 1)[-1] not in {
         "UnifiedLocalAppsAcceptanceTest", "MobileLinuxProductAcceptanceTest",
-        "MobileLinuxProductColdStartAcceptanceTest",
+        "MobileLinuxProductColdStartAcceptanceTest", "MobileLinuxProductUiAcceptanceTest",
     }:
         return ""
     match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
+    stage = re.search(
+        r"\bguest-stage=(identity|elevation|project|persist|cold|terminal|tools|ordinary) "
+        r"guest-reason=(no-output|fork|permission|not-found|io|syntax|cwd|policy|proot|other|closed|no-echo|no-result|no-proof|missing-marker)\b",
+        trace,
+    )
+    detail = f", exit={match[1]}" if match else ""
+    if stage:
+        return f"{detail}, stage={stage[1]}, reason={stage[2]}"
     if not match:
         return ""
-    detail = f", exit={match[1]}"
     # This trace can contain credentials, paths and UI contents. Never
     # interpolate the matched text or print the command line.
     for marker, category in (
@@ -208,6 +215,10 @@ def android_failure_location(detail, classname):
         phase = re.search(r"Browser fixture timed out at (documents-grant|browser-open|picker-ready|documents-select|file-return|storage-read)\b", trace)
         if phase:
             location += f", phase={phase[1]}"
+    if test == "MobileScrollAcceptanceTest":
+        stage = re.search(r"\bMOBILE_SCROLL_TIMEOUT phase=(directory-(?:light|heavy)-[ab]|messages-400) stage=(layout|focus|root|dataset)\b", trace)
+        if stage:
+            location += f", phase={stage[1]}, stage={stage[2]}"
     return kind + location + guest_exit_detail(trace, classname)
 
 

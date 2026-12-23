@@ -38,6 +38,27 @@ class UnifiedLocalAppsAcceptanceTest {
         return null
     }
 
+    // Chrome may expose a page's text in virtual nodes only after an accessibility
+    // service is attached. Use a real browser dialog as a second presentation of
+    // the exact page value. Require a fresh visible result for every navigation.
+    private suspend fun awaitPageDialog(packages: Set<String>, value: String, phase: String) {
+        val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+        browserStep(phase, 25_000) {
+            while (true) {
+                val root = ui.rootInActiveWindow
+                if (root?.packageName?.toString() in packages && find(root, value)?.isVisibleToUser == true) {
+                    val ok = find(root, "OK")
+                    if (ok?.isVisibleToUser == true) {
+                        tap(ok)
+                        break
+                    }
+                }
+                delay(200)
+            }
+            while (find(ui.rootInActiveWindow, "OK")?.isVisibleToUser == true) delay(100)
+        }
+    }
+
     private suspend fun tap(tile: android.view.accessibility.AccessibilityNodeInfo) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         check(tile.isVisibleToUser)
@@ -86,9 +107,13 @@ class UnifiedLocalAppsAcceptanceTest {
               try { const [file]=await localApp.files.pick({multiple:false});
                 document.getElementById('result').textContent=file ? `${'$'}{file.name}|${'$'}{file.size}|${'$'}{file.type}` : 'cancelled';
               } catch(error) { document.getElementById('result').textContent=String(error); }
+              alert(document.getElementById('result').textContent);
             });
             // Expose the button only after module loading and handler registration.
-            document.getElementById('pick').hidden=false;
+            const pick=document.getElementById('pick');
+            pick.hidden=false;
+            alert(pick.textContent);
+            pick.focus();
             </script>
         """.trimIndent())
         val published = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
@@ -127,13 +152,14 @@ class UnifiedLocalAppsAcceptanceTest {
                     }
                 }
                 assertFalse("Application must leave the native host", host.isResumed())
-                browserStep("picker-ready", 20_000) {
-                    while (find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo") == null) delay(250)
+                awaitPageDialog(browserPackages, "Choose acceptance photo", "picker-ready")
+                // Real keyboard activation of the focused button gives Chrome the
+                // user gesture required by the file picker, even without virtual DOM nodes.
+                check(instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() in browserPackages)
+                for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
+                    val event = android.view.KeyEvent(action, android.view.KeyEvent.KEYCODE_ENTER)
+                    check(instrumentation.uiAutomation.injectInputEvent(event, true))
                 }
-                // Chrome requires a user gesture for the browser file chooser.
-                val button = requireNotNull(find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo"))
-                check(button.packageName?.toString() in browserPackages)
-                tap(button)
                 browserStep("documents-select", 25_000) {
                     var openedDrawer = false
                     while (true) {
@@ -173,9 +199,7 @@ class UnifiedLocalAppsAcceptanceTest {
                         delay(250)
                     }
                 }
-                browserStep("file-return", 20_000) {
-                    while (find(instrumentation.uiAutomation.rootInActiveWindow, "$filename|${bytes.size}|image/jpeg") == null) delay(250)
-                }
+                awaitPageDialog(browserPackages, "$filename|${bytes.size}|image/jpeg", "file-return")
                 assertTrue(LocalAppProcessService.owns(record.id))
                 android.util.Log.i("LocalAppAcceptance", "EXTERNAL_BROWSER_PHOTO_PICKER PASS browser=$browserPackage system-photo-picker-returned-browser-File")
             }
@@ -364,20 +388,14 @@ class UnifiedLocalAppsAcceptanceTest {
                       result.textContent=previous===null?'first-load':previous;
                       result.setAttribute('aria-label', result.textContent);
                       document.body.replaceChildren(result);
+                      alert(result.textContent);
                     </script>
                 """.trimIndent())
                 val result = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
                 return result.getJSONObject("record").appRecord().also { created.add(it.id) }
             }
-            fun visibleText(text: String): Boolean = find(instrumentation.uiAutomation.rootInActiveWindow, text) != null
-            suspend fun waitForBrowserText(text: String) = browserStep("storage-read", 25_000) {
-                while (true) {
-                    val packageName = instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString().orEmpty()
-                    if (packageName in browserPackages && visibleText(text)) return@browserStep
-                    delay(250)
-                }
-                error("unreachable")
-            }
+            suspend fun waitForBrowserText(text: String) =
+                awaitPageDialog(browserPackages, text, "storage-read")
             suspend fun openInBrowser(appId: String): AppLaunch {
                 val app = apps.get(appId)
                 apps.setKeepRunning(appId, apps.release(appId, app.currentRevision).digest, true)
@@ -465,12 +483,17 @@ class UnifiedLocalAppsAcceptanceTest {
                 val linux = buildAndroidMobileLinuxRuntimeHandle(LinuxRuntimeBridge.configForWorkspace(context, mode))
                 assertEquals(MobileLinuxRootfsStateFfi.READY, linux.boot().state)
                 val directories = MobileUserStorage.directories(context)
+                val uid = linux.runCommand(MobileLinuxCommandRequestFfi(
+                    command = "/usr/bin/id", args = listOf("-u"), cwd = directories.configGuestPath,
+                    env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
+                ))
+                com.lingxi.code.runtime.assertGuestSuccess("identity", uid)
+                assertEquals("1000", uid.stdout.trim())
                 val tools = linux.runCommand(MobileLinuxCommandRequestFfi(
                     // Match the non-interactive shell used by Local App service steps.
                     // A login profile must not supply the tools, HOME or working directory.
                     command = "/bin/sh", args = listOf("-c", """
                         set -e
-                        id -u || exit 40
                         printf '%s\n' "${'$'}HOME"
                         pwd || exit 44
                         command -v python3 || exit 41
@@ -479,8 +502,8 @@ class UnifiedLocalAppsAcceptanceTest {
                     """.trimIndent()),
                     cwd = directories.configGuestPath, env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
                 ))
-                assertEquals(tools.stderr, 0, tools.exitCode)
-                assertTrue(tools.stdout, tools.stdout.startsWith("1000\n${directories.guestHome}\n${directories.configGuestPath}\n"))
+                com.lingxi.code.runtime.assertGuestSuccess("tools", tools)
+                assertTrue(tools.stdout, tools.stdout.startsWith("${directories.guestHome}\n${directories.configGuestPath}\n"))
 
                 val python = publish("python")
                 val node = publish("node")
@@ -518,7 +541,7 @@ class UnifiedLocalAppsAcceptanceTest {
                         command = "/bin/sh", args = listOf("-c", "printf ordinary-command-still-alive"), cwd = directories.configGuestPath,
                         env = emptyList(), stdin = null, timeoutMs = 10_000uL, allowNetwork = false, mounts = emptyList(),
                     ))
-                    assertEquals(command.stderr, 0, command.exitCode); assertEquals("ordinary-command-still-alive", command.stdout)
+                    com.lingxi.code.runtime.assertGuestSuccess("ordinary", command); assertEquals("ordinary-command-still-alive", command.stdout)
                     val restarted = apps.start(node.id, "restart")
                     assertEquals(js.origin, restarted.origin)
                     assertNotEquals(js.run.runId, restarted.run.runId)

@@ -1777,6 +1777,35 @@ class LocalAppAgentAcceptanceTest {
         }
     }
 
+    // CI reports only the exception class. Never attach a task, model output or credentials.
+    private class PhotoAttachmentFailure : AssertionError()
+    private class PhotoCapabilityFailure : AssertionError()
+    private class PhotoProviderAuthFailure : AssertionError()
+    private class PhotoTransportFailure : AssertionError()
+    private class PhotoRequestRejectedFailure : AssertionError()
+    private class PhotoInvalidResponseFailure : AssertionError()
+    private class PhotoMissingStructuredOutputFailure : AssertionError()
+    private class PhotoInvalidOutputFailure : AssertionError()
+    private class PhotoTaskFailure : AssertionError()
+
+    private fun assertPhotoSucceeded(task: JSONObject) {
+        if (task.optString("state") == "succeeded") return
+        throw when (task.optJSONObject("error")?.optString("code")) {
+            "invalid_attachments", "attachment_type_unsupported" -> PhotoAttachmentFailure()
+            "model_vision_unsupported", "model_structured_output_unsupported",
+            "model_capability_unsupported" -> PhotoCapabilityFailure()
+            "model_credentials_unavailable", "model_auth_failed",
+            "model_provider_http_401", "model_provider_http_403" -> PhotoProviderAuthFailure()
+            "model_transport_failed" -> PhotoTransportFailure()
+            "model_provider_http_400", "model_provider_http_413", "model_provider_http_422",
+            "model_invalid_request", "model_request_too_large" -> PhotoRequestRejectedFailure()
+            "model_invalid_response" -> PhotoInvalidResponseFailure()
+            "structured_output_missing" -> PhotoMissingStructuredOutputFailure()
+            "invalid_output", "structured_output_not_representable" -> PhotoInvalidOutputFailure()
+            else -> PhotoTaskFailure()
+        }
+    }
+
     /** Requires a real installed browser and a configured vision-capable model. */
     @Test fun externalBrowserFileTaskUsesPublicFileApi() = agentAcceptance(photo = true) {
         val apps = UnifiedLocalApps.get(context)
@@ -1955,7 +1984,7 @@ class LocalAppAgentAcceptanceTest {
                     }
                 }
                 val task = awaitTerminal(launch, listed!!.getString("runId"))
-                assertEquals(task.toString(), "succeeded", task.getString("state"))
+                assertPhotoSucceeded(task)
                 val trustedTask = apps.agentTasks(app.id, launch.run.revision).first { it.requestId == runId }
                 val usage = trustedTask.usage ?: error("Trusted native task usage is missing.")
                 assertTrue(usage.getLong("outputTokens") > 0)

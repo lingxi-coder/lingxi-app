@@ -26,16 +26,33 @@ class AgentTests(unittest.TestCase):
         changed = original.replace(b"NIKON", b"nIKON", 1)
         self.assertNotEqual(original, changed)
         changed_url = "data:image/jpeg;base64," + base64.b64encode(changed).decode()
-        text = {"type": "text", "text": PHOTO_PROMPT}
+        text = {"type": "text", "text": PHOTO_PROMPT + " Use the result tool; no business tools."}
+        label = {"type": "text", "text": "Attachment: acceptance-photo.jpg (image/jpeg)"}
         jpeg = {"type": "image_url", "image_url": {"url": url}}
-        tools = ["StructuredOutput"]
-        self.assertIsNone(agent_reply(payload([text, jpeg])))
+        schema = {"type": "object", "$id": "urn:lingxi:local-app-agent-result",
+                  "properties": {"food": {"type": "string"}, "detail": {"type": "string"}},
+                  "required": ["food", "detail"], "additionalProperties": False}
+
+        def request(*images):
+            body = payload([text, label, *images], ["StructuredOutput"])
+            body["tool_choice"] = {"type": "function", "function": {"name": "StructuredOutput"}}
+            body["tools"][0]["function"]["parameters"] = {
+                "type": "object", "properties": {"result": schema},
+                "required": ["result"], "additionalProperties": False,
+            }
+            return body
+
+        self.assertIsNone(agent_reply(dict(request(jpeg), tools=[])))
+        self.assertIsNone(agent_reply(dict(request(jpeg), tool_choice="auto")))
+        flat = request(jpeg)
+        flat["tools"][0]["function"]["parameters"] = schema
+        self.assertIsNone(agent_reply(flat))
         for value in (changed_url, "https://example.invalid/photo.jpg", url.replace("jpeg", "png"),
                       "data:image/jpeg;base64,!", "data:image/jpeg;base64,AA=="):
             wrong = {"type": "image_url", "image_url": {"url": value}}
-            self.assertIsNone(agent_reply(payload([text, wrong], tools)))
-        self.assertIsNone(agent_reply(payload([text, jpeg, jpeg], tools)))
-        body = payload([text, jpeg], tools)
+            self.assertIsNone(agent_reply(request(wrong)))
+        self.assertIsNone(agent_reply(request(jpeg, jpeg)))
+        body = request(jpeg)
         body["messages"].append({"role": "user", "content": [text]})
         self.assertIsNone(agent_reply(body))
         body["messages"].pop()
@@ -52,9 +69,8 @@ class AgentTests(unittest.TestCase):
                 message = chunks[0]["choices"][0]["delta" if stream else "message"]
                 call, = message["tool_calls"]
                 self.assertEqual(call["function"]["name"], "StructuredOutput")
-                result = json.loads(call["function"]["arguments"])
-                self.assertEqual(result["food"], "apple")
-                self.assertTrue(result["detail"])
+                arguments = json.loads(call["function"]["arguments"])
+                self.assertEqual(arguments, {"result": {"food": "apple", "detail": "round fruit"}})
                 self.assertGreater(chunks[-1]["usage"]["completion_tokens"], 0)
 
     def test_chat_history_is_the_only_source_of_the_answer(self):

@@ -29,8 +29,20 @@ APPROVED_PHOTO_SHA256S = frozenset({
 })
 
 
-def photo_reply(content):
+def photo_reply(content, body):
     """Only answer the reviewed test photo, received in the actual user turn."""
+    # Stateless Local App runs force a host-owned result tool. In contrast,
+    # the question and MCP runs use the session's flat StructuredOutput inputs.
+    if body.get("tool_choice") != {"type": "function", "function": {"name": "StructuredOutput"}}:
+        return None
+    outputs = [t["function"] for t in body.get("tools", [])
+               if t["type"] == "function" and t["function"]["name"] == "StructuredOutput"]
+    if len(outputs) != 1:
+        return None
+    parameters = outputs[0].get("parameters", {})
+    result = parameters.get("properties", {}).get("result", {})
+    if parameters.get("required") != ["result"] or set(result.get("required", [])) != {"food", "detail"}:
+        return None
     if not isinstance(content, list):
         return None
     images = [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
@@ -48,7 +60,7 @@ def photo_reply(content):
         return None
     if hashlib.sha256(data).hexdigest() not in APPROVED_PHOTO_SHA256S:
         return None
-    return tool("StructuredOutput", {"food": "apple", "detail": "round fruit"})
+    return tool("StructuredOutput", {"result": {"food": "apple", "detail": "round fruit"}})
 
 
 def agent_reply(body):
@@ -66,8 +78,8 @@ def agent_reply(body):
 
     names = {t["function"]["name"] for t in body.get("tools", []) if t["type"] == "function"}
     results = [m["content"] for m in messages if m["role"] == "tool"]
-    if PHOTO_PROMPT in prompt and "StructuredOutput" in names:
-        return photo_reply(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
+    if PHOTO_PROMPT in prompt:
+        return photo_reply(next(m["content"] for m in reversed(messages) if m["role"] == "user"), body)
     if "Call the authorized acceptance_nonce tool" in prompt:
         if not results:
             allowed = [n for n in names if n.endswith("__acceptance_nonce")]

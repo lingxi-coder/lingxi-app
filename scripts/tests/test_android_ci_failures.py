@@ -40,3 +40,17 @@ class AndroidFailureTests(unittest.TestCase):
         self.assertEqual(android_failure_location(detail, case), "failure, phase=picker-ready")
         detail.set("message", "Browser fixture timed out at private")
         self.assertEqual(android_failure_location(detail, case), "failure")
+
+    def test_guest_step_redacts_stderr_and_keeps_the_code(self):
+        case = "com.example.MobileLinuxProductAcceptanceTest"
+        detail = Element("failure", message="guest-stage=identity guest-reason=fork private expected:<0> but was:<2>")
+        self.assertEqual(android_failure_location(detail, case), "failure, exit=2, stage=identity, reason=fork")
+        detail.set("message", "guest-stage=identity guest-reason=private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+
+    def test_scroll_phase_never_echoes_screen_contents(self):
+        case = "com.example.MobileScrollAcceptanceTest"
+        detail = Element("failure", message="MOBILE_SCROLL_TIMEOUT phase=directory-heavy-b stage=focus private")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=directory-heavy-b, stage=focus")
+        detail.set("message", "MOBILE_SCROLL_TIMEOUT phase=messages-400 stage=private")
+        self.assertEqual(android_failure_location(detail, case), "failure")

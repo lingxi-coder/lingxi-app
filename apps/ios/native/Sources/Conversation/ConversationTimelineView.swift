@@ -488,6 +488,7 @@ struct ConversationTimelineView: View {
 
 struct ConversationSkillInstructionsRow: View {
     @Environment(\.theme) private var t
+    @ScaledMetric(relativeTo: .footnote) private var expandedPanelHeight: CGFloat = 280
     let name: String
     let text: String
     let isExpanded: Bool
@@ -513,7 +514,7 @@ struct ConversationSkillInstructionsRow: View {
                 ToolDetailPanel(title: name) {
                     AIText(markdown: ConversationSkillInstructions.displayText(text), compact: true)
                 }
-                .frame(maxHeight: 280, alignment: .top)
+                .frame(maxHeight: expandedPanelHeight, alignment: .topLeading)
                 .accessibilityIdentifier("conversation.skill-instructions.body")
             }
         }

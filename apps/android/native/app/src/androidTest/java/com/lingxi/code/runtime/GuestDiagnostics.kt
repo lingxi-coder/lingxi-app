@@ -9,7 +9,10 @@ internal fun guestFailureReason(stderr: String): String {
     val text = stderr.lowercase()
     return when {
         text.isBlank() -> "no-output"
-        "fork" in text || "resource temporarily unavailable" in text -> "fork"
+        "fork" in text && ("function not implemented" in text || "enosys" in text) -> "fork-unsupported"
+        "fork" in text && ("resource temporarily unavailable" in text || "eagain" in text) -> "fork-resource"
+        "fork" in text && ("operation not permitted" in text || "permission denied" in text) -> "fork-denied"
+        "fork" in text -> "fork"
         "getcwd" in text || "chdir" in text || "can't cd" in text || "cannot change directory" in text -> "cwd"
         "network_policy" in text || "seccomp" in text -> "policy"
         "permission denied" in text || "operation not permitted" in text || "setuid" in text -> "permission"

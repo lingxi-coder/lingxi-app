@@ -166,7 +166,7 @@ def guest_exit_detail(trace, classname):
     match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
     stage = re.search(
         r"\bguest-stage=(identity|elevation|project|persist|cold|terminal|tools|ordinary) "
-        r"guest-reason=(no-output|fork|permission|not-found|io|syntax|cwd|policy|proot|other|closed|no-echo|no-result|no-proof|missing-marker)\b",
+        r"guest-reason=(no-output|fork-unsupported|fork-resource|fork-denied|fork|permission|not-found|io|syntax|cwd|policy|proot|other|closed|no-echo|no-result|no-proof|missing-marker)(?![\w-])",
         trace,
     )
     detail = f", exit={match[1]}" if match else ""

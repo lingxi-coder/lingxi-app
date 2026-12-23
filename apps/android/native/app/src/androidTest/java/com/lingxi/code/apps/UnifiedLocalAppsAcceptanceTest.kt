@@ -38,24 +38,21 @@ class UnifiedLocalAppsAcceptanceTest {
         return null
     }
 
-    // Chrome may expose a page's text in virtual nodes only after an accessibility
-    // service is attached. Use a real browser dialog as a second presentation of
-    // the exact page value. Require a fresh visible result for every navigation.
-    private suspend fun awaitPageDialog(packages: Set<String>, value: String, phase: String) {
+    private fun browserTest(block: suspend (BrowserPageReports) -> Unit) = runBlocking<Unit> {
+        BrowserPageReports().use { block(it) }
+    }
+
+    private suspend fun awaitPageReport(
+        reports: BrowserPageReports, launch: AppLaunch, packages: Set<String>, value: String, phase: String,
+    ) {
         val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
         browserStep(phase, 25_000) {
-            while (true) {
-                val root = ui.rootInActiveWindow
-                if (root?.packageName?.toString() in packages && find(root, value)?.isVisibleToUser == true) {
-                    val ok = find(root, "OK")
-                    if (ok?.isVisibleToUser == true) {
-                        tap(ok)
-                        break
-                    }
-                }
-                delay(200)
+            withContext(Dispatchers.IO) {
+                // Chrome may preconnect without issuing a request. Poll with
+                // bounded reads so an idle connection cannot defeat the timeout.
+                while (!reports.receive(launch.origin, launch.run.runId, phase, value)) delay(25)
             }
-            while (find(ui.rootInActiveWindow, "OK")?.isVisibleToUser == true) delay(100)
+            while (ui.rootInActiveWindow?.packageName?.toString() !in packages) delay(100)
         }
     }
 
@@ -92,7 +89,7 @@ class UnifiedLocalAppsAcceptanceTest {
     }
 
     @Test
-    fun externalBrowserPhotoPickerReturnsBrowserFile() = runBlocking<Unit> {
+    fun externalBrowserPhotoPickerReturnsBrowserFile() = browserTest { reports ->
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val apps = UnifiedLocalApps.get(context)
@@ -103,17 +100,20 @@ class UnifiedLocalAppsAcceptanceTest {
             <button id="pick" hidden>Choose acceptance photo</button><output id="result" aria-live="polite">Waiting</output>
             <script type="module">
             import "/__local_app_sdk.js";
+            ${reports.script}
             document.getElementById('pick').addEventListener('click',async()=>{
               try { const [file]=await localApp.files.pick({multiple:false});
                 document.getElementById('result').textContent=file ? `${'$'}{file.name}|${'$'}{file.size}|${'$'}{file.type}` : 'cancelled';
-              } catch(error) { document.getElementById('result').textContent=String(error); }
-              alert(document.getElementById('result').textContent);
+              } catch(error) { document.getElementById('result').textContent='picker-error'; }
+              report('file-return', document.getElementById('result').textContent);
             });
             // Expose the button only after module loading and handler registration.
             const pick=document.getElementById('pick');
             pick.hidden=false;
-            alert(pick.textContent);
             pick.focus();
+            requestAnimationFrame(() => {
+              if (document.activeElement === pick) report('picker-ready', pick.textContent);
+            });
             </script>
         """.trimIndent())
         val published = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
@@ -152,7 +152,8 @@ class UnifiedLocalAppsAcceptanceTest {
                     }
                 }
                 assertFalse("Application must leave the native host", host.isResumed())
-                awaitPageDialog(browserPackages, "Choose acceptance photo", "picker-ready")
+                val launch = apps.start(record.id)
+                awaitPageReport(reports, launch, browserPackages, "Choose acceptance photo", "picker-ready")
                 // Real keyboard activation of the focused button gives Chrome the
                 // user gesture required by the file picker, even without virtual DOM nodes.
                 check(instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() in browserPackages)
@@ -199,7 +200,7 @@ class UnifiedLocalAppsAcceptanceTest {
                         delay(250)
                     }
                 }
-                awaitPageDialog(browserPackages, "$filename|${bytes.size}|image/jpeg", "file-return")
+                awaitPageReport(reports, launch, browserPackages, "$filename|${bytes.size}|image/jpeg", "file-return")
                 assertTrue(LocalAppProcessService.owns(record.id))
                 android.util.Log.i("LocalAppAcceptance", "EXTERNAL_BROWSER_PHOTO_PICKER PASS browser=$browserPackage system-photo-picker-returned-browser-File")
             }
@@ -365,7 +366,7 @@ class UnifiedLocalAppsAcceptanceTest {
     }
 
     @Test
-    fun externalBrowserStorageFollowsInstallationOriginAcrossRestart() = runBlocking<Unit> {
+    fun externalBrowserStorageFollowsInstallationOriginAcrossRestart() = browserTest { reports ->
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val apps = UnifiedLocalApps.get(context)
@@ -382,20 +383,19 @@ class UnifiedLocalAppsAcceptanceTest {
                 File(source, "dist/index.html").writeText("""
                     <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
                     <body><script>
+                      ${reports.script}
                       const key='acceptance-note'; const previous=localStorage.getItem(key);
                       localStorage.setItem(key,'keep-on-restart');
                       const result=document.createElement('output');
                       result.textContent=previous===null?'first-load':previous;
                       result.setAttribute('aria-label', result.textContent);
                       document.body.replaceChildren(result);
-                      alert(result.textContent);
+                      requestAnimationFrame(() => report('storage-read', result.textContent));
                     </script>
                 """.trimIndent())
                 val result = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
                 return result.getJSONObject("record").appRecord().also { created.add(it.id) }
             }
-            suspend fun waitForBrowserText(text: String) =
-                awaitPageDialog(browserPackages, text, "storage-read")
             suspend fun openInBrowser(appId: String): AppLaunch {
                 val app = apps.get(appId)
                 apps.setKeepRunning(appId, apps.release(appId, app.currentRevision).digest, true)
@@ -424,15 +424,16 @@ class UnifiedLocalAppsAcceptanceTest {
                 } finally { exported.close() }
 
                 val browserFirst = openInBrowser(first.id)
-                waitForBrowserText("first-load")
+                awaitPageReport(reports, browserFirst, browserPackages, "first-load", "storage-read")
                 assertEquals(launch.origin, browserFirst.origin)
                 apps.stop(first.id)
                 val restarted = openInBrowser(first.id)
                 assertEquals(launch.origin, restarted.origin)
-                waitForBrowserText("keep-on-restart")
+                assertNotEquals(browserFirst.run.runId, restarted.run.runId)
+                awaitPageReport(reports, restarted, browserPackages, "keep-on-restart", "storage-read")
                 val separate = openInBrowser(created.last())
                 assertNotEquals(launch.origin, separate.origin)
-                waitForBrowserText("first-load")
+                awaitPageReport(reports, separate, browserPackages, "first-load", "storage-read")
                 android.util.Log.i("LocalAppAcceptance", "EXTERNAL_BROWSER_STORAGE PASS system-selected-handler persistent-origin isolated-installation source-export-import")
             } catch (error: Throwable) { failure = error; throw error
             } finally {

@@ -45,6 +45,11 @@ class AndroidFailureTests(unittest.TestCase):
         case = "com.example.MobileLinuxProductAcceptanceTest"
         detail = Element("failure", message="guest-stage=identity guest-reason=fork private expected:<0> but was:<2>")
         self.assertEqual(android_failure_location(detail, case), "failure, exit=2, stage=identity, reason=fork")
+        for reason in ("fork-unsupported", "fork-resource", "fork-denied"):
+            detail.set("message", f"guest-stage=elevation guest-reason={reason} private")
+            self.assertEqual(android_failure_location(detail, case), f"failure, stage=elevation, reason={reason}")
+        detail.set("message", "guest-stage=identity guest-reason=fork-private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
         detail.set("message", "guest-stage=identity guest-reason=private")
         self.assertEqual(android_failure_location(detail, case), "failure")
 

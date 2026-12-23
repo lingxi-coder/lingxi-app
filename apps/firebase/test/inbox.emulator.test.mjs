@@ -1606,46 +1606,51 @@ test('measure exact session count capacity on retained unread pending notices', 
   }
 });
 
-test('measure summary capacity as authorized session count grows with a fixed total backlog', {
-  ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
-}, async () => {
-  const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
-  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
-  const account = db.doc('users/me'), notices = account.collection('inboxNotices');
-  const keyFor = n => 'assistant:capacity:room' + n;
-  let active = 0, seed, originalId;
-  const retained = 256;
-  for (const sessions of [1, 4, 16, 64]) {
-    while (active < sessions) {
-      const n = active++;
-      await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room' + n, generation: 1,
-        baseline: 0, sourceCursor: 0, previewKind: null, sourceRevision: 1, lastActivityAt: now,
-        ...(n === 0 ? { state: 'waiting_for_input', pendingActionRevision: 1, pendingActionCount: 1,
-          pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle', pendingActionCount: 0 }) });
+for (const fixedTotal of [true, false]) {
+  const axis = fixedTotal ? 'authorizedSessions' : 'fixedPerSession';
+  test(`measure summary capacity as authorized session count grows: ${axis}`, {
+    ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
+  }, async () => {
+    const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
+    await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+    const account = db.doc('users/me'), notices = account.collection('inboxNotices');
+    const keyFor = n => 'assistant:capacity:room' + n;
+    let active = 0, seed, originalId;
+    for (const sessions of [1, 4, 16, 64]) {
+      const retained = fixedTotal ? 256 : 32 * sessions;
+      while (active < sessions) {
+        const n = active++;
+        await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room' + n, generation: 1,
+          baseline: 0, sourceCursor: 0, previewKind: null, sourceRevision: 1, lastActivityAt: now,
+          ...(n === 0 ? { state: 'waiting_for_input', pendingActionRevision: 1, pendingActionCount: 1,
+            pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle', pendingActionCount: 0 }) });
+      }
+      if (!seed) {
+        const first = (await notices.get()).docs;
+        assert.equal(first.length, 1);
+        seed = first[0].data();
+        originalId = first[0].id;
+      }
+      for (let start = 0; start < retained; start += 250) {
+        const batch = db.batch();
+        for (let i = start; i < Math.min(start + 250, retained); i++) {
+          const id = i === 0 ? originalId : i.toString(16).padStart(64, '0');
+          batch.set(notices.doc(id), { ...seed, key: keyFor(i % sessions) });
+        }
+        await batch.commit();
+      }
+      const expected = Object.fromEntries(Array.from({ length: sessions }, (_, i) =>
+        [keyFor(i), { unread: true, pending: ['input'] }]));
+      const { result, queryDocs, signalDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account);
+      assert.deepEqual(result, { count: sessions, sessionSummaries: expected });
+      assert.equal(queryDocs, retained);
+      assert.equal(aclDocs, sessions + 1); // Shared binding plus one conversation checkpoint per session.
+      assert.ok(largestPage <= 50);
+      console.log(JSON.stringify({ axis, retained, sessions, queryDocs, signalDocs, largestPage,
+        aclDocs, count: result.count, bytes, elapsedMs }));
     }
-    if (!seed) {
-      const first = (await notices.get()).docs;
-      assert.equal(first.length, 1);
-      seed = first[0].data();
-      originalId = first[0].id;
-    }
-    const batch = db.batch();
-    for (let i = 0; i < retained; i++) {
-      const id = i === 0 ? originalId : i.toString(16).padStart(64, '0');
-      batch.set(notices.doc(id), { ...seed, key: keyFor(i % sessions) });
-    }
-    await batch.commit();
-    const expected = Object.fromEntries(Array.from({ length: sessions }, (_, i) =>
-      [keyFor(i), { unread: true, pending: ['input'] }]));
-    const { result, queryDocs, signalDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account);
-    assert.deepEqual(result, { count: sessions, sessionSummaries: expected });
-    assert.equal(queryDocs, retained);
-    assert.equal(aclDocs, sessions + 1); // Shared binding plus one conversation checkpoint per session.
-    assert.ok(largestPage <= 50);
-    console.log(JSON.stringify({ axis: 'authorizedSessions', retained, sessions, queryDocs, signalDocs, largestPage,
-      aclDocs, count: result.count, bytes, elapsedMs }));
-  }
-});
+  });
+}
 
 test('an incomplete Assistant action sidecar preserves pending history, and an exact replay repairs only an unconfirmed revision', options, async () => {
   const source = { sourceId: 'action_sidecar', sourceSecret: 'a'.repeat(40) };
@@ -2881,4 +2886,214 @@ test('archived muted rows remain discoverable via unread and attention without u
   assert.equal(row.archived, true);
   assert.equal(row.notificationMode, 'none');
   assert.equal(row.pendingActionCount, 1);
+});
+
+// Emulator-only proof for accounts containing one Assistant session and only input notices.
+// Existing writers atomically touch a notificationBadges shard on each notice mutation.
+// Capture every shard's update time (including newly created shards), never just the count.
+test('opt-in single Assistant session projection agrees with exact counts and fences mutations', {
+  ...options, skip: options.skip || process.env.INBOX_PROJECTION_PROBE !== '1',
+}, async () => {
+  const { runNotificationTransaction, prepareNotifications, isNotification } = await import('../src/notifications.mjs');
+  const account = db.doc('users/me'), notices = account.collection('inboxNotices');
+  const projection = account.collection('probeSessionSummaries').doc('assistant:capacity:room');
+  const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
+  const session = projection.id;
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room', generation: 1,
+    baseline: 0, sourceCursor: 0, previewKind: null, state: 'waiting_for_input', sourceRevision: 1,
+    pendingActionRevision: 1, pendingActionCount: 1, pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }],
+    pendingActionAt: now, lastActivityAt: now });
+  const seed = (await notices.limit(1).get()).docs[0].data();
+  const supports = v => isNotification(v) && v.key === session && v.kind === 'input';
+  const witness = v => supports(v) && v.seenAt === null && v.result === 'pending' && v.lastActivityAt !== undefined;
+  function costs() {
+    return { candidate: 0, acl: 0, summary: 0, shard: 0, candidateWrites: 0, aclWrites: 0,
+      summaryWrites: 0, shardWrites: 0, readCalls: 0, writeCalls: 0 };
+  }
+  function measured(native, cost) {
+    function classify(ref) {
+      switch (ref.parent?.id) {
+        case 'probeSessionSummaries': return 'summary';
+        case 'notificationBadges': return 'shard';
+        case 'inboxSources': return 'acl';
+        default: return 'candidate';
+      }
+    }
+    function write(method, ref, ...args) {
+      cost.writeCalls++;
+      cost[classify(ref) + 'Writes']++;
+      return native[method](ref, ...args);
+    }
+    return {
+      async get(ref, category = classify(ref)) {
+        cost.readCalls++;
+        const snap = await native.get(ref);
+        cost[category] += snap.size ?? Number(snap.exists);
+        return snap;
+      },
+      async getAll(...refs) {
+        cost.readCalls++;
+        const docs = await native.getAll(...refs);
+        cost.acl += docs.filter(d => d.exists).length;
+        return docs;
+      },
+      set: (...args) => write('set', ...args),
+      update: (...args) => write('update', ...args),
+    };
+  }
+  async function stamps(tx) {
+    const snapshot = await tx.get(account.collection('notificationBadges').select('revision').limit(17), 'shard');
+    if (snapshot.size > 16 || snapshot.docs.some(d => !/^(?:[0-9]|1[0-5])$/.test(d.id))) return null;
+    return JSON.stringify(snapshot.docs.map(d => [d.id, d.updateTime.seconds, d.updateTime.nanoseconds]));
+  }
+  // Cold certification is deliberately explicit and linear. Never initialize on a count read.
+  async function certify(cost = costs()) {
+    return db.runTransaction(async native => {
+      const tx = measured(native, cost);
+      const docs = await tx.get(notices);
+      const proof = docs.docs.find(d => witness(d.data()));
+      const versions = await stamps(tx);
+      if (!versions || !proof || !docs.docs.every(d => supports(d.data()))) return false;
+      tx.set(projection, { version: 1, complete: true, key: session, versions, witnessId: proof.id });
+      return true;
+    });
+  }
+  async function tally(cost = costs()) {
+    return db.runTransaction(async native => {
+      const tx = measured(native, cost);
+      const summary = (await tx.get(projection)).data();
+      if (summary?.version === 1 && summary.complete === true && summary.key === session &&
+          /^[a-f0-9]{64}$/.test(summary.witnessId) && typeof summary.versions === 'string' &&
+          summary.versions === await stamps(tx)) {
+        const proof = await tx.get(notices.doc(summary.witnessId));
+        const [failures, otherKeys, otherKinds] = await Promise.all([
+          tx.get(account.collection('inbox').where('attentionKind', '==', 'failure').limit(1)),
+          tx.get(notices.where('key', '!=', session).limit(1)),
+          tx.get(notices.where('kind', '!=', 'input').limit(1)),
+        ]);
+        if (proof.exists && witness(proof.data()) && failures.empty && otherKeys.empty && otherKinds.empty &&
+            await store.notificationAccess(tx, 'me', proof.data())) {
+          return { path: 'fast', result: { count: 1, sessionSummaries: {
+            [session]: { unread: true, pending: ['input'] },
+          } } };
+        }
+      }
+      const result = await store.notificationSessions(tx, 'me', account);
+      return { path: 'exact', result };
+    }, { readOnly: true });
+  }
+  async function check(path) {
+    const cost = costs();
+    const actual = await tally(cost);
+    if (actual.path === 'fast') assert.equal(cost.readCalls, 7);
+    const exact = await measureSessionTally(account);
+    assert.equal(actual.path, path);
+    assert.deepEqual(actual.result, exact.result);
+    return { docs: cost.candidate + cost.acl + cost.summary + cost.shard, calls: cost.readCalls, exactDocs: exact.queryDocs + exact.aclDocs, bytes: exact.bytes };
+  }
+  async function append(start, end) {
+    const events = Array.from({ length: end - start }, (_, i) => ({
+      ...seed, id: (start + i).toString(16).padStart(64, '0'),
+    }));
+    await runNotificationTransaction(db, async tx => {
+      const write = await prepareNotifications(tx, account, events, now, 0);
+      write();
+    });
+  }
+  await check('exact'); // Existing nonempty account without initialization.
+  let size = 1;
+  for (const retained of [32, 256, 1024]) {
+    while (size < retained) {
+      const end = Math.min(size + 100, retained);
+      await append(size, end);
+      size = end;
+    }
+    await check('exact');
+    assert.ok(await certify());
+    const stats = await check('fast');
+    assert.equal(stats.docs, 5);
+    console.log(JSON.stringify({ axis: 'singleSessionProjection', retained, ...stats }));
+  }
+  // Each schedule starts cold at the same retained backlog. Fresh acknowledged notices remain pending.
+  // Certify once before the first refresh and after each mutation-related miss; an ACL miss alone
+  // needs no refresh of the projection. Count shared source mutations separately for both arms.
+  const { markNotificationSeen } = await import('../src/notifications.mjs');
+  let nextSeen = 1;
+  for (const [name, schedule] of [
+    ['noWrites', 'rrrrrrrr'], ['readHeavy', 'rrrwrrrr'], ['writeEveryRefresh', 'wwwwwwww'],
+    ['revocation', 'rw-dr+rr'],
+  ]) {
+    const probe = costs(), baseline = costs(), shared = costs();
+    let hits = 0, fallbacks = 0, recertifications = 0, enabled = true;
+    assert.ok(await certify(probe)); // Include one cold certification in each total.
+    for (const step of schedule) {
+      if (step === '-' || step === '+') {
+        enabled = step === '+';
+        await db.runTransaction(native => {
+          measured(native, shared).update(account.collection('inboxSources').doc(source.sourceId), { enabled });
+          return Promise.resolve();
+        });
+        continue;
+      }
+      if (step === 'w') {
+        const ref = notices.doc((nextSeen++).toString(16).padStart(64, '0'));
+        const meteredDb = { runTransaction: work => db.runTransaction(tx => work(measured(tx, shared))) };
+        await runNotificationTransaction(meteredDb, async tx => {
+          const doc = await tx.get(ref);
+          assert.equal(doc.data().seenAt, null);
+          markNotificationSeen(tx, account, doc, now);
+        });
+      }
+      const before = probe.readCalls;
+      const actual = await tally(probe);
+      const exact = await db.runTransaction(tx => store.notificationSessions(measured(tx, baseline),
+        'me', account), { readOnly: true });
+      assert.deepEqual(actual.result, exact);
+      assert.equal(exact.count, Number(enabled));
+      const expectFast = enabled && step !== 'w';
+      assert.equal(actual.path, expectFast ? 'fast' : 'exact');
+      if (expectFast) {
+        assert.equal(probe.readCalls - before, 7);
+        hits++;
+      } else {
+        fallbacks++;
+        if (step === 'w') {
+          assert.ok(await certify(probe));
+          recertifications++;
+        }
+      }
+    }
+    console.log(JSON.stringify({ workload: name, schedule, hits, fallbacks, initialCertifications: 1,
+      recertifications, probe, baseline, shared }));
+  }
+  await Promise.all([append(1024, 1025), append(1024, 1026)]);
+  assert.equal((await notices.count().get()).data().count, 1026);
+  await check('exact');
+  assert.ok(await certify());
+  await append(1024, 1026); // Admitted receipt replay must not dirty the projection.
+  await check('fast');
+  const binding = account.collection('inboxSources').doc(source.sourceId);
+  await binding.update({ enabled: false }); // Simulate revoked access before notice cleanup.
+  await check('exact');
+  assert.equal((await tally()).result.count, 0);
+  await binding.update({ enabled: true });
+  await check('fast');
+  const extra = notices.doc('e'.repeat(64));
+  await extra.create({ ...seed, kind: 'approval' }); // A mixed historical record outside the revision protocol.
+  await check('exact');
+  await extra.delete();
+  const proofId = (await projection.get()).data().witnessId;
+  await store.execute('me', { action: 'notificationSeen', ids: [proofId] });
+  await check('exact');
+  assert.ok(await certify());
+  await projection.update({ complete: false });
+  await check('exact');
+  assert.ok(await certify());
+  now += 31 * 86400000;
+  await check('exact'); // Time-dependent eligibility changes without a shard write.
+  now -= 31 * 86400000;
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: false, consentRevision: 2 });
+  await check('exact');
+  assert.equal((await tally()).result.count, 0);
 });

@@ -22,7 +22,11 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
     cacheDir: viteCacheDir,
     configFile: false,
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
+    server: {
+      host: '127.0.0.1', port: 0, strictPort: false, hmr: false,
+      // Collection covers use direct asset URLs outside the Electron package.
+      fs: { allow: [electronRoot, resolve(electronRoot, '../../resources/extension-artwork/drawable-nodpi')] },
+    },
     plugins: [react()],
     resolve: {
       dedupe: ['react', 'react-dom', 'livekit-client', 'firebase', 'qrcode-generator'],

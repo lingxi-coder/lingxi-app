@@ -272,6 +272,7 @@ class AccountTokenAuthority {
       refresh_token: renewed.refresh_token ?? stored.refresh_token,
       ...(renewed.account_id ?? stored.account_id ? { account_id: renewed.account_id ?? stored.account_id } : {}),
       ...(renewed.subject ?? stored.subject ? { subject: renewed.subject ?? stored.subject } : {}),
+      ...(renewed.name ?? stored.name ? { name: renewed.name ?? stored.name } : {}),
       ...(renewed.email ?? stored.email ? { email: renewed.email ?? stored.email } : {}),
     };
     this.pendingPersistence = next;

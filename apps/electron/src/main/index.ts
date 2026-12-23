@@ -580,6 +580,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   }) : undefined;
   providerAccounts = accountBroker && codexTokens ? new DesktopProviderAccounts({
     accountHome: () => sessionCatalog.productPaths().then(paths => paths.brandHome),
+    identityFetch: (url, init) => {
+      if (settings.getPublic().apiBaseUrl) throw new Error('Custom API endpoint');
+      return fetch(url, init);
+    },
     customProfiles: () => sessionCatalog.providerSettings().then(value => value.effective.providers),
     queryHistory: query => sessionCatalog.providerUsage(query),
     queryLimits: grant => sessionCatalog.providerLimits(grant),

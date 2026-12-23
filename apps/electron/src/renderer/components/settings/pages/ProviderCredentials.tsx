@@ -7,7 +7,7 @@ import { VAULT_PRESET_IDS } from '../../../../shared/providerVault';
 import { ProviderProtocol } from './ProviderProtocol';
 import { useI18n } from '../../../i18n/useI18n';
 import { tr } from '../../../i18n/locale';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Card, Row } from '../rows';
 import { useT } from '../../../theme/ThemeContext';
 import { Icon } from '../../Icon';
@@ -33,12 +33,15 @@ export function ProviderCredentials({ bridge, onLayerLockChange, initialProvider
   const directoryList = useRef<HTMLUListElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const previousProviderId = useRef(selectedProviderId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousId = previousProviderId.current;
     if (selectedProviderId === previousId) return;
     previousProviderId.current = selectedProviderId;
     if (selectedProviderId !== null) {
-      backButton.current?.focus();
+      // Directory and detail share the settings scroller. Focusing the back
+      // link alone can scroll it flush to the titlebar, hiding the top inset.
+      backButton.current?.closest('.settings-content-scroll')?.scrollTo(0, 0);
+      backButton.current?.focus({ preventScroll: true });
     } else {
       const row = previousId && directoryList.current?.querySelector<HTMLButtonElement>(
         `[data-testid="provider-list-item-${CSS.escape(previousId)}"]`,

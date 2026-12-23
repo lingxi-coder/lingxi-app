@@ -85,3 +85,16 @@ test('token endpoint failure does not expose response secrets', async () => {
     fetch: async () => new Response('private-refresh-token', { status: 401 }),
   }), (error: Error) => error.message.includes('401') && !error.message.includes('private'));
 });
+
+test('profile display fields prefer the sign-in response and recover legacy OAuth profile metadata', () => {
+  const access_token = jwt({ sub: 'internal-subject', 'https://api.openai.com/profile': { name: 'Ari', email: 'ari@example.org' } });
+  const old = parseCodexSession({ access_token, expires_at: 1000, fedramp: false });
+  assert.equal(old.name, 'Ari');
+  assert.equal(old.email, 'ari@example.org');
+  const signed = sessionFromTokenResponse({ access_token, id_token: jwt({ name: '林 云', email: 'lin@example.org' }) });
+  assert.equal(signed.name, '林 云');
+  assert.equal(signed.email, 'lin@example.org');
+  const opaque = parseCodexSession({ access_token: 'opaque-value', expires_at: 1000, fedramp: false, subject: 'internal-id' });
+  assert.equal(opaque.name, undefined);
+  assert.equal(opaque.email, undefined);
+});

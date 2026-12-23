@@ -19,7 +19,17 @@ let releaseReorder: (() => void) | undefined;
 let calls: ProviderAccountCommand[] = [];
 let lastCredential: string | undefined;
 let failSnapshot = false;
+let identityReads = 0;
 const api: ProviderAccountsApi = {
+  displayIdentities: async () => {
+    identityReads++;
+    return [
+      { accountId: state.accounts[0].accountId, identityGeneration: 1, name: '林晓', email: 'lin@example.org' },
+      { accountId: state.accounts[1].accountId, identityGeneration: 1, email: 'research@example.org' },
+      ...(state.accounts[3] ? [{ accountId: state.accounts[3].accountId, identityGeneration: 1, name: '林晓', email: 'lin.work@example.org' }] : []),
+      ...(state.accounts[2] ? [{ accountId: state.accounts[2].accountId, identityGeneration: 1, name: 'Ada Lee', email: 'ada@example.org' }] : []),
+    ];
+  },
   snapshot: async () => { if (failSnapshot) throw new Error('Synthetic status failure'); return structuredClone(state); },
   cancel: async () => { pending?.reject(new Error('已取消登录')); pending = undefined; },
   command: async (request, credential) => {
@@ -55,17 +65,39 @@ function Fixture() {
 }
 const until = async (predicate: () => boolean) => {
   const deadline = Date.now() + 4000;
-  while (!predicate()) { if (Date.now() > deadline) throw new Error('UI state did not settle'); await new Promise(resolve => setTimeout(resolve, 20)); }
+  while (!predicate()) { if (Date.now() > deadline) throw new Error('UI state did not settle ' + predicate.toString()); await new Promise(resolve => setTimeout(resolve, 20)); }
 };
 const click = (selector: string) => { const element = document.querySelector<HTMLElement>(selector); if (!element) throw new Error(`Missing ${selector}`); element.click(); };
 (window as any).accountDesign = {
   ready: () => document.querySelectorAll('.pa-account').length === 2,
   show: async (dark: boolean, directory = false) => { show(dark, directory); await new Promise(resolve => setTimeout(resolve, 80)); },
   open: async () => { click('.pa-toolbar .pa-primary'); await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form'))); },
+  fiveAccounts: async (enabled: boolean) => {
+    if (enabled) {
+      const extra = fixtureAccountSnapshot(['openai-chatgpt', 'openai', 'openai', 'openai-chatgpt', 'openai-chatgpt']);
+      extra.accounts.slice(2).forEach(account => { account.displayName = 'OpenAI'; state.accounts.push(account); });
+      state.health.push(...extra.health.slice(2));
+    } else {
+      state.accounts.splice(2);
+      state.health.splice(2);
+    }
+    state.configRevision++;
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => document.querySelectorAll('.pa-account').length === (enabled ? 5 : 2)
+      && document.querySelectorAll('.pa-identity strong').length === (enabled ? 5 : 2)
+      && document.querySelector('.pa-identity span')?.textContent === 'lin@example.org');
+    if (enabled) {
+      const rows = Array.from(document.querySelectorAll('.pa-account'));
+      const labels = rows.map(row => row.querySelector('.pa-identity')!.textContent);
+      if (!labels[3]?.includes('lin.work@example.org') || labels[4] !== 'ChatGPT 订阅' ||
+          rows.some(row => row.scrollWidth > row.clientWidth)) throw new Error('Duplicate names or absent identity rendered incorrectly');
+    }
+  },
   running: async (running: boolean) => {
     bridge.running = running;
     await (window as any).accountDesign.show(running);
   },
+  identityReads: () => identityReads,
   reorderPending: () => Boolean(releaseReorder),
   finishReorder: () => {
     if (!releaseReorder) throw new Error('No pending reorder');
@@ -84,6 +116,12 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   run: async () => {
     const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
     assert(!document.querySelector('.pa-permissions'), 'Account cards omit model access');
+    await until(() => document.querySelectorAll('.pa-identity').length === 2);
+    const identityRows = document.querySelectorAll('.pa-account');
+    assert(identityRows[0].querySelector('.pa-identity strong')?.textContent === 'research@example.org', 'Email alone identifies an API key after reorder');
+    assert(identityRows[1].querySelector('.pa-identity strong')?.textContent === '林晓' &&
+      identityRows[1].querySelector('.pa-identity span')?.textContent === 'lin@example.org' &&
+      identityRows[1].querySelector<HTMLInputElement>('.pa-name')?.value === '日常使用', 'OAuth name, email and alias stay together');
     const usageInfo = '.pa-section-heading .pa-info';
     assert(getComputedStyle(document.querySelector(usageInfo)!).display === 'none', 'Usage guidance is hidden by default');
     click('.pa-section-heading .pa-info-button');
@@ -152,6 +190,16 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   testActions: async () => {
     const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
     const row = document.querySelector<HTMLElement>('.pa-account:first-child')!;
+    assert(row.querySelector('.pa-identity strong')?.textContent === 'Ada Lee' &&
+      row.querySelector<HTMLInputElement>('.pa-name')?.hidden, 'A returned identity replaces the generic provider title');
+    assert(!JSON.stringify(calls).includes('example.org'), 'Identity fields never get written to the directory');
+    click('.pa-account:first-child .pa-more summary');
+    click('.pa-account:first-child .pa-rename');
+    await until(() => document.activeElement === row.querySelector('.pa-name'));
+    const alias = row.querySelector<HTMLInputElement>('.pa-name')!;
+    assert(alias.value === 'OpenAI', 'Rename edits only the local label');
+    alias.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await until(() => row.querySelector<HTMLInputElement>('.pa-name')!.hidden);
     assert(!row.querySelector('.pa-account-actions > button'), 'No standalone test button');
     const pointer = (type: string, x = 0) => row.querySelector('.pa-account-icon')!.dispatchEvent(
       new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x }));
@@ -181,11 +229,34 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     await until(() => document.querySelector(`${toast} .pa-toast-error`)?.textContent?.includes('Synthetic connection failure') === true);
     click(`${toast} .pa-icon-button`);
     assert(!document.querySelector('.pa-reorder'), 'Priority uses only the numbered handle');
+    const originalIdentityLookup = api.displayIdentities;
+    api.displayIdentities = async () => [{ accountId: state.accounts[2].accountId, identityGeneration: 99, name: 'Stale identity' }];
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => row.querySelector('.pa-identity strong')?.textContent === 'API key');
+    assert(!row.textContent?.includes('Stale identity'), 'Mismatched generations never supply a name');
+    api.displayIdentities = originalIdentityLookup;
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => row.querySelector('.pa-identity strong')?.textContent === 'Ada Lee');
+    click('.pa-account:first-child .pa-more summary');
+    click('.pa-account:first-child .pa-rename + button');
+    await until(() => Boolean(document.querySelector('.pa-account-dialog[open] header p')));
+    const target = document.querySelector('.pa-account-dialog[open] header p')!.textContent!;
+    assert(target.includes('ada@example.org') && target.includes('1 · '), 'Replacement identifies the selected slot and email');
+    click('dialog[open] footer button:first-child'); await until(() => !document.querySelector('dialog[open]'));
     const beforeRemoval = calls.length;
     click('.pa-account:first-child .pa-more summary'); click('.pa-account:first-child .pa-destructive');
     await until(() => Boolean(document.querySelector('dialog[open]')));
+    assert(document.querySelector('dialog[open] h3')?.textContent?.includes('ada@example.org'), 'Deletion confirms the actual account');
     assert(calls.length === beforeRemoval, 'Remove requires confirmation');
     click('dialog[open] footer button:first-child'); await until(() => !document.querySelector('dialog[open]'));
+    click('.pa-account:first-child .pa-more summary'); click('.pa-account:first-child .pa-destructive');
+    await until(() => Boolean(document.querySelector('dialog[open]')));
+    state.accounts[2].identityGeneration++;
+    state.health.filter(h => h.accountId === state.accounts[2].accountId).forEach(h => { h.identityGeneration = state.accounts[2].identityGeneration; });
+    state.configRevision++;
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => !document.querySelector('dialog[open]'));
+    assert(calls.length === beforeRemoval, 'An old confirmation cannot remove a replacement credential');
     await (window as any).accountDesign.show(false, true);
     const providerStatus = (id: string) => document.querySelector(`[data-testid="provider-list-item-${id}"] .provider-directory-status`);
     await until(() => providerStatus('openai')?.getAttribute('data-status') === 'configured');

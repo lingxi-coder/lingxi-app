@@ -1,3 +1,4 @@
+import { displayProfile } from './provider-identity.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 
@@ -15,6 +16,7 @@ export interface CodexOAuthSession {
   fedramp: boolean;
   /** Display-only; never used to authorize a request. */
   email?: string;
+  name?: string;
 }
 
 export function parseCodexSession(value: unknown): CodexOAuthSession {
@@ -29,7 +31,9 @@ export function parseCodexSession(value: unknown): CodexOAuthSession {
     || (row.email != null && (typeof row.email !== 'string' || row.email.length === 0
       || row.email.length > 320 || /[\u0000-\u001f\u007f]/.test(row.email)))
     || typeof row.fedramp !== 'boolean') throw new Error('Codex 登录凭据无效，请重新登录。');
-  const legacySubject = claims(row.access_token).sub;
+  const access = claims(row.access_token);
+  const profile = access['https://api.openai.com/profile'] as Record<string, unknown> | undefined;
+  const legacySubject = access.sub;
   const subject = row.subject ?? (typeof legacySubject === 'string' && legacySubject.length > 0 && legacySubject.length <= 512
     && !/[\u0000-\u001f\u007f]/.test(legacySubject) ? legacySubject : undefined);
   return {
@@ -39,7 +43,8 @@ export function parseCodexSession(value: unknown): CodexOAuthSession {
     ...(row.account_id ? { account_id: row.account_id as string } : {}),
     ...(subject ? { subject: subject as string } : {}),
     fedramp: row.fedramp,
-    ...(row.email ? { email: row.email as string } : {}),
+    ...displayProfile(row.name ?? access.name ?? profile?.name, row.email ?? access.email ?? profile?.email,
+      [row.access_token, row.refresh_token, row.account_id, subject]),
   };
 }
 
@@ -67,6 +72,7 @@ export function sessionFromTokenResponse(value: unknown, now = Date.now()): Code
     subject: identity.sub,
     fedramp: auth?.chatgpt_account_is_fedramp === true,
     email: identity.email,
+    name: identity.name,
   });
 }
 

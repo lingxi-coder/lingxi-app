@@ -45,7 +45,7 @@ function manager(storage: ReturnType<typeof store>, fetch: (body: any) => Promis
   return { tokens, errors, published, requests };
 }
 
-const fresh = { access_token: 'a1', refresh_token: 'r1', expires_at: seconds(NOW) + 3600, fedramp: false, email: 'user@example.com', account_id: 'acct' };
+const fresh = { access_token: 'a1', refresh_token: 'r1', expires_at: seconds(NOW) + 3600, fedramp: false, name: 'Test person', email: 'user@example.com', account_id: 'acct' };
 const expiring = { ...fresh, expires_at: seconds(NOW) + 60 };
 
 test('a fresh session is served without touching the network', async () => {
@@ -68,6 +68,7 @@ test('callers of an expiring session share one refresh, persisted before anyone 
   assert.equal(storage.value.refresh_token, 'r2');
   // Identity the token response left out is kept.
   assert.equal(storage.value.email, 'user@example.com');
+  assert.equal(storage.value.name, 'Test person');
   assert.equal(storage.value.account_id, 'acct');
 });
 

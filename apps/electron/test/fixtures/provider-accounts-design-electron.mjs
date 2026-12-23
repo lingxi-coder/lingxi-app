@@ -15,19 +15,22 @@ async function main() {
     const js = source => window.webContents.executeJavaScript(source);
     const deadline = Date.now() + 10000;
     while (!await js('window.accountDesign?.ready()')) { if (Date.now() > deadline) throw new Error('Fixture not ready'); await new Promise(resolve => setTimeout(resolve, 20)); }
+    await js('window.accountDesign.fiveAccounts(true)');
     if (process.env.LINGXI_DESIGN_SCREENSHOTS) {
       const { writeFile } = await import('node:fs/promises');
       const directory = process.env.LINGXI_DESIGN_SCREENSHOTS; await mkdir(directory, { recursive: true });
       const capture = async name => { await new Promise(resolve => setTimeout(resolve, 100)); await writeFile(join(directory, `${name}.png`), (await window.webContents.capturePage()).toPNG()); };
       await capture('accounts-light'); await js('window.accountDesign.show(true)'); await capture('accounts-dark');
       window.setSize(660, 900); await capture('accounts-narrow'); window.setSize(1024, 900);
-      await js('window.accountDesign.show(false)'); await js('window.accountDesign.open()'); await capture('add-account');
+      await js('window.accountDesign.show(false)');
+      await js('window.accountDesign.open()'); await capture('add-account');
       await js("document.querySelector('.pa-account-dialog[open] form footer button[type=button]').click()");
       await js('window.accountDesign.show(false, true)'); await capture('providers');
       await js('window.accountDesign.show(true, true)');
       window.setSize(545, 900); await capture('providers-narrow-dark'); window.setSize(1024, 900);
       await js('window.accountDesign.show(false)');
     }
+    await js('window.accountDesign.fiveAccounts(false)');
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     const dragWhileSaving = async (from, to, selector) => {
       await dragAccount(window.webContents, from, to, selector);
@@ -36,6 +39,7 @@ async function main() {
     const first = () => js("document.querySelector('.pa-name').value");
     await js('window.accountDesign.running(true)');
     await js('window.accountDesign.holdRefresh()');
+    const reads = await js('window.accountDesign.identityReads()');
     await dragWhileSaving(0, 1, '.pa-account-icon');
     if (await first() !== '备用 API') throw new Error('Old priority shown while saving');
     await js('window.accountDesign.finishReorder()');
@@ -57,6 +61,7 @@ async function main() {
     }
     await waitForAccountDrop(window.webContents);
     if (await first() !== '备用 API') throw new Error('Keyboard reorder failed');
+    if (await js('window.accountDesign.identityReads()') !== reads) throw new Error('Reordering repeated the profile lookup');
     await js('window.accountDesign.run()');
     await dragAccount(window.webContents, 2, 0);
     await waitForFixture(window.webContents, '!document.querySelector("button.pa-rank").disabled');

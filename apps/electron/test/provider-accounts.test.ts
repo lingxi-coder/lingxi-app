@@ -30,7 +30,7 @@ function broker() {
   } satisfies ProviderCredentialBroker & { values: Map<string, string>; writes: string[]; failWrites: boolean };
 }
 const fresh = { access_token: 'access-a', refresh_token: 'refresh-a', expires_at: NOW / 1000 + 3600, account_id: 'upstream-a', subject: 'user-a', fedramp: false };
-function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick<ConstructorParameters<typeof DesktopProviderAccounts>[0], 'queryLimits' | 'queryHistory' | 'accountHome' | 'providerDefinition' | 'configuredApiBinding'> = {}) {
+function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick<ConstructorParameters<typeof DesktopProviderAccounts>[0], 'identityFetch' | 'customProfiles' | 'queryLimits' | 'queryHistory' | 'accountHome' | 'providerDefinition' | 'configuredApiBinding'> = {}) {
   const storage = broker();
   const accountStorage = storage;
   let publishHook: (versions: readonly import('../src/main/provider-accounts').ProviderAccountCredentialVersion[]) => Promise<void> = async () => {};
@@ -855,4 +855,90 @@ test('team readiness shares scoped credential reads only within an active sessio
   assert.ok((await Promise.all([...callers,other,next])).every(Boolean));
   f.storage.values.delete(target);
   assert.equal(await check(),false);
+});
+
+test('only local settings receive the correct display identity for each of five OpenAI accounts', async t => {
+  const requests: string[] = [];
+  const f = fixture(undefined, undefined, {
+    customProfiles: async () => ({}),
+    identityFetch: async (url, options) => {
+      requests.push(String(url));
+      assert.equal(options?.redirect, 'error');
+      assert.equal(options?.credentials, 'omit');
+      const header = new Headers(options?.headers).get('authorization');
+      if (header === 'Bearer sk-restricted') return new Response('sk-restricted', { status: 403 });
+      if (header === 'Bearer sk-service') return Response.json({ object: 'service_account', name: 'Do not use' });
+      if (header !== 'Bearer sk-example') throw new Error('Unexpected key');
+      return Response.json({ object: 'user', name: 'Ari', email: 'ari@example.org', id: 'internal', orgs: { data: [{ title: 'An org' }] } });
+    },
+  });
+  t.after(() => f.service.dispose());
+  for (const [index, key] of [undefined, undefined, 'sk-example', 'sk-restricted', 'sk-service'].entries()) {
+    f.login = async () => ({ ...fresh, subject: 'person-' + index, account_id: 'workspace-' + index,
+      email: index === 0 ? 'lin@example.org' : 'sun@example.org', name: index === 0 ? '林云' : undefined });
+    await f.service.command({ action: 'add', expectedRevision: index, providerId: 'openai',
+      executionBindingId: key ? 'openai' : 'openai-chatgpt', authKind: key ? 'api_key' : 'oauth', displayName: 'OpenAI' }, key);
+  }
+  const directory = await f.service.snapshot();
+  const { storeScope, configRevision, accounts } = directory;
+  assert.deepEqual(await f.service.displayIdentities('openai', 'another', configRevision), []);
+  assert.deepEqual(await f.service.displayIdentities('openai', storeScope, 0), []);
+  assert.deepEqual(await f.service.displayIdentities('custom', storeScope, configRevision), []);
+  assert.equal(requests.length, 0);
+  const identities = await f.service.displayIdentities('openai', storeScope, configRevision);
+  assert.deepEqual(identities, [
+    { accountId: accounts[0].accountId, identityGeneration: 1, name: '林云', email: 'lin@example.org' },
+    { accountId: accounts[1].accountId, identityGeneration: 1, email: 'sun@example.org' },
+    { accountId: accounts[2].accountId, identityGeneration: 1, name: 'Ari', email: 'ari@example.org' },
+  ]);
+  assert.deepEqual(requests, Array(3).fill('https://api.openai.com/v1/me'));
+  assert.doesNotMatch(JSON.stringify(directory), /@example|林云|Ari|sk-example/);
+  assert.doesNotMatch(JSON.stringify(identities), /person-|workspace-|sk-|access-a|refresh-a|credential|secretRef/);
+  assert.doesNotMatch(JSON.stringify(runtimeAccountCredential(JSON.parse(f.storage.values.get(accounts[0].credentialRef.secretRef)!))), /@example|林云/);
+});
+
+test('identity lookup never sends overridden, disabled, mismatched or pending credentials', async t => {
+  let calls = 0;
+  let custom = true;
+  const f = fixture(undefined, undefined, { customProfiles: async () => custom ? { openai: {} } : {},
+    identityFetch: async () => { calls++; return Response.json({ object: 'user', name: 'Sam' }); } });
+  t.after(() => f.service.dispose());
+  const { storeScope, accounts: [account] } = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-secret');
+  const read = (revision = 1) => f.service.displayIdentities('openai', storeScope, revision);
+  assert.deepEqual(await read(), []);
+  custom = false;
+  const ref = account.credentialRef.secretRef;
+  f.storage.values.set(ref + '.mutation', 'pending');
+  assert.deepEqual(await read(), []);
+  f.storage.values.delete(ref + '.mutation');
+  const grant = f.storage.values.get(ref)!;
+  f.storage.values.set(ref, JSON.stringify({ ...JSON.parse(grant), identity_generation: 4 }));
+  assert.deepEqual(await read(), []);
+  f.storage.values.set(ref, grant);
+  await f.service.command({ action: 'enable', expectedRevision: 1, accountId: account.accountId, enabled: false });
+  assert.deepEqual(await read(2), []);
+  assert.equal(calls, 0);
+});
+
+test('late profile replies are discarded after a credential replacement and error bodies stay private', async t => {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const f = fixture(undefined, undefined, { customProfiles: async () => undefined,
+    identityFetch: async (_url, init) => {
+      if (new Headers(init?.headers).get('authorization') === 'Bearer sk-old') {
+        started.resolve();
+        await release.promise;
+        return Response.json({ object: 'user', name: 'Previous owner' });
+      }
+      throw new Error('sk-new should never be exposed');
+    } });
+  t.after(() => f.service.dispose());
+  const initial = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-old');
+  const reading = f.service.displayIdentities('openai', initial.storeScope, 1);
+  await started.promise;
+  const updated = await f.service.command({ action: 'reconnect', expectedRevision: 1, accountId: initial.accounts[0].accountId }, 'sk-new');
+  release.resolve();
+  assert.deepEqual(await reading, []);
+  assert.deepEqual(await f.service.displayIdentities('openai', updated.storeScope, updated.configRevision), []);
 });

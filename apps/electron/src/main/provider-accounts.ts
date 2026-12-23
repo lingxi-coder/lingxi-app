@@ -1,10 +1,11 @@
+import { readKeyProfile } from './provider-identity.js';
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
 import type { ProviderHistory, ReportQuery, UsageAccountKey, UsageReport } from '../../../../packages/usage/model.js';
 import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply } from './provider-usage.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot } from '../shared/providerAccounts.js';
+import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity } from '../shared/providerAccounts.js';
 import { builtinAccountGroup, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
@@ -261,6 +262,7 @@ export class DesktopProviderAccounts {
     providerDefinition?: (bindingId: string) => ProviderDefinition | undefined;
     accountHome?: () => Promise<string>;
     customProfiles?: () => Promise<unknown>;
+    identityFetch?: typeof fetch;
     queryHistory?: (query: ReportQuery) => Promise<ProviderHistory>;
     queryLimits?: (grant: { accessToken: string; organizationId?: string; fedramp: boolean }) => Promise<ProviderLimitsReply>;
     withAccountMutationLock?: <T>(reference: string, operation: () => Promise<T>) => Promise<T>;
@@ -293,6 +295,54 @@ export class DesktopProviderAccounts {
     this.disposePromise = Promise.allSettled([...this.pending]).then(() => this.options.tokens.dispose());
     return this.disposePromise;
   }
+
+  // Settings-only projection. Never take a broker slot or URL from IPC, and
+  // never put identity metadata in bootstrap, remote or runtime snapshots.
+  async displayIdentities(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]> {
+    const directory = this.latestSnapshot;
+    if (this.closing || !directory || directory.storeScope !== scope || directory.configRevision !== revision
+      || (providerId !== 'openai' && providerId !== 'github-copilot')) return [];
+    const candidates = directory.accounts.filter(a => a.providerId === providerId
+      && a.credentialRef.storeScope === scope && a.credentialRef.secretRef === `acct.${a.accountId}`);
+    const fetcher = this.options.identityFetch;
+    const canQuery = async () => {
+      if (!fetcher || !this.options.customProfiles) return false;
+      const builtin = providerById(providerId);
+      const definition = this.options.providerDefinition?.(providerId) ?? builtin;
+      if (!builtin || definition?.defaultApiBase.replace(/\/$/, '') !== builtin.defaultApiBase) return false;
+      const profiles = await this.options.customProfiles();
+      return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
+    };
+    let official: Promise<boolean> | undefined;
+    return this.track(Promise.all(candidates.map(async (account): Promise<ProviderDisplayIdentity[]> => {
+      const { accountId, identityGeneration, executionBindingId, authKind } = account;
+      const ref = account.credentialRef.secretRef;
+      try {
+        if (authKind === 'oauth') {
+          if (providerId !== 'openai' || executionBindingId !== CODEX_PROVIDER_ID || await this.options.tokens.hasPendingCommit(ref)) return [];
+        } else if (!account.enabled || executionBindingId !== providerId || !(await (official ??= canQuery()))) {
+          return [];
+        }
+        if (await this.options.broker.resolve(`${ref}.mutation`)) return [];
+        const value = await this.options.broker.resolve(ref);
+        if (!value) return [];
+        const record = parseStoredCredential(value);
+        if (record.identity_generation !== identityGeneration || record.kind.kind !== authKind) return [];
+        if (record.kind.kind === 'oauth') {
+          const { name, email } = parseCodexSession(record.kind);
+          return name || email ? [{ accountId, identityGeneration, ...(name && { name }), ...(email && { email }) }] : [];
+        }
+        if (!fetcher || this.closing || this.latestSnapshot?.storeScope !== scope || this.latestSnapshot.configRevision !== revision) return [];
+        const profile = await readKeyProfile(providerId, record.kind.key, fetcher);
+        return profile.name || profile.email || profile.login ? [{ accountId, identityGeneration, ...profile }] : [];
+      } catch {
+        // A locked slot or restricted key must never fail another row or echo a response.
+        return [];
+      }
+    })).then(rows => !this.closing && this.latestSnapshot?.storeScope === scope && this.latestSnapshot.configRevision === revision
+      ? rows.flat() : []));
+  }
+
   async snapshot(): Promise<ProviderAccountSnapshot> {
     let snapshot = await this.options.registry({ action: 'list', expectedRevision: 0 });
     // There are no credential references to check or reconcile in this

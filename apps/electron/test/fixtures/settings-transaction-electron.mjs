@@ -22,6 +22,26 @@ async function waitFor(webContents, expression, timeout = 8000) {
 
 async function runCloseScenario(webContents) {
   await waitFor(webContents, `Boolean(document.querySelector('[data-testid^="provider-account-test-"]'))`);
+  const checkInsets = async selector => {
+    const ok = await webContents.executeJavaScript(`(() => {
+      const inner = document.querySelector('.settings-content-inner');
+      const header = document.querySelector('${selector}').getBoundingClientRect();
+      const scroll = inner.closest('.settings-content-scroll');
+      const bounds = scroll.getBoundingClientRect();
+      const style = getComputedStyle(inner);
+      return header.top === bounds.top + parseFloat(style.paddingTop) &&
+        header.left === bounds.left + parseFloat(style.paddingLeft) &&
+        Math.abs(bounds.left + scroll.clientWidth - header.right - parseFloat(style.paddingRight)) < 1;
+    })()`);
+    if (!ok) throw new Error('Unexpected shared padding for ' + selector);
+  };
+  await webContents.executeJavaScript("document.querySelector('.settings-provider-back').click()");
+  await waitFor(webContents, 'Boolean(document.querySelector(".provider-directory-intro"))');
+  await checkInsets('.provider-directory-intro');
+  await webContents.executeJavaScript(`document.querySelector('.settings-content-scroll').scrollTo(0, 180);
+    document.querySelector('[data-testid="provider-list-item-anthropic"]').click()`);
+  await waitFor(webContents, 'Boolean(document.querySelector("button.pa-rank"))');
+  await checkInsets('.provider-settings-content');
   await webContents.executeJavaScript("document.querySelector('button.pa-rank').focus()");
   const key = keyCode => {
     webContents.sendInputEvent({ type: 'keyDown', keyCode });

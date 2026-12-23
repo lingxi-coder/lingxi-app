@@ -98,7 +98,17 @@ export const CH_USAGE_REPORT = 'lingxi:usage:report';
 export const CH_USAGE_WEEK = 'lingxi:usage:account-week';
 export const CH_USAGE_QUERY = 'lingxi:usage:query';
 export const CH_USAGE_SYNC = 'lingxi:usage:sync';
+// Desktop settings only. Not part of the shared account directory or runtime launch.
+export interface ProviderDisplayIdentity {
+  accountId: string;
+  identityGeneration: number;
+  name?: string;
+  email?: string;
+  login?: string;
+}
+export const CH_PROVIDER_IDENTITIES = 'lingxi:provider-accounts:display-identities';
 export interface ProviderAccountsApi {
+  displayIdentities?(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]>;
   accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
   onDailyUsageChanged?(callback: () => void): () => void;
   dailyUsage?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').ProviderDay[]>;

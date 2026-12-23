@@ -6,7 +6,7 @@ import { useI18n } from '../../../i18n/useI18n';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { AccountUsageRowDto } from '@lingxi/bridge-client';
 import { accountUsageByAccount, formatSessionTokens, formatSessionUsd, sessionUsageFromIndex, type AccountSessionUsage } from '../../../../shared/accountUsage';
-import type { ProviderAccountCommand, ProviderAccountHealth, ProviderAccountRouting, ProviderAccountsApi, ProviderAccountSnapshot } from '../../../../shared/providerAccounts';
+import type { ProviderAccountCommand, ProviderAccountHealth, ProviderAccountRouting, ProviderAccountsApi, ProviderAccountSnapshot, ProviderDisplayIdentity, ProviderAccountMetadata } from '../../../../shared/providerAccounts';
 import { logicalProviderId, orderedProviderAccounts } from '../../../../shared/providerAccounts';
 import type { ProviderDefinition } from '../../../../shared/providers';
 import { useT } from '../../../theme/ThemeContext';
@@ -42,8 +42,8 @@ const accountPointer = PointerSensor.configure({
   activationConstraints: [new PointerActivationConstraints.Distance({ value: dragThreshold })],
 });
 
-function AccountRow({ account, index, locked, single, sortable, onTest, children }: {
-  account: ProviderAccountSnapshot['accounts'][number]; index: number; locked: boolean; single: boolean; sortable: boolean; onTest: () => void; children: ReactNode;
+function AccountRow({ account, title, index, locked, single, sortable, onTest, children }: {
+  account: ProviderAccountMetadata; title: string; index: number; locked: boolean; single: boolean; sortable: boolean; onTest: () => void; children: ReactNode;
 }) {
   const { ref, handleRef, isDragging } = useSortable({
     id: account.accountId, index, disabled: !sortable,
@@ -59,7 +59,7 @@ function AccountRow({ account, index, locked, single, sortable, onTest, children
     window.removeEventListener('scroll', cancelPress, true);
   }, []);
   useEffect(() => cancelPress, [cancelPress, locked, isDragging, account.configRevision]);
-  const label = `${tr('provider_accounts_priority')} ${index + 1} · ${account.displayName}`;
+  const label = `${tr('provider_accounts_priority')} ${index + 1} · ${title}`;
   return <article ref={ref} className="pa-account" data-enabled={account.enabled} data-sortable={sortable} data-dragging={isDragging}
     onPointerDown={event => {
       cancelPress();
@@ -109,12 +109,18 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   const [syncWarning, setSyncWarning] = useState<string>();
   const [routing, setRouting] = useState<ProviderAccountRouting>();
   const [snapshot, setSnapshot] = useState<ProviderAccountSnapshot>();
+  const [identities, setIdentities] = useState<{ key: string; rows: ProviderDisplayIdentity[] }>();
+  const [identityRefresh, setIdentityRefresh] = useState(0);
+  const [editingAlias, setEditingAlias] = useState<string>();
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
-  const [replacementId, setReplacementId] = useState<string>();
+  const [target, setTarget] = useState<{
+    action: 'remove' | 'reconnect'; scope: string; accountId: string; identityGeneration: number;
+  }>();
+  const replacementId = target?.action === 'reconnect' ? target.accountId : undefined;
+  const removalId = target?.action === 'remove' ? target.accountId : undefined;
   const [formOpen, setFormOpen] = useState(false);
   const [authKind, setAuthKind] = useState<'api_key' | 'oauth'>('api_key');
-  const [removalId, setRemovalId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const [pending, setPending] = useState<{ action: string; accountId?: string; accountIds?: string[] }>();
@@ -129,11 +135,13 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   const addButton = useRef<HTMLButtonElement>(null);
   // A read started before a command must never replace its newer result.
   const refreshId = useRef(0);
-  const refresh = useCallback(() => {
+  const refresh = useCallback((reloadIdentity = false) => {
     if (busyRef.current) return;
     const id = ++refreshId.current;
     void api.snapshot().then(value => {
-      if (refreshId.current === id) setSnapshot(value);
+      if (refreshId.current !== id) return;
+      setSnapshot(value);
+      if (reloadIdentity) setIdentityRefresh(n => n + 1);
     }).catch(() => {
       if (refreshId.current === id) setError(tr('provider_accounts_status_error'));
     });
@@ -151,6 +159,49 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     else confirmation.current?.close();
   }, [removalId]);
   const accounts = snapshot ? orderedProviderAccounts(snapshot, provider.id) : [];
+  const scope = snapshot?.storeScope;
+  const revision = snapshot?.configRevision;
+  const identityProvider = logicalProviderId(provider.id);
+  // Renaming and reordering advance the directory revision but do not
+  // change who owns a credential. Avoid new profile requests on those edits.
+  const identityKey = JSON.stringify([scope, identityProvider, identityRefresh,
+    accounts.map(a => [a.accountId, a.identityGeneration, a.enabled, a.executionBindingId]).sort()]);
+  useEffect(() => {
+    if (identities?.key === identityKey || !accounts.length || !api.displayIdentities || !scope || revision === undefined ||
+      (identityProvider !== 'openai' && identityProvider !== 'github-copilot')) return;
+    let cancelled = false;
+    void api.displayIdentities(identityProvider, scope, revision).then(rows => {
+      if (!cancelled) setIdentities({ key: identityKey, rows });
+    }).catch(() => { if (!cancelled) setIdentities(undefined); });
+    return () => { cancelled = true; };
+  }, [api, identityProvider, scope, revision, identityKey, identities?.key, accounts.length]);
+  function identityFor(account: ProviderAccountMetadata) {
+    if (identities?.key !== identityKey || account.providerId !== identityProvider) return;
+    return identities.rows.find(row => row.accountId === account.accountId && row.identityGeneration === account.identityGeneration);
+  }
+  function authLabel(account: ProviderAccountMetadata) {
+    return account.authKind === 'oauth' ? tr('provider_accounts_subscription') : tr('provider_accounts_key');
+  }
+  function isGeneric(account: ProviderAccountMetadata) {
+    return account.displayName === provider.label || account.displayName === provider.id;
+  }
+  function accountTitle(account: ProviderAccountMetadata) {
+    const profile = identityFor(account);
+    const contact = profile?.email || profile?.login;
+    return [profile?.name, contact, !isGeneric(account) && account.displayName]
+      .filter((value, index, all) => value && all.indexOf(value) === index).join(' · ') || authLabel(account);
+  }
+  function selectTarget(action: 'remove' | 'reconnect', account?: ProviderAccountMetadata) {
+    setTarget(account && scope ? { action, scope, accountId: account.accountId, identityGeneration: account.identityGeneration } : undefined);
+  }
+  // A background refresh may replace the credential while a dialog is open.
+  const selected = target && target.scope === scope ? accounts.find(row =>
+    row.accountId === target.accountId && row.identityGeneration === target.identityGeneration) : undefined;
+  const targetLabel = selected && `${tr('provider_accounts_priority')} ${accounts.indexOf(selected) + 1} · ${accountTitle(selected)}`;
+  useEffect(() => {
+    if (!target || selected || busy) return;
+    setTarget(undefined); setFormOpen(false); setKey(''); setName(''); setError(undefined);
+  }, [target, selected, busy]);
   // Keep the dropped order visible until the registry returns the committed snapshot.
   const priorities = pending?.accountIds;
   if (priorities) accounts.sort((a, b) => priorities.indexOf(a.accountId) - priorities.indexOf(b.accountId));
@@ -167,7 +218,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   const locked = busy || running || !snapshot;
   const supportsKey = provider.authMethods.includes('api_key') || provider.authMethods.includes('token');
   const supportsOAuth = provider.authMethods.includes('oauth');
-  const showForm = Boolean(snapshot) && provider.available && formOpen;
+  const showForm = Boolean(snapshot) && provider.available && formOpen && (!replacementId || Boolean(selected));
   const offerCloudSync = cloudSyncable && signedIn && authKind === 'api_key';
   useEffect(() => {
     if (!showForm) {
@@ -192,7 +243,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
       if (generation.current !== current) return;
       setSnapshot(next);
       if (command.action === 'add' || command.action === 'reconnect') {
-        setKey(''); setName(''); setReplacementId(undefined); setFormOpen(false);
+        setKey(''); setName(''); setTarget(undefined); setFormOpen(false);
         setNotice(tr(next.cloudSync ? 'provider_vault_syncing' : 'provider_accounts_connected'));
         // The key is saved here and the account is usable now; the cloud sync reports on its own.
         if (next.cloudSync) void vaultSyncResult(next.cloudSync.syncId).then(result => {
@@ -203,7 +254,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
         await onConfigured?.();
       }
       if (command.action === 'set_additional_openai_models') await onModelsChanged?.();
-      if (command.action === 'remove') setRemovalId(undefined);
+      if (command.action === 'remove') setTarget(undefined);
       if (command.action === 'test') setNotice(tr('provider_accounts_test_success'));
     } catch (cause) {
       if (generation.current === current) {
@@ -218,11 +269,11 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   };
   const closeForm = () => {
     if (busy) return;
-    setFormOpen(false); setKey(''); setName(''); setReplacementId(undefined); setError(undefined);
+    setFormOpen(false); setKey(''); setName(''); setTarget(undefined); setError(undefined);
   };
   const openForm = (accountId?: string) => {
     const existing = accounts.find(account => account.accountId === accountId);
-    setReplacementId(accountId); setName(existing?.displayName ?? ''); setKey(''); setError(undefined);
+    selectTarget('reconnect', existing); setName(existing?.displayName ?? ''); setKey(''); setError(undefined);
     setAuthKind(existing?.authKind ?? (supportsOAuth ? 'oauth' : 'api_key')); setFormOpen(true);
   };
   const move = (from: number, to: number) => {
@@ -252,7 +303,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
         </ProviderInfo>
       </div>
       <div className="pa-toolbar">
-        <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); refresh(); }}><Icon name="refresh" size={16} /></button>
+        <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); refresh(true); }}><Icon name="refresh" size={16} /></button>
         {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={busy || !snapshot} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
       </div>
     </header>
@@ -269,14 +320,26 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
         : accounts.map((account, index) => {
           const health = healthByAccount.get(`${account.accountId}:${account.identityGeneration}`);
           const testing = pending?.action === 'test' && pending.accountId === account.accountId;
+          const profile = identityFor(account);
+          const contact = profile?.email || profile?.login;
+          const primary = profile?.name || contact;
+          const title = accountTitle(account);
+          const generic = isGeneric(account);
+          const heading = primary || (generic ? authLabel(account) : undefined);
+          const editing = editingAlias === account.accountId;
           const testConnection = () => void perform({ action: 'test', accountId: account.accountId });
-          return <AccountRow key={account.accountId} account={account} index={index} locked={locked} single={accounts.length === 1} sortable={sortable} onTest={testConnection}>
+          return <AccountRow key={account.accountId} account={account} title={title} index={index} locked={locked} single={accounts.length === 1} sortable={sortable} onTest={testConnection}>
             <ProviderBrandIcon provider={provider} className="pa-account-icon" />
             <div className="pa-account-copy">
-              <input className="pa-name" aria-label={tr('provider_accounts_row_name', index + 1)} key={`${account.accountId}:${account.configRevision}`} defaultValue={account.displayName} disabled={locked} maxLength={128}
+              {heading && <div className="pa-identity">
+                <strong dir="auto">{heading}</strong>
+                {contact && contact !== primary && <span dir="auto">{contact}</span>}
+              </div>}
+              <input className="pa-name" hidden={!editing && (generic || account.displayName === primary || account.displayName === contact)}
+                autoFocus={editing} aria-label={tr('provider_accounts_row_name', index + 1)} key={`${account.accountId}:${account.configRevision}:${editing}`} defaultValue={account.displayName} onFocus={event => { if (editing) event.currentTarget.select(); }} disabled={locked} maxLength={128}
                 onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.currentTarget.value = account.displayName; event.currentTarget.blur(); event.stopPropagation(); } }}
-                onBlur={event => { const displayName = event.currentTarget.value.trim(); if (!displayName) event.currentTarget.value = account.displayName; else if (displayName !== account.displayName) void perform({ action: 'update', accountId: account.accountId, displayName }); }} />
-              <div className="pa-meta"><span>{account.authKind === 'oauth' ? tr('provider_accounts_subscription') : tr('provider_accounts_key')}</span>
+                onBlur={event => { if (editing) setEditingAlias(undefined); const displayName = event.currentTarget.value.trim(); if (!displayName) event.currentTarget.value = account.displayName; else if (displayName !== account.displayName) void perform({ action: 'update', accountId: account.accountId, displayName }); }} />
+              <div className="pa-meta">{(primary || !generic) && <span>{authLabel(account)}</span>}
                 <span className="pa-health" data-status={testing ? undefined : health?.status} role="status">
                   {testing ? <><span className="pa-spinner" />{tr('provider_accounts_testing')}</> : <><i />{providerAccountHealthLabel(health)}</>}
                 </span>
@@ -298,13 +361,14 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
               {routing?.selectedAccountId === account.accountId && routing.identityGeneration === account.identityGeneration && <p className="pa-caption">{tr('provider_accounts_last_used', routing.model, routing.attempt)}</p>}
             </div>
             <div className="pa-account-actions">
-              <label className="pa-switch"><input type="checkbox" role="switch" aria-label={`${tr(account.enabled ? 'provider_accounts_disable' : 'provider_accounts_enable')} ${account.displayName}`} checked={account.enabled} disabled={locked} onChange={() => void perform({ action: 'enable', accountId: account.accountId, enabled: !account.enabled })} /><span /></label>
+              <label className="pa-switch"><input type="checkbox" role="switch" aria-label={`${tr(account.enabled ? 'provider_accounts_disable' : 'provider_accounts_enable')} ${title}`} checked={account.enabled} disabled={locked} onChange={() => void perform({ action: 'enable', accountId: account.accountId, enabled: !account.enabled })} /><span /></label>
               <details className="pa-more" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }} onKeyDown={event => { if (event.key === 'Escape') { closeMenu(event.currentTarget); event.stopPropagation(); } }}>
-                <summary className="pa-icon-button" aria-label={tr('provider_accounts_more', account.displayName)}><Icon name="more" /></summary>
+                <summary className="pa-icon-button" aria-label={tr('provider_accounts_more', title)}><Icon name="more" /></summary>
                 <div className="pa-menu">
                   <button data-testid={`provider-account-test-${account.accountId}`} disabled={locked} onClick={event => menuAction(event.currentTarget, testConnection)}>{tr('provider_accounts_test')}</button>
+                  <button className="pa-rename" disabled={locked} onClick={event => menuAction(event.currentTarget, () => setEditingAlias(account.accountId))}>{tr('desktop_rename')}</button>
                   <button disabled={locked} onClick={event => menuAction(event.currentTarget, () => openForm(account.accountId))}>{tr('provider_accounts_reconnect')}</button>
-                  <button className="pa-destructive" disabled={locked} onClick={event => menuAction(event.currentTarget, () => { setError(undefined); setRemovalId(account.accountId); })}>{tr('provider_accounts_remove')}</button>
+                  <button className="pa-destructive" disabled={locked} onClick={event => menuAction(event.currentTarget, () => { setError(undefined); selectTarget('remove', account); })}>{tr('provider_accounts_remove')}</button>
                 </div>
               </details>
             </div>
@@ -316,7 +380,9 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     <ProviderFeedback error={showForm || removalId ? undefined : [error, syncWarning].filter(Boolean).join('\n')} notice={showForm || removalId ? undefined : notice} />
     <dialog ref={accountDialog} className="pa-dialog pa-account-dialog" aria-labelledby="pa-form-title" onCancel={event => { event.preventDefault(); if (busy && oauthBusy) cancelLogin(); else closeForm(); }}>
     {showForm && <form ref={form} aria-labelledby="pa-form-title" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (busy && oauthBusy) cancelLogin(); else closeForm(); } }} onSubmit={event => { event.preventDefault(); if (!locked && (authKind === 'oauth' || key.trim())) { setFormOpen(true); void perform({ action: replacementId ? 'reconnect' : 'add', accountId: replacementId, providerId: logicalProviderId(provider.id), displayName: name.trim() || provider.label, authKind, executionBindingId: authKind === 'oauth' ? 'openai-chatgpt' : logicalProviderId(provider.id), ...(offerCloudSync && cloudSync ? { cloudSync: true } : {}) }, authKind === 'api_key' ? key : undefined); } }}>
-        <header><h3 id="pa-form-title">{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_replace' : 'provider_accounts_add')}</h3></header>
+        <header><h3 id="pa-form-title">{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_replace' : 'provider_accounts_add')}</h3>
+          {replacementId && <p>{targetLabel}</p>}
+        </header>
         {supportsKey && supportsOAuth && !replacementId && <div className="pa-segment" aria-label={tr('provider_accounts_method')}><button type="button" aria-pressed={authKind === 'oauth'} disabled={busy} onClick={() => setAuthKind('oauth')}>ChatGPT</button><button type="button" aria-pressed={authKind === 'api_key'} disabled={busy} onClick={() => setAuthKind('api_key')}>{tr('provider_accounts_key')}</button></div>}
 
         {authKind === 'api_key' && <label className="pa-field">{tr('provider_accounts_key')}<input type="password" autoComplete="new-password" value={key} onChange={event => setKey(event.target.value)} disabled={busy} required /></label>}
@@ -332,6 +398,6 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
         <footer>{(accounts.length > 0 || formOpen || (busy && oauthBusy)) && <button type="button" className="pa-button" disabled={busy && !oauthBusy} onClick={() => busy && oauthBusy ? cancelLogin() : closeForm()}>{tr(busy && oauthBusy ? 'provider_accounts_cancel_login' : 'provider_accounts_cancel')}</button>}<button type="submit" className="pa-button pa-primary" disabled={locked || (authKind === 'api_key' && !key.trim())}>{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_save' : authKind === 'oauth' ? 'provider_accounts_add_oauth' : 'provider_accounts_add_key')}</button></footer>
     </form>}
     </dialog>
-    <dialog ref={confirmation} className="pa-dialog" aria-labelledby="pa-remove-title" onCancel={event => { event.preventDefault(); if (!busy) { setError(undefined); setRemovalId(undefined); } }} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}><h3 id="pa-remove-title">{tr('provider_accounts_remove')} {accounts.find(account => account.accountId === removalId)?.displayName}?</h3><p className="pa-dialog-note">{tr('provider_accounts_remove_hint')}</p>{error && <p className="pa-feedback pa-error" role="alert">{error}</p>}<footer><button className="pa-button" disabled={busy} onClick={() => { setError(undefined); setRemovalId(undefined); }}>{tr('provider_accounts_cancel')}</button><button className="pa-button pa-danger-button" disabled={locked} onClick={() => removalId && void perform({ action: 'remove', accountId: removalId })}>{tr('provider_accounts_remove')}</button></footer></dialog>
+    <dialog ref={confirmation} className="pa-dialog" aria-labelledby="pa-remove-title" onCancel={event => { event.preventDefault(); if (!busy) { setError(undefined); setTarget(undefined); } }} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}><h3 id="pa-remove-title">{tr('provider_accounts_remove')} {targetLabel}?</h3><p className="pa-dialog-note">{tr('provider_accounts_remove_hint')}</p>{error && <p className="pa-feedback pa-error" role="alert">{error}</p>}<footer><button className="pa-button" disabled={busy} onClick={() => { setError(undefined); setTarget(undefined); }}>{tr('provider_accounts_cancel')}</button><button className="pa-button pa-danger-button" disabled={locked || !selected} onClick={() => removalId && selected && void perform({ action: 'remove', accountId: removalId })}>{tr('provider_accounts_remove')}</button></footer></dialog>
   </section>;
 }

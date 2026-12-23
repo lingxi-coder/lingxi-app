@@ -15,7 +15,7 @@ import {
 } from '../src/main/host';
 import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
-import { CH_PROVIDER_ACCOUNTS } from '../src/shared/providerAccounts';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_IDENTITIES } from '../src/shared/providerAccounts';
 import { CH_PROJECT_OPEN } from '../src/shared/conversationSpaces';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 
@@ -1077,6 +1077,30 @@ test('bootstrap returns while an account status read is pending and shares the b
     assert.deepEqual(first.providerAccountSnapshot, accountSnapshot);
     assert.equal(second.revision, first.revision + 1);
   } finally { status.resolve(); await (host as any).brokerStatusRefresh; host.dispose(); }
+});
+
+test('display identities require a trusted local main frame and are detached on disposal', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const ipc = {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
+    removeHandler: (channel: string) => handlers.delete(channel),
+  };
+  const settings = { conversationSpaces: fakeConversationSpaces(), getPublic: () => ({}) };
+  const bridge = { registerIpc() {}, registerWindow() {}, runtimeSummaries: [] };
+  const host = new HostController(settings as any, bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
+  const calls: unknown[] = [];
+  host.attachProviderAccounts({ displayIdentities: async (...args: unknown[]) => { calls.push(args); return []; }, cancel() {} } as any);
+  const frame = { url: 'http://127.0.0.1:4242' };
+  const sender = { mainFrame: frame, isDestroyed: () => false, once() {}, removeListener() {} };
+  try {
+    host.registerWindow(sender as any, frame.url);
+    host.registerIpc();
+    const invoke = handlers.get(CH_PROVIDER_IDENTITIES)!;
+    assert.throws(() => invoke({ sender, senderFrame: { ...frame } }, 'openai', 'scope', 4), /unauthorized/);
+    await invoke({ sender, senderFrame: frame }, 'openai', 'scope', 4);
+    assert.deepEqual(calls, [['openai', 'scope', 4]]);
+  } finally { host.dispose(); }
+  assert.equal(handlers.has(CH_PROVIDER_IDENTITIES), false);
 });
 
 test('a live turn allows account priority changes while protecting credential edits', async () => {

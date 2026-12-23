@@ -85,8 +85,18 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     assert(!document.querySelector(`${usageInfo}:popover-open`), 'Usage guidance can be closed');
     const openaiMark = getComputedStyle(document.querySelector('.pa-account-icon .provider-brand-mask')!).maskImage;
     assert(openaiMark.startsWith('url('), 'OpenAI account uses a bundled brand mask');
+    assert(!document.querySelector('.pa-usage'), 'Missing account usage never shows fake zero totals');
+    bridge.cost = { by_account: state.accounts.map((account, index) => ({
+      attribution: { provider_id: account.providerId, account_id: account.accountId,
+        identity_generation: account.identityGeneration, auth_kind: account.authKind },
+      model: 'model-a', input_tokens: 101 + index, output_tokens: 30 + index, cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0, reasoning_tokens: 0, web_search_requests: 0, total_nano_usd: 500000000, request_count: 3,
+    })) };
     bridge.running = true;
     await (window as any).accountDesign.show(true);
+    const restored = Array.from(document.querySelectorAll('.pa-usage > p:first-child'), node => node.textContent);
+    assert(restored.length === 2 && restored[0]?.includes('102') && restored[0]?.includes('31') &&
+      restored[1]?.includes('101') && restored[1]?.includes('30'), 'Restored usage follows account identity after reordering');
     click('.pa-toolbar .pa-primary');
     await until(() => Boolean(document.querySelector('.pa-account-dialog[open] [role=status]')));
     assert(document.activeElement?.matches('.pa-segment [aria-pressed=true]'), 'Locked form focuses the current method');

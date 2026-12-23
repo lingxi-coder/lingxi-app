@@ -1435,12 +1435,28 @@ impl EngineCommandRouter {
     ) {
         let _ = self.refresh_media_cloud_audio_binding().await;
         let mode = self.handle.conversation_mode().await;
+        // Resume clears client cost state. The last response's context usage and
+        // the status totals cannot reconstruct the cumulative account breakdown.
+        let cost = self.handle.snapshot_cost().await;
         sink.emit(ClientEvent::SessionResumed {
             session_id: uuid.to_string(),
             mode: lower_conversation_mode(mode.mode),
             messages,
         })
         .await;
+        if cost.session_id.as_uuid() == uuid && !cost.by_account.is_empty() {
+            let cost = client::adapter::lowering::lower_cost_snapshot(&cost);
+            sink.emit(ClientEvent::CostUpdate {
+                total_usd: cost.total_usd,
+                input_tokens: cost.input_tokens,
+                output_tokens: cost.output_tokens,
+                api_calls: cost.api_calls,
+                session_duration_secs: cost.session_duration_secs,
+                formatted: cost.formatted,
+                by_account: cost.by_account,
+            })
+            .await;
+        }
         if let Some(usage) = restored_usage {
             sink.emit(client::adapter::lowering::lower_current_usage(usage))
                 .await;

@@ -20,12 +20,17 @@ def payload(text, tools=(), result=None):
 class AgentTests(unittest.TestCase):
     def test_photo_requires_the_approved_jpeg_in_the_current_user_turn(self):
         image = Path(__file__).resolve().parents[2] / "fixtures/local-apps/v2/agent/public-apple.jpg"
-        url = "data:image/jpeg;base64," + base64.b64encode(image.read_bytes()).decode()
+        original = image.read_bytes()
+        url = "data:image/jpeg;base64," + base64.b64encode(original).decode()
+        # An otherwise identical JPEG with a changed metadata byte is not approved.
+        changed = original.replace(b"NIKON", b"nIKON", 1)
+        self.assertNotEqual(original, changed)
+        changed_url = "data:image/jpeg;base64," + base64.b64encode(changed).decode()
         text = {"type": "text", "text": PHOTO_PROMPT}
         jpeg = {"type": "image_url", "image_url": {"url": url}}
         tools = ["StructuredOutput"]
         self.assertIsNone(agent_reply(payload([text, jpeg])))
-        for value in ("https://example.invalid/photo.jpg", url.replace("jpeg", "png"),
+        for value in (changed_url, "https://example.invalid/photo.jpg", url.replace("jpeg", "png"),
                       "data:image/jpeg;base64,!", "data:image/jpeg;base64,AA=="):
             wrong = {"type": "image_url", "image_url": {"url": value}}
             self.assertIsNone(agent_reply(payload([text, wrong], tools)))

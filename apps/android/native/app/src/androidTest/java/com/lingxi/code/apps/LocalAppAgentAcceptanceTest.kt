@@ -1811,11 +1811,14 @@ class LocalAppAgentAcceptanceTest {
                 await import('/__local_app_sdk.js');
                 phase='S';
                 bootstrap.globals={localApp:typeof window.localApp,bridge:typeof window.__lingxiLocalAppBridge,agui:typeof window.LingxiLocalAppAGUI,configuration:typeof window.__LINGXI_APP_CONFIGURATION__};
-                const bytes=Uint8Array.from(atob($quotedImage),c=>c.charCodeAt(0));
+                const originalBase64=$quotedImage;
+                const bytes=Uint8Array.from(atob(originalBase64),c=>c.charCodeAt(0));
                 const file=new File([bytes],'acceptance-photo.jpg',{type:'image/jpeg'});
                 const part=await localApp.agent.file(file);
                 phase='F';
+                // The SDK must preserve the file. Only the Runtime budgets it for the model.
                 if(part.type!=='image'||part.source?.type!=='data'||part.source?.mimeType!=='image/jpeg'||
+                   part.source.value!==originalBase64||
                    part.metadata?.['com.lingxi.localApp']?.filename!=='acceptance-photo.jpg'){
                   throw new Error('Invalid AG-UI File ContentPart.');
                 }

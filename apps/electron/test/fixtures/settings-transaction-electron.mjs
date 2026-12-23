@@ -1,4 +1,6 @@
 import { app, BrowserWindow } from 'electron';
+import { configureFixtureWindow } from './electron-test-environment.mjs';
+import { dragAccount, waitForAccountDrop } from './provider-account-drag.mjs';
 
 const url = process.argv.find((argument) => argument.startsWith('http://') || argument.startsWith('https://'));
 if (!url) throw new Error('fixture URL is required');
@@ -28,20 +30,11 @@ async function runCloseScenario(webContents) {
   key('Space');
   await waitFor(webContents, 'Boolean(document.querySelector(".pa-account[data-dragging=true]"))');
   key('Escape');
+  await waitForAccountDrop(webContents);
   await waitFor(webContents, 'Boolean(document.querySelector("button.pa-rank")) && !document.querySelector(".pa-account[data-dragging=true]")');
   // Exercise pointer hit testing inside the full settings shell, including its titlebar.
   const secondAccount = await webContents.executeJavaScript(`document.querySelectorAll('[data-testid^="provider-account-test-"]')[1].dataset.testid`);
-  const [start, end] = await webContents.executeJavaScript(`Array.from(document.querySelectorAll('.pa-account-icon'), icon => {
-    const rect = icon.getBoundingClientRect();
-    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
-  })`);
-  const mouse = (type, y) => webContents.sendInputEvent({ type, x: start.x, y, button: 'left', clickCount: 1 });
-  mouse('mouseDown', start.y);
-  for (let step = 1; step <= 12; step++) {
-    mouse('mouseMove', Math.round(start.y + (end.y - start.y) * step / 12));
-    await delay(20);
-  }
-  mouse('mouseUp', end.y);
+  await dragAccount(webContents, 0, 1, '.pa-account-icon');
   await waitFor(webContents, `document.querySelector('[data-testid^="provider-account-test-"]')?.dataset.testid === '${secondAccount}' && !document.querySelector('button.pa-rank').disabled`);
   const connectionTestButtonState = await webContents.executeJavaScript('window.__settingsTransactionTest.connectionTestButtonState()');
   if (!connectionTestButtonState.exists || connectionTestButtonState.disabled) {
@@ -86,7 +79,7 @@ async function main() {
   try {
     await window.loadURL(url);
     const { webContents } = window;
-    webContents.focus();
+    await configureFixtureWindow(window, { nativeInput: true });
     await waitFor(webContents, 'Boolean(window.__settingsTransactionTest && document.querySelector(\'[role="dialog"]\'))');
     const result = await runCloseScenario(webContents);
     process.stdout.write(`${JSON.stringify(result)}\n`);

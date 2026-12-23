@@ -15,6 +15,7 @@ let state = fixtureAccountSnapshot(['openai-chatgpt', 'openai']);
 state.accounts[0].displayName = '日常使用'; state.accounts[1].displayName = '备用 API';
 state.modelEntitlements = [{ accountId: state.accounts[0].accountId, identityGeneration: 1, modelId: 'gpt-5', status: 'confirmed', observedAtMs: 0 }, { accountId: state.accounts[1].accountId, identityGeneration: 1, modelId: 'gpt-5', status: 'forbidden', observedAtMs: 0 }];
 let pending: { request: ProviderAccountCommand; resolve: () => void; reject: (error: Error) => void } | undefined;
+let releaseReorder: (() => void) | undefined;
 let calls: ProviderAccountCommand[] = [];
 let lastCredential: string | undefined;
 let failSnapshot = false;
@@ -34,7 +35,7 @@ const api: ProviderAccountsApi = {
     }
     if (request.action === 'reorder') {
       if (request.providerId !== 'openai' || request.expectedRevision !== state.configRevision) throw new Error('Invalid reorder');
-      if (bridge.running) await new Promise<void>(resolve => { (window as any).accountDesign.finishReorder = resolve; });
+      if (bridge.running) await new Promise<void>(resolve => { releaseReorder = resolve; });
       state.accounts.forEach(account => { account.userPriority = request.accountIds!.indexOf(account.accountId); });
     }
     if (request.action === 'enable') state.accounts.find(account => account.accountId === request.accountId)!.enabled = request.enabled!;
@@ -64,6 +65,12 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   running: async (running: boolean) => {
     bridge.running = running;
     await (window as any).accountDesign.show(running);
+  },
+  reorderPending: () => Boolean(releaseReorder),
+  finishReorder: () => {
+    if (!releaseReorder) throw new Error('No pending reorder');
+    releaseReorder();
+    releaseReorder = undefined;
   },
   holdRefresh: () => {
     const original = api.snapshot;

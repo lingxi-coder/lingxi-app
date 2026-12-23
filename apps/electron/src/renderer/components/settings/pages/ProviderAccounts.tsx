@@ -79,7 +79,7 @@ function AccountRow({ account, index, locked, single, sortable, onTest, children
     }}
     onPointerUp={cancelPress} onPointerLeave={cancelPress} onPointerCancel={cancelPress} onContextMenu={cancelPress}>
     {single ? <span className="pa-rank" aria-label={label}>1</span> :
-      <button type="button" className="pa-rank" ref={handleRef} disabled={!sortable} aria-label={label} title={tr('provider_accounts_priority_desc')}>
+      <button type="button" className="pa-rank" ref={handleRef} disabled={!sortable} aria-label={label}>
         <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
           <circle cx="2.5" cy="3" r="1.3" /><circle cx="7.5" cy="3" r="1.3" />
           <circle cx="2.5" cy="8" r="1.3" /><circle cx="7.5" cy="8" r="1.3" />

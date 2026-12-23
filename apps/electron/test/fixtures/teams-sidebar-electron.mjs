@@ -1078,19 +1078,26 @@ try {
   }
   if (process.env.LINGXI_TEST_TEAMS_CHAT_CHROME === '1') {
     const add = '.tw-compose-leading .tw-compose-add';
+    // Target this renderer even when another Xvfb window has native focus.
+    const pressComposerKey = async (key, windowsVirtualKeyCode) => {
+      const event = { key, code: key, windowsVirtualKeyCode };
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...event, type: 'keyDown' });
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...event, type: 'keyUp' });
+    };
     const openComposerDialog = async label => {
       const trigger = `document.querySelector(${JSON.stringify(add)})`;
+      // Let the responsive layout finish replacing controls before keyboard focus.
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
       await run(`${trigger}.focus()`);
-      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
-      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
+      assert.equal(await run(`document.activeElement === ${trigger}`), true, 'composer add button has focus');
+      await pressComposerKey('ArrowDown', 40);
       const action = `Array.from(document.querySelectorAll('.tw-compose-menu [role="menuitem"]')).find(button => button.textContent.trim() === ${JSON.stringify(label)})`;
       await wait(`Boolean(${action}) && document.activeElement.matches('.tw-compose-menu [role="menuitem"]')`);
       await run(`${action}.click()`);
       await wait(`document.querySelector('dialog.tw-data-record[open] h2')?.textContent === ${JSON.stringify(label)}`);
     };
     const closeComposerDialog = async () => {
-      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+      await pressComposerKey('Escape', 27);
       await wait(`!document.querySelector('dialog.tw-data-record[open]') && document.activeElement.matches(${JSON.stringify(add)})`);
     };
     assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add visualization/);

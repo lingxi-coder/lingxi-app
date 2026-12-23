@@ -518,7 +518,18 @@ async function main() {
     assert.equal(rapidAfterFirstAck.mainPromptSubmitCount, 0);
 
     await run(`window.__modUiClientFixture.releaseRapidPostAt(2)`);
-    await wait(`(() => { const s = window.__modUiClientFixture.rapidInputSnapshot(); return s.rapidControlOrdinal === ${rapidTarget.length + 2} && s.rapidInputCallbacks.length === ${rapidTarget.length + 1} && s.rapidButtonSubmitCount === 1 && s.rapidInputResult.includes('Button accepted: ${rapidTarget}'); })()`, 'all queued input, submit, and Button callbacks complete');
+    // The fixture records the callback before React commits its frame. Wait for
+    // the rendered receipt so the next external clear cannot be batched with
+    // the entire burst and look like an unchanged empty input prop.
+    await wait(`(() => {
+      const s = window.__modUiClientFixture.rapidInputSnapshot();
+      const receipt = document.querySelector('[data-client="rapid-input"] .mod-ui-client-text');
+      return s.rapidControlOrdinal === ${rapidTarget.length + 2}
+        && s.rapidInputCallbacks.length === ${rapidTarget.length + 1}
+        && s.rapidButtonSubmitCount === 1
+        && s.rapidInputResult === 'Button accepted: ${rapidTarget}'
+        && receipt?.textContent === s.rapidInputResult;
+    })()`, 'all queued callbacks complete and the Button result is rendered');
     const rapidInputRegression = await run(`window.__modUiClientFixture.rapidInputSnapshot()`);
     const rapidPrefixes = [...rapidTarget].map((_, index) => rapidTarget.slice(0, index + 1));
     assert.deepEqual(rapidInputRegression.rapidInputCallbacks, [
@@ -539,7 +550,12 @@ async function main() {
     let callbackCount = rapidInputRegression.rapidInputCallbacks.length;
     await run(`window.__modUiClientFixture.setRapidInputMode('uppercase'); window.__modUiClientFixture.emitRapidExternalValue('')`);
     await wait(`document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === ''`);
-    sendText('ab');
+    sendText('a');
+    await wait(`(() => {
+      const s = window.__modUiClientFixture.rapidInputSnapshot();
+      return s.rapidInputCallbacks.length === ${callbackCount + 1} && s.value === 'A' && s.rapidPropValue === 'A';
+    })()`, 'the second edit starts from the first transformed value');
+    sendText('b');
     await wait(`window.__modUiClientFixture.rapidInputSnapshot().rapidInputCallbacks.length === ${callbackCount + 2} && document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === 'AB'`, 'author-transformed input is acknowledged from the settled frame');
     const transformedValue = await run(`window.__modUiClientFixture.rapidInputSnapshot()`);
     assert.deepEqual(transformedValue.rapidInputCallbacks.slice(callbackCount), [
@@ -578,7 +594,12 @@ async function main() {
     await run(`window.__modUiClientFixture.setRapidInputMode('identity'); window.__modUiClientFixture.emitRapidExternalValue(''); window.__modUiClientFixture.ignoreNextRapidRunAsStale()`);
     await wait(`document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === ''`);
     sendText('z');
-    await wait(`window.__modUiClientFixture.rapidInputSnapshot().rapidInputCallbacks.length === ${callbackCount} && document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === ''`, 'stale dispatch releases the pending edit');
+    await wait(`(() => {
+      const s = window.__modUiClientFixture.rapidInputSnapshot();
+      const last = s.runHeld.at(-1)?.event;
+      return last?.kind === 'change' && last.value === 'z'
+        && s.rapidInputCallbacks.length === ${callbackCount} && s.value === '';
+    })()`, 'stale dispatch releases the pending edit');
     await run(`window.__modUiClientFixture.emitRapidExternalValue('external-after-stale')`);
     await wait(`document.querySelector('[data-client="rapid-input"] .mod-ui-client-input')?.value === 'external-after-stale'`, 'external props apply after a stale dispatch');
 

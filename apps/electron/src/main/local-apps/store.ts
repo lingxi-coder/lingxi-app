@@ -1,5 +1,6 @@
 import { promises as fs, constants, type BigIntStats } from 'node:fs';
 import { join, dirname, relative, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { DesktopLocalApp, DesktopAuthoringRef } from '../../shared/localApps.js';
@@ -22,8 +23,19 @@ export async function atomicJson(path: string, value: unknown, signal?: AbortSig
     await fs.writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
     // Rename is the commit point; a revoked request must not publish its
     // temporary file after waiting for filesystem I/O.
-    signal?.throwIfAborted();
-    await fs.rename(temp, path);
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      try {
+        await fs.rename(temp, path);
+        break;
+      } catch (error) {
+        // A Windows reader can temporarily deny replacement of preferences.
+        // Keep the old file intact and retry only this atomic commit.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 4 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
+        await delay(20 * (attempt + 1));
+      }
+    }
   }
   finally { await fs.rm(temp, { force: true }); }
 }

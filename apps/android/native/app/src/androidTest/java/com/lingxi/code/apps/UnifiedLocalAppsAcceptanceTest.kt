@@ -490,8 +490,16 @@ class UnifiedLocalAppsAcceptanceTest {
                     """.trimIndent()),
                     cwd = directories.configGuestPath, env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
                 ))
-                com.lingxi.code.runtime.assertGuestSuccess("tools", tools)
-                assertTrue(tools.stdout, tools.stdout.startsWith("${directories.guestHome}\n${directories.configGuestPath}\n"))
+                val probe = when (tools.exitCode) {
+                    41 -> "python3"
+                    42 -> "node"
+                    43 -> "npm"
+                    44 -> "cwd"
+                    else -> "shell"
+                }
+                com.lingxi.code.runtime.assertGuestSuccess("tools", tools, probe)
+                assertTrue("guest-probe=home-value", tools.stdout.startsWith("${directories.guestHome}\n"))
+                assertTrue("guest-probe=cwd", tools.stdout.startsWith("${directories.guestHome}\n${directories.configGuestPath}\n"))
 
                 val python = publish("python")
                 val node = publish("node")

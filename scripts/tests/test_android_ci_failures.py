@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from xml.etree.ElementTree import Element
 
 from run_goal_mobile_ci import android_failure_location
@@ -70,3 +71,33 @@ class AndroidFailureTests(unittest.TestCase):
         self.assertEqual(android_failure_location(detail, case), "failure, phase=directory-heavy-b, stage=focus")
         detail.set("message", "MOBILE_SCROLL_TIMEOUT phase=messages-400 stage=private")
         self.assertEqual(android_failure_location(detail, case), "failure")
+
+    def test_full_guest_probe_redacts_raw_values(self):
+        from run_goal_mobile_ci import guest_exit_detail
+
+        for probe, code in (("uid-command", 40), ("python3", 41), ("node", 42),
+                            ("npm", 43), ("shell", 2)):
+            trace = f"java.lang.AssertionError: guest-probe={probe} private expected:<0> but was:<{code}>"
+            self.assertEqual(guest_exit_detail(trace, "UnifiedLocalAppsAcceptanceTest"),
+                             f", exit={code}, probe={probe}")
+        for probe in ("uid-value", "home-value"):
+            trace = f"INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: guest-probe={probe}\n"
+            self.assertEqual(guest_exit_detail(trace, "UnifiedLocalAppsAcceptanceTest"), f", probe={probe}")
+        self.assertEqual(guest_exit_detail("guest-probe=private", "UnifiedLocalAppsAcceptanceTest"), "")
+
+    def test_guest_exit_assertion_omits_streams_before_junit_serialization(self):
+        source = (Path(__file__).resolve().parents[2] /
+                  "apps/android/native/app/src/androidTest/java/com/lingxi/code/apps/"
+                  "UnifiedLocalAppsAcceptanceTest.kt").read_text()
+        start = source.index("val probe = when (tools.exitCode)")
+        end = source.index('val python = publish("python")', start)
+        assertions = source[start:end]
+        self.assertIn('assertGuestSuccess("tools", tools, probe)', assertions)
+        self.assertNotIn("tools.stderr", assertions)
+        self.assertNotIn("assertTrue(tools.stdout", assertions)
+
+        detail = Element("failure", type="java.lang.AssertionError",
+                         message="guest-probe=node expected:<0> but was:<42>")
+        detail.text = "GUEST_STREAM_SENTINEL"
+        self.assertEqual(android_failure_location(detail, "example.UnifiedLocalAppsAcceptanceTest"),
+                         "java.lang.AssertionError, exit=42, probe=node")

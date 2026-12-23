@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import xml.etree.ElementTree as ET
 
 from http.server import ThreadingHTTPServer
@@ -191,6 +190,8 @@ def guest_exit_detail(trace, classname):
         "MobileLinuxProductColdStartAcceptanceTest", "MobileLinuxProductUiAcceptanceTest",
     }:
         return ""
+    probe = re.search(r"\bguest-probe=(uid-command|uid-value|home-value|cwd|python3|node|npm|shell)(?=\s|$)", trace)
+    probe_detail = f", probe={probe[1]}" if probe else ""
     match = re.search(r"expected:<0> but was:<(-?[0-9]{1,4})>", trace)
     stage = re.search(
         r"\bguest-stage=(identity|elevation|project|persist|cold|terminal|tools|ordinary) "
@@ -198,10 +199,11 @@ def guest_exit_detail(trace, classname):
         trace,
     )
     detail = f", exit={match[1]}" if match else ""
+    detail += probe_detail
     if stage:
         return f"{detail}, stage={stage[1]}, reason={stage[2]}"
     if not match:
-        return ""
+        return probe_detail
     # This trace can contain credentials, paths and UI contents. Never
     # interpolate the matched text or print the command line.
     for marker, category in (
@@ -291,7 +293,6 @@ def android_regressions(command, results, paired_direct_apps):
         overlap = full & {f"{case.get('classname')}#{case.get('name')}" for case in cases}
         if overlap:
             raise RuntimeError(f"Full tests also selected on Store: {sorted(overlap)}")
-
 
 
 def ios(address, simulator, include_regressions, regressions_only=False):

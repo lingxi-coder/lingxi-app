@@ -24,13 +24,13 @@ internal fun guestFailureReason(stderr: String): String {
     }
 }
 
-internal fun assertGuestSuccess(stage: String, result: MobileLinuxCommandResultFfi) {
+internal fun assertGuestSuccess(stage: String, result: MobileLinuxCommandResultFfi, probe: String? = null) {
     val reason = when {
         stage == "cold" && result.exitCode == 44 -> "missing-marker"
         result.timedOut || result.cancelled -> "closed"
         else -> guestFailureReason(result.stderr)
     }
-    val label = "guest-stage=$stage guest-reason=$reason"
+    val label = "guest-stage=$stage guest-reason=$reason" + (probe?.let { " guest-probe=$it" } ?: "")
     assertEquals(label, 0, result.exitCode)
     assertFalse(label, result.timedOut || result.cancelled)
 }

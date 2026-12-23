@@ -2,8 +2,8 @@
 """Check the reviewed, immutable third-party cargo-vet attestations.
 
 The pinned manifests describe other people's attestations; this check neither
-performs a source audit nor grants publisher-wide trust. It constrains the three
-curated imports; legacy peers retain their existing lock data, including any
+performs a source audit nor grants publisher-wide trust. It constrains the original three
+curated imports and the December snapshot; legacy peers retain their existing lock data, including any
 publisher or wildcard records, which this guard does not certify or eliminate.
 Updating the pins or adding an import requires a new review of the sources and
 their provenance.
@@ -16,6 +16,9 @@ from pathlib import Path
 import re
 import sys
 import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_reviewed_import
 
 
 SNAPSHOT_COMMIT = "f5ab635ad9b093ded46f53b744ea71bf695b21dc"
@@ -38,6 +41,7 @@ CURATED_IMPORTS = {
     "curated-zcash": "zcash.toml",
 }
 EXISTING_IMPORTS = {
+    verify_reviewed_import.ALIAS: verify_reviewed_import.URL,
     "bytecode-alliance": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml",
     "google": "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml",
     "mozilla": "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml",
@@ -246,7 +250,8 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     try:
         validate(root)
-    except (ValidationError, OSError, UnicodeError, json.JSONDecodeError, tomllib.TOMLDecodeError, TypeError) as error:
+        verify_reviewed_import.validate(root)
+    except (ValueError, OSError, AttributeError, KeyError, TypeError) as error:
         print(f"curated audit validation failed: {error}", file=sys.stderr)
         return 1
     print("curated audit snapshots, provenance, immutable imports and lock verified")

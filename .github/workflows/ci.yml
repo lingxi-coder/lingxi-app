@@ -155,6 +155,8 @@ jobs:
           python-version: '3.12'
       - name: Test curated audit rejection cases
         run: python3 scripts/tests/test_curated_audits.py
+      - name: Test pinned review verification
+        run: python3 scripts/tests/test_reviewed_import.py
       - name: Validate curated audit snapshots and imports
         run: python3 scripts/check-curated-audits.py
       # Use the workspace toolchain for both builds and dependency metadata.

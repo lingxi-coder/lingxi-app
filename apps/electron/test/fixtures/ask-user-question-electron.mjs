@@ -27,16 +27,26 @@ app.whenReady().then(async () => {
     writeFileSync(process.env.LINGXI_QUESTION_PREVIEW, (await win.webContents.capturePage({ x: 0, y: 22, width: 784, height: height - 22 })).toPNG());
   }
   assert.equal(await run('send.disabled'), true);
-  await run('mic.click()');
+  await run('document.querySelector("#toggle-ready").click()');
+  await wait('!document.querySelector(".ask-dialog-mic") && !reply.hidden');
+  await run('document.querySelector("#toggle-ready").click()');
+  await wait('document.querySelector(".ask-dialog-mic") !== null');
+  await run('window.mic = document.querySelector(".ask-dialog-mic"); mic.click()');
   await wait('events.length === 2 && !mic.disabled && listenerCount() === 1');
   await run(`window.wave = document.querySelector('.ask-dialog-composer canvas');
     window.initial = wave.toDataURL();
     emitLevel(0.1)`);
   await wait('wave.clientWidth > 100 && wave.toDataURL() !== initial && reply.hidden && send.disabled');
+  await run('document.querySelector("#toggle-ready").click()');
+  await delay(50);
+  assert.equal(await run('mic.isConnected && !mic.disabled && wave.isConnected'), true);
   await run('mic.click()');
   await wait('reply.value === "dictated answer" && !send.disabled && !reply.hidden && !wave.isConnected && !listenerCount()');
   assert.equal(await run('document.querySelector("output").textContent'), '');
-  await run('send.click()');
+  await wait('!document.querySelector(".ask-dialog-mic")');
+  await run('document.querySelector("#toggle-ready").click()');
+  await wait('!!document.querySelector(".ask-dialog-mic")');
+  await run('window.mic = document.querySelector(".ask-dialog-mic"); send.click()');
   await wait('document.querySelector("output").textContent.includes("dictated answer")');
   await run('mic.click()');
   await wait('events.length === 6 && listenerCount() === 1');

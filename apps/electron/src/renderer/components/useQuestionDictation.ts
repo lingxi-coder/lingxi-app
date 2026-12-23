@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../../shared/generatedAudioConfiguration';
-import { defaultNativeAudioSnapshot, type NativeAudioFlowLease } from '../../shared/nativeAudio';
+import { type NativeAudioFlowLease } from '../../shared/nativeAudio';
 import { audioFeatureGate, audioSetupGuidance } from '../audio/audioFeatureGate';
 import type { UseBridge } from '../bridge/bridgeTypes';
 import { useI18n } from '../i18n/useI18n';
@@ -12,6 +12,9 @@ export function useQuestionDictation(audio: QuestionAudio | undefined, requestId
   index: number | null, append: (text: string) => void) {
   const { tr } = useI18n();
   const sessionId = audio?.activeSession?.sessionId;
+  const voice = audio?.bootstrap?.settings.voice ?? audioConfigurationDefaults();
+  const ready = Boolean(sessionId && !audio?.bootstrap?.settings.audioConfigurationError &&
+    audio?.audioSnapshot && audioFeatureGate(voice, audio.audioSnapshot, 'listen').ready);
   const current = useRef<NativeAudioFlowLease | null>(null);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'finishing'>('idle');
   const [error, setError] = useState<string>();
@@ -42,12 +45,7 @@ export function useQuestionDictation(audio: QuestionAudio | undefined, requestId
       return;
     }
 
-    const voice = audio.bootstrap?.settings.voice ?? audioConfigurationDefaults();
-    const gate = audioFeatureGate(voice, audio.audioSnapshot ?? defaultNativeAudioSnapshot(), 'listen');
-    if (!gate.ready) {
-      setError(gate.reason ?? tr('desktop_audio_gate_unavailable'));
-      return;
-    }
+    if (!ready) return;
     const lease = { sessionId, leaseId: crypto.randomUUID() };
     current.current = lease;
     setError(undefined);
@@ -80,5 +78,5 @@ export function useQuestionDictation(audio: QuestionAudio | undefined, requestId
     }
   }
 
-  return { phase, error, toggle, available: Boolean(sessionId) };
+  return { phase, error, toggle, available: ready || phase !== 'idle' };
 }

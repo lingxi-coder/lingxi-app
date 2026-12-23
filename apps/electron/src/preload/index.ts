@@ -19,7 +19,7 @@ import { IM_COMMAND, type ImApi } from '../shared/imChannels.js';
 import { CH_MCP_PREPARE, type McpPrepareApi } from '../shared/mcpPrepare.js';
 import { CH_DESKTOP_UPDATES, CH_DESKTOP_UPDATES_CHANGED, type DesktopUpdatesApi } from '../shared/desktopUpdates.js';
 import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
-import { CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
+import { CH_BROWSER_PREVIEW, type BrowserFrame, CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
 import { ModUiIpcQueue } from '../shared/modUiIpcQueue';
 import type { AccountApi, AccountState } from '../shared/account.js';
 import { CH_ACCOUNT_SKILLS, CH_ACCOUNT_SKILLS_CHANGED, type AccountSkillsApi } from '../shared/accountSkills.js';
@@ -497,6 +497,18 @@ const api: LingxiApi = {
     },
   },
   computerSettings: {
+    watchBrowser(session, listener) {
+      const token = crypto.randomUUID();
+      const receive = (_event: IpcRendererEvent, id: string, frame: BrowserFrame | null) => {
+        if (id === token) listener(frame);
+      };
+      ipcRenderer.on(CH_BROWSER_PREVIEW, receive);
+      void ipcRenderer.invoke(CH_BROWSER_PREVIEW, token, session).catch(() => undefined);
+      return () => {
+        ipcRenderer.removeListener(CH_BROWSER_PREVIEW, receive);
+        void ipcRenderer.invoke(CH_BROWSER_PREVIEW, token, null).catch(() => undefined);
+      };
+    },
     execute: command => ipcRenderer.invoke(CH_COMPUTER_SETTINGS, command),
     onChanged: listener => {
       const callback = (_event: IpcRendererEvent, snapshot: Parameters<typeof listener>[0]) => listener(snapshot);

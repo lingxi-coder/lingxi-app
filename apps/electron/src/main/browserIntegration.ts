@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { chmodSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import type { ComputerDevicePolicy, ComputerPermission, ComputerSettingsSnapshot } from '../shared/computerSettings.js';
+import type { BrowserFrame, ComputerDevicePolicy, ComputerPermission, ComputerSettingsSnapshot } from '../shared/computerSettings.js';
 import { browserCatalog, browserDefinition, browserSettingsPath, type BrowserId } from '../shared/browserCatalog.js';
 
 // Browser identity is validated here; retain the installed native relay's framing protocol.
@@ -16,7 +16,9 @@ const TAB_ACTIONS = new Set(['tabs_close_mcp', 'read_page', 'get_page_text', 'fi
 const ACTIONS = new Set(['status', 'navigate', 'tabs', 'tabs_create_mcp', ...TAB_ACTIONS, 'screenshot', 'click', 'type', 'key', 'history', 'download', 'site_tools', 'cdp']);
 type RecordValue = Record<string, unknown>;
 type BrowserStatus = ComputerSettingsSnapshot['browserStatus'];
+interface BrowserAudience { active(): boolean; send(frame: BrowserFrame | null): void }
 interface BrowserOptions {
+  audience?(session: string): BrowserAudience | undefined;
   policy(): ComputerDevicePolicy;
   descriptorPath: string;
   nativeHostPath: string;
@@ -166,7 +168,41 @@ export class BrowserIntegration {
     this.unregister(this.browserId);
     this.lastError = undefined; this.options.onChanged?.(); return this.status();
   }
+  private readonly previews = new Map<string, () => void>();
+
+  private preview(audience: BrowserAudience, sessionId: string, action: string, tabId: unknown, expectedOrigin: string, revision: string) {
+    const browser = this.browserId;
+    if (!browser || !audience.active()) return;
+    const expires = Date.now() + 10_000;
+    let timer: NodeJS.Timeout | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      this.previews.delete(sessionId);
+      audience.send(null);
+    };
+    this.previews.set(sessionId, stop);
+    const current = () => this.previews.get(sessionId) === stop;
+    const tick = async () => {
+      if (!current()) return;
+      if (!audience.active() || Date.now() >= expires) return stop();
+      try {
+        const result = object(await this.dispatch({ action:'preview', sessionId, tabId, expectedOrigin }, revision));
+        if (!current()) return;
+        const jpeg = result.jpeg;
+        if (this.options.policy().revision !== revision || !audience.active() || Date.now() >= expires
+          || typeof jpeg !== 'string' || jpeg.length > 131072 || !/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(jpeg)) return stop();
+        const { x, y } = result;
+        const cursor = typeof x === 'number' && typeof y === 'number' && x >= 0 && y >= 0 && x <= 1 && y <= 1
+          ? { x, y } : undefined;
+        audience.send({ browser, action, jpeg, ...(cursor && { cursor }) });
+        timer = setTimeout(tick, 450);
+      } catch { if (current()) stop(); }
+    };
+    void tick();
+  }
+
   policyChanged(): void {
+    for (const stop of this.previews.values()) stop();
     this.approvals.clear(); this.grants.clear();
     for (const controller of this.operationControllers) controller.abort();
     for (const command of this.pending.values()) { clearTimeout(command.timer); command.reject(new Error('Browser permissions changed; request access again')); }
@@ -287,9 +323,9 @@ export class BrowserIntegration {
         const index = this.queue.findIndex(item => item.id === id); if (index >= 0) this.queue.splice(index,1);
         // Timing out the HTTP result does not stop a command already delivered
         // to Chrome. Invalidate its generation before another call can run.
-        if (typeof payload.sessionId === 'string') this.cancelSession(payload.sessionId);
+        if (payload.action !== 'preview' && typeof payload.sessionId === 'string') this.cancelSession(payload.sessionId);
         reject(new Error('Browser extension did not respond'));
-      },payload.action === 'ping' ? 3000 : 30_000);
+      },payload.action === 'ping' || payload.action === 'preview' ? 3000 : 30_000);
       this.pending.set(id,{ resolve,reject,timer,revision,sessionId:typeof payload.sessionId === 'string' ? payload.sessionId : undefined }); this.enqueue({ type:'command',id,revision,payload });
     });
   }
@@ -313,6 +349,7 @@ export class BrowserIntegration {
           : `${browser.name} is connected. Site permissions still apply; Desktop Local App windows require separate validation.` } };
     }
     if (!policy.enabled) throw new Error('Computer use is turned off');
+    this.previews.get(sessionId)?.();
     const historyNavigation = action === 'navigate' && (input.url === 'back' || input.url === 'forward');
     if ((historyNavigation || TAB_ACTIONS.has(action)) && (!Number.isSafeInteger(input.tabId) || Number(input.tabId) < 0)) {
       throw new Error('This browser action requires a session tab ID');
@@ -375,9 +412,15 @@ export class BrowserIntegration {
     const allowedOrigins = new Set(policy.browser.sites.filter(site => site.browsing === 'allow').map(site => site.origin));
     for (const grant of this.grants.get(sessionId) ?? []) if (grant.startsWith('browsing:')) allowedOrigins.add(grant.slice(9));
     if (scope === 'browsing') allowedOrigins.add(origin);
+    const audience = scope === 'browsing' && action !== 'tabs_close_mcp' ? this.options.audience?.(sessionId) : undefined;
     const result = await this.dispatch({ ...input,expectedOrigin:origin,policy:{ revision:policy.revision,defaultBrowsing:policy.browser.defaultBrowsing,sites:policy.browser.sites,allowedOrigins:[...allowedOrigins],fullCdp:policy.browser.fullCdp,siteTools:policy.browser.siteTools } },policy.revision,signal);
     check();
     if (this.options.policy().revision !== policy.revision) throw new Error('Browser permissions changed');
+    if (audience) {
+      const tab = action === 'navigate' ? (result as RecordValue | null)?.tabId : input.tabId;
+      const label = action === 'computer' && typeof input.operation === 'string' ? input.operation : action;
+      this.preview(audience, sessionId, label, tab, origin, policy.revision);
+    }
     return { result };
   }
   private permitted(policy: ComputerDevicePolicy,sessionId: string,origin: string,scope: string): boolean {
@@ -385,6 +428,7 @@ export class BrowserIntegration {
     return permission === 'allow' || permission === 'ask' && (this.grants.get(sessionId)?.has(`${scope}:${origin}`) ?? false);
   }
   private cancelSession(sessionId: string): void {
+    this.previews.get(sessionId)?.();
     for (const [id,command] of this.pending) if (command.sessionId === sessionId) { clearTimeout(command.timer); command.reject(new Error('Browser operation was cancelled')); this.pending.delete(id); }
     for (let index = this.queue.length-1; index >= 0; index--) if (object(this.queue[index]!.payload ?? {}).sessionId === sessionId) this.queue.splice(index,1);
     this.enqueue({ type:'cancel',sessionId });

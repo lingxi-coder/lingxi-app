@@ -518,6 +518,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   catch { /* The setup action reports missing bridge resources. */ }
   const browserDescriptor = join(userData, 'computer-use', 'browser-connection.json');
   browserIntegration = new BrowserIntegration({
+    audience: session => host?.browserAudience(session),
     policy: () => computerSettings.policy(),
     descriptorPath: browserDescriptor,
     nativeHostPath: join(userData, 'computer-use', 'browser-native-host'),

@@ -45,7 +45,15 @@ export type ComputerSettingsCommand =
   | { action: 'setSite'; revision: string; origin: string; browsing: ComputerPermission; downloads: ComputerPermission }
   | { action: 'removeSite'; revision: string; origin: string }
   | { action: 'retryBrowser' | 'installBrowser' | 'removeBrowser' | 'showExtension' };
+export const CH_BROWSER_PREVIEW = 'lingxi:browser-preview';
+export interface BrowserFrame {
+  browser: BrowserId;
+  action: string;
+  jpeg: string;
+  cursor?: { x: number; y: number };
+}
 export interface ComputerSettingsApi {
+  watchBrowser?(session: string, listener: (frame: BrowserFrame | null) => void): () => void;
   execute(command: ComputerSettingsCommand): Promise<ComputerSettingsSnapshot>;
   onChanged(listener: (state: ComputerSettingsSnapshot) => void): () => void;
 }

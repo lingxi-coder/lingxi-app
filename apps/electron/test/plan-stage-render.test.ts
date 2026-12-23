@@ -61,3 +61,18 @@ for (const [status,label] of [['rejected','Plan rejected'],['failed','Plan submi
  assert.match(html,/aria-label="Copy plan"/);
  });
 }
+
+test('live computer screenshot gets one preview and settles back to the normal image row', () => {
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const liveItems: RunItem[] = [{ type:'tool', id:'capture', status:'done', tool:'Computer',
+    view:{ verb:'generic', label:'Computer', title:'Screenshot' },
+    nativeOutput:{ type:'image', file:{ type:'image/png',base64:data }, application:{ bundle_id:'com.apple.TextEdit',name:'TextEdit' } } }];
+  const render = (running: boolean) => renderToStaticMarkup(React.createElement(Theme.Provider,{ value:tokens(false) },
+    React.createElement(Stage,{ liveItems,sessionKey:'test',modUiSessionId:'test',running })));
+  const active = render(true);
+  assert.match(active,/<figcaption[^>]*>.*TextEdit/);
+  assert.equal(active.split(data).length,2);
+  const done = render(false);
+  assert.doesNotMatch(done,/<figcaption/);
+  assert.match(done,/class="image-preview-trigger"/);
+});

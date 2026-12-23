@@ -1241,3 +1241,39 @@ test('settings model, voice and Thought patches persist without restarting a liv
     rmSync(userData, { recursive: true, force: true });
   }
 });
+
+test('browser frames follow only the current main agent and the original window subscription', async () => {
+  const { createHash, randomUUID } = await import('node:crypto');
+  const { CH_BROWSER_PREVIEW } = await import('../src/shared/computerSettings');
+  const sessionId = randomUUID();
+  const identity = (agent: string) => createHash('sha256').update(sessionId + ':' + agent).digest('hex') + ':instance';
+  const handlers = new Map();
+  const ipc = { handle: (key: string, handler: Function) => handlers.set(key,handler), removeHandler: () => {} };
+  const bridge = { registerWindow: () => {}, registerIpc: () => {}, runtimeSummaries: [] };
+  let active = sessionId;
+  const host = new HostController({ getPublic: () => ({ activeSession: { sessionId: active } }) } as any,
+    bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
+  const frame = { url:'http://127.0.0.1:4242' };
+  const sent: unknown[] = [];
+  const sender = { mainFrame:frame, isDestroyed:() => false, once:() => {}, send:(...args:unknown[]) => sent.push(args) };
+  host.registerWindow(sender as any,frame.url);
+  host.registerIpc();
+  const watch = handlers.get(CH_BROWSER_PREVIEW);
+  const event = { sender,senderFrame:frame };
+  const token = randomUUID();
+  try {
+    assert.throws(() => watch({ sender,senderFrame:{...frame} },token,sessionId),/unauthorized/);
+    watch(event,token,sessionId);
+    assert.equal(host.browserAudience(identity('child')),undefined);
+    const receiver = host.browserAudience(identity('main'))!;
+    receiver.send(null);
+    assert.deepEqual(sent,[[CH_BROWSER_PREVIEW,token,null]]);
+    active = randomUUID();
+    assert.equal(receiver.active(),false);
+    active = sessionId;
+    watch(event,randomUUID(),sessionId);
+    watch(event,token,null);
+    assert.equal(receiver.active(),false);
+    assert.ok(host.browserAudience(identity('main'))?.active());
+  } finally { await host.dispose(); }
+});

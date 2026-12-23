@@ -68,10 +68,10 @@ test('an asynchronous setup cannot register a browser after its policy changed',
     assert.equal(existsSync(join(root, 'profiles')), false);
   } finally { await service.close(); rmSync(root, { recursive: true, force: true }); }
 });
-async function fixture() {
+async function fixture(audience?: ConstructorParameters<typeof BrowserIntegration>[0]["audience"]) {
   const root = mkdtempSync(join(tmpdir(),'lingxi-browser-test-'));
   let current = policy();
-  const service = new BrowserIntegration({ policy:() => current,descriptorPath:join(root,'connection.json'),nativeHostPath:join(root,'native-host'),bridgeExecutable:process.execPath,extensionDirectory:fileURLToPath(new URL('../browser-extension',import.meta.url)),nativeManifestPath:join(root,'manifest.json') });
+  const service = new BrowserIntegration({ audience,policy:() => current,descriptorPath:join(root,'connection.json'),nativeHostPath:join(root,'native-host'),bridgeExecutable:process.execPath,extensionDirectory:fileURLToPath(new URL('../browser-extension',import.meta.url)),nativeManifestPath:join(root,'manifest.json') });
   const agent = await service.start(); await service.install();
   const native = JSON.parse(readFileSync(join(root,'connection.json.native'),'utf8')) as { url:string;token:string };
   const effects: Record<string,unknown>[] = [];
@@ -101,6 +101,7 @@ async function fixture() {
       else if (input.action === 'ping') result = { connected:true };
       else if (input.action === 'tabs') result = { tabs:[{ id:7,url:'https://example.test/path',title:'Allowed' },{ id:8,url:'https://private.test/',title:'Private' },
         ...(effects.some(item => item.action === 'tabs_create_mcp') ? [{ id:9,url:'about:blank',title:'Old title' }] : [])] };
+      else if (input.action === 'preview') { effects.push(input); result = { jpeg:'/9j/AA==' }; }
       else { effects.push(input); result = input.action === 'screenshot' ? { image:{ data:'base64-test',mimeType:'image/png' } } : { ok:true,tabId:7 }; }
       await nativePost({ id:message.id,result });
     }
@@ -350,5 +351,27 @@ test('browser MCP actions retain site approval, exact arguments, trusted policy 
     f.change(policy => { policy.revision = 'denied'; policy.browser.defaultBrowsing = 'deny'; });
     assert.match((await f.call(request)).data.error,/denied/);
     assert.match((await f.call({ action:'tabs_close_mcp',tabId:7 })).data.error,/denied/);
+  } finally { await f.close(); }
+});
+
+test('preview is private to Desktop, refreshed after approval and cleared on revocation', { timeout: 5000 }, async () => {
+  const frames: unknown[] = [];
+  let ready!: () => void;
+  const seen = new Promise<void>(resolve => { ready = resolve; });
+  const f = await fixture(session => session === 'controlled-session' ? {
+    active: () => true, send: frame => { frames.push(frame); if (frames.length === 2) ready(); },
+  } : undefined);
+  try {
+    assert.equal((await f.call({ action:'preview' })).status,400);
+    const request = { action:'navigate',url:'https://example.test/' };
+    const pending = await f.call(request);
+    assert.deepEqual(f.effects,[]);
+    const reply = await f.call({ ...request,approvalNonce:pending.data.approval.nonce,approved:true });
+    assert.deepEqual(reply.data.result,{ ok:true,tabId:7 });
+    await seen;
+    assert.deepEqual(frames[0],{ browser:'chrome',action:'navigate',jpeg:'/9j/AA==' });
+    assert.deepEqual(f.effects[1],{ action:'preview',tabId:7,expectedOrigin:'https://example.test',sessionId:'controlled-session' });
+    f.change(value => { value.revision = 'revoked'; });
+    assert.equal(frames.at(-1),null);
   } finally { await f.close(); }
 });

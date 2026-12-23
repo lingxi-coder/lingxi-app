@@ -1,3 +1,4 @@
+import { computerPreview, LiveWorkPreview } from './LiveWorkPreview';
 import { tr } from '../i18n/locale';
 import { EMPTY_TRANSCRIPT_HISTORY, type TranscriptHistoryState } from '../../shared/sessionHistory';
 import { crossSessionMessage } from './messageOrigin';
@@ -457,6 +458,8 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
   const { items: layoutItems, anchors, planIds } = structure;
   const layoutTail = layoutItems.at(-1);
   const liveTail = liveItems.at(-1);
+  const preview = running && modUiSessionId ? computerPreview(liveTail) : undefined;
+  const toolOpen = (id: string) => collapseOpen(visible, sessionKey, id) ?? (id === preview?.id ? false : undefined);
 
   // Rows a `/loop` no-op fold is hiding drop out here, and come back when their
   // fold row is opened. A fold row defaults to CLOSED — folding a streak the
@@ -993,7 +996,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
           if (isTranscriptActivity(item)) {
             const expanded = groupIsOpen(item.id);
             const activityContent = <TranscriptActivity activity={item} open={expanded} modUiSessionId={modUiSessionId}
-              toolOpen={id => collapseOpen(visible, sessionKey, id)} onSetOpen={setOpen}
+              toolOpen={toolOpen} onSetOpen={setOpen}
               retry={item.active ? apiRetry ?? undefined : undefined} />;
             return <div className="transcript-run-item" data-run-type="activity">
               {item.skill ? activityContent : <NativeToolGroupSite sessionId={modUiSessionId} group={item} expanded={expanded}
@@ -1005,7 +1008,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
           if (item.type === 'tool-group' && item.tools.some(tool => submittedPlans.some(plan => plan.id === tool.id))) {
             const groupContent = <>{item.tools.map(tool => {
               const plan = submittedPlans.find(plan => plan.id === tool.id);
-              return plan ? <PlanPreview key={tool.id} content={plan.content} status={plan.status} writing={tool.status === 'running' && plan.status === 'submitted'} onOpen={() => onOpenPlan ? onOpenPlan(plan.id) : setLocalPlan(plan)}/> : <ToolGroup key={tool.id} group={{...item,id:tool.id,tools:[tool]}} modUiSessionId={modUiSessionId} open={collapseOpen(visible,sessionKey,tool.id) ?? false} toolOpen={id=>collapseOpen(visible,sessionKey,id)} onSetOpen={setOpen}/>;
+              return plan ? <PlanPreview key={tool.id} content={plan.content} status={plan.status} writing={tool.status === 'running' && plan.status === 'submitted'} onOpen={() => onOpenPlan ? onOpenPlan(plan.id) : setLocalPlan(plan)}/> : <ToolGroup key={tool.id} group={{...item,id:tool.id,tools:[tool]}} modUiSessionId={modUiSessionId} open={collapseOpen(visible,sessionKey,tool.id) ?? false} toolOpen={toolOpen} onSetOpen={setOpen}/>;
             })}</>;
             if (item.tools.length < 2) return <div className="transcript-run-item" data-run-type="tool" key={item.id}>{groupContent}</div>;
             const expanded = groupIsOpen(item.id);
@@ -1019,7 +1022,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
           if (item.type === 'tool-group') {
             const expanded = groupIsOpen(item.id);
             const groupContent = <ToolGroup group={item} modUiSessionId={modUiSessionId} open={expanded}
-              toolOpen={(id) => collapseOpen(visible, sessionKey, id)} onSetOpen={setOpen} />;
+              toolOpen={toolOpen} onSetOpen={setOpen} />;
             if (item.tools.length < 2) return <div className="transcript-run-item" data-run-type="tool" key={item.id}>{groupContent}</div>;
             return <div className="transcript-run-item" data-run-type="tool" key={item.id}>
               <NativeToolGroupSite sessionId={modUiSessionId} group={item}
@@ -1087,6 +1090,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
               ...(uuid && uuid === messageTarget && !isChatMessage ? { outline: `2px solid ${t.text3}`, outlineOffset: 4, borderRadius: 8 } : {}) }}>{content}</div>;
         })}
         {windowing.enabled && <div className="transcript-window-spacer" aria-hidden="true" style={{ height: windowing.after }} />}
+        {running && modUiSessionId && <LiveWorkPreview key={modUiSessionId} session={modUiSessionId} app={preview} />}
         <div ref={historyTailSpace} className="transcript-history-tail-space" aria-hidden="true" />
 
         {localPlan && <div role="dialog" aria-label={tr('desktop_stage_plan')} style={{position:'fixed',inset:'10%',zIndex:100,background:t.surface,overflow:'auto',borderRadius:16}}><button onClick={()=>setLocalPlan(null)}>{tr('desktop_stage_close_plan')}</button><PlanDocument content={localPlan.content}/></div>}

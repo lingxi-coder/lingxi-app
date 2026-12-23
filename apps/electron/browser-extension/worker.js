@@ -147,6 +147,27 @@ async function execute(message) {
   const state = session(input.sessionId);
   const stamp = epoch; const generation = state.generation;
   const check = () => assertLive(state,stamp,generation,message.revision);
+  // Internal only. Never attach a new target or change the click coordinate baseline.
+  if (input.action === 'preview') {
+    const tab = await verifyTarget(state,input.tabId,input.expectedOrigin); check();
+    if (!attached.has(tab.id)) throw new Error('Preview target detached');
+    const view = await viewport(tab.id); check();
+    const clip = { x:view.pageX,y:view.pageY,width:view.width,height:view.height,scale:Math.min(1,720/view.width,480/view.height) };
+    const capture = async scale => {
+      const shot = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.captureScreenshot',
+        { format:'jpeg',quality:60,captureBeyondViewport:false,clip:{ ...clip,scale } });
+      check(); await verifyTarget(state,tab.id,input.expectedOrigin); check();
+      if (!attached.has(tab.id)) throw new Error('Preview target detached');
+      return shot;
+    };
+    // CDP applies device pixel ratio after the CSS scale on Retina displays.
+    let shot = await capture(clip.scale);
+    if (shot.data.length > 131072) shot = await capture(clip.scale / 2);
+    if (shot.data.length > 131072) throw new Error('Preview unavailable');
+    const point = state.tabData.get(tab.id)?.previewPoint;
+    return point ? { jpeg:shot.data,x:(point.x-view.offsetX)/view.width,y:(point.y-view.offsetY)/view.height }
+      : { jpeg:shot.data };
+  }
   if (input.action === 'tabs') {
     const tabs = await Promise.all([...state.tabs].map(id => ownedTab(state,id).catch(() => undefined)));
     check(); return { tabs:tabs.filter(Boolean).map(tab => ({ id:tab.id,url:tab.url,title:tab.title })) };
@@ -255,7 +276,9 @@ async function execute(message) {
   await verify();
   if (!state.tabData.has(tab.id)) state.tabData.set(tab.id,{});
   const tabData = state.tabData.get(tab.id);
+  delete tabData.previewPoint;
   const sendCommand = (method,params) => {
+    if (method === 'Input.dispatchMouseEvent') tabData.previewPoint = { x:params.x,y:params.y };
     check();
     return chrome.debugger.sendCommand({ tabId:tab.id },method,params);
   };
@@ -282,7 +305,7 @@ async function execute(message) {
     if (![x,y].every(value => Number.isFinite(value) && value >= 0 && value <= 32768)) throw new Error('Click coordinates must be finite CSS pixel positions');
     if (tabData.lastViewport && !sameViewport(tabData.lastViewport,await viewport(tab.id))) throw new Error('Browser viewport changed. Take a fresh screenshot before clicking.');
     check();
-    await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mouseMoved',x,y }); check();
+    await sendCommand('Input.dispatchMouseEvent',{ type:'mouseMoved',x,y }); check();
     await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mousePressed',x,y,button:'left',clickCount:1 });
     try { check(); } finally { await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mouseReleased',x,y,button:'left',clickCount:1 }).catch(() => undefined); }
     result = { ok:true };

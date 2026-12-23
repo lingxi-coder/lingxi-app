@@ -479,3 +479,20 @@ test('diagnostics are scoped to the approved tab and discarded on navigation and
   const denied = await w.command({ ...base,tabId:1,action:'resize_window',width:800,height:600,policy:w.policy(origin) });
   assert.match(denied.error,/Full CDP/);
 });
+
+test('internal preview is bounded, origin checked and does not replace the last action viewport', async () => {
+  const w = worker(); const origin = 'https://example.test';
+  const policy = w.policy(origin);
+  const input = { sessionId:'one',expectedOrigin:origin };
+  const nav = await w.command({ ...input,action:'navigate',url:origin,policy });
+  const preview = { ...input,action:'preview',tabId:nav.result.tabId };
+  assert.ok((await w.command({ ...preview,sessionId:'other' })).error);
+  assert.ok((await w.command({ ...preview,expectedOrigin:'https://other.test' })).error);
+  await w.command({ ...input,action:'screenshot',policy });
+  w.viewport({ clientWidth:1440,clientHeight:900,offsetX:0,offsetY:0,pageX:0,pageY:0,scale:1 });
+  assert.equal((await w.command(preview)).result.jpeg,'controlled-image');
+  const capture = w.commands.filter(c => c.method === 'Page.captureScreenshot').at(-1)!.params;
+  assert.equal(capture.format,'jpeg');
+  assert.equal(capture.clip.scale,0.5);
+  assert.match((await w.command({ ...input,action:'click',x:20,y:20,policy })).error,/viewport changed/);
+});

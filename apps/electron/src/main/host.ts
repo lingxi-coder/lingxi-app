@@ -22,7 +22,7 @@ import { CH_MCP_PREPARE, mcpPrepareRequest, type McpPrepareRequest, type McpPrep
 import { MCP_PREPARE_DEADLINE_MS, prepareMcpServer } from './mcpPrepare.js';
 import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
 import { nativeTr, setNativeLocale } from '../shared/nativeLocale.js';
-import { CH_COMPUTER_SETTINGS } from '../shared/computerSettings.js';
+import { CH_BROWSER_PREVIEW, type BrowserFrame, CH_COMPUTER_SETTINGS } from '../shared/computerSettings.js';
 import type { ComputerSettingsStore } from './computerSettings.js';
 import { applicationIcon } from './applicationIcon.js';
 import type { AccountService } from './account.js';
@@ -676,6 +676,23 @@ export class HostController {
   private readonly draftAdmissionGenerations = new Map<ConversationSpace, number>();
   private bootstrapRevision = 0;
   private readonly closingProjects = new Set<string>();
+  private readonly browserWatchers = new Map<WebContents, { token: string; owner: string; session: string }>();
+
+  browserAudience(sessionId: string) {
+    // Harness ComputerTool::owner uses "<origin session>:main" for the parent agent.
+    const audience = [...this.browserWatchers].filter(([, watch]) => sessionId.startsWith(watch.owner + ':'));
+    if (!audience.length) return;
+    const active = () => audience.filter(([target, watch]) =>
+      this.browserWatchers.get(target) === watch && !target.isDestroyed()
+      && this.settings.getPublic().activeSession?.sessionId === watch.session);
+    return {
+      active: () => active().length > 0,
+      send: (frame: BrowserFrame | null) => {
+        for (const [target, watch] of active()) target.send(CH_BROWSER_PREVIEW, watch.token, frame);
+      },
+    };
+  }
+
   private readonly targets = new Map<WebContents, Set<string>>();
   private readonly workspaceFiles = new WorkspaceFileSearch();
   private readonly projectFolderSelections = new WeakMap<WebContents, { localApp: boolean; folders: ProjectFolderSelection[] }>();
@@ -950,6 +967,7 @@ export class HostController {
     this.bridge.registerWindow(webContents, rendererUrl);
     const detachTerminals = () => {
       this.detachDesktop(webContents);
+      this.browserWatchers.delete(webContents);
       this.detachGit(webContents);
       this.terminalDeliveries.get(webContents)?.dispose();
       this.terminalDeliveries.delete(webContents);
@@ -1005,6 +1023,16 @@ export class HostController {
       const result = await this.decision.command(event.sender.id, command, () => this.assertSender(event));
       this.assertSender(event);
       return result;
+    });
+    this.ipc.handle(CH_BROWSER_PREVIEW, (event: IpcMainInvokeEvent, token: string, session: string | null) => {
+      this.assertSender(event);
+      if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/i.test(token)) return;
+      if (session === null) {
+        if (this.browserWatchers.get(event.sender)?.token === token) this.browserWatchers.delete(event.sender);
+      } else if (typeof session === 'string' && /^[a-z0-9_.-]{1,192}$/i.test(session)) {
+        const owner = createHash('sha256').update(session + ':main').digest('hex');
+        this.browserWatchers.set(event.sender, { token, owner, session });
+      }
     });
     this.ipc.handle(CH_COMPUTER_SETTINGS, async (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
@@ -4303,7 +4331,7 @@ export class HostController {
       CH_PROJECT_OPEN, CH_PROJECT_SESSIONS_LIST, CH_SESSION_NEW, CH_SESSION_OPEN, CH_SESSION_CLEAR, CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT,
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,
-      CH_WORKSPACE_FILES_SEARCH, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
+      CH_WORKSPACE_FILES_SEARCH, CH_BROWSER_PREVIEW, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
       CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:usage:daily', 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,
@@ -4314,6 +4342,7 @@ export class HostController {
     this.offNativeAudio?.();
     this.offNativeAudio = undefined;
     this.registered = false;
+    this.browserWatchers.clear();
     this.targets.clear();
     return catalogStopped;
   }

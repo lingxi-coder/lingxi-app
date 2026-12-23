@@ -123,13 +123,14 @@ async function evaluate(tabId,expression,contextId) {
   if (value.exceptionDetails) throw new Error(value.exceptionDetails.text ?? 'Page script failed');
   return value.result?.value;
 }
-async function verifyTarget(state,tabId,expectedOrigin) {
+async function verifyTarget(state,tabId,expectedOrigin,checkDocument) {
   const tab = await ownedTab(state,tabId);
   if (tab.pendingUrl) throw new Error('The tab is navigating. Wait for the page to load before continuing.');
   if (originOf(tab.url) !== expectedOrigin || !permitsNavigation(state.policy,tab.url)) throw new Error('The tab changed to a site that is not approved. Request access again.');
   if (attached.has(tab.id)) {
     const frame = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.getFrameTree');
     if (originOf(frame.frameTree.frame.url) !== expectedOrigin) throw new Error('The actual page changed to an unapproved site');
+    checkDocument?.(frame.frameTree.frame.loaderId);
   }
   return tab;
 }
@@ -149,15 +150,24 @@ async function execute(message) {
   const check = () => assertLive(state,stamp,generation,message.revision);
   // Internal only. Never attach a new target or change the click coordinate baseline.
   if (input.action === 'preview') {
-    const tab = await verifyTarget(state,input.tabId,input.expectedOrigin); check();
-    if (!attached.has(tab.id)) throw new Error('Preview target detached');
+    let documentId;
+    const checkDocument = loaderId => {
+      if (!loaderId || (documentId && loaderId !== documentId)) throw new Error('Preview document changed');
+      documentId = loaderId;
+    };
+    const tab = await verifyTarget(state,input.tabId,input.expectedOrigin,checkDocument); check();
+    if (!documentId || !attached.has(tab.id)) throw new Error('Preview target detached');
     const view = await viewport(tab.id); check();
     const clip = { x:view.pageX,y:view.pageY,width:view.width,height:view.height,scale:Math.min(1,720/view.width,480/view.height) };
+    const verify = async () => {
+      check(); await verifyTarget(state,tab.id,input.expectedOrigin,checkDocument); check();
+      if (!attached.has(tab.id)) throw new Error('Preview target detached');
+    };
     const capture = async scale => {
+      await verify();
       const shot = await chrome.debugger.sendCommand({ tabId:tab.id },'Page.captureScreenshot',
         { format:'jpeg',quality:60,captureBeyondViewport:false,clip:{ ...clip,scale } });
-      check(); await verifyTarget(state,tab.id,input.expectedOrigin); check();
-      if (!attached.has(tab.id)) throw new Error('Preview target detached');
+      await verify();
       return shot;
     };
     // CDP applies device pixel ratio after the CSS scale on Retina displays.
@@ -305,8 +315,7 @@ async function execute(message) {
     if (![x,y].every(value => Number.isFinite(value) && value >= 0 && value <= 32768)) throw new Error('Click coordinates must be finite CSS pixel positions');
     if (tabData.lastViewport && !sameViewport(tabData.lastViewport,await viewport(tab.id))) throw new Error('Browser viewport changed. Take a fresh screenshot before clicking.');
     check();
-    await sendCommand('Input.dispatchMouseEvent',{ type:'mouseMoved',x,y }); check();
-    await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mousePressed',x,y,button:'left',clickCount:1 });
+    await sendCommand('Input.dispatchMouseEvent',{ type:'mousePressed',x,y,button:'left',clickCount:1 });
     try { check(); } finally { await chrome.debugger.sendCommand({ tabId:tab.id },'Input.dispatchMouseEvent',{ type:'mouseReleased',x,y,button:'left',clickCount:1 }).catch(() => undefined); }
     result = { ok:true };
   } else if (input.action === 'type') {

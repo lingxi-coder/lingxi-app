@@ -172,24 +172,29 @@ export class BrowserIntegration {
 
   private preview(audience: BrowserAudience, sessionId: string, action: string, tabId: unknown, expectedOrigin: string, revision: string) {
     const browser = this.browserId;
-    if (!browser || !audience.active()) return;
+    if (!browser) return;
     const expires = Date.now() + 10_000;
     let timer: NodeJS.Timeout | undefined;
     const stop = () => {
       clearTimeout(timer);
       this.previews.delete(sessionId);
-      audience.send(null);
+      try { audience.send(null); } catch { /* A closed renderer must not interrupt revocation. */ }
     };
     this.previews.set(sessionId, stop);
     const current = () => this.previews.get(sessionId) === stop;
+    const authorized = () => {
+      const policy = this.options.policy();
+      return policy.revision === revision && Date.now() < expires && audience.active()
+        && this.permitted(policy, sessionId, expectedOrigin, 'browsing');
+    };
     const tick = async () => {
       if (!current()) return;
-      if (!audience.active() || Date.now() >= expires) return stop();
       try {
+        if (!authorized()) return stop();
         const result = object(await this.dispatch({ action:'preview', sessionId, tabId, expectedOrigin }, revision));
         if (!current()) return;
         const jpeg = result.jpeg;
-        if (this.options.policy().revision !== revision || !audience.active() || Date.now() >= expires
+        if (!authorized()
           || typeof jpeg !== 'string' || jpeg.length > 131072 || !/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(jpeg)) return stop();
         const { x, y } = result;
         const cursor = typeof x === 'number' && typeof y === 'number' && x >= 0 && y >= 0 && x <= 1 && y <= 1
@@ -412,14 +417,22 @@ export class BrowserIntegration {
     const allowedOrigins = new Set(policy.browser.sites.filter(site => site.browsing === 'allow').map(site => site.origin));
     for (const grant of this.grants.get(sessionId) ?? []) if (grant.startsWith('browsing:')) allowedOrigins.add(grant.slice(9));
     if (scope === 'browsing') allowedOrigins.add(origin);
-    const audience = scope === 'browsing' && action !== 'tabs_close_mcp' ? this.options.audience?.(sessionId) : undefined;
+    let audience: BrowserAudience | undefined;
+    if (scope === 'browsing' && action !== 'tabs_close_mcp') {
+      try { audience = this.options.audience?.(sessionId); } catch { /* Preview is optional. */ }
+    }
     const result = await this.dispatch({ ...input,expectedOrigin:origin,policy:{ revision:policy.revision,defaultBrowsing:policy.browser.defaultBrowsing,sites:policy.browser.sites,allowedOrigins:[...allowedOrigins],fullCdp:policy.browser.fullCdp,siteTools:policy.browser.siteTools } },policy.revision,signal);
     check();
     if (this.options.policy().revision !== policy.revision) throw new Error('Browser permissions changed');
     if (audience) {
       const tab = action === 'navigate' ? (result as RecordValue | null)?.tabId : input.tabId;
       const label = action === 'computer' && typeof input.operation === 'string' ? input.operation : action;
-      this.preview(audience, sessionId, label, tab, origin, policy.revision);
+      // Back/forward can land on a different approved origin.
+      const destination = historyNavigation ? (result as RecordValue | null)?.url : undefined;
+      if (typeof destination === 'string') {
+        try { this.preview(audience, sessionId, label, tab, browserOrigin(destination), policy.revision); }
+        catch { /* Never turn a completed navigation into a retry for a bad preview URL. */ }
+      } else if (!historyNavigation) this.preview(audience, sessionId, label, tab, origin, policy.revision);
     }
     return { result };
   }

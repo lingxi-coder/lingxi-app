@@ -111,7 +111,7 @@ async function fixture(audience?: ConstructorParameters<typeof BrowserIntegratio
     call:(input:Record<string,unknown>) => post(agent,'/agent',{ sessionId:'controlled-session',...input }),
     change:(update:(value:ComputerDevicePolicy)=>void) => { const next = structuredClone(current); update(next); current = next; service.policyChanged(); },
     hold:(action:string) => { holdAction = action; return seenHold; },
-    release:async () => { effects.push(heldMessage.payload); await nativePost({ id:heldMessage.id,result:{ ok:true } }); },
+    release:async (result:unknown = { ok:true }) => { effects.push(heldMessage.payload); await nativePost({ id:heldMessage.id,result }); },
     close:async () => { controller.abort(); await service.close(); await pump; rmSync(root,{ recursive:true,force:true }); },
   };
 }
@@ -374,4 +374,48 @@ test('preview is private to Desktop, refreshed after approval and cleared on rev
     f.change(value => { value.revision = 'revoked'; });
     assert.equal(frames.at(-1),null);
   } finally { await f.close(); }
+});
+
+test('a lost preview recipient cannot block policy revocation or preserve the old host grant', { timeout:5000 }, async () => {
+  let ready!: () => void;
+  const seen = new Promise<void>(resolve => { ready = resolve; });
+  const f = await fixture(() => ({
+    active: () => true,
+    send: frame => { if (!frame) throw new Error('renderer gone'); ready(); },
+  }));
+  try {
+    const request = { action:'navigate', url:'https://example.test/' };
+    const pending = await f.call(request);
+    await f.call({ ...request, approvalNonce:pending.data.approval.nonce, approved:true });
+    await seen;
+    f.change(value => { value.revision = 'revoked'; });
+    assert.ok((await f.call(request)).data.approval);
+  } finally { await f.close(); }
+});
+
+test('history previews use only the approved destination and suppress a denied destination', { timeout:5000 }, async () => {
+  for (const allowed of [true, false]) {
+    const frames: unknown[] = [];
+    let ready!: () => void;
+    const seen = new Promise<void>(resolve => { ready = resolve; });
+    const f = await fixture(() => ({
+      active: () => true, send: frame => { frames.push(frame); ready(); },
+    }));
+    try {
+      const destination = 'https://history.test';
+      f.change(value => {
+        value.browser.defaultBrowsing = 'allow';
+        if (!allowed) value.browser.sites.push({ origin:destination, browsing:'deny', downloads:'deny' });
+      });
+      const arrived = f.hold('navigate');
+      const request = f.call({ action:'navigate', url:'back', tabId:7 });
+      await arrived;
+      await f.release({ tabId:7, url:destination + '/page' });
+      assert.equal((await request).status,200);
+      await seen;
+      assert.equal(Boolean(frames[0]),allowed);
+      assert.deepEqual(f.effects.filter(input => input.action === 'preview').map(input => input.expectedOrigin),
+        allowed ? [destination] : []);
+    } finally { await f.close(); }
+  }
 });

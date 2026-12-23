@@ -496,3 +496,23 @@ test('internal preview is bounded, origin checked and does not replace the last 
   assert.equal(capture.clip.scale,0.5);
   assert.match((await w.command({ ...input,action:'click',x:20,y:20,policy })).error,/viewport changed/);
 });
+
+test('preview rejects document replacement during capture and never adds pointer input to a click', async () => {
+  const w = worker(), origin = 'https://example.test';
+  const input = { sessionId:'one', expectedOrigin:origin, policy:w.policy(origin) };
+  const nav = await w.command({ ...input, action:'navigate', url:origin });
+  const tabId = nav.result.tabId;
+  assert.ok((await w.command({ ...input, action:'click', tabId, x:50, y:70 })).result.ok);
+  assert.deepEqual(w.commands.filter(c => c.method === 'Input.dispatchMouseEvent').map(c => c.params.type),
+    ['mousePressed', 'mouseReleased']);
+  const preview = { ...input, action:'preview', tabId };
+  const frame = (await w.command(preview)).result;
+  assert.equal(frame.x, 0.05);
+  assert.equal(frame.y, 0.1);
+  const gate = w.holdSetup('Page.captureScreenshot');
+  const pending = w.command(preview);
+  await gate.held;
+  w.tabs.get(tabId).loaderId = randomUUID();
+  gate.release();
+  assert.match((await pending).error, /document changed/);
+});

@@ -1270,7 +1270,17 @@ test('browser frames follow only the current main agent and the original window 
     assert.deepEqual(sent,[[CH_BROWSER_PREVIEW,token,null]]);
     active = randomUUID();
     assert.equal(receiver.active(),false);
+    assert.equal(host.browserAudience(identity('main')),undefined);
+    const image = { browser:'chrome' as const, action:'click', jpeg:'/9j/AA==' };
+    receiver.send(image);
+    receiver.send(null);
+    assert.deepEqual(sent.slice(1),[[CH_BROWSER_PREVIEW,token,null]]);
     active = sessionId;
+    frame.url = 'https://other.test/';
+    assert.equal(receiver.active(),false);
+    receiver.send(image);
+    assert.equal(sent.length,2);
+    frame.url = 'http://127.0.0.1:4242';
     watch(event,randomUUID(),sessionId);
     watch(event,token,null);
     assert.equal(receiver.active(),false);

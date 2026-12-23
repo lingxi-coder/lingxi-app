@@ -682,13 +682,26 @@ export class HostController {
     // Harness ComputerTool::owner uses "<origin session>:main" for the parent agent.
     const audience = [...this.browserWatchers].filter(([, watch]) => sessionId.startsWith(watch.owner + ':'));
     if (!audience.length) return;
-    const active = () => audience.filter(([target, watch]) =>
-      this.browserWatchers.get(target) === watch && !target.isDestroyed()
-      && this.settings.getPublic().activeSession?.sessionId === watch.session);
+    const current = ([target, watch]: (typeof audience)[number]) => {
+      if (this.browserWatchers.get(target) !== watch || target.isDestroyed()) return false;
+      const senderOrigin = origin(target.mainFrame.url);
+      return !!senderOrigin && this.targets.get(target)?.has(senderOrigin);
+    };
+    const active = () => {
+      const session = this.settings.getPublic().activeSession?.sessionId;
+      return audience.filter(entry => entry[1].session === session && current(entry));
+    };
+    // A background action must not start streaming just because the user
+    // selected that session while the browser command was in flight.
+    if (!active().length) return;
     return {
       active: () => active().length > 0,
       send: (frame: BrowserFrame | null) => {
-        for (const [target, watch] of active()) target.send(CH_BROWSER_PREVIEW, watch.token, frame);
+        // Clear the old frame even when selection changed before React unmounted.
+        for (const [target, watch] of frame ? active() : audience.filter(current)) {
+          try { target.send(CH_BROWSER_PREVIEW, watch.token, frame); }
+          catch { this.browserWatchers.delete(target); }
+        }
       },
     };
   }
@@ -1026,10 +1039,10 @@ export class HostController {
     });
     this.ipc.handle(CH_BROWSER_PREVIEW, (event: IpcMainInvokeEvent, token: string, session: string | null) => {
       this.assertSender(event);
-      if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/i.test(token)) return;
+      if (!isSessionId(token)) return;
       if (session === null) {
         if (this.browserWatchers.get(event.sender)?.token === token) this.browserWatchers.delete(event.sender);
-      } else if (typeof session === 'string' && /^[a-z0-9_.-]{1,192}$/i.test(session)) {
+      } else if (isSessionId(session)) {
         const owner = createHash('sha256').update(session + ':main').digest('hex');
         this.browserWatchers.set(event.sender, { token, owner, session });
       }

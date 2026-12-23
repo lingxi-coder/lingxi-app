@@ -91,3 +91,7 @@ async function runFixture(fixtureEnv = {}) {
     rmSync(userData, { recursive: true, force: true });
   }
 }
+
+test('Desktop Teams restores the last conversation and ignores stale memberships', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAMS_RESTORE: '1' })).teamsRestore, true);
+});

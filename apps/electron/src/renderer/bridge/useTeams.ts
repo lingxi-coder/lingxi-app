@@ -7,6 +7,22 @@ import { useAccountState } from './useAccountState';
 import { desktopTeamsApi, holdDesktopTeamsOutbox, type HostBackground } from './desktopTeamsApi';
 export { desktopTeamsApi, registerDesktopInboxReads, type HostBackground } from './desktopTeamsApi';
 
+const conversationKey = (project: string, uid: string) => `lingxi.teams.last-conversation.v1:${project}:${uid}`;
+
+function readLastConversation(key: string): TeamsWorkspaceOptions {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw) {
+      const { teamId, generation, conversationId } = JSON.parse(raw);
+      if (typeof teamId === 'string' && teamId && Number.isSafeInteger(generation) && generation > 0 &&
+          typeof conversationId === 'string' && conversationId) {
+        return { initialTeamId: teamId, initialTeamGeneration: generation, initialConversationId: conversationId };
+      }
+    }
+  } catch { /* The workspace can open without a saved selection. */ }
+  return {};
+}
+
 /** The Teams workspace of the signed-in LingXi account on this Desktop. */
 export function useTeams(options: TeamsWorkspaceOptions = {}, setKeepAwake?: (enabled: boolean) => Promise<unknown>): UseTeams {
   const { state } = useAccountState();
@@ -27,5 +43,16 @@ export function useTeams(options: TeamsWorkspaceOptions = {}, setKeepAwake?: (en
     ? { setKeepAwake, setOpenAtLogin: enabled => loginItem.set(enabled), openLoginItems: () => loginItem.openSettings() } : undefined, [setKeepAwake, loginItem]);
   const api = useMemo(() => desktop && uid ? desktopTeamsApi(desktop, uid, background) : undefined, [desktop, uid, background]);
   useEffect(() => { if (desktop && uid && api) return holdDesktopTeamsOutbox(desktop, uid, api); }, [desktop, uid, api]);
-  return useTeamsWorkspace(api, uid, { listCache, ...options });
+  const key = project && uid ? conversationKey(project, uid) : undefined;
+  const initial = useMemo(() => key && !options.initialTeamId ? readLastConversation(key) : {}, [key, api, options.initialTeamId]);
+  const teams = useTeamsWorkspace(api, uid, { listCache, ...initial, ...options });
+  const teamId = teams.snapshot?.team?.id;
+  const generation = teams.snapshot?.team?.generation;
+  const conversationId = teams.snapshot?.conversation?.id;
+  useEffect(() => {
+    if (!key || !teamId || generation === undefined || !conversationId) return;
+    try { window.localStorage.setItem(key, JSON.stringify({ teamId, generation, conversationId })); }
+    catch { /* The workspace still remembers the selection in this window. */ }
+  }, [key, teamId, generation, conversationId]);
+  return teams;
 }

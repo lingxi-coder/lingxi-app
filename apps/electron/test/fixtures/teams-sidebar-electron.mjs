@@ -973,6 +973,51 @@ try {
     return;
   }
 
+  if (process.env.LINGXI_TEST_TEAMS_RESTORE === '1') {
+    const query = '?saved=teams';
+    await load(query);
+    const empty = '.teams-page .tw-conv-empty h2';
+    const memberHome = '.teams-page .tw-member-home';
+    const key = 'lingxi.teams.last-conversation.v1:demo-team-loading:alice';
+    const expectEmpty = async title => {
+      await wait(`document.querySelector('${empty}')?.textContent === '${title}'`);
+      assert.equal(await shown(memberHome), false);
+    };
+    const expectConversation = async id => {
+      await wait(`document.querySelector('${row(id)}[aria-current="page"]') && document.querySelector('.teams-page .tw-message-editor')`);
+      assert.equal(await shown(memberHome), false);
+    };
+    await expectEmpty('Choose a conversation');
+    for (const id of ['chan-general', 'lunch-group', 'bot-chat']) {
+      await click(row(id));
+      await expectConversation(id);
+      await wait(`JSON.parse(localStorage.getItem('${key}'))?.conversationId === '${id}'`);
+      await win.loadURL(`${url}${query}`);
+      await expectConversation(id);
+    }
+    await click(`${sidebar} .tw-switcher`);
+    await click(`${sidebar} [role="menuitemradio"][aria-checked="false"]`);
+    await expectEmpty('Choose a conversation');
+    await click(row('chan-b'));
+    await expectConversation('chan-b');
+    await wait(`JSON.parse(localStorage.getItem('${key}'))?.teamId === 'team-bbbb'`);
+    await win.loadURL(`${url}${query}`);
+    await expectConversation('chan-b');
+    for (const [generation, conversationId] of [[2, 'removed-channel'], [1, 'chan-b']]) {
+      const saved = JSON.stringify({ teamId: 'team-bbbb', generation, conversationId });
+      await run(`localStorage.setItem('${key}', ${JSON.stringify(saved)})`);
+      await win.loadURL(`${url}${query}`);
+      await expectEmpty('Choose a conversation');
+      assert.equal(await shown(`${sidebar} [data-row][aria-current="page"]`), false);
+    }
+    await load(`${query}&emptyConversations=1`);
+    await expectEmpty('No conversations yet');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ teamsRestore: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
+
   // This fixture has no Inbox preload. The Teams rail reports the selected team's unread directory.
   // The unified Inbox fixture covers the account-wide Chats badge across sources.
   await load();

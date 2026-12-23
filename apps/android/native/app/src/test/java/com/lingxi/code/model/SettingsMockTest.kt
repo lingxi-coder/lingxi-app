@@ -108,7 +108,7 @@ class SettingsMockTest {
 
         assertEquals("https://api.moonshot.cn/v1", kimi.defaultUrl)
         assertEquals(
-            listOf("kimi-k3"),
+            listOf("kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"),
             kimi.models,
         )
     }
@@ -119,7 +119,7 @@ class SettingsMockTest {
 
         assertEquals("https://api.kimi.com/coding/v1", kimiCode.defaultUrl)
         assertEquals(
-            listOf("k3"),
+            listOf("k3.2-flash", "k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k"),
             kimiCode.models,
         )
     }

@@ -129,28 +129,55 @@ def android(address, port, rootfs_evidence, variant, include_regressions, regres
             android_regressions(command, results, paired_direct_apps)
 
 
+def android_report_snapshot(results):
+    reports = {}
+    for path in results.rglob("TEST-*.xml"):
+        stat = path.stat()
+        reports[path] = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    return reports
+
+
+def android_phase(phase, command, results, *, run=None):
+    before = android_report_snapshot(results)
+    print(f"Android {phase} started", flush=True)
+    execution = run(command) if run else subprocess.run(command, cwd=ANDROID, check=False)
+    cases = []
+    unreadable = False
+    for path, stamp in android_report_snapshot(results).items():
+        if before.get(path) == stamp:
+            continue
+        try:
+            cases.extend(ET.parse(path).iter("testcase"))
+        except (OSError, ET.ParseError, LookupError, ValueError):
+            unreadable = True
+    print(f"Android {phase} exit={execution.returncode} fresh_cases={len(cases)}"
+          f" unreadable={unreadable}", flush=True)
+    for case in cases:
+        for detail in case:
+            if detail.tag in {"failure", "error", "skipped"}:
+                cls, method = case.get("classname", ""), case.get("name", "")
+                ident = "unidentified"
+                if (re.fullmatch(r"com\.lingxi\.[A-Za-z0-9_.$]{1,160}", cls)
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", method)):
+                    ident = f"{cls}#{method}"
+                location = android_failure_location(detail, cls) if detail.tag != "skipped" else ""
+                print(f"Android {phase} {detail.tag} {ident} {location}", flush=True)
+    return execution, cases, unreadable
+
+
 def android_goal(command, results, address, port):
     socket = f"tcp:{port}"
     subprocess.run(["adb", "reverse", socket, socket], check=True, timeout=30)
     try:
-        started = time.time()
-        execution = run_goal([
+        execution, cases, unreadable = android_phase("focused-goal", [
             *command,
             f"-Pandroid.testInstrumentationRunnerArguments.goalOracle={address}",
             f"-Pandroid.testInstrumentationRunnerArguments.class={ANDROID_GOAL_CLASS}",
-        ], cwd=ANDROID, timeout=30 * 60)
-        cases = []
-        for report in results.rglob("TEST-*.xml"):
-            if report.stat().st_mtime < started:
-                continue
-            for case in ET.parse(report).iter("testcase"):
-                if (case.get("classname") == ANDROID_GOAL_CLASS
-                        and case.get("name") == "workspaceTrustAndGoalLifecycle"):
-                    cases.append(case)
+        ], results, run=lambda cmd: run_goal(cmd, cwd=ANDROID, timeout=30 * 60))
+        cases = [case for case in cases if case.get("classname") == ANDROID_GOAL_CLASS
+                 and case.get("name") == "workspaceTrustAndGoalLifecycle"]
         failures = [detail for case in cases for detail in case if detail.tag in {"failure", "error", "skipped"}]
-        for failure in failures:
-            print(f"{failure.tag}: {failure.get('message', '')}\n{failure.text or ''}", flush=True)
-        if execution.returncode or not cases or failures:
+        if execution.returncode or unreadable or not cases or failures:
             raise RuntimeError("Android Goal lifecycle test did not pass")
         print("Android Goal workspaceTrustAndGoalLifecycle passed", flush=True)
     finally:
@@ -244,7 +271,6 @@ def android_regressions(command, results, paired_direct_apps):
         filters.append("-Pandroid.testInstrumentationRunnerArguments.seedInterruptedSkillFixture=true")
         # UTP drops everything after the first comma in a notClass argument.
         filters.append(f"-Pandroid.testInstrumentationRunnerArguments.notAnnotation={APP_TEST_PACKAGE}FullDistributionOnly")
-    started = time.time()
     if paired_direct_apps:
         from android_skill_fixture import android_skill
         from android_agent_fixture import android_mcp
@@ -252,11 +278,12 @@ def android_regressions(command, results, paired_direct_apps):
         with browser_fixture(), android_skill() as args, android_mcp() as mcp:
             args.update(mcp)
             flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
-            regression = subprocess.run([*command, *filters, *flags], cwd=ANDROID, check=False)
+            regression, cases, unreadable = android_phase("paired-regression", [*command, *filters, *flags], results)
     else:
-        regression = subprocess.run([*command, *filters], cwd=ANDROID, check=False)
-    cases = [case for report in results.rglob("TEST-*.xml") if report.stat().st_mtime >= started
-             for case in ET.parse(report).iter("testcase")]
+        regression, cases, unreadable = android_phase("regression", [*command, *filters], results)
+    regression.check_returncode()
+    if unreadable or any(detail.tag in {"failure", "error"} for case in cases for detail in case):
+        raise RuntimeError("Android regression reports are unreadable or contain failures")
     if not cases:
         raise RuntimeError("No Android regression results for this run")
     if paired_direct_apps:
@@ -264,13 +291,7 @@ def android_regressions(command, results, paired_direct_apps):
         overlap = full & {f"{case.get('classname')}#{case.get('name')}" for case in cases}
         if overlap:
             raise RuntimeError(f"Full tests also selected on Store: {sorted(overlap)}")
-    if regression.returncode:
-        for case in cases:
-            for detail in case:
-                if detail.tag in {"failure", "error"}:
-                    print(f"Failed {case.get('classname')}.{case.get('name')} "
-                          f"({android_failure_location(detail, case.get('classname'))})", flush=True)
-        regression.check_returncode()
+
 
 
 def ios(address, simulator, include_regressions, regressions_only=False):

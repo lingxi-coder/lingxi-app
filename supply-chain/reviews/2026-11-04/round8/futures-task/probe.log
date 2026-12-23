@@ -173,7 +173,7 @@ $ /var/folders/2c/gch8wj4s0d52rygkyd6b9f_h0000gn/T/futures-task-probe-gjxr0kqz/p
 
 running 8 tests
 test borrowed_from_owned_waker_does_not_drop_owner ... ok
-test borrowed_wake_panic_keeps_original_count ... 
+test borrowed_wake_panic_keeps_original_count ...
 thread 'borrowed_wake_panic_keeps_original_count' (10668362) panicked at /Users/luolingfeng/lingxi/worktrees/media-round8-audit-futures-task-20261104/supply-chain/reviews/2026-11-04/round8/futures-task/behavior-probe.rs:15:60:
 expected wake panic
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

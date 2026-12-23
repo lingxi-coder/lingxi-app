@@ -1,9 +1,7 @@
 # Friends implementation contract
 
-The release log records deployment of F0 to F4 to `lingxi-5e4b2` (2026-11-11, from main `f4e6262d5`): `(default)` rules and indexes,
-`teamsApi`, `onTeamMessage`, the two summary triggers, `prunePushRegistrations` and Hosting (`/friends`, `/v1/friends`,
-`/open/friend/add`). Client behaviour (phases F1 to F4) is specified in [FRIENDS-CLIENTS.md](FRIENDS-CLIENTS.md); the
-deployment notes are under [Deployment gates](#deployment-gates).
+The [November 11 deployment record](#deployment-record-for-2026-11-11) covers F0 through F4 at commit `f4e6262d5`.
+See [FRIENDS-CLIENTS.md](FRIENDS-CLIENTS.md) for client behaviour and [Deployment gates](#deployment-gates) for future releases.
 
 A friendship is a hidden two-person **pair team** in the Teams stack described in [TEAMS.md](TEAMS.md).
 Friends therefore reuse its membership rules, message mutation protocol, offline caches, push trigger and
@@ -349,7 +347,7 @@ enables `teamOffers.expiresAt` for collection and collection-group queries (the 
 
 ## Deployment gates
 
-Deploying any of this requires explicit approval; F0 deploys nothing.
+Future deployments require explicit approval.
 
 1. Order: default-database rules and indexes, then Functions (`teamsApi`, `prunePushRegistrations`, and the two summary
    triggers `onFriendChatUpdated` and `onFriendChatRead`), then Hosting, then clients. The `teamOffers.expiresAt`
@@ -368,16 +366,12 @@ Deploying any of this requires explicit approval; F0 deploys nothing.
 
 ### Deployment record for 2026-11-11
 
-These notes describe that release. Check current routing and IAM configuration before any future deployment.
+The release notes for `lingxi-5e4b2` list the default Firestore rules and indexes, `teamsApi`, `onTeamMessage`,
+two summary triggers, `prunePushRegistrations` and Hosting routes `/friends`, `/v1/friends` and `/open/friend/add`.
 
-- `teamsapi` and `onteammessage` had their Cloud Run traffic pinned to a named revision by the 2026-11-06 cutover, so a
-  new deploy creates a revision with 0% traffic; move it with `gcloud run services update-traffic <service> --to-latest`.
-- The Firestore triggers are deployed with `gcloud functions deploy` (trigger location `nam5`, `--trigger-service-account`
-  `push-api`, `FUNCTION_SIGNATURE_TYPE=cloudevent`, no retry), not the Firebase CLI, so no project-wide IAM is
-  bootstrapped. A new trigger service needs `roles/run.invoker` for `push-api` on that service only.
-- `teamsApi` and `prunePushRegistrations` go through `firebase deploy --only functions:backend:<name>`.
-- Hosting is a full deploy of `apps/web/dist`; the live `/.well-known/apple-app-site-association` also lists the
-  `com.lingxi.code.teamsm1qa` QA app, which the repository copy lacks, so the live file was kept.
+- The November 6 cutover pinned Cloud Run traffic for `teamsapi` and `onteammessage` to named revisions. Check current routing before directing traffic to a new revision.
+- The team deployed Firestore triggers in `nam5` with the `push-api` service account, CloudEvents and retries disabled. Check current IAM grants before changing trigger services.
+- Hosting kept the live Apple association file because it included a QA app missing from the repository copy.
 
 ### Username substring index
 

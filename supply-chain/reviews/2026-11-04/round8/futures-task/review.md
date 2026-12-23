@@ -185,7 +185,7 @@ consumer implementation is audited by this package review.
 [run-probes.py](run-probes.py) rechecks that more than 8 GiB is free before
 each compilation, verifies the exact archive checksum, extracts only the
 seven sources into a `TemporaryDirectory`, invokes Rust 1.94.0, and deletes
-the temporary directory at exit. The captured [raw log](probe.log) records:
+the temporary directory at exit. The [captured log](probe.log), with one trailing space removed from a test label, records the following results.
 
 * native compilation without features, with `alloc`, with `alloc+std`, and with
   both obsolete flags alongside `alloc+std`;

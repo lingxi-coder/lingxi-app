@@ -168,7 +168,8 @@ function mapCurrentMessage(message: Message, threadId: string, runId: string, in
     for (const part of content) {
       if (part.type === 'text') { parts.push({ kind: 'text', text: part.text }); continue; }
       if (part.type !== 'image' && part.type !== 'document') throw new LocalAppAgentError('unsupported_content_part', `AG-UI ${part.type} content parts are not supported by this Local App host.`);
-      if (part.source.type !== 'data') throw new LocalAppAgentError('unsupported_attachment_source', 'Only inline image and document DataSource parts are supported.');
+      if (part.source.type !== 'data') throw new LocalAppAgentError('unsupported_attachment_source', 'Only inline DataSource parts are supported.');
+      if (/^audio\//i.test(part.source.mimeType ?? '')) throw new LocalAppAgentError('unsupported_content_part', 'Agent file requests do not accept recordings.');
       const data = decodeInlineAgentData(part.source.value, LOCAL_APP_AGENT_MAX_FILE_BYTES);
       attachmentCount += 1;
       attachmentBytes += data.length;

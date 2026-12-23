@@ -51,6 +51,12 @@ function remotePage(options: {
   return { api: sandbox.localApp as any, calls, inPage: (value: unknown) => inPage(JSON.stringify(value)) };
 }
 
+test('remote pages cannot operate the hosting desktop microphone or speaker', () => {
+  const page = remotePage();
+  assert.equal(page.api.agent.voice, undefined);
+  assert.equal(page.calls.length, 0);
+});
+
 test('remote fetch preserves Request bodies and omit keeps only host authentication', async () => {
   const requests: Request[] = [];
   const window: any = { fetch: async (request: Request) => { requests.push(request); return new Response('ok'); } };

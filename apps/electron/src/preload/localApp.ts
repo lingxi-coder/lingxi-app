@@ -44,6 +44,16 @@ contextBridge.exposeInMainWorld('__lingxiLocalAppBridge', Object.freeze({
   }),
   serviceSocketUrl: (name: string, path?: string) => invoke('serviceSocketUrl', { name, path }),
   agent: Object.freeze({
+    voice: Object.freeze({
+      capabilities: () => invoke('agent.voice.capabilities'),
+      // Check the isolated world's activation before any await or page-controlled IPC.
+      listen: (language?: string) => navigator.userActivation?.isActive
+        ? invoke('agent.voice.listen', { language })
+        : Promise.resolve({ ok: false, code: 'user_gesture_required' }),
+      finishListening: () => invoke('agent.voice.finishListening'),
+      speak: (text: string, language?: string, rate?: number) => invoke('agent.voice.speak', { text, language, rate }),
+      cancel: () => invoke('agent.voice.cancel'),
+    }),
     tasks: Object.freeze({
       start: (input: RunAgentInput): Promise<{ runId: string }> => invoke('agent.tasks.start', { input }),
       get: (runId: string): Promise<LocalAppAgentTask> => invoke('agent.tasks.get', { runId }),

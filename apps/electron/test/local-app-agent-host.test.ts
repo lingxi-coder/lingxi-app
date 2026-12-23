@@ -46,6 +46,8 @@ class TestWindow extends EventEmitter {
   constructor(_options?: unknown) { super(); }
   async loadURL(url: string) { this.webContents.emit('did-start-navigation', {}, url, false, true); this.webContents.mainFrame.url = url; }
   isDestroyed() { return this.destroyed; }
+  isVisible() { return !this.destroyed; }
+  isFocused() { return !this.destroyed; }
   show() {} focus() {}
   close() { this.destroyed = true; this.emit('closed'); }
   destroy() { this.close(); }
@@ -61,16 +63,16 @@ async function loadHost(mockElectron: unknown): Promise<any> {
   runInNewContext(result.outputFiles[0]!.text, sandbox);
   return (module.exports as any).LocalAppHost;
 }
-async function fixture(t: { after(fn: () => Promise<void>): void }) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, voice?: unknown) {
   const root = await fs.mkdtemp(join(tmpdir(), 'local-app-agent-host-'));
   const catalog: LocalAppAgentCatalog = { models: [model], tools: [builtin, mcp], skills: [{ id: 'nutrition', label: 'Nutrition' }] };
   const sent: unknown[] = [];
   const mainFrame = { url: '' };
   const contents = { id: 91, mainFrame, send: (...args: unknown[]) => sent.push(args), getURL: () => mainFrame.url };
-  const window = { webContents: contents, isDestroyed: () => false, close() {}, destroy() {}, show() {}, focus() {} };
+  const window = { webContents: contents, isDestroyed: () => false, isVisible: () => true, isFocused: () => true, close() {}, destroy() {}, show() {}, focus() {} };
   const LocalAppHost = await loadHost({ BrowserWindow: TestWindow, ipcMain: { removeHandler() {} },
     dialog: { showMessageBox: async () => ({ response: 1 }) }, session: { fromPartition: () => ({ clearStorageData: async () => {}, clearCache: async () => {}, setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, protocol: { handle() {} } }) } });
-  const host = new LocalAppHost({ core: { onDisconnected() {} }, configHome: root, appProjectsRoot: join(root, '.apps'), currentConversationMode: () => 'code', preload: '/unused', mainWindow: () => window, edit: async () => {}, agentCatalog: async () => structuredClone(catalog) });
+  const host = new LocalAppHost({ core: { onDisconnected() {} }, configHome: root, appProjectsRoot: join(root, '.apps'), currentConversationMode: () => 'code', preload: '/unused', mainWindow: () => window, edit: async () => {}, agentCatalog: async () => structuredClone(catalog), voice });
   host.store = new LocalAppStore(join(root, 'fixture-apps')); host.runtime.store = host.store;
   host.store.publicationIntent = async () => undefined;
   const row = await host.store.publish({ name: 'Agent test', html: '<!doctype html>' });
@@ -703,6 +705,109 @@ test('host derives Agent identity from exact main frame and running invocation',
   await assert.rejects(host.native(event, { method: 'agent.tasks.start', args: { input } }), /Unauthorized/);
 });
 
+test('microphone streaming and playback require the foreground application grants', async t => {
+  const calls: any[] = [];
+  const { host, event, row } = await fixture(t, {
+    localAppVoiceCapabilities: async () => ({ listen: true, speak: true }),
+    executeLocalAppVoice: async (operation: any, instance: string) => {
+      calls.push({ operation, instance });
+      return operation.type === 'listen'
+        ? { type: 'transcript', text: '  小草  ', language: 'zh-CN', confidence: 0.95, diagnostic: 'private' }
+        : { type: 'playback_completed', duration_ms: 456 };
+    },
+  });
+  const invoke = (method: string, args = {}) => host.native(event, { method: 'agent.voice.' + method, args });
+  const catalog = await host.request({ action: 'agent_catalog' });
+  assert.equal(catalog.sdk.voice.api, 'localApp.agent.voice');
+  assert.equal((await invoke('capabilities')).value.listen, false);
+  assert.equal((await invoke('capabilities')).value.realtime, false);
+  assert.equal((await invoke('listen')).code, 'permission_denied');
+  assert.equal((await invoke('speak', { text: '你好', rate: 0.8 })).ok, true);
+  assert.equal((await invoke('speak', { text: 'x'.repeat(4097) })).code, 'invalid_request');
+  assert.equal((await invoke('listen', { owner: 'other' })).code, 'invalid_request');
+  assert.equal((await invoke('speak', { text: 'x', rate: Infinity })).code, 'invalid_request');
+  assert.equal((await invoke('listen', { language: 'en/US' })).code, 'invalid_request');
+  row.manifest.capabilities.push('microphone');
+  row.grants.push('microphone');
+  await host.store.save(row);
+  assert.equal((await invoke('listen')).code, 'permission_denied');
+  host.launchGrants.set(row.id, ['agent', 'microphone']);
+  const window = host.windows.get(row.id);
+  window.isFocused = () => false;
+  assert.equal((await invoke('listen')).code, 'foreground_required');
+  window.isFocused = () => true;
+  assert.deepEqual(JSON.parse(JSON.stringify((await invoke('capabilities')).value)), { listen: true, speak: true, realtime: true });
+  assert.equal((await invoke('record')).code, 'invalid_request');
+  const heard = await invoke('listen', { language: 'zh-CN' });
+  assert.deepEqual(JSON.parse(JSON.stringify(heard)), { ok: true, value: { text: '小草', language: 'zh-CN' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    { instance: 'local-app:91', operation: { type: 'speak', text: '你好', rate: 0.8 } },
+    { instance: 'local-app:91', operation: { type: 'listen', language: 'zh-CN' } },
+  ]);
+  host.launchGrants.set(row.id, ['microphone']);
+  assert.equal((await invoke('speak', { text: '你好' })).code, 'permission_denied');
+  assert.equal((await invoke('capabilities')).value.speak, false);
+  assert.equal(calls.length, 2);
+});
+
+test('voice controls handle an early release and suppress stale results after revocation', async t => {
+  let resolveListen!: (value: unknown) => void;
+  const controls: string[] = [];
+  const { host, event, row } = await fixture(t, {
+    executeLocalAppVoice: () => new Promise(resolve => { resolveListen = resolve; }),
+    cancelUiAudioOperations: async (id: string) => { controls.push('cancel ' + id); },
+    finishUiAudioListen: async (id: string) => { controls.push('finish ' + id); },
+  });
+  row.manifest.capabilities.push('microphone');
+  row.grants.push('microphone');
+  await host.store.save(row);
+  host.launchGrants.set(row.id, row.grants);
+  const invoke = (method: string) => host.native(event, { method: 'agent.voice.' + method });
+  for (const control of ['finishListening', 'cancel']) {
+    const pending = invoke('listen');
+    assert.equal((await invoke(control)).ok, true);
+    assert.equal((await pending).code, 'cancelled');
+    assert.equal(resolveListen, undefined);
+  }
+  const pending = invoke('listen');
+  await until(() => !!resolveListen);
+  assert.equal((await invoke('listen')).code, 'busy');
+  await invoke('finishListening');
+  await host.cancelAgentApp(row.id, 'permissions changed');
+  host.blockedAgentApps.delete(row.id);
+  resolveListen({ type: 'transcript', text: 'discard' });
+  assert.equal((await pending).code, 'cancelled');
+  assert.deepEqual(controls, ['finish local-app:91', 'cancel local-app:91']);
+});
+
+test('background Agent permission does not keep voice alive across window or document changes', async t => {
+  let complete: (() => void) | undefined;
+  const stopped: string[] = [];
+  const { host, row } = await fixture(t, {
+    executeLocalAppVoice: () => new Promise(resolve => { complete = () => resolve({ type: 'playback_completed', duration_ms: 1 }); }),
+    cancelUiAudioOperations: async (id: string) => { stopped.push(id); complete?.(); },
+  });
+  host.windows.clear();
+  host.runtime = new LocalAppRuntime(host.store, () => host.changed(), { onRunEnded: (id, run, reason) => host.runEnded(id, run, reason) });
+  host.runtime.owner = (id: string) => ({ appId: id, runId: host.runtime.invocationId(id), revision: 1, releaseDigest: row.releaseDigest });
+  row.agent.background = true;
+  await host.store.save(row);
+  await host.open(row.id);
+  const window = host.windows.get(row.id);
+  const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+  for (const stop of [() => window.emit('blur'), () => window.emit('hide'),
+    () => window.webContents.emit('did-start-navigation', {}, event.senderFrame.url, false, true),
+    () => window.webContents.emit('render-process-gone'), () => window.close()]) {
+    complete = undefined;
+    const speaking = host.native(event, { method: 'agent.voice.speak', args: { text: 'hello' } });
+    await until(() => !!complete);
+    stop();
+    assert.equal((await speaking).code, 'cancelled');
+  }
+  assert.deepEqual(stopped, Array(5).fill('local-app:' + window.webContents.id));
+  await until(() => host.runtime.phase(row.id) === 'stopped');
+});
+
 test('authorization checks running manifest, lower task limits and MCP provenance', async t => {
   const { host, row, owner, catalog } = await fixture(t);
   const authorization = await host.authorizeAgent(owner);
@@ -944,21 +1049,31 @@ test('preload exposes only host-scoped AG-UI resource methods without event stre
   const result = await build({ entryPoints: [fileURLToPath(new URL('../src/preload/localApp.ts', import.meta.url))], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['electron'] });
   let bridge: any;
   const requests: unknown[] = [];
-  runInNewContext(result.outputFiles[0]!.text, { console, require: () => ({ contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { bridge = value; } },
+  const userActivation = { isActive: false };
+  runInNewContext(result.outputFiles[0]!.text, { console, navigator: { userActivation }, require: () => ({ contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { bridge = value; } },
     ipcRenderer: { invoke: async (...args: unknown[]) => { requests.push(args); } } }) });
-  assert.deepEqual(Object.keys(bridge.agent).sort(), ['chats', 'tasks']);
+  assert.deepEqual(Object.keys(bridge.agent).sort(), ['chats', 'tasks', 'voice']);
+  assert.deepEqual(Object.keys(bridge.agent.voice).sort(), ['cancel', 'capabilities', 'finishListening', 'listen', 'speak']);
+  assert.equal((await bridge.agent.voice.listen('zh-CN')).code, 'user_gesture_required');
+  assert.equal(requests.length, 0);
   assert.deepEqual(Object.keys(bridge.agent.tasks).sort(), ['cancel', 'events', 'get', 'list', 'start']);
   await bridge.agent.tasks.events({ runId: 'run-1', afterSequence: 3 });
   assert.equal(requests.length, 1);
   assert.ok(Array.isArray(requests[0]));
   assert.deepEqual(JSON.parse(JSON.stringify(requests[0][1])), { method: 'agent.tasks.events', args: { runId: 'run-1', afterSequence: 3 } });
   assert.ok(!('subscribe' in bridge.agent.tasks));
+  userActivation.isActive = true;
+  await bridge.agent.voice.listen('zh-CN');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1][1])), { method: 'agent.voice.listen', args: { language: 'zh-CN' } });
 });
 
 test('creating chat can discover public tool IDs before a manifest exists, without granting them', async t => {
   const { host, row, catalog, event } = await fixture(t);
   const before = JSON.stringify((await host.store.get(row.id)).agent);
-  assert.deepEqual(JSON.parse(JSON.stringify(await host.request({ action: 'agent_catalog' }))), catalog);
+  const { sdk, ...publicCatalog } = JSON.parse(JSON.stringify(await host.request({ action: 'agent_catalog' })));
+  assert.deepEqual(publicCatalog, catalog);
+  assert.match(sdk.ask, /localApp\.agent\.ask/);
+  assert.equal(sdk.voice, undefined);
   assert.equal(JSON.stringify((await host.store.get(row.id)).agent), before);
   await assert.rejects(host.native(event, { method: 'agent_catalog' }), /Unknown/);
 });

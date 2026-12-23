@@ -991,6 +991,51 @@ test('first UI audio use initializes helper capabilities before minting its oper
   }
 });
 
+test('Local App voice uses its own foreground window and never inherits the selected chat provider', async () => {
+  const helper = new FakeHelperProcess();
+  const config = audioConfigurationDefaults();
+  const manager = new NativeAudioManager({
+    isPackaged: false, resourcesPath: '/unused', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    helperPath: '/unused-helper', spawnHelper: () => helper as any,
+    getAudioConfiguration: () => config, isForeground: () => false,
+    getAudioSessionContext: () => ({ sessionId: 'unrelated-session', profileId: 'unrelated-profile' }),
+    providerAudio: { execute: () => assert.fail('guest cannot use provider audio'), preflight: () => assert.fail('guest cannot use provider audio') } as any,
+  });
+  try {
+    const capabilities = manager.localAppVoiceCapabilities();
+    const first = await envelopeAt(helper, 0);
+    helper.stdout.write(JSON.stringify({ id: first.id, type: 'response',
+      result: { type: 'snapshot', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES }) } }) + '\n');
+    assert.deepEqual(await capabilities, { listen: true, speak: true });
+    const owner = 'local-app:91';
+    const hidden = await manager.executeLocalAppVoice({ type: 'listen' }, owner, () => false);
+    assert.equal(hidden.type, 'failed_without_resource');
+    assert.equal(helper.writes.length, 1);
+    for (const type of ['listen', 'speak'] as const) {
+      const operation = type === 'listen' ? { type, language: 'zh-CN' } : { type, text: '你好', language: 'zh-CN', rate: 0.9 };
+      const index = helper.writes.length;
+      const pending = manager.executeLocalAppVoice(operation, owner, () => true);
+      const command = await envelopeAt(helper, index) as any;
+      assert.deepEqual(command.request.owner, { type: 'ui', instance_id: owner });
+      assert.equal(command.request.route_policy, 'host_configured_local_only');
+      assert.deepEqual(command.request.operation, operation);
+      const result = type === 'listen' ? { type: 'transcript', text: '你好' } : { type: 'playback_completed', duration_ms: 200 };
+      helper.stdout.write(JSON.stringify({ id: command.id, type: 'response',
+        result: { type: 'engine_result', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES }), result } }) + '\n');
+      assert.deepEqual(await pending, result);
+    }
+    config.recognition.source = 'provider';
+    config.speech.source = 'provider';
+    assert.deepEqual(await manager.localAppVoiceCapabilities(), { listen: false, speak: false });
+    assert.equal((await manager.executeLocalAppVoice({ type: 'listen' }, owner, () => true)).type, 'failed_without_resource');
+    assert.equal((await manager.executeLocalAppVoice({ type: 'speak', text: 'private' }, owner, () => true)).type, 'failed_without_resource');
+    assert.equal(helper.writes.length, 3);
+  } finally {
+    await manager.dispose();
+    helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+  }
+});
+
 test('UI cancellation during initial capability refresh prevents later operation admission', async () => {
   const helper = new FakeHelperProcess();
   const manager = new NativeAudioManager({

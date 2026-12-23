@@ -23,6 +23,7 @@ function createPage(options: { db?: ReturnType<typeof chatCreationIndexedDb>; ho
     AbortController,
     crypto: webcrypto,
     btoa: globalThis.btoa,
+    atob: globalThis.atob,
     setTimeout,
     clearTimeout,
     CustomEvent: class {
@@ -61,6 +62,19 @@ function createPage(options: { db?: ReturnType<typeof chatCreationIndexedDb>; ho
       read: async () => '', write: async () => {}, list: async () => [],
     },
     agent: {
+      voice: {
+        capabilities: async () => ({ ok: true, value: { listen: true, speak: true, realtime: true } }),
+        listen: async (language?: string) => {
+          calls.push({ method: 'agent.voice.listen', args: { language } });
+          return { ok: true, value: { text: '小草', language } };
+        },
+        finishListening: async () => ({ ok: false, code: 'not_recording' }),
+        speak: async (text: string, language?: string, rate?: number) => {
+          calls.push({ method: 'agent.voice.speak', args: { text, language, rate } });
+          return { ok: true };
+        },
+        cancel: async () => { calls.push({ method: 'agent.voice.cancel' }); return { ok: true }; },
+      },
       tasks: {
         start: async (input: RunAgentInput) => {
           calls.push({ method: 'agent.tasks.start', args: JSON.parse(JSON.stringify(input)) });
@@ -129,6 +143,41 @@ function createPage(options: { db?: ReturnType<typeof chatCreationIndexedDb>; ho
     setHistory(messages: unknown[]) { history = messages; },
   };
 }
+
+test('voice dictation, explicit one-shot Agent request and readback stay separate', async () => {
+  const { api: { agent }, calls } = createPage();
+  assert.deepEqual(await agent.voice.capabilities(), { listen: true, speak: true, realtime: true });
+  const draft = await agent.voice.listen({ language: 'zh-CN' });
+  assert.deepEqual(draft, { text: '小草', language: 'zh-CN' });
+  assert.deepEqual(calls, [{ method: 'agent.voice.listen', args: { language: 'zh-CN' } }]);
+  const response = await agent.ask(draft.text);
+  assert.equal(response.newMessages.at(-1)?.content, 'answer');
+  const sent = calls.find(call => call.method === 'agent.tasks.start')!.args as RunAgentInput;
+  assert.equal(sent.protocolVersion, '1.0');
+  assert.equal(sent.messages.length, 1);
+  assert.equal(sent.messages[0]!.role, 'user');
+  assert.equal(sent.messages[0]!.content, '小草');
+  assert.equal(new Set([sent.threadId, sent.runId, sent.messages[0]!.id]).size, 3);
+  assert.ok(!calls.some(call => call.method === 'agent.voice.speak'));
+  await agent.voice.speak(response.newMessages.at(-1).content, { language: 'zh-CN', rate: 0.9 });
+  assert.deepEqual(calls.at(-1), { method: 'agent.voice.speak', args: { text: 'answer', language: 'zh-CN', rate: 0.9 } });
+  await assert.rejects(agent.voice.finishListening(), { code: 'not_recording' });
+  await agent.voice.cancel();
+  assert.equal(calls.at(-1)?.method, 'agent.voice.cancel');
+  for (const invalid of ['', '  ', 'a\0b', '文'.repeat(90_000), { text: 'bad' }]) {
+    await assert.rejects(agent.ask(invalid), { code: 'invalid_input' });
+  }
+  assert.equal(calls.filter(call => call.method === 'agent.tasks.start').length, 1);
+});
+
+test('live speech is separate from text requests', async () => {
+  const { api: { agent }, calls } = createPage();
+  assert.equal(typeof agent.voice.openRealtime, 'function');
+  assert.equal(agent.voice.record, undefined);
+  assert.equal(agent.voice.finishRecording, undefined);
+  await assert.rejects(agent.ask('跟读', { audio: new File(['sample'], 'clip.wav') }), { code: 'unsupported_content_part' });
+  assert.equal(calls.length, 0);
+});
 
 test('Local App Agent uses official RunAgentInput, ContentPart, BaseEvent and RunAgentResult', async () => {
   const page = createPage();

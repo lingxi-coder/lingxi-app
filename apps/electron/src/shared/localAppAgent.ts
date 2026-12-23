@@ -124,7 +124,21 @@ export interface LocalAppAgentChatsApi {
   delete(chatId: string): Promise<void>;
 }
 export interface LocalAppAgentClientOptions { threadId?: string; initialMessages?: Message[] }
+/** Foreground device services. Capturing audio does not start a model request. */
+export interface LocalAppAgentVoiceApi {
+  capabilities(): Promise<{ listen: boolean; speak: boolean; realtime: boolean }>;
+  /** Stream 40 ms frames of normalized mono Float32 PCM at 16 kHz to a local model port. */
+  openRealtime(port: MessagePort, options?: { signal?: AbortSignal }): Promise<{ close(): void; done: Promise<void> }>;
+  listen(options?: { language?: string }): Promise<{ text: string; language?: string }>;
+  finishListening(): Promise<void>;
+  speak(text: string, options?: { language?: string; rate?: number }): Promise<void>;
+  cancel(): Promise<void>;
+}
 export interface LocalAppAgentApi {
+  /** One independent text turn. Use tasks.start for durable requests. */
+  ask(text: string): Promise<RunAgentResult>;
+  /** Available in native Desktop windows only. */
+  voice?: LocalAppAgentVoiceApi;
   run(input: RunAgentInput): Promise<RunAgentResult>;
   createClient(options?: LocalAppAgentClientOptions): LocalAppAgent;
   file(file: File): Promise<ContentPart>;

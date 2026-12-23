@@ -63,6 +63,13 @@ class UnifiedLocalAppsAcceptanceTest {
         }
     }
 
+    // Expose a fixed phase in redacted CI output, never the browser page or URL.
+    private suspend fun browserStep(phase: String, timeout: Long, block: suspend () -> Unit) {
+        check(kotlinx.coroutines.withTimeoutOrNull(timeout) { block(); true } == true) {
+            "Browser fixture timed out at $phase"
+        }
+    }
+
     @Test
     fun externalBrowserPhotoPickerReturnsBrowserFile() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -72,7 +79,7 @@ class UnifiedLocalAppsAcceptanceTest {
         check(File(localAppFixtures(context), "static").copyRecursively(source))
         File(source, "dist/index.html").writeText("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-            <button id="pick" hidden>Choose acceptance photo</button><pre id="result">Waiting</pre>
+            <button id="pick" hidden>Choose acceptance photo</button><output id="result" aria-live="polite">Waiting</output>
             <script type="module">
             import "/__local_app_sdk.js";
             document.getElementById('pick').addEventListener('click',async()=>{
@@ -91,7 +98,7 @@ class UnifiedLocalAppsAcceptanceTest {
         val tree = android.provider.DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.filesfixtures", "root")
         context.startActivity(android.content.Intent(instrumentation.context, com.lingxi.code.project.WorkspaceTestDocumentsActivity::class.java)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-        withTimeout(5_000) {
+        browserStep("documents-grant", 5_000) {
             while (context.checkUriPermission(tree, android.os.Process.myPid(), android.os.Process.myUid(),
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) delay(25)
@@ -106,7 +113,7 @@ class UnifiedLocalAppsAcceptanceTest {
             requireNotNull(context.contentResolver.openOutputStream(photo.uri)).use { it.write(bytes) }
             NativeAppActivityHost(intent).use { host ->
                 var browserPackage = ""
-                withTimeout(60_000) {
+                browserStep("browser-open", 60_000) {
                     while (true) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         browserPackage = root?.packageName?.toString().orEmpty()
@@ -120,36 +127,44 @@ class UnifiedLocalAppsAcceptanceTest {
                     }
                 }
                 assertFalse("Application must leave the native host", host.isResumed())
-                withTimeout(20_000) {
+                browserStep("picker-ready", 20_000) {
                     while (find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo") == null) delay(250)
                 }
                 // Chrome requires a user gesture for the browser file chooser.
                 val button = requireNotNull(find(instrumentation.uiAutomation.rootInActiveWindow, "Choose acceptance photo"))
                 check(button.packageName?.toString() in browserPackages)
                 tap(button)
-                withTimeout(25_000) {
+                browserStep("documents-select", 25_000) {
+                    var openedDrawer = false
                     while (true) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         // A browser can ask for camera access before showing DocumentsUI.
                         // The fixture only needs a single file selected by its exact name.
-                        if (root?.packageName == "com.google.android.permissioncontroller") {
-                            val deny = find(root, "Don’t allow")
+                        if (root?.packageName?.toString() in setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller")) {
+                            val deny = find(root, "Don’t allow") ?: find(root, "Don't allow")
                             if (deny != null && deny.isVisibleToUser) tap(deny)
                             delay(250)
                             continue
                         }
                         val item = find(root, filename)
-                        if (item == null && root?.packageName == "com.google.android.documentsui") {
+                        val documents = root?.packageName?.toString() in setOf("com.google.android.documentsui", "com.android.documentsui")
+                        if (item == null && documents) {
                             var folderButton = find(root, "LingXi Test Fixtures")
                             while (folderButton != null && !folderButton.isClickable) folderButton = folderButton.parent
-                            folderButton?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            if (folderButton != null) {
+                                folderButton.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            } else if (!openedDrawer) {
+                                // A clean phone AVD starts on Recents with the roots drawer closed.
+                                val drawer = find(root, "Show roots") ?: find(root, "Open navigation drawer")
+                                openedDrawer = drawer?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+                            }
                         }
-                        if (item != null && item.isVisibleToUser && item.packageName == "com.google.android.documentsui") {
+                        if (item != null && item.isVisibleToUser && documents) {
                             // DocumentsUI handles touches on its list, not ACTION_CLICK on titles.
                             instrumentation.uiAutomation.waitForIdle(350, 4_000)
                             if (!item.refresh() || item.text?.toString() != filename || !item.isVisibleToUser) continue
                             val tile = generateSequence(item) { it.parent }.firstOrNull {
-                                it.collectionItemInfo != null || it.viewIdResourceName == "com.google.android.documentsui:id/item_root"
+                                it.collectionItemInfo != null || it.viewIdResourceName?.endsWith(":id/item_root") == true
                             } ?: error("The selected photo is not in the DocumentsUI file grid")
                             tap(tile)
                             delay(500)
@@ -158,7 +173,7 @@ class UnifiedLocalAppsAcceptanceTest {
                         delay(250)
                     }
                 }
-                withTimeout(20_000) {
+                browserStep("file-return", 20_000) {
                     while (find(instrumentation.uiAutomation.rootInActiveWindow, "$filename|${bytes.size}|image/jpeg") == null) delay(250)
                 }
                 assertTrue(LocalAppProcessService.owns(record.id))
@@ -345,17 +360,20 @@ class UnifiedLocalAppsAcceptanceTest {
                     <body><script>
                       const key='acceptance-note'; const previous=localStorage.getItem(key);
                       localStorage.setItem(key,'keep-on-restart');
-                      document.body.textContent=previous===null?'first-load':previous;
+                      const result=document.createElement('output');
+                      result.textContent=previous===null?'first-load':previous;
+                      result.setAttribute('aria-label', result.textContent);
+                      document.body.replaceChildren(result);
                     </script>
                 """.trimIndent())
                 val result = apps.authoringRequest(com.lingxi.code.model.SessionMode.Code, "publish") { put("sourcePath", source.absolutePath); put("expectedRevision", 0) } as JSONObject
                 return result.getJSONObject("record").appRecord().also { created.add(it.id) }
             }
             fun visibleText(text: String): Boolean = find(instrumentation.uiAutomation.rootInActiveWindow, text) != null
-            suspend fun waitForBrowserText(text: String) = withTimeout(25_000) {
+            suspend fun waitForBrowserText(text: String) = browserStep("storage-read", 25_000) {
                 while (true) {
                     val packageName = instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString().orEmpty()
-                    if (packageName in browserPackages && visibleText(text)) return@withTimeout
+                    if (packageName in browserPackages && visibleText(text)) return@browserStep
                     delay(250)
                 }
                 error("unreachable")
@@ -448,11 +466,21 @@ class UnifiedLocalAppsAcceptanceTest {
                 assertEquals(MobileLinuxRootfsStateFfi.READY, linux.boot().state)
                 val directories = MobileUserStorage.directories(context)
                 val tools = linux.runCommand(MobileLinuxCommandRequestFfi(
-                    command = "/bin/sh", args = listOf("-lc", "set -e; id -u || exit 40; printf '%s\\n' \"\$HOME\"; command -v python3 || exit 41; command -v node || exit 42; command -v npm || exit 43"),
+                    // Match the non-interactive shell used by Local App service steps.
+                    // A login profile must not supply the tools, HOME or working directory.
+                    command = "/bin/sh", args = listOf("-c", """
+                        set -e
+                        id -u || exit 40
+                        printf '%s\n' "${'$'}HOME"
+                        pwd || exit 44
+                        command -v python3 || exit 41
+                        command -v node || exit 42
+                        command -v npm || exit 43
+                    """.trimIndent()),
                     cwd = directories.configGuestPath, env = emptyList(), stdin = null, timeoutMs = 30_000uL, allowNetwork = false, mounts = emptyList(),
                 ))
                 assertEquals(tools.stderr, 0, tools.exitCode)
-                assertTrue(tools.stdout, tools.stdout.startsWith("1000\n${directories.guestHome}\n"))
+                assertTrue(tools.stdout, tools.stdout.startsWith("1000\n${directories.guestHome}\n${directories.configGuestPath}\n"))
 
                 val python = publish("python")
                 val node = publish("node")
@@ -487,10 +515,10 @@ class UnifiedLocalAppsAcceptanceTest {
                     assertEquals("NODE-READY", http(js, "/health").second.decodeToString())
                     assertEquals(200, http(staticLaunch, "", entry = true).first)
                     val command = linux.runCommand(MobileLinuxCommandRequestFfi(
-                        command = "/bin/sh", args = listOf("-lc", "printf ordinary-command-still-alive"), cwd = directories.configGuestPath,
+                        command = "/bin/sh", args = listOf("-c", "printf ordinary-command-still-alive"), cwd = directories.configGuestPath,
                         env = emptyList(), stdin = null, timeoutMs = 10_000uL, allowNetwork = false, mounts = emptyList(),
                     ))
-                    assertEquals(0, command.exitCode); assertEquals("ordinary-command-still-alive", command.stdout)
+                    assertEquals(command.stderr, 0, command.exitCode); assertEquals("ordinary-command-still-alive", command.stdout)
                     val restarted = apps.start(node.id, "restart")
                     assertEquals(js.origin, restarted.origin)
                     assertNotEquals(js.run.runId, restarted.run.runId)

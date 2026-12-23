@@ -33,3 +33,10 @@ class AndroidFailureTests(unittest.TestCase):
         detail.text = "at example.Other.run(CardTest.kt:7)\nat example.CardTest$1.invoke(CardTest.kt:8)"
         self.assertEqual(android_failure_location(detail, "example.CardTest"),
                          "java.lang.AssertionError at CardTest.kt:8")
+
+    def test_browser_timeout_discloses_only_a_known_phase(self):
+        case = "com.example.UnifiedLocalAppsAcceptanceTest"
+        detail = Element("failure", message="Browser fixture timed out at picker-ready: private page")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=picker-ready")
+        detail.set("message", "Browser fixture timed out at private")
+        self.assertEqual(android_failure_location(detail, case), "failure")

@@ -8,6 +8,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lingxi.code.MainActivity
+import com.lingxi.code.bindings.android.MobileLinuxEventKindFfi
+import com.lingxi.code.bindings.android.MobileLinuxRootfsStateFfi
 import com.lingxi.code.SkipOnboardingRule
 import com.lingxi.code.settings.LinuxRuntimeBridge
 import com.lingxi.code.settings.LinuxRuntimeMode
@@ -30,9 +32,18 @@ class MobileLinuxProductUiAcceptanceTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val directories = com.lingxi.code.project.MobileUserStorage.directories(context)
-        val config = LinuxRuntimeBridge.configForWorkspace(context, LinuxRuntimeMode.MobileLinux)
+        val mode = LinuxRuntimeMode.MobileLinux
+        if (LinuxRuntimeBridge.load(context, mode).rootfsState == MobileLinuxRootfsStateFfi.MISSING) {
+            LinuxRuntimeBridge.install(context, mode)
+        }
+        // Earlier tests can leave more than one batch of output in the shared event log.
+        var cursor: ULong? = null
+        while (true) {
+            val prior = LinuxRuntimeBridge.readEvents(context, mode, cursor, 256u)
+            cursor = prior.lastOrNull()?.sequence ?: break
+        }
         val name = "product-ui-${UUID.randomUUID()}"
-        val proof = File(config.managedRoot, "persistent/${directories.linuxUser}/$name")
+        val proof = File(directories.home, name)
         val command = "clear; printf 'PRODUCT_UI:%s:%s:%s\\n' \"\$(id -u)\" \"\$HOME\" \"\$PWD\"; printf '%s:%s:%s' \"\$(id -u)\" \"\$HOME\" \"\$PWD\" > \"\$HOME/$name\"\n"
         val url = Uri.parse(com.lingxi.code.navigation.DeepLink.build("terminal/$name", payload = mapOf("command" to command)))
         val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(url)
@@ -53,7 +64,22 @@ class MobileLinuxProductUiAcceptanceTest {
                 val title = context.getString(com.lingxi.code.R.string.terminal_review_command)
                 val run = context.getString(com.lingxi.code.R.string.terminal_run)
                 var approved = false
+                var shellReady = false
                 while (System.currentTimeMillis() < deadline && !approved) {
+                    // A connected PTY means the process was spawned. Wait for guest output
+                    // before submitting the command to the interactive shell.
+                    if (!shellReady) {
+                        for (event in LinuxRuntimeBridge.readEvents(context, mode, cursor, 256u)) {
+                            cursor = event.sequence
+                            if (event.kind == MobileLinuxEventKindFfi.PTY_OUTPUT && event.data?.isNotEmpty() == true) {
+                                shellReady = true
+                            }
+                        }
+                        if (!shellReady) {
+                            delay(100)
+                            continue
+                        }
+                    }
                     val root = instrumentation.uiAutomation.rootInActiveWindow
                     if (root != null && find(root, title) != null) {
                         var button = find(root, run)
@@ -64,8 +90,10 @@ class MobileLinuxProductUiAcceptanceTest {
                     }
                     if (!approved) delay(100)
                 }
+                assertTrue("The real PTY must emit shell output before input", shellReady)
                 assertTrue("The terminal must ask for command approval", approved)
-                while (System.currentTimeMillis() < deadline &&
+                val proofDeadline = System.currentTimeMillis() + 30_000
+                while (System.currentTimeMillis() < proofDeadline &&
                     !runCatching { proof.readText().startsWith("1000:${directories.guestHome}:${directories.configGuestPath}") }.getOrDefault(false)) delay(100)
                 assertTrue("Public terminal route must execute on the real PTY", proof.exists())
                 assertTrue(proof.readText(), proof.readText().startsWith("1000:${directories.guestHome}:${directories.configGuestPath}"))

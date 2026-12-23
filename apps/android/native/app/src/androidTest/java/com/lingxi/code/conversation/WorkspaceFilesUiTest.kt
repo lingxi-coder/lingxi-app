@@ -1,5 +1,6 @@
 package com.lingxi.code.conversation
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -63,6 +64,17 @@ class WorkspaceFilesUiTest {
         rule.onNodeWithTag("files.entry.large.txt").performClick()
         rule.onNodeWithText(text(R.string.files_large_text)).assertExists()
     }
+    // A disk mutation can finish before the directory reload. Use the lazy list's
+    // path keys so off-screen rows are distinguishable from removed files.
+    private fun waitForEntry(name: String, present: Boolean) {
+        val path = "${repository.guestHome}/$name"
+        val list = rule.onNodeWithTag("files.list")
+        rule.waitUntil(5000) {
+            val indexForKey = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
+            (indexForKey(path) >= 0) == present
+        }
+        if (present) list.performScrollToKey(path)
+    }
     @Test fun copyRenameMoveAndConfirmedDelete() {
         launch()
         rule.onNodeWithTag("files.entry.actions.note2.txt").performClick()
@@ -76,18 +88,23 @@ class WorkspaceFilesUiTest {
         rule.onNodeWithText(text(R.string.files_rename)).performClick()
         rule.onNodeWithTag("files.name").performTextReplacement("renamed.txt")
         rule.onNodeWithText(text(R.string.files_save)).performClick()
-        rule.waitUntil(5000) { File(root, "renamed.txt").exists() }
+        rule.waitUntil(5000) { File(root, "renamed.txt").exists() && !File(root, "note2.txt").exists() }
+        waitForEntry("renamed.txt", present = true)
+        waitForEntry("note2.txt", present = false)
         rule.onNodeWithTag("files.entry.actions.renamed.txt").performClick()
         rule.onNodeWithText(text(R.string.files_move)).performClick()
         rule.onAllNodesWithTag("files.entry.target").onLast().performClick()
         rule.onNodeWithTag("workspace.choose").performClick()
         rule.onNodeWithText(text(R.string.files_keep_both)).performClick()
         rule.waitUntil(5000) { File(root, "target/renamed.txt").exists() && !File(root, "renamed.txt").exists() }
+        waitForEntry("renamed.txt", present = false)
+        waitForEntry("note10.txt", present = true)
         rule.onNodeWithTag("files.entry.actions.note10.txt").performClick()
         rule.onNodeWithText(text(R.string.files_delete)).performClick()
         assertTrue(File(root, "note10.txt").exists())
         rule.onAllNodesWithText(text(R.string.files_delete)).onLast().performClick()
         rule.waitUntil(5000) { !File(root, "note10.txt").exists() }
+        waitForEntry("note10.txt", present = false)
         capture("android-files-list")
     }
     @Test fun imagePdfAndUnknownPreviews() {

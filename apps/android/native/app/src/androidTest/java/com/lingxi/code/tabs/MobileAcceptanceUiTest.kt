@@ -32,6 +32,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -103,7 +104,13 @@ class MobileAcceptanceUiTest {
                 for (id in labels) {
                     val label = context.getString(id)
                     val layouts = mutableListOf<TextLayoutResult>()
-                    rule.onNode(hasAnyAncestor(hasTestTag("navigation.drawer")) and hasText(label), useUnmergedTree = true).assertIsDisplayed()
+                    // Wrapped labels can push later destinations below the scroll viewport
+                    // above the pinned account row. Check each label where a user can read it.
+                    rule.onNode(
+                        hasAnyAncestor(hasTestTag("navigation.drawer")) and hasText(label),
+                        useUnmergedTree = true,
+                    ).performScrollTo()
+                        .assertIsDisplayed()
                         .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                     // MultiParagraph retains available width when Text shrinks to intrinsic width.
                     // Check actual line extents and ellipsis, rather than didOverflowWidth.

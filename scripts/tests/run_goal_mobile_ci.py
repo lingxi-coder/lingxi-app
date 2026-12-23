@@ -204,6 +204,10 @@ def android_failure_location(detail, classname):
     if not frame and re.fullmatch(r"\w+Test", test):
         frame = re.search(r"\bat [\w.$-]+\((" + re.escape(test) + r"\.(?:kt|java):\d+)\)", trace)
     location = f" at {frame[1]}" if frame else ""
+    if test == "UnifiedLocalAppsAcceptanceTest":
+        phase = re.search(r"Browser fixture timed out at (documents-grant|browser-open|picker-ready|documents-select|file-return|storage-read)\b", trace)
+        if phase:
+            location += f", phase={phase[1]}"
     return kind + location + guest_exit_detail(trace, classname)
 
 

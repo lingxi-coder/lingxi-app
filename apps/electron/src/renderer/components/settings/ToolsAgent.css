@@ -1,0 +1,125 @@
+.pending-settings, .tools-settings {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.tools-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  font-size: .875rem;
+  font-weight: 600;
+  margin-bottom: .5rem;
+}
+.pending-card {
+  border: 1px solid var(--pending-divider);
+  border-radius: .75rem;
+  overflow: hidden;
+}
+.pending-priorities {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pending-priority {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  align-items: center;
+  gap: .25rem .625rem;
+  padding: .875rem 1rem;
+  cursor: pointer;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.pending-priority + .pending-priority { border-inline-start: 1px solid var(--pending-divider); }
+.pending-priority input {
+  grid-area: 1 / 2;
+  width: .9375rem;
+  height: .9375rem;
+  cursor: inherit;
+}
+.pending-priority-name { font-size: .9375rem; font-weight: 600; }
+.pending-priority .pending-detail { grid-column: 1 / -1; text-wrap: balance; }
+.pending-priority:hover { background: var(--pending-control); }
+.pending-priority:has(:checked) { background: var(--pending-selection); }
+.pending-priority:has(:checked) .pending-priority-name { color: var(--pending-active); }
+.pending-priority:has(:checked, :focus-visible) .pending-detail { color: var(--pending-selected-text); }
+.pending-priority:has(:focus-visible), .pending-priority:active {
+  background: color-mix(in srgb, var(--pending-selection), var(--settings-accent) 12%);
+}
+
+.pending-detail, .pending-note {
+  font-size: .8125rem;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--pending-muted);
+}
+.pending-note {
+  border-top: 1px solid var(--pending-divider);
+  padding: .6875rem 1rem;
+  font-size: .78125rem;
+  text-wrap: pretty;
+}
+@container (max-width: 36rem) {
+  .pending-priorities { grid-template-columns: 1fr; }
+  .pending-priority {
+    grid-template-columns: 3.5rem minmax(0, 1fr) auto;
+    min-height: 2.875rem;
+    align-content: center;
+    padding-block: .625rem;
+  }
+  .pending-priority + .pending-priority { border-inline-start: 0; border-top: 1px solid var(--pending-divider); }
+  .pending-priority input { grid-column: 3; }
+  .pending-priority .pending-detail { grid-column: 2; }
+}
+
+.tools-content { max-inline-size: 56rem; }
+.tools-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-top: 1.5rem;
+}
+.tools-scope .tools-heading { margin: 0; }
+.tools-scope [data-testid="layer-context"] { margin-top: .25rem !important; }
+.pending-settings { margin-bottom: 1rem; }
+.tools-settings { margin-top: 1rem; }
+.tools-settings .settings-group { margin-bottom: 1.25rem !important; }
+.tools-settings .settings-row {
+  padding: .75rem 1rem !important;
+  gap: .625rem !important;
+}
+.tools-settings .settings-row:has(.settings-toggle) {
+  flex-wrap: nowrap;
+  min-height: 2.875rem;
+}
+.tools-settings .settings-row-control:has(.settings-toggle) {
+  display: flex;
+  flex-shrink: 0;
+}
+.tools-editor, .tools-empty { padding: .875rem 1rem; }
+.tools-editor p, .tools-empty {
+  color: color-mix(in srgb, var(--settings-text) 74%, transparent);
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+.tools-editor p { margin-top: .5rem; }
+.tools-settings .settings-inline-fields { display: flex; gap: .5rem; }
+.tools-settings .settings-inline-fields input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 2rem;
+}
+.tools-settings .settings-inline-fields button { justify-content: center; }
+.tools-settings .settings-row-control:has(.settings-inline-fields) { flex: 2 1 22rem; }
+@container (max-width: 24rem) {
+  .tools-settings .settings-inline-fields { flex-direction: column; }
+  .tools-settings .settings-inline-fields input { flex: none; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .pending-detail, .pending-note, .tools-editor p, .tools-empty { color: inherit !important; }
+  .pending-priority, .pending-note { border-color: currentColor !important; }
+  .pending-priority:has(:focus-visible) .pending-priority-name { text-decoration: underline; }
+}

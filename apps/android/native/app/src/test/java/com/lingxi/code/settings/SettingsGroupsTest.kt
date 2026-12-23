@@ -11,6 +11,14 @@ class SettingsGroupsTest {
     private val all = settingsGroupEntries(computerUseAvailable = true)
 
     @Test
+    fun `pending message search opens tools and agent settings`() {
+        for (term in listOf("Now", "Next", "Later", "待发送消息", "pendingMessagePriority")) {
+            assertTrue(search(term).any { it.route == SettingsRoutes.TOOLS_AGENT })
+            assertTrue(searchDesktopSettings(term).any { it.route == SettingsRoutes.TOOLS_AGENT })
+        }
+    }
+
+    @Test
     fun `the groups keep the designed order and each lists pages`() {
         assertEquals(
             listOf("models", "voice", "modes", "phone", "general", "data", "about"),

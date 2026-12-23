@@ -1,83 +1,73 @@
-import { isPendingMessagePriority } from '../../../../shared/settings.js';
-import { tr } from '../../../i18n/locale';
-import { Card, Row } from '../rows';
+import { type CSSProperties } from 'react';
+import { DESKTOP_LOCALES, type DesktopLocale, type LanguagePreference } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
-import type { LanguagePreference } from '../../../i18n/locale';
 import { useT } from '../../../theme/ThemeContext';
 import { Icon } from '../../Icon';
+import { Card } from '../rows';
 import type { PageContentProps } from '../SettingsScreen';
+import './General.css';
 
-const THEME_PREFERENCE_LABELS: Record<'system' | 'light' | 'dark', string> = {
+const LANGUAGE_NAMES: Record<DesktopLocale, string> = {
+  'zh-Hans': '简体中文', 'zh-Hant': '繁體中文', en: 'English', ja: '日本語', ko: '한국어',
+};
+
+const THEME_PREFERENCE_LABELS = {
   system: 'settings_appearance_system', light: 'settings_appearance_light', dark: 'settings_appearance_dark',
 };
 
-function EntryRow({ icon, title, desc, onClick }: { icon: string; title: string; desc: string; onClick(): void }) {
-  const t = useT();
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      style={{
-        width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px',
-        border: 'none', borderTop: `0.5px solid ${t.border}`, background: 'transparent', cursor: 'pointer',
-        textAlign: 'left', fontFamily: 'inherit', color: t.text,
-      }}
-    >
-      <div style={{
-        width: 30, height: 30, borderRadius: 8, background: t.surfaceHover, flexShrink: 0,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-      }}>
-        <Icon name={icon} size={15} color={t.text3} stroke={1.7} />
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 13.5, fontWeight: 500 }}>{title}</div>
-        <div style={{ fontSize: 12, color: t.text3, marginTop: 2 }}>{desc}</div>
-      </div>
-      <Icon name="chevronR" size={13} color={t.text4} stroke={2} />
-    </button>
-  );
-}
-
-/** Device-local language preference and shortcuts to common settings. */
 export function General({ bridge, onNavigate }: PageContentProps) {
-  const { preference: language, setPreference } = useI18n();
+  const { tr, locale, preference: language, setPreference } = useI18n();
   const t = useT();
-  const preference = (bridge.bootstrap?.settings?.theme ?? 'system') as 'system' | 'light' | 'dark';
-  const projectCount = bridge.bootstrap?.settings?.projects?.length ?? 0;
+  const settings = bridge.bootstrap?.settings;
+  const projectCount = settings?.projects?.length ?? 0;
+  const links = [
+    { page: 'appearance', icon: 'sun', title: tr('settings_appearance'), detail: tr(THEME_PREFERENCE_LABELS[settings?.theme ?? 'system']) },
+    { page: 'projects', icon: 'folder', title: tr('desktop_project_trust'), detail: tr('desktop_added_projects', projectCount) },
+    { page: 'diagnostics', icon: 'activity', title: tr('desktop_diagnostics'), detail: tr('desktop_diagnostics_sub') },
+    { page: 'about', icon: 'info', title: tr('settings_group_about'), detail: bridge.bootstrap?.versions?.app || tr('desktop_version_info') },
+  ] as const;
 
   return (
-    <>
-    <Card title={tr('settings_language_title')}>
-      <Row title={tr('desktop_interface_language')} desc={tr('desktop_language_hint')} align="center">
-        <select aria-label={tr('settings_language_title')} value={language}
-          onChange={event => setPreference(event.target.value as LanguagePreference)}
-          style={{ maxWidth: '100%', minWidth: 130, padding: '7px 10px', borderRadius: 7, border: `1px solid ${t.border}`, background: t.surface, color: t.text, font: 'inherit' }}>
-          <option value="">{tr('settings_appearance_system')}</option>
-          <option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option>
-          <option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option>
-        </select>
-      </Row>
-    </Card>
-    <Card title={tr('desktop_pending_messages')}>
-      <Row title={tr('desktop_pending_priority')} desc={tr('desktop_pending_description')} align="center">
-        <select aria-label={tr('desktop_pending_priority')} value={bridge.bootstrap?.settings?.pendingMessagePriority ?? 'later'}
-          onChange={event => {
-            const priority = event.target.value;
-            if (isPendingMessagePriority(priority)) void bridge.setPendingMessagePriority(priority).catch(() => undefined);
-          }}
-          style={{ maxWidth: '100%', padding: '7px 10px', borderRadius: 7, border: `1px solid ${t.border}`, background: t.surface, color: t.text, font: 'inherit' }}>
-          <option value="now">{tr('desktop_pending_now')}</option>
-          <option value="next">{tr('desktop_pending_next')}</option>
-          <option value="later">{tr('desktop_pending_later')}</option>
-        </select>
-      </Row>
-    </Card>
-    <Card title={tr('desktop_quick_links')}>
-      <EntryRow icon="sun" title={tr('settings_appearance')} desc={tr('desktop_current_theme', tr(THEME_PREFERENCE_LABELS[preference]))} onClick={() => onNavigate('appearance')} />
-      <EntryRow icon="folder" title={tr('desktop_project_trust')} desc={tr('desktop_added_projects', projectCount)} onClick={() => onNavigate('projects')} />
-      <EntryRow icon="activity" title={tr('desktop_diagnostics')} desc={tr('desktop_diagnostics_sub')} onClick={() => onNavigate('diagnostics')} />
-      <EntryRow icon="info" title={tr('settings_group_about')} desc={tr('desktop_version_info')} onClick={() => onNavigate('about')} />
-    </Card>
-    </>
+    <div className="general-settings" style={{
+      '--general-muted': t.text3,
+      '--general-control': t.surfaceHover,
+      '--general-divider': t.border,
+    } as CSSProperties}>
+      <Card>
+        <label className="general-row">
+          <span className="general-icon general-language-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <circle cx="12" cy="12" r="9.5" />
+              <ellipse cx="12" cy="12" rx="4" ry="9.5" />
+              <path d="M2.5 12h19" />
+            </svg>
+          </span>
+          <span>{tr('desktop_interface_language')}</span>
+          <span className="general-language">
+            <select value={language} onChange={event => void setPreference(event.target.value as LanguagePreference)}>
+              <option value="">{tr('settings_appearance_system')}{!language && ` · ${LANGUAGE_NAMES[locale]}`}</option>
+              {DESKTOP_LOCALES.map(id => <option key={id} value={id} lang={id}>{LANGUAGE_NAMES[id]}</option>)}
+            </select>
+            <svg aria-hidden="true" width="12" height="16" viewBox="0 0 12 16" fill="none"
+              stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m3 6 3-3 3 3m-6 4 3 3 3-3" />
+            </svg>
+          </span>
+        </label>
+      </Card>
+
+      <Card title={tr('desktop_quick_links')}>
+        {links.map(({ page, icon, title, detail }) => (
+          <button type="button" key={page} className="general-row general-link" onClick={() => onNavigate(page)}>
+            <span className={`general-icon general-${page}-icon`} aria-hidden="true">
+              <Icon name={icon} size={16} stroke={1.9} />
+            </span>
+            <span>{title}</span>
+            <span className="general-detail">{detail}</span>
+            <Icon name="chevronR" size={14} color={t.text4} stroke={2} />
+          </button>
+        ))}
+      </Card>
+    </div>
   );
 }

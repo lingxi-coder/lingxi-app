@@ -397,6 +397,7 @@ async function runLayerReseedScenario(webContents) {
     "window.__settingsScreenTest.setLayeredSnapshot({ user: { enabledTools: ['Bash'] }, project: {} })",
   );
   await webContents.executeJavaScript('window.__settingsScreenTest.selectPage("tools-agent")');
+  await webContents.executeJavaScript('document.querySelector(\'.pending-settings input[value="next"]\').click()');
   const toolsInitial = await webContents.executeJavaScript('window.__settingsScreenTest.getFieldValue(\'[aria-label="enabledTools"]\')');
   // Dirty the field with text that belongs to NEITHER layer, so a stale
   // read-back cannot be confused with either layer's real value.
@@ -404,6 +405,7 @@ async function runLayerReseedScenario(webContents) {
   const toolsDirty = await webContents.executeJavaScript('window.__settingsScreenTest.getFieldValue(\'[aria-label="enabledTools"]\')');
   await webContents.executeJavaScript('window.__settingsScreenTest.clickLayerTab("project")');
   const toolsAfterSwitch = await webContents.executeJavaScript('window.__settingsScreenTest.getFieldValue(\'[aria-label="enabledTools"]\')');
+  await waitFor(webContents, 'document.querySelector(\'.pending-settings input:checked\')?.value === "next"');
 
   // Same reproduction for `Plugins.tsx`'s `PluginConfigRow`, keyed by
   // PLUGIN id rather than by layer — the identical bug via a different
@@ -1127,10 +1129,10 @@ async function runMacosControls(window, webContents) {
   await run('window.__settingsScreenTest.selectPage("tools-agent")');
   await delay(50);
   await run('window.__settingsScreenTest.holdSettingsWrite()');
-  await click('[role="switch"][aria-label="disableArtifact"]');
-  const savingDisabled = await run('document.querySelector(\'[aria-label="disableArtifact"]\').disabled');
+  await click('[role="switch"][aria-label="禁用 Artifact 工具"]');
+  const savingDisabled = await run('document.querySelector(\'[aria-label="禁用 Artifact 工具"]\').disabled');
   await run('window.__settingsScreenTest.releaseSettingsWrite()');
-  await waitFor(webContents, '!document.querySelector(\'[aria-label="disableArtifact"]\').disabled');
+  await waitFor(webContents, '!document.querySelector(\'[aria-label="禁用 Artifact 工具"]\').disabled');
   const selectedScope = await run('document.querySelector(\'[data-layer="user"]\').getAttribute("aria-pressed") === "true"');
   const scheme = await run('getComputedStyle(document.querySelector(".settings-screen")).colorScheme');
   webContents.debugger.attach('1.3');
@@ -1225,11 +1227,44 @@ async function runLocalizationScenario(window, webContents) {
     await waitFor(webContents, 'Boolean(document.querySelector(".settings-content-inner select"))');
   };
   await openLanguageSettings();
-  const priority = 'document.querySelector(\'.settings-content-inner select:has(option[value="later"])\')';
-  await waitFor(webContents, `${priority}?.value === 'later'`);
-  for (const value of ['now', 'next', 'later']) {
-    await run(`(() => { const select = ${priority}; select.value = '${value}'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    await waitFor(webContents, `${priority}.value === '${value}'`);
+  await waitFor(webContents, '!document.querySelector(".pending-settings")');
+  await run('window.__settingsScreenTest.selectPage("tools-agent")');
+  await run('window.__settingsScreenTest.setConnected(false)');
+  await waitFor(webContents, '!document.querySelector(".tools-settings")');
+  const checked = 'document.querySelector(\'.settings-content-inner [role="radiogroup"] input:checked\')';
+  await waitFor(webContents, `${checked}?.value === 'later'`);
+  const options = await run(`[...document.querySelectorAll('.settings-content-inner input[type="radio"]')]
+    .filter(el => el.labels[0]?.getClientRects().length && el.labels[0].textContent.trim().length > el.value.length)
+    .map(el => el.value)`);
+  await run(`document.querySelector('.settings-content-inner input[value="now"]').labels[0].click()`);
+  await waitFor(webContents, `${checked}?.value === 'now'`);
+  await run(`${checked}.focus()`);
+  for (const value of ['next', 'later', 'now', 'next']) {
+    for (const type of ['keyDown', 'keyUp']) webContents.sendInputEvent({ type, keyCode: 'Right' });
+    await waitFor(webContents, `${checked}?.value === '${value}' && document.activeElement === ${checked}`);
+  }
+  await run('window.__settingsScreenTest.setConnected(true)');
+  await waitFor(webContents, 'Boolean(document.querySelector(".tools-settings"))');
+  await waitFor(webContents, `${checked}?.value === 'next'`);
+  const directory = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+  if (directory) {
+    mkdirSync(directory, { recursive: true });
+    window.showInactive();
+    for (const width of [1000, 760]) {
+      window.setContentSize(width, 720);
+      await delay(80);
+      writeFileSync(join(directory, `${new URL(url).searchParams.get('theme')}-${width}-tools-agent.png`), (await window.capturePage()).toPNG());
+    }
+  }
+  await openLanguageSettings();
+  const destinations = [];
+  const linkCount = await run('document.querySelectorAll(".general-link").length');
+  for (let i = 0; i < linkCount; i++) {
+    await run(`document.querySelectorAll('.general-link')[${i}].click()`);
+    await waitFor(webContents, `Boolean(document.querySelector('[data-nav-page]:not([data-nav-page="general"])[aria-current="page"]'))`);
+    destinations.push(await run(`document.querySelector('[data-nav-page][aria-current="page"]').dataset.navPage`));
+    await openLanguageSettings();
+    await waitFor(webContents, '!document.querySelector(".pending-settings")');
   }
   const rows = [];
   const generalLabels = { en: 'General', ja: '一般', ko: '일반', 'zh-Hant': '一般', 'zh-Hans': '通用' };
@@ -1238,7 +1273,27 @@ async function runLocalizationScenario(window, webContents) {
     await run(`(() => { const select = document.querySelector('.settings-content-inner select'); window.__localeSelect = select; select.value = ${JSON.stringify(locale)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await waitFor(webContents, `document.documentElement.lang === ${JSON.stringify(locale)}`);
     await waitFor(webContents, `document.querySelector('[data-nav-page="general"]')?.textContent.trim() === ${JSON.stringify(generalLabels[locale])}`);
-    rows.push(await run(`({locale: document.documentElement.lang, navigation: document.querySelector('[data-nav-page="general"]').textContent.trim(), search: document.querySelector('.settings-search input').placeholder, sameSelect: window.__localeSelect === document.querySelector('.settings-content-inner select'), selected: document.querySelector('.settings-content-inner select').value, overflow: document.querySelector('.settings-content-scroll').scrollWidth > document.querySelector('.settings-content-scroll').clientWidth + 1})`));
+    await waitFor(webContents, '!document.querySelector(".pending-settings")');
+    const dir = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+    if (dir) {
+      mkdirSync(dir, { recursive: true });
+      window.showInactive();
+      await delay(60);
+      writeFileSync(join(dir, `${new URL(url).searchParams.get('theme')}-general-${locale}.png`), (await window.capturePage()).toPNG());
+    }
+    rows.push(await run(`(() => {
+      const content = document.querySelector('.settings-content-scroll');
+      const select = content.querySelector('select');
+      return {
+        locale: document.documentElement.lang,
+        navigation: document.querySelector('[data-nav-page="general"]').textContent.trim(),
+        search: document.querySelector('.settings-search input').placeholder,
+        sameSelect: window.__localeSelect === select,
+        selected: select.value,
+        overflow: content.scrollWidth > content.clientWidth + 1 ||
+          content.querySelector('.general-settings').getBoundingClientRect().bottom > content.getBoundingClientRect().bottom + 1,
+      };
+    })()`));
   }
   await run(`(() => { const search = document.querySelector('.settings-search input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, '音声'); search.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await run(`(() => { const select = document.querySelector('.settings-content-inner select'); select.value = 'en'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -1256,10 +1311,13 @@ async function runLocalizationScenario(window, webContents) {
   const restored = await run(`document.querySelector('.settings-content-inner select').value`);
   await run(`(() => { const select = document.querySelector('.settings-content-inner select'); Object.defineProperty(navigator, 'languages', { configurable: true, value: ['fr-FR', 'ja-JP'] }); select.value = ''; select.dispatchEvent(new Event('change', { bubbles: true })); window.dispatchEvent(new Event('languagechange')); })()`);
   await waitFor(webContents, 'document.documentElement.lang === "ja"');
-  const system = await run(`({lang: document.documentElement.lang, preference: document.querySelector('.settings-content-inner select').value})`);
+  const system = await run(`(() => {
+    const select = document.querySelector('.settings-content-inner select');
+    return { lang: document.documentElement.lang, preference: select.value, showsLanguage: select.selectedOptions[0].textContent.includes('日本語') };
+  })()`);
   await run(`localStorage.setItem('lingxi.desktop.language', 'ko'); window.dispatchEvent(new StorageEvent('storage', { key: 'lingxi.desktop.language' }));`);
   await waitFor(webContents, 'document.documentElement.lang === "ko"');
-  return { rows, localizedSearch, restored, system, synced: await run('document.documentElement.lang') };
+  return { options, destinations, rows, localizedSearch, restored, system, synced: await run('document.documentElement.lang') };
 }
 
 async function runSkillsDiscardScenario(window, webContents) {
@@ -1773,7 +1831,7 @@ async function main() {
   try {
     await window.loadURL(url);
     const { webContents } = window;
-    if (scenario === 'customize' || scenario === 'skills-discard') await configureFixtureWindow(window);
+    if (scenario === 'customize' || scenario === 'skills-discard' || scenario === 'localization') await configureFixtureWindow(window);
     webContents.focus();
     // The fixture starts in zh-Hans. Its settings snapshot may precede the locale chunk.
     await waitFor(webContents, 'Boolean(window.__settingsScreenTest?.state().settingsSnapshotReady && document.querySelector(\'[role="dialog"][aria-label="设置"]\'))');

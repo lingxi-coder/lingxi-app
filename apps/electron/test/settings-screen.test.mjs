@@ -570,13 +570,15 @@ test('Plugins, MCP and Skills share settings chrome while preserving catalogs, d
 
 
 test('language selection updates mounted settings, persists across reloads, and follows system/cross-window changes', async () => {
-  const { rows, localizedSearch, restored, system, synced } = await runScenario('localization');
+  const { options, destinations, rows, localizedSearch, restored, system, synced } = await runScenario('localization');
+  assert.deepEqual(options, ['now', 'next', 'later']);
+  assert.deepEqual(destinations, ['appearance', 'projects', 'diagnostics', 'about']);
   assert.deepEqual(rows.map(row => row.locale), ['en', 'ja', 'ko', 'zh-Hant', 'zh-Hans']);
   assert.deepEqual(rows.map(row => row.navigation), ['General', '一般', '일반', '一般', '通用']);
   assert.deepEqual(rows.map(row => row.search), ['Search settings', '設定を検索', '설정 검색', '搜尋設定', '搜索设置']);
   for (const row of rows) { assert.equal(row.sameSelect, true); assert.equal(row.selected, row.locale); assert.equal(row.overflow, false, row.locale); }
   assert.deepEqual(localizedSearch, { before: false, after: true, query: '音声' });
   assert.equal(restored, 'en');
-  assert.deepEqual(system, { lang: 'ja', preference: '' });
+  assert.deepEqual(system, { lang: 'ja', preference: '', showsLanguage: true });
   assert.equal(synced, 'ko');
 });

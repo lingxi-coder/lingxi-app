@@ -59,6 +59,9 @@ final class SettingsGroupsTests: XCTestCase {
 
     func testToolSelectionAndFetchPolicyAreReachableTogether() throws {
         let entry = try XCTUnwrap(phoneEntries.first { $0.page == .toolsAgent })
+        for key in ["Now", "Next", "Later", "待发送消息", "pendingMessagePriority"] {
+            XCTAssertTrue(DesktopSettingsEntry.search(key).contains { $0.page == .toolsAgent })
+        }
         XCTAssertTrue(entry.keys.contains("enabledTools"))
         XCTAssertTrue(entry.keys.contains("skipWebFetchPreflight"))
     }

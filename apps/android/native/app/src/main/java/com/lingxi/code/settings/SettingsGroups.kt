@@ -55,6 +55,13 @@ internal data class SettingsGroupEntry(
     val keys: List<String> = emptyList(),
 )
 
+internal val toolsAgentSearchKeys = listOf(
+    "Now", "Next", "Later", "pendingMessagePriority", "Pending messages", "待发送消息", "待傳送訊息",
+    "送信待ちのメッセージ", "대기 중인 메시지", "promptSuggestionEnabled", "enabledTools", "thinking", "outputStyle",
+    "modelOverrides", "disableAllHooks", "skipWebFetchPreflight", "disableArtifact", "disableAgentView",
+    "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled",
+)
+
 /**
  * Every page, once, in display order. The mock-only `SKILLS` list and the
  * placeholder `FUSION`/`DREAM` routes are deliberately not linked: the real,
@@ -74,7 +81,7 @@ private val allEntries = listOf(
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PLUGINS, "Plugins & marketplace"),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_MCP, "MCP servers"),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.HOOKS, "Hooks", listOf("PreToolUse", "PostToolUse")),
-    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.TOOLS_AGENT, "Tools & agent behavior", listOf("promptSuggestionEnabled", "enabledTools", "thinking", "outputStyle")),
+    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.TOOLS_AGENT, "Tools & agent behavior", toolsAgentSearchKeys),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_PERMISSIONS, "Permissions", listOf("allow", "deny", "ask")),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PERMISSION_MODE, "Permission mode"),
 

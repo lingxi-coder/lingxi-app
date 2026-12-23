@@ -1580,6 +1580,12 @@ export class NativeAudioManager {
           result: failedAudio('unavailable', this.snapshot.helper.message ?? 'native audio helper is unavailable'),
         };
       }
+      // A cancelled listen can release its renderer lease before the helper
+      // acknowledges end_owner. Wait only for this window's previous owner.
+      const closing = listenOperation && this.audioOwnerTeardowns.get(`ui:${instanceId}`);
+      if (closing && !await closing.task) {
+        return { snapshot: this.getSnapshot(), result: failedWithoutResource('busy', 'the previous audio owner could not be closed') };
+      }
       try {
         await this.ensureCapabilities();
       } catch (error) {

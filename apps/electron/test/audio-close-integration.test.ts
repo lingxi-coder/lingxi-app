@@ -186,6 +186,25 @@ test('Bot speech timeout keeps its lease through a mismatched receipt, then allo
   } finally { await ui.close(); await f.close(); }
 });
 
+test('immediate question dictation waits for the previous UI owner to close', async () => {
+  const f = await fixture();
+  try {
+    const closing = f.manager.endAudioOwner({ type: 'ui', instance_id: '7' });
+    const end = await envelope(f.helper, 1);
+    assert.equal(end.request.operation.type, 'end_owner');
+    const next = f.manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, '7');
+    await tick();
+    assert.equal(f.helper.writes.length, 2);
+    f.helper.respond(end, { type: 'owner_ended' });
+    await closing;
+    const listen = await envelope(f.helper, 2);
+    assert.equal(listen.request.operation.type, 'listen');
+    const transcript = { type: 'transcript', text: 'new answer', language: 'en-US' };
+    f.helper.respond(listen, transcript);
+    assert.deepEqual((await next).result, transcript);
+  } finally { await f.close(); }
+});
+
 test('UI audio keeps the original runtime after an admitted timeout until the exact close receipt', async () => {
   const f = await fixture(), ui = await uiOwnerFixture(f.manager);
   try {

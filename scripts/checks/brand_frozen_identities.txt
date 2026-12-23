@@ -341,3 +341,34 @@ apps/web/src/data/docs/handbook.ts:~/.lingxi.json  # User documentation names th
 apps/web/src/data/docs/handbook.ts:/home/lingxi/.lingxi-workspaces  # User documentation names the actual config-directory, memory-file, plugin and environment contract the runtime reads; renamed text would misdescribe the product.
 scripts/tests/test_verify_sdk_rootfs.py:/home/lingxi/.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 scripts/tests/test_verify_sdk_rootfs.py:/home/lingxi/.lingxi-workspaces  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
+
+# Host, plugin import and test fixture contracts.
+apps/audio-bridge/src/service.ts:LINGXI_ROOM_PORT  # Audio bridge launch environment key consumed by serviceConfig.
+apps/audio-bridge/src/service.ts:LINGXI_HOST_PORT  # Audio bridge launch environment key consumed by serviceConfig.
+apps/audio-bridge/src/service.ts:LINGXI_ROOM_WEB_ORIGINS  # Audio bridge launch environment key consumed by serviceConfig.
+apps/audio-bridge/src/service.ts:LINGXI_ROOM_ASR_MODEL  # Audio bridge launch environment key consumed by serviceConfig.
+apps/audio-bridge/src/service.ts:LINGXI_AUDIO_HELPER_BIN  # Audio bridge launch environment key consumed by serviceConfig.
+apps/audio-bridge/src/service.ts:LINGXI_ROOM_DATA  # Audio bridge launch environment key consumed by serviceConfig.
+apps/audio-bridge/test/browser/environment.mjs:LINGXI_TEST_PLAYWRIGHT  # Browser test diagnostics must name the actual runner inputs.
+apps/audio-bridge/test/browser/environment.mjs:LINGXI_TEST_CHROME  # Browser test diagnostics must name the actual runner inputs.
+apps/audio-bridge/test/browser/livekit.mjs:window.lingxi?.teams  # LiveKit browser probe exercises the Teams preload bridge.
+apps/bridge-server/src/bot_skills.rs:LINGXI_BOT_LAUNCH_BASE  # Bot skill snapshots track changes to the existing launcher environment key.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${CLAUDE_PLUGIN_ROOT}  # Importer reads plugin manifest placeholders and rewrites them into standalone skill paths.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${LINGXI_PLUGIN_ROOT}  # Importer reads plugin manifest placeholders and rewrites them into standalone skill paths.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${LINGXI_SKILL_DIR}  # Importer reads plugin manifest placeholders and rewrites them into standalone skill paths.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${CLAUDE_PLUGIN_DATA}  # Importer must reject these dynamic resource placeholders in copied skills.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${LINGXI_PLUGIN_DATA}  # Importer must reject these dynamic resource placeholders in copied skills.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${CLAUDE_PROJECT_DIR}  # Importer must reject these dynamic resource placeholders in copied skills.
+apps/bridge-server/src/bot_skills/imports/resources.rs:${LINGXI_PROJECT_DIR}  # Importer must reject these dynamic resource placeholders in copied skills.
+apps/electron/native/audio-helper/Tests/LingXiAudioHelperTests/FlowTranscriberTests.swift:LINGXI_TEST_ZIPFORMER  # Path supplied by the optional Zipformer audio fixture runner.
+apps/electron/src/renderer/components/SidebarAccountMenu.tsx:window.lingxi  # Account actions and shortcut labels use the Electron preload property.
+apps/electron/src/renderer/components/SidebarAccountMenu.tsx:window?.lingxi  # Account actions and shortcut labels use the Electron preload property.
+apps/electron/test/bot-skills.integration.ts:LINGXI_BRIDGE_SERVER_BIN  # Integration runner requires the built bridge executable.
+apps/electron/test/bot-skills.integration.ts:'.lingxi'  # Fixture must use the on-disk discovery paths read by the bridge.
+apps/electron/test/bot-skills.integration.ts:'.lingxi/workflows/release-report.js'  # Fixture must use the on-disk discovery paths read by the bridge.
+apps/electron/test/bot-skills.integration.ts:'.lingxi-plugin'  # Fixture must use the on-disk discovery paths read by the bridge.
+apps/electron/test/bot-skills.integration.ts:'.lingxi-plugin/plugin.json'  # Fixture must use the on-disk discovery paths read by the bridge.
+apps/electron/test/bot-skills.integration.ts:${LINGXI_PLUGIN_DATA}  # Tests resource substitution and rejection of plugin data dependencies.
+apps/electron/test/bot-skills.integration.ts:${LINGXI_PLUGIN_ROOT}  # Tests resource substitution and rejection of plugin data dependencies.
+apps/electron/test/fixtures/side-restart-probe.ts:LINGXI_CONFIG_DIR  # Restart probe pins the real config namespace to its isolated temporary home.
+apps/electron/test/fixtures/side-restart-probe.ts:'.lingxi'  # Restart probe pins the real config namespace to its isolated temporary home.

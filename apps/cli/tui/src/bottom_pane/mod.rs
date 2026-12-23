@@ -5054,9 +5054,9 @@ mod tests {
             "first item highlighted: {}",
             buffer_row(&buf, 4)
         );
-        // Sixth item: `/btw` in the current advertised registry order.
+        // Check the window size independently of the advertised command order.
         assert!(
-            buffer_row(&buf, 9).contains("/btw"),
+            buffer_row(&buf, 9).starts_with("│  /"),
             "sixth item visible: {}",
             buffer_row(&buf, 9)
         );

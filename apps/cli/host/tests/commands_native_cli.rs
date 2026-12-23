@@ -961,15 +961,14 @@ fn actual_cli_matches_native_2_1_295_slash_skill_and_stream_json_fixed_fields() 
         } else {
             let native_frames = stream_frames(&native_stdout);
             let actual_frames = stream_frames(&output.stdout);
-            let mut signatures = actual_frames
+            let signatures = actual_frames
                 .iter()
                 .map(event_signature)
                 .collect::<Vec<_>>();
-            let routing = signatures.remove(1);
-            assert_eq!(routing.type_name, "system");
-            assert_eq!(routing.subtype.as_deref(), Some("provider_account_routing"));
-            assert_eq!(actual_frames[1]["session_id"], case.session_id);
-            assert!(actual_frames[1]["routing"]["selectedAccountId"].is_string());
+            // Native SDK output omits product account-routing events.
+            assert!(actual_frames
+                .iter()
+                .all(|frame| frame.get("provider_account_routing").is_none()));
             assert_eq!(
                 signatures, captured.event_types,
                 "Native stream-json event sequence for {}",

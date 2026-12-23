@@ -732,22 +732,8 @@ fn assert_generated_field_constraints(
     );
 }
 
-// The product appends a typed account-routing receipt after the Native fields.
-fn product_fields(raw: &[u8]) -> Vec<RawTopLevelField<'_>> {
-    let mut fields = raw_top_level_fields(raw);
-    let routing = fields.pop().unwrap();
-    assert_eq!(routing.key, br#""provider_account_routing""#);
-    let events: Vec<lingxi_core::host::provider_accounts::ProviderAccountRoutingEvent> =
-        serde_json::from_slice(routing.value).unwrap();
-    assert!(!events.is_empty());
-    assert!(events
-        .iter()
-        .any(|event| event.selected_account_id.is_some()));
-    fields
-}
-
 fn assert_native_fixed_field_slices(actual: &[u8], native: &[u8], case_id: &str) {
-    let actual_fields = product_fields(actual);
+    let actual_fields = raw_top_level_fields(actual);
     let native_fields = raw_top_level_fields(native);
     let actual_keys: Vec<_> = actual_fields.iter().map(|field| field.key).collect();
     let native_keys: Vec<_> = native_fields.iter().map(|field| field.key).collect();
@@ -874,7 +860,7 @@ fn assert_raw_top_level_fields_match_except(
     dynamic_fields: &[&[u8]],
     case_id: &str,
 ) {
-    let actual_fields = product_fields(actual);
+    let actual_fields = raw_top_level_fields(actual);
     let native_fields = raw_top_level_fields(native);
     let actual_keys: Vec<_> = actual_fields.iter().map(|field| field.key).collect();
     let native_keys: Vec<_> = native_fields.iter().map(|field| field.key).collect();
@@ -1032,7 +1018,7 @@ fn expected_headers(native: &[u8]) -> Vec<u8> {
     replace_once(
         &mut expected,
         b"Content-Length: 978",
-        b"Content-Length: 1008",
+        b"Content-Length: 998",
     );
     replace_once(&mut expected,
         b"thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,per-turn-control-2026-07-01",
@@ -1062,7 +1048,7 @@ fn escaped_device_id_range(raw: &[u8], description: &str) -> (usize, usize) {
 
 fn assert_versioned_body(actual: &[u8], native: &[u8]) {
     assert_eq!(native.len(), 978);
-    assert_eq!(actual.len(), 1008);
+    assert_eq!(actual.len(), 998);
     let mut normalized = actual.to_vec();
     replace_once(
         &mut normalized,
@@ -1070,6 +1056,16 @@ fn assert_versioned_body(actual: &[u8], native: &[u8]) {
         b"cc_version=2.1.295.fa6",
     );
     replace_once(&mut normalized, br#",\"cc_entrypoint\":\"sdk-cli\""#, b"");
+    // Native SDK mode uses the host product identity in its system prompt.
+    let product_identity = format!(
+        "You are a {0} agent, built on {0}'s Agent SDK.",
+        branding::PRODUCT_NAME
+    );
+    replace_once(
+        &mut normalized,
+        product_identity.as_bytes(),
+        b"You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+    );
     let (actual_device_start, actual_device_end) =
         escaped_device_id_range(&normalized, "Product escaped device_id");
     let (native_device_start, native_device_end) =
@@ -1083,7 +1079,7 @@ fn assert_versioned_body(actual: &[u8], native: &[u8]) {
     assert_eq!(
         normalized.as_slice(),
         native,
-        "raw body bytes match after only the pinned version changes and dynamic device ID"
+        "raw body bytes match after pinned version changes, product identity and dynamic device ID"
     );
 }
 

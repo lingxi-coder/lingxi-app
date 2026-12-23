@@ -56,6 +56,7 @@ class WorkspaceLayoutTests(unittest.TestCase):
                 "tui-core": "../cli/tui-core",
             },
             "apps/cli/host": {
+                "audio-provider": "../../audio-provider",
                 "lingxi-deep-links": "../../../packages/deep-links-rs",
                 "host-identity": "../../../packages/host-identity",
                 "provider-usage": "../../../packages/provider-usage",
@@ -107,6 +108,7 @@ class WorkspaceLayoutTests(unittest.TestCase):
                 "lingxi-llm-client",
                 "media-api",
                 "media-runtime",
+                "lingxi-webrtc-core",
                 "client",
             },
             "audio-provider stays on the complete shared Harness/LLM SDK surface",

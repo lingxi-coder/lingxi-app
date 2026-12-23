@@ -942,3 +942,59 @@ test('late profile replies are discarded after a credential replacement and erro
   assert.deepEqual(await reading, []);
   assert.deepEqual(await f.service.displayIdentities('openai', updated.storeScope, updated.configRevision), []);
 });
+
+test('identity reads fence a pending credential change even when the revision is unchanged', async t => {
+  let calls = 0;
+  const f = fixture(undefined, undefined, {
+    customProfiles: async () => ({}),
+    identityFetch: async () => {
+      calls++;
+      f.storage.values.set(ref + '.mutation', 'replacing');
+      return Response.json({ object: 'user', name: 'Previous owner' });
+    },
+  });
+  t.after(() => f.service.dispose());
+  const snapshot = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-synthetic');
+  const ref = snapshot.accounts[0].credentialRef.secretRef;
+  const read = () => f.service.displayIdentities('openai', snapshot.storeScope, snapshot.configRevision);
+  const resolve = f.storage.resolve;
+  const readSlot = t.mock.method(f.storage, 'resolve', async (id: string) => {
+    if (id === ref) f.storage.values.set(ref + '.mutation', 'replacing');
+    return resolve(id);
+  });
+  assert.deepEqual(await read(), []);
+  assert.equal(calls, 0);
+  readSlot.mock.restore();
+  f.storage.values.delete(ref + '.mutation');
+  assert.deepEqual(await read(), []);
+  assert.equal(calls, 1);
+  await f.service.snapshot();
+  f.storage.values.delete(ref + '.mutation');
+  assert.deepEqual(await read(), []);
+  assert.equal(calls, 1, 'a pending snapshot must be refreshed before another request');
+  await f.service.snapshot();
+  await read();
+  assert.equal(calls, 2);
+});
+
+test('a slow profile cannot expose another row replaced while waiting for the batch', async t => {
+  const f = fixture(undefined, undefined, {
+    customProfiles: async () => ({}),
+    identityFetch: async () => {
+      // Let the local OAuth row finish first. No directory revision has been published yet.
+      await new Promise(resolve => setImmediate(resolve));
+      f.storage.values.set(first.credentialRef.secretRef + '.mutation', 'replacing');
+      return Response.json({ object: 'user', name: 'Second' });
+    },
+  });
+  t.after(() => f.service.dispose());
+  f.login = async () => ({ ...fresh, email: 'previous@example.org' });
+  const { accounts: [first] } = await f.service.command({ action: 'add', expectedRevision: 0,
+    providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth', displayName: 'First' });
+  const next = await f.service.command({ action: 'add', expectedRevision: 1, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'Second' }, 'sk-example');
+  assert.deepEqual(await f.service.displayIdentities('openai', next.storeScope, next.configRevision), [
+    { accountId: next.accounts[1].accountId, identityGeneration: 1, name: 'Second' },
+  ]);
+});

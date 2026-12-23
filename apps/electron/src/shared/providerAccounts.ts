@@ -106,6 +106,12 @@ export interface ProviderDisplayIdentity {
   email?: string;
   login?: string;
 }
+/** Credential availability can change independently of the directory revision. */
+export function canDisplayProviderIdentity(snapshot: ProviderAccountSnapshot, account: ProviderAccountMetadata): boolean {
+  if (account.credentialRef.storeScope !== snapshot.storeScope || account.credentialRef.secretRef !== `acct.${account.accountId}`) return false;
+  const health = snapshot.health.find(row => row.accountId === account.accountId && row.identityGeneration === account.identityGeneration);
+  return health?.status !== 'storage_unavailable' && health?.reason !== 'credential_missing';
+}
 export const CH_PROVIDER_IDENTITIES = 'lingxi:provider-accounts:display-identities';
 export interface ProviderAccountsApi {
   displayIdentities?(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]>;

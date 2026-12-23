@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import type { AccountUsageRowDto } from '@lingxi/bridge-client';
 import { accountUsageByAccount, formatSessionTokens, formatSessionUsd, sessionUsageFromIndex, type AccountSessionUsage } from '../../../../shared/accountUsage';
 import type { ProviderAccountCommand, ProviderAccountHealth, ProviderAccountRouting, ProviderAccountsApi, ProviderAccountSnapshot, ProviderDisplayIdentity, ProviderAccountMetadata } from '../../../../shared/providerAccounts';
-import { logicalProviderId, orderedProviderAccounts } from '../../../../shared/providerAccounts';
+import { canDisplayProviderIdentity, logicalProviderId, orderedProviderAccounts } from '../../../../shared/providerAccounts';
 import type { ProviderDefinition } from '../../../../shared/providers';
 import { useT } from '../../../theme/ThemeContext';
 import { Icon } from '../../Icon';
@@ -165,7 +165,8 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   // Renaming and reordering advance the directory revision but do not
   // change who owns a credential. Avoid new profile requests on those edits.
   const identityKey = JSON.stringify([scope, identityProvider, identityRefresh,
-    accounts.map(a => [a.accountId, a.identityGeneration, a.enabled, a.executionBindingId]).sort()]);
+    accounts.map(a => [a.accountId, a.identityGeneration, a.enabled, a.executionBindingId,
+      snapshot && canDisplayProviderIdentity(snapshot, a)]).sort()]);
   useEffect(() => {
     if (identities?.key === identityKey || !accounts.length || !api.displayIdentities || !scope || revision === undefined ||
       (identityProvider !== 'openai' && identityProvider !== 'github-copilot')) return;
@@ -176,7 +177,8 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     return () => { cancelled = true; };
   }, [api, identityProvider, scope, revision, identityKey, identities?.key, accounts.length]);
   function identityFor(account: ProviderAccountMetadata) {
-    if (identities?.key !== identityKey || account.providerId !== identityProvider) return;
+    if (identities?.key !== identityKey || account.providerId !== identityProvider ||
+        !snapshot || !canDisplayProviderIdentity(snapshot, account)) return;
     return identities.rows.find(row => row.accountId === account.accountId && row.identityGeneration === account.identityGeneration);
   }
   function authLabel(account: ProviderAccountMetadata) {

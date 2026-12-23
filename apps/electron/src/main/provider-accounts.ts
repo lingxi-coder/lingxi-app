@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity } from '../shared/providerAccounts.js';
-import { builtinAccountGroup, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
+import { builtinAccountGroup, canDisplayProviderIdentity, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
 import { CODEX_SESSION_EXPIRED, codexAccessToken, type CodexSessionStore, type CodexTokenManager } from './codex-tokens.js';
@@ -303,7 +303,7 @@ export class DesktopProviderAccounts {
     if (this.closing || !directory || directory.storeScope !== scope || directory.configRevision !== revision
       || (providerId !== 'openai' && providerId !== 'github-copilot')) return [];
     const candidates = directory.accounts.filter(a => a.providerId === providerId
-      && a.credentialRef.storeScope === scope && a.credentialRef.secretRef === `acct.${a.accountId}`);
+      && canDisplayProviderIdentity(directory, a));
     const fetcher = this.options.identityFetch;
     const canQuery = async () => {
       if (!fetcher || !this.options.customProfiles) return false;
@@ -313,34 +313,55 @@ export class DesktopProviderAccounts {
       const profiles = await this.options.customProfiles();
       return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
     };
+    const isCurrent = (account: ProviderAccountMetadata) => {
+      const latest = this.latestSnapshot;
+      return !this.closing && latest?.storeScope === scope && latest.configRevision === revision
+        && canDisplayProviderIdentity(latest, account);
+    };
     let official: Promise<boolean> | undefined;
     return this.track(Promise.all(candidates.map(async (account): Promise<ProviderDisplayIdentity[]> => {
       const { accountId, identityGeneration, executionBindingId, authKind } = account;
       const ref = account.credentialRef.secretRef;
       try {
         if (authKind === 'oauth') {
-          if (providerId !== 'openai' || executionBindingId !== CODEX_PROVIDER_ID || await this.options.tokens.hasPendingCommit(ref)) return [];
+          if (providerId !== 'openai' || executionBindingId !== CODEX_PROVIDER_ID) return [];
         } else if (!account.enabled || executionBindingId !== providerId || !(await (official ??= canQuery()))) {
           return [];
         }
-        if (await this.options.broker.resolve(`${ref}.mutation`)) return [];
+        // Check the marker after reading the slot. A replacement may have started
+        // during the asynchronous broker read, before its revision was published.
         const value = await this.options.broker.resolve(ref);
-        if (!value) return [];
+        if (!value || await this.options.broker.resolve(`${ref}.mutation`) || !isCurrent(account)) return [];
         const record = parseStoredCredential(value);
         if (record.identity_generation !== identityGeneration || record.kind.kind !== authKind) return [];
         if (record.kind.kind === 'oauth') {
           const { name, email } = parseCodexSession(record.kind);
           return name || email ? [{ accountId, identityGeneration, ...(name && { name }), ...(email && { email }) }] : [];
         }
-        if (!fetcher || this.closing || this.latestSnapshot?.storeScope !== scope || this.latestSnapshot.configRevision !== revision) return [];
+        if (!fetcher) return [];
         const profile = await readKeyProfile(providerId, record.kind.key, fetcher);
         return profile.name || profile.email || profile.login ? [{ accountId, identityGeneration, ...profile }] : [];
       } catch {
         // A locked slot or restricted key must never fail another row or echo a response.
         return [];
       }
-    })).then(rows => !this.closing && this.latestSnapshot?.storeScope === scope && this.latestSnapshot.configRevision === revision
-      ? rows.flat() : []));
+    })).then(async rows => {
+      // One key profile can take seconds. Recheck the whole batch after the
+      // slowest lookup, including OAuth rows resolved before that request.
+      const visible = candidates.filter((account, i) => rows[i].length && isCurrent(account));
+      if (!visible.length) return [];
+      const refs = visible.map(account => account.credentialRef.secretRef);
+      const pending = await Promise.all(visible.map(async (account, i) => {
+        if (account.authKind !== 'oauth') return false;
+        try { return await this.options.tokens.hasPendingCommit(refs[i]); }
+        catch { return true; }
+      }));
+      const status = await this.options.broker.listStatus(refs.flatMap(ref => [ref, `${ref}.mutation`]));
+      const configured = new Set(status.filter(row => row.configured).map(row => row.providerId));
+      const allowed = new Set(visible.filter((account, i) => !pending[i] && isCurrent(account)
+        && configured.has(refs[i]) && !configured.has(`${refs[i]}.mutation`)));
+      return rows.flatMap((row, i) => allowed.has(candidates[i]) ? row : []);
+    }).catch(() => []));
   }
 
   async snapshot(): Promise<ProviderAccountSnapshot> {

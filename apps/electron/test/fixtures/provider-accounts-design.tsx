@@ -229,6 +229,18 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     await until(() => document.querySelector(`${toast} .pa-toast-error`)?.textContent?.includes('Synthetic connection failure') === true);
     click(`${toast} .pa-icon-button`);
     assert(!document.querySelector('.pa-reorder'), 'Priority uses only the numbered handle');
+    const health = state.health.find(h => h.accountId === state.accounts[2].accountId)!;
+    health.status = 'storage_unavailable';
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => row.querySelector('.pa-identity strong')?.textContent === 'API key');
+    assert(!row.textContent?.includes('ada@example.org'), 'Storage failure clears an identity even without a new revision');
+    health.status = 'ready';
+    // A normal command refreshes the snapshot without explicitly reloading identities.
+    click('.pa-account:first-child .pa-more summary');
+    click('.pa-account:first-child .pa-menu [data-testid^="provider-account-test-"]');
+    await until(() => Boolean(pending));
+    pending!.resolve(); pending = undefined;
+    await until(() => row.querySelector('.pa-identity strong')?.textContent === 'Ada Lee');
     const originalIdentityLookup = api.displayIdentities;
     api.displayIdentities = async () => [{ accountId: state.accounts[2].accountId, identityGeneration: 99, name: 'Stale identity' }];
     click('.pa-toolbar .pa-icon-button');

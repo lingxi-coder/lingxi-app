@@ -13,6 +13,10 @@
 .pa-list{border:1px solid var(--pa-border);border-radius:13px;background:var(--pa-bg)}
 .pa-account{display:flex;align-items:center;gap:12px;padding:14px 16px;position:relative;min-width:0}
 .pa-account+.pa-account{border-top:1px solid var(--pa-border)}
+.pa-account[data-sortable=true]{cursor:grab;user-select:none}
+.pa-account[data-sortable=true] .pa-name{cursor:text;user-select:text}
+.pa-account[data-sortable=true] .pa-account-icon img{-webkit-user-drag:none}
+.pa-account[data-dragging=true]{cursor:grabbing}
 .pa-account[data-pressing=true]{background:color-mix(in srgb,var(--pa-accent) 7%,var(--pa-bg));user-select:none}
 .pa-account[data-dragging=true]{background:var(--pa-bg);border-radius:10px;box-shadow:0 5px 20px rgba(0,0,0,.14)}
 button.pa-rank{display:flex;align-items:center;justify-content:center;gap:5px;min-width:34px;min-height:34px;margin-left:-8px;padding:0 4px;background:transparent;border:0;border-radius:7px;cursor:grab;touch-action:none;user-select:none}

@@ -32,7 +32,11 @@ const api: ProviderAccountsApi = {
       state.accounts.push(added);
       state.health.push({ ...state.health[1], accountId: added.accountId });
     }
-    if (request.action === 'reorder') state.accounts.forEach(account => { account.userPriority = request.accountIds!.indexOf(account.accountId); });
+    if (request.action === 'reorder') {
+      if (request.providerId !== 'openai' || request.expectedRevision !== state.configRevision) throw new Error('Invalid reorder');
+      if (bridge.running) await new Promise<void>(resolve => { (window as any).accountDesign.finishReorder = resolve; });
+      state.accounts.forEach(account => { account.userPriority = request.accountIds!.indexOf(account.accountId); });
+    }
     if (request.action === 'enable') state.accounts.find(account => account.accountId === request.accountId)!.enabled = request.enabled!;
     if (request.action === 'remove') state.accounts = state.accounts.filter(account => account.accountId !== request.accountId);
     state.configRevision++;
@@ -57,6 +61,10 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   ready: () => document.querySelectorAll('.pa-account').length === 2,
   show: async (dark: boolean, directory = false) => { show(dark, directory); await new Promise(resolve => setTimeout(resolve, 80)); },
   open: async () => { click('.pa-toolbar .pa-primary'); await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form'))); },
+  running: async (running: boolean) => {
+    bridge.running = running;
+    await (window as any).accountDesign.show(running);
+  },
   holdRefresh: () => {
     const original = api.snapshot;
     const stale = structuredClone(state);
@@ -83,7 +91,7 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     await until(() => Boolean(document.querySelector('.pa-account-dialog[open] [role=status]')));
     assert(document.activeElement?.matches('.pa-segment [aria-pressed=true]'), 'Locked form focuses the current method');
     assert(document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled, 'Active request protects credential writes');
-    assert(document.querySelector<HTMLButtonElement>('.pa-account .pa-rank')!.disabled, 'Active request protects priority writes');
+    assert(!document.querySelector<HTMLButtonElement>('.pa-account .pa-rank')!.disabled, 'Priority stays available during a request');
     bridge.running = false;
     await (window as any).accountDesign.show(false);
     await until(() => !document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled);

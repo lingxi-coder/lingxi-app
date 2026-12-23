@@ -32,15 +32,20 @@ function AccountSessionUsageLines({ usage }: { usage: AccountSessionUsage }) {
   </div>;
 }
 
+const rowControls = 'button:not(.pa-rank), input, label, details, a, .pa-account-actions';
+const dragThreshold = 6;
 const accountPointer = PointerSensor.configure({
-  activationConstraints: [new PointerActivationConstraints.Distance({ value: 6 })],
+  // Keep the numbered keyboard handle, but allow grabbing the row itself.
+  activatorElements: source => [source.element],
+  preventActivation: event => event.ctrlKey || !(event.target instanceof Element) || Boolean(event.target.closest(rowControls)),
+  activationConstraints: [new PointerActivationConstraints.Distance({ value: dragThreshold })],
 });
 
-function AccountRow({ account, index, locked, single, onTest, children }: {
-  account: ProviderAccountSnapshot['accounts'][number]; index: number; locked: boolean; single: boolean; onTest: () => void; children: ReactNode;
+function AccountRow({ account, index, locked, single, sortable, onTest, children }: {
+  account: ProviderAccountSnapshot['accounts'][number]; index: number; locked: boolean; single: boolean; sortable: boolean; onTest: () => void; children: ReactNode;
 }) {
   const { ref, handleRef, isDragging } = useSortable({
-    id: account.accountId, index, disabled: locked || single,
+    id: account.accountId, index, disabled: !sortable,
     transition: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? null : undefined,
   });
   const press = useRef<{ x: number; y: number; timer: number; row: HTMLElement }>();
@@ -52,13 +57,13 @@ function AccountRow({ account, index, locked, single, onTest, children }: {
     window.removeEventListener('blur', cancelPress);
     window.removeEventListener('scroll', cancelPress, true);
   }, []);
-  useEffect(() => cancelPress, [cancelPress, locked, account.configRevision]);
+  useEffect(() => cancelPress, [cancelPress, locked, isDragging, account.configRevision]);
   const label = `${tr('provider_accounts_priority')} ${index + 1} · ${account.displayName}`;
-  return <article ref={ref} className="pa-account" data-enabled={account.enabled} data-dragging={isDragging}
+  return <article ref={ref} className="pa-account" data-enabled={account.enabled} data-sortable={sortable} data-dragging={isDragging}
     onPointerDown={event => {
       cancelPress();
       if (locked || !event.isPrimary || event.button !== 0 || event.ctrlKey ||
-          (event.target as Element).closest('button, input, label, details, a, .pa-rank, .pa-account-actions')) return;
+          (event.target as Element).closest(`${rowControls}, .pa-rank`)) return;
       const { currentTarget: row, clientX: x, clientY: y } = event;
       row.dataset.pressing = 'true';
       window.addEventListener('blur', cancelPress);
@@ -70,11 +75,11 @@ function AccountRow({ account, index, locked, single, onTest, children }: {
     }}
     onPointerMove={event => {
       const start = press.current;
-      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancelPress();
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= dragThreshold) cancelPress();
     }}
     onPointerUp={cancelPress} onPointerLeave={cancelPress} onPointerCancel={cancelPress} onContextMenu={cancelPress}>
     {single ? <span className="pa-rank" aria-label={label}>1</span> :
-      <button type="button" className="pa-rank" ref={handleRef} disabled={locked} aria-label={label} title={tr('provider_accounts_priority_desc')}>
+      <button type="button" className="pa-rank" ref={handleRef} disabled={!sortable} aria-label={label} title={tr('provider_accounts_priority_desc')}>
         <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
           <circle cx="2.5" cy="3" r="1.3" /><circle cx="7.5" cy="3" r="1.3" />
           <circle cx="2.5" cy="8" r="1.3" /><circle cx="7.5" cy="8" r="1.3" />
@@ -111,7 +116,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   const [removalId, setRemovalId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
-  const [pending, setPending] = useState<{ action: string; accountId?: string }>();
+  const [pending, setPending] = useState<{ action: string; accountId?: string; accountIds?: string[] }>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const generation = useRef(0);
@@ -145,6 +150,10 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     else confirmation.current?.close();
   }, [removalId]);
   const accounts = snapshot ? orderedProviderAccounts(snapshot, provider.id) : [];
+  // Keep the dropped order visible until the registry returns the committed snapshot.
+  const priorities = pending?.accountIds;
+  if (priorities) accounts.sort((a, b) => priorities.indexOf(a.accountId) - priorities.indexOf(b.accountId));
+  const sortable = accounts.length > 1 && !busy;
   const usageByAccount = useMemo(() => accountUsageByAccount(usageRows, provider.id), [usageRows, provider.id]);
   const healthByAccount = useMemo(() => {
     const map = new Map<string, ProviderAccountHealth>();
@@ -173,7 +182,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     const current = generation.current;
     ++refreshId.current;
     activeOperation.current = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
-    busyRef.current = true; setBusy(true); setPending({ action: command.action, accountId: command.accountId });
+    busyRef.current = true; setBusy(true); setPending({ action: command.action, accountId: command.accountId, accountIds: command.accountIds });
     setOauthBusy(command.authKind === 'oauth' || (command.action === 'reconnect' && accounts.find(a => a.accountId === command.accountId)?.authKind === 'oauth'));
     setError(undefined); setNotice(undefined); setSyncWarning(undefined);
     if (command.cloudSync) watchVaultSyncs();
@@ -216,7 +225,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     setAuthKind(existing?.authKind ?? (supportsOAuth ? 'oauth' : 'api_key')); setFormOpen(true);
   };
   const move = (from: number, to: number) => {
-    if (locked || from < 0 || to < 0 || to >= accounts.length || from === to) return;
+    if (!sortable || from < 0 || to < 0 || to >= accounts.length || from === to) return;
     const ids = accounts.map(a => a.accountId);
     ids.splice(to, 0, ...ids.splice(from, 1));
     void perform({ action: 'reorder', providerId: accounts[from].providerId, accountIds: ids });
@@ -246,7 +255,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
         {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={busy || !snapshot} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
       </div>
     </header>
-    {running && <p className="pa-dialog-note" role="status">{tr('provider_accounts_running')}</p>}
+    {running && <p className="pa-dialog-note" role="status">{tr(sortable ? 'provider_accounts_running_sortable' : 'provider_accounts_running')}</p>}
     <DragDropProvider
       sensors={defaults => defaults.map(sensor => sensor === PointerSensor ? accountPointer : sensor)}
       onDragEnd={({ canceled, operation: { source, target } }) => {
@@ -260,7 +269,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
           const health = healthByAccount.get(`${account.accountId}:${account.identityGeneration}`);
           const testing = pending?.action === 'test' && pending.accountId === account.accountId;
           const testConnection = () => void perform({ action: 'test', accountId: account.accountId });
-          return <AccountRow key={account.accountId} account={account} index={index} locked={locked} single={accounts.length === 1} onTest={testConnection}>
+          return <AccountRow key={account.accountId} account={account} index={index} locked={locked} single={accounts.length === 1} sortable={sortable} onTest={testConnection}>
             <ProviderBrandIcon provider={provider} className="pa-account-icon" />
             <div className="pa-account-copy">
               <input className="pa-name" aria-label={tr('provider_accounts_row_name', index + 1)} key={`${account.accountId}:${account.configRevision}`} defaultValue={account.displayName} disabled={locked} maxLength={128}

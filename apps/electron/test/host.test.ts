@@ -15,6 +15,7 @@ import {
 } from '../src/main/host';
 import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
+import { CH_PROVIDER_ACCOUNTS } from '../src/shared/providerAccounts';
 import { CH_PROJECT_OPEN } from '../src/shared/conversationSpaces';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 
@@ -1076,6 +1077,31 @@ test('bootstrap returns while an account status read is pending and shares the b
     assert.deepEqual(first.providerAccountSnapshot, accountSnapshot);
     assert.equal(second.revision, first.revision + 1);
   } finally { status.resolve(); await (host as any).brokerStatusRefresh; host.dispose(); }
+});
+
+test('a live turn allows account priority changes while protecting credential edits', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const ipc = {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
+    removeHandler: (channel: string) => handlers.delete(channel),
+  };
+  const settings = { conversationSpaces: fakeConversationSpaces(), getPublic: () => ({}) };
+  const bridge = { registerIpc() {}, registerWindow() {}, runtimeSummaries: [{ turnActive: true }] };
+  const host = new HostController(settings as any, bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
+  const calls: unknown[] = [];
+  host.attachProviderAccounts({ command: async (request: unknown) => { calls.push(request); }, cancel() {} } as any);
+  const frame = { url: 'http://127.0.0.1:4242' };
+  const sender = { mainFrame: frame, isDestroyed: () => false, once() {}, removeListener() {} };
+  try {
+    host.registerWindow(sender as any, frame.url);
+    host.registerIpc();
+    const invoke = handlers.get(CH_PROVIDER_ACCOUNTS)!;
+    const event = { sender, senderFrame: frame };
+    const reorder = { action: 'reorder', expectedRevision: 4, providerId: 'openai', accountIds: ['b', 'a'] };
+    await invoke(event, reorder);
+    await assert.rejects(async () => invoke(event, { action: 'remove', accountId: 'a', expectedRevision: 5 }), /active turn/);
+    assert.deepEqual(calls, [reorder]);
+  } finally { host.dispose(); }
 });
 
 test('settings model, voice and Thought patches persist without restarting a live session', async () => {

@@ -113,6 +113,7 @@
   "provider_accounts_replace": "Replace API key",
   "provider_accounts_add": "Add account",
   "provider_accounts_running": "Wait until the current request finishes to change accounts.",
+  "provider_accounts_running_sortable": "Drag to change priority. Other account changes are available when the request finishes.",
   "provider_accounts_storage": "Names and priority are saved on this Host. Credentials stay in secure storage.",
   "provider_accounts_save": "Save key",
   "provider_accounts_add_key": "Add API key",

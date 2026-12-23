@@ -3,6 +3,7 @@ import { providerAccountsMock } from './provider-accounts-mock';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
+import '../../src/renderer/components/settings/pages/ProviderAccounts.css';
 
 import { SettingsScreen } from '../../src/renderer/components/settings/SettingsScreen';
 import { Theme } from '../../src/renderer/theme/ThemeContext';

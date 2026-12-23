@@ -80,6 +80,7 @@
   "provider_accounts_replace": "API キーを変更",
   "provider_accounts_add": "アカウントを追加",
   "provider_accounts_running": "現在のリクエストが完了してから変更してください。",
+  "provider_accounts_running_sortable": "ドラッグで優先順位を変更できます。その他の変更はリクエスト完了後に行えます。",
   "provider_accounts_storage": "名前と優先順位はこのホストに、認証情報は安全なストレージに保存されます。",
   "provider_accounts_save": "キーを保存",
   "provider_accounts_add_key": "API キーを追加",

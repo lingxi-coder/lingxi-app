@@ -113,6 +113,7 @@
   "provider_accounts_replace": "更换 API key",
   "provider_accounts_add": "添加账号",
   "provider_accounts_running": "请等待当前请求完成后修改账号。",
+  "provider_accounts_running_sortable": "可拖动账号调整优先级。其他修改请等当前请求完成后再进行。",
   "provider_accounts_storage": "名称和优先级保存在此 Host，凭据保存在安全存储中。",
   "provider_accounts_save": "保存 key",
   "provider_accounts_add_key": "添加 API key",

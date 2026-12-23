@@ -259,6 +259,13 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ja": "現在のリクエストが完了してから変更してください。",
     "ko": "현재 요청이 끝난 후 계정을 변경하세요."
   },
+  "provider_accounts_running_sortable": {
+    "en": "Drag to change priority. Other account changes are available when the request finishes.",
+    "zh-Hans": "可拖动账号调整优先级。其他修改请等当前请求完成后再进行。",
+    "zh-Hant": "可拖曳帳號調整優先順序。其他修改請等目前請求完成後再進行。",
+    "ja": "ドラッグで優先順位を変更できます。その他の変更はリクエスト完了後に行えます。",
+    "ko": "드래그하여 우선순위를 변경할 수 있습니다. 다른 변경은 현재 요청이 끝난 후 가능합니다."
+  },
   "provider_accounts_storage": {
     "en": "Names and priority are saved on this Host. Credentials stay in secure storage.",
     "zh-Hans": "名称和优先级保存在此 Host，凭据保存在安全存储中。",

@@ -113,6 +113,7 @@
   "provider_accounts_replace": "更換 API key",
   "provider_accounts_add": "新增帳號",
   "provider_accounts_running": "請等待目前請求完成後修改帳號。",
+  "provider_accounts_running_sortable": "可拖曳帳號調整優先順序。其他修改請等目前請求完成後再進行。",
   "provider_accounts_storage": "名稱與優先順序儲存在此 Host，憑證保存在安全儲存空間中。",
   "provider_accounts_save": "儲存 key",
   "provider_accounts_add_key": "新增 API key",

@@ -26,9 +26,9 @@ async function main() {
       await js('window.accountDesign.show(false)');
     }
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-    const drag = async (from, to) => {
+    const drag = async (from, to, selector = "button.pa-rank") => {
       const [start, end] = await js(`[${from}, ${to}].map(i => {
-        const rect = document.querySelectorAll('button.pa-rank')[i].getBoundingClientRect();
+        const rect = document.querySelectorAll('${selector}')[i].getBoundingClientRect();
         return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
       })`);
       const input = (type, y) => window.webContents.sendInputEvent({ type, x: start.x, y, button: 'left', clickCount: 1 });
@@ -41,12 +41,18 @@ async function main() {
       await delay(350);
     };
     const first = () => js("document.querySelector('.pa-name').value");
+    await js('window.accountDesign.running(true)');
     await js('window.accountDesign.holdRefresh()');
-    await drag(0, 1);
+    await drag(0, 1, '.pa-account-icon');
+    if (await first() !== '备用 API') throw new Error('Old priority shown while saving');
+    await js('window.accountDesign.finishReorder()');
+    await delay(80);
     await js('window.accountDesign.releaseRefresh()');
     await delay(80);
     if (await first() !== '备用 API') throw new Error('Dragging down did not update priority');
-    await drag(1, 0);
+    await drag(1, 0, '.pa-meta');
+    await js('window.accountDesign.finishReorder()');
+    await js('window.accountDesign.running(false)');
     if (await first() !== '日常使用') throw new Error('Dragging up did not restore priority');
     await js("document.querySelector('button.pa-rank').focus()");
     for (const keyCode of ['Space', 'Down', 'Space']) {

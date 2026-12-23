@@ -10,6 +10,7 @@ import {
   DESKTOP_TARGETS,
   desktopArtifactPaths,
   desktopTarget,
+  macBinaryArchitecture,
   parseDesktopTargetArgs,
 } from '../scripts/package-support.mjs';
 
@@ -108,4 +109,12 @@ test('Flare wrapper parses and prints an explicit isolated output root', t => {
   } finally {
     rmSync(outputRoot, { recursive: true, force: true });
   }
+});
+
+test('native Mac checks match the lipo slice without changing the Electron target', () => {
+  const intel = desktopTarget('darwin', 'x64');
+  assert.equal(macBinaryArchitecture(intel.arch), 'x86_64');
+  assert.equal(intel.arch, 'x64');
+  assert.equal(macBinaryArchitecture(desktopTarget('darwin', 'arm64').arch), 'arm64');
+  assert.throws(() => macBinaryArchitecture('ia32'), /unsupported macOS architecture/);
 });

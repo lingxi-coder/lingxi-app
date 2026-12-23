@@ -20,6 +20,7 @@ import {
   APP_NAME,
   BUNDLE_ID,
   binaryArchitectures,
+  macBinaryArchitecture,
   bridgeClientFingerprint,
   commandAvailable,
   copyElectronApp,
@@ -79,8 +80,9 @@ function assertBinaryArchitecture(path, target, label) {
   }
   if (target.platform === 'darwin') {
     const architectures = binaryArchitectures(path);
-    if (!architectures.includes(target.arch)) {
-      throw new Error(`${label} has ${architectures.join(', ') || 'unknown'}; ${target.arch} is required`);
+    const required = macBinaryArchitecture(target.arch);
+    if (!architectures.includes(required)) {
+      throw new Error(`${label} has ${architectures.join(', ') || 'unknown'}; ${required} is required`);
     }
     return;
   }
@@ -166,7 +168,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   copyFileSync(sidecar, packagedSidecar);
   stageIm(resources);
   chmodSync(packagedSidecar, 0o755);
-  prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), paths.arch === 'arm64' ? 'arm64' : 'x86_64');
+  prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), macBinaryArchitecture(paths.arch));
   const packagedModCompiler = stageModBun(resources, modCompiler);
   const brokerResourceRoot = join(resources, BROKER_RESOURCE_DIRNAME);
   buildCredentialBrokerResources(brokerResourceRoot, {

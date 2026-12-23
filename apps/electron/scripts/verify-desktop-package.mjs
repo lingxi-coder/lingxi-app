@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   APP_NAME,
   binaryArchitectures,
+  macBinaryArchitecture,
   desktopArtifactPaths,
   formatError,
   packageRoot,
@@ -72,7 +73,7 @@ export function verifyDesktopPackage(root, platform, arch) {
       join(resources, BROKER_RESOURCE_DIRNAME, 'LingXiCredentialBroker.app'),
     ];
     for (const path of brokerPaths) requirePath(path, 'credential broker resource');
-    const expectedArchitecture = arch === 'x64' ? 'x86_64' : 'arm64';
+    const expectedArchitecture = macBinaryArchitecture(arch);
     for (const path of [
       brokerPaths[2],
       join(brokerPaths[3], 'Contents', 'MacOS', 'LingXiCredentialBroker'),

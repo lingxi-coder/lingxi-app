@@ -213,6 +213,13 @@ export const DESKTOP_TARGETS = Object.freeze({
   'linux-x64': { platform: 'linux', arch: 'x64', extension: 'tar.gz' },
 });
 
+// Electron names Intel Macs x64, while lipo reports the Mach-O slice as x86_64.
+export function macBinaryArchitecture(arch) {
+  if (arch === 'x64') return 'x86_64';
+  if (arch === 'arm64') return arch;
+  throw new Error(`unsupported macOS architecture ${arch}`);
+}
+
 export function desktopTarget(platform, arch) {
   const id = `${platform}-${arch}`;
   const target = DESKTOP_TARGETS[id];

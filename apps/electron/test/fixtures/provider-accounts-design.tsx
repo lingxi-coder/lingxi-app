@@ -57,6 +57,15 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   ready: () => document.querySelectorAll('.pa-account').length === 2,
   show: async (dark: boolean, directory = false) => { show(dark, directory); await new Promise(resolve => setTimeout(resolve, 80)); },
   open: async () => { click('.pa-toolbar .pa-primary'); await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form'))); },
+  holdRefresh: () => {
+    const original = api.snapshot;
+    const stale = structuredClone(state);
+    api.snapshot = () => new Promise(resolve => {
+      api.snapshot = original;
+      (window as any).accountDesign.releaseRefresh = () => resolve(stale);
+    });
+    click('.pa-toolbar .pa-icon-button');
+  },
   run: async () => {
     const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
     assert(!document.querySelector('.pa-permissions'), 'Account cards omit model access');
@@ -72,6 +81,7 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     await (window as any).accountDesign.show(true);
     click('.pa-toolbar .pa-primary');
     await until(() => Boolean(document.querySelector('.pa-account-dialog[open] [role=status]')));
+    assert(document.activeElement?.matches('.pa-segment [aria-pressed=true]'), 'Locked form focuses the current method');
     assert(document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled, 'Active request protects credential writes');
     assert(document.querySelector<HTMLButtonElement>('.pa-account .pa-rank')!.disabled, 'Active request protects priority writes');
     bridge.running = false;
@@ -113,6 +123,9 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     click('.pa-segment button:last-child'); await until(() => Boolean(document.querySelector('input[type=password]')));
     assert(document.querySelector<HTMLInputElement>('input[type=password]')!.value === '', 'Reopening never retains the previous secret');
     click('.pa-account-dialog[open] form footer button[type=button]'); await until(() => !document.querySelector('.pa-account-dialog[open] form'));
+  },
+  testActions: async () => {
+    const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
     const row = document.querySelector<HTMLElement>('.pa-account:first-child')!;
     assert(!row.querySelector('.pa-account-actions > button'), 'No standalone test button');
     const pointer = (type: string, x = 0) => row.querySelector('.pa-account-icon')!.dispatchEvent(
@@ -138,6 +151,7 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     click('.pa-account:first-child .pa-more summary');
     click('.pa-account:first-child .pa-menu [data-testid^="provider-account-test-"]');
     await until(() => Boolean(pending));
+    assert(document.activeElement === row.querySelector('summary'), 'Menu action returns focus to its trigger');
     pending!.reject(new Error('Synthetic connection failure')); pending = undefined;
     await until(() => document.querySelector(`${toast} .pa-toast-error`)?.textContent?.includes('Synthetic connection failure') === true);
     click(`${toast} .pa-icon-button`);

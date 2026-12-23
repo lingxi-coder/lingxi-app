@@ -121,16 +121,25 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   const confirmation = useRef<HTMLDialogElement>(null);
   const accountDialog = useRef<HTMLDialogElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+  // A read started before a command must never replace its newer result.
+  const refreshId = useRef(0);
+  const refresh = useCallback(() => {
+    if (busyRef.current) return;
+    const id = ++refreshId.current;
+    void api.snapshot().then(value => {
+      if (refreshId.current === id) setSnapshot(value);
+    }).catch(() => {
+      if (refreshId.current === id) setError(tr('provider_accounts_status_error'));
+    });
+  }, [api]);
   useEffect(() => {
     const current = ++generation.current;
-    const refresh = () => { if (!busyRef.current) void api.snapshot().then(value => { if (generation.current === current) setSnapshot(value); })
-      .catch(() => { if (generation.current === current) setError(tr('provider_accounts_status_error')); }); };
     refresh();
     void api.routing?.().then(value => { if (generation.current === current) setRouting(value); }).catch(() => undefined);
     const unsubscribe = api.onRouting?.(event => { if (generation.current === current) setRouting(event); });
     const timer = setInterval(refresh, 15_000);
-    return () => { ++generation.current; clearInterval(timer); unsubscribe?.(); if (activeOperation.current !== undefined) void api.cancel(activeOperation.current).catch(() => undefined); };
-  }, [api, provider.id]);
+    return () => { ++generation.current; ++refreshId.current; clearInterval(timer); unsubscribe?.(); if (activeOperation.current !== undefined) void api.cancel(activeOperation.current).catch(() => undefined); };
+  }, [api, provider.id, refresh]);
   useEffect(() => {
     if (removalId) { if (!confirmation.current?.open) confirmation.current?.showModal(); }
     else confirmation.current?.close();
@@ -156,12 +165,13 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
       return;
     }
     if (!accountDialog.current?.open) accountDialog.current?.showModal();
-    const target = form.current?.querySelector<HTMLElement>('input[type="password"]:not(:disabled), button[type="submit"]');
-    target?.focus({ preventScroll: true });
+    const target = form.current?.querySelector<HTMLElement>('input[type="password"]:not(:disabled), button[type="submit"]:not(:disabled)');
+    (target ?? form.current?.querySelector<HTMLElement>('.pa-segment [aria-pressed="true"], footer button:not(:disabled)'))?.focus({ preventScroll: true });
   }, [showForm, authKind, formOpen]);
   const perform = async (command: Omit<ProviderAccountCommand, 'expectedRevision'>, credential?: string) => {
     if (!snapshot || busyRef.current) return;
     const current = generation.current;
+    ++refreshId.current;
     activeOperation.current = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     busyRef.current = true; setBusy(true); setPending({ action: command.action, accountId: command.accountId });
     setOauthBusy(command.authKind === 'oauth' || (command.action === 'reconnect' && accounts.find(a => a.accountId === command.accountId)?.authKind === 'oauth'));
@@ -213,7 +223,15 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
   };
   const cancelLogin = () => { if (activeOperation.current !== undefined) void api.cancel(activeOperation.current).catch(() => setError(tr('provider_accounts_error'))); };
   const theme = { '--pa-bg': t.surface, '--pa-text': t.text, '--pa-secondary': t.text2, '--pa-border': t.border, '--pa-accent': t.accent, '--pa-ok': t.ok, '--pa-danger': t.danger } as CSSProperties;
-  const menuAction = (button: HTMLButtonElement, action: () => void) => { button.closest('details')?.removeAttribute('open'); action(); };
+  const closeMenu = (menu: HTMLDetailsElement) => {
+    menu.open = false;
+    menu.querySelector('summary')?.focus({ preventScroll: true });
+  };
+  const menuAction = (button: HTMLButtonElement, action: () => void) => {
+    const menu = button.closest('details');
+    if (menu) closeMenu(menu);
+    action();
+  };
   return <section className="pa-panel" style={theme} aria-label={tr('provider_accounts_accounts')} aria-busy={busy}>
     <header className="pa-section-heading">
       <div className="pa-heading-with-info">
@@ -224,7 +242,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
         </ProviderInfo>
       </div>
       <div className="pa-toolbar">
-        <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); void api.snapshot().then(setSnapshot).catch(() => setError(tr('provider_accounts_status_error'))); }}><Icon name="refresh" size={16} /></button>
+        <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); refresh(); }}><Icon name="refresh" size={16} /></button>
         {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={busy || !snapshot} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
       </div>
     </header>
@@ -271,7 +289,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
             </div>
             <div className="pa-account-actions">
               <label className="pa-switch"><input type="checkbox" role="switch" aria-label={`${tr(account.enabled ? 'provider_accounts_disable' : 'provider_accounts_enable')} ${account.displayName}`} checked={account.enabled} disabled={locked} onChange={() => void perform({ action: 'enable', accountId: account.accountId, enabled: !account.enabled })} /><span /></label>
-              <details className="pa-more" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }} onKeyDown={event => { if (event.key === 'Escape') { event.currentTarget.open = false; event.stopPropagation(); } }}>
+              <details className="pa-more" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }} onKeyDown={event => { if (event.key === 'Escape') { closeMenu(event.currentTarget); event.stopPropagation(); } }}>
                 <summary className="pa-icon-button" aria-label={tr('provider_accounts_more', account.displayName)}><Icon name="more" /></summary>
                 <div className="pa-menu">
                   <button data-testid={`provider-account-test-${account.accountId}`} disabled={locked} onClick={event => menuAction(event.currentTarget, testConnection)}>{tr('provider_accounts_test')}</button>

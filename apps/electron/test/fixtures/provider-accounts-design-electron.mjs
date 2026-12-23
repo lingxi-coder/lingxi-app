@@ -41,7 +41,10 @@ async function main() {
       await delay(350);
     };
     const first = () => js("document.querySelector('.pa-name').value");
+    await js('window.accountDesign.holdRefresh()');
     await drag(0, 1);
+    await js('window.accountDesign.releaseRefresh()');
+    await delay(80);
     if (await first() !== '备用 API') throw new Error('Dragging down did not update priority');
     await drag(1, 0);
     if (await first() !== '日常使用') throw new Error('Dragging up did not restore priority');
@@ -52,8 +55,11 @@ async function main() {
       await delay(250);
     }
     if (await first() !== '备用 API') throw new Error('Keyboard reorder failed');
-    // Keep the new order to exercise long press on a reordered account.
-    const result = await js('window.accountDesign.run()');
+    await js('window.accountDesign.run()');
+    await drag(2, 0);
+    const names = await js("Array.from(document.querySelectorAll('.pa-name'), input => input.value)");
+    if (names.join('|') !== 'OpenAI|备用 API|日常使用') throw new Error('Multi-row drag changed intervening priorities: ' + names);
+    const result = await js('window.accountDesign.testActions()');
     if (process.env.LINGXI_DESIGN_SCREENSHOTS) {
       const { writeFile } = await import('node:fs/promises');
       await writeFile(join(process.env.LINGXI_DESIGN_SCREENSHOTS, 'first-account.png'), (await window.webContents.capturePage()).toPNG());

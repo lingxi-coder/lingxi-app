@@ -20,6 +20,15 @@ async function waitFor(webContents, expression, timeout = 8000) {
 
 async function runCloseScenario(webContents) {
   await waitFor(webContents, `Boolean(document.querySelector('[data-testid^="provider-account-test-"]'))`);
+  await webContents.executeJavaScript("document.querySelector('button.pa-rank').focus()");
+  const key = keyCode => {
+    webContents.sendInputEvent({ type: 'keyDown', keyCode });
+    webContents.sendInputEvent({ type: 'keyUp', keyCode });
+  };
+  key('Space');
+  await waitFor(webContents, 'Boolean(document.querySelector(".pa-account[data-dragging=true]"))');
+  key('Escape');
+  await waitFor(webContents, 'Boolean(document.querySelector("button.pa-rank")) && !document.querySelector(".pa-account[data-dragging=true]")');
   const connectionTestButtonState = await webContents.executeJavaScript('window.__settingsTransactionTest.connectionTestButtonState()');
   if (!connectionTestButtonState.exists || connectionTestButtonState.disabled) {
     throw new Error(`Anthropic connection-test prerequisites are not ready: ${JSON.stringify(connectionTestButtonState)}`);

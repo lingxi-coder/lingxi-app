@@ -42,6 +42,7 @@ webrtc = { version = "=0.21.1", optional = true }
 lingxi-webrtc-media = { workspace = true, optional = true, features = ["static-plugins"] }
 
 [dev-dependencies]
+http = "1"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "test-util", "net", "io-util"] }
 
 [lints]

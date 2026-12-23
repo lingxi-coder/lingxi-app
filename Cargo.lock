@@ -6560,6 +6560,7 @@ dependencies = [
  "client",
  "eventsource-stream",
  "futures-util",
+ "http",
  "lingxi-webrtc-core",
  "lingxi-webrtc-media",
  "lru",

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use reqwest::{header, Method, StatusCode, Url};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, Notify};
@@ -455,6 +456,32 @@ async fn connect_once(
     next
 }
 
+// eventsource-stream 0.2.3 slices one byte off an initial three-byte UTF-8 BOM.
+// Track only a possible prefix across chunks and stop inspecting after the first
+// non-BOM byte. Later U+FEFF characters belong to the event payload.
+fn strip_sse_preamble() -> impl FnMut(Bytes) -> Bytes {
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    let mut matched = Some(0);
+    move |chunk| {
+        let Some(mut n) = matched else {
+            return chunk;
+        };
+        for (i, &byte) in chunk.iter().enumerate() {
+            if byte != BOM[n] {
+                matched = None;
+                if n == 0 {
+                    return chunk.slice(i..);
+                }
+                // A different UTF-8 character may share the first one or two bytes.
+                return Bytes::from([&BOM[..n], &chunk[i..]].concat());
+            }
+            n = (n + 1) % BOM.len();
+        }
+        matched = Some(n);
+        Bytes::new()
+    }
+}
+
 async fn pump(
     response: reqwest::Response,
     sender: &mpsc::UnboundedSender<ListenItem>,
@@ -462,7 +489,10 @@ async fn pump(
     state: &mut SseState,
     connected_at: Instant,
 ) -> Next {
-    let mut stream = response.bytes_stream().eventsource();
+    let mut stream = response
+        .bytes_stream()
+        .map_ok(strip_sse_preamble())
+        .eventsource();
     loop {
         let item = tokio::select! {
             () = control.cancel.cancelled() => return Next::Stop,
@@ -583,6 +613,55 @@ mod tests {
             cancel: CancellationToken::new(),
             reconnect: Notify::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn pump_accepts_split_and_repeated_boms_only_at_stream_start() {
+        let event = "event: put\ndata: {\"path\":\"/\",\"data\":\"你\u{feff}好\"}\n\n";
+        for count in 0..=2 {
+            let body = Bytes::from(format!("{}{event}", "\u{feff}".repeat(count)));
+            for pieces in [
+                vec![body.clone()],
+                vec![body.slice(..1), body.slice(1..)],
+                vec![body.slice(..2), body.slice(2..)],
+                body.iter().map(|b| Bytes::from(vec![*b])).collect(),
+            ] {
+                let chunks =
+                    futures_util::stream::iter(pieces.into_iter().map(Ok::<_, std::io::Error>));
+                let response = http::Response::new(reqwest::Body::wrap_stream(chunks)).into();
+                let (sender, mut receiver) = mpsc::unbounded_channel();
+                let next = pump(
+                    response,
+                    &sender,
+                    &token_control(),
+                    &mut token_state(false),
+                    Instant::now(),
+                )
+                .await;
+                assert!(matches!(next, Next::Backoff));
+                assert_eq!(
+                    receiver.try_recv().unwrap(),
+                    ListenItem::Event(RtdbEvent {
+                        kind: RtdbEventKind::Put,
+                        path: "/".into(),
+                        data: Value::String("你\u{feff}好".into()),
+                    })
+                );
+                assert!(receiver.try_recv().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn sse_preamble_preserves_partial_matches_and_later_boms() {
+        let mut strip = strip_sse_preamble();
+        assert!(strip(Bytes::from_static(b"\xef\xbb")).is_empty());
+        assert!(strip(Bytes::new()).is_empty());
+        assert_eq!(strip(Bytes::from_static(b"\x80")), &b"\xef\xbb\x80"[..]);
+        assert_eq!(
+            strip(Bytes::from_static(b"\xef\xbb\xbf")),
+            &b"\xef\xbb\xbf"[..]
+        );
     }
 
     async fn settle_token_tasks() {

@@ -284,6 +284,14 @@ def android_failure_location(detail, classname):
         phase = re.search(r"Browser fixture timed out at (documents-grant|browser-open|picker-ready|documents-select|file-return|storage-read)\b", trace)
         if phase:
             location += f", phase={phase[1]}"
+            if phase[1] == "documents-select":
+                # Fixed nine test-owned observations; never print UI/package/file data.
+                picker = re.search(r"Browser fixture timed out at documents-select picker-observed=([01]{9}) picker-window=(permission|documents|browser|none|other)(?=\s|$)", trace)
+                if picker:
+                    labels = ("permission-prompt", "deny-tap", "documents-window", "drawer-node", "drawer-click",
+                              "root-node", "root-click", "file-node", "tile-tap")
+                    observed = "+".join(label for bit, label in zip(picker[1], labels) if bit == "1") or "none"
+                    location += f", picker-observed={observed}, picker-window={picker[2]}"
     if test == "MobileScrollAcceptanceTest":
         stage = re.search(r"\bMOBILE_SCROLL_TIMEOUT phase=(directory-(?:light|heavy)-[ab]|messages-400) stage=(layout|focus|root|dataset)\b", trace)
         if stage:

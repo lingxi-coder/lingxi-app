@@ -44,6 +44,35 @@ class AndroidPhaseReportsTest(unittest.TestCase):
         _, output = self.phase(FAIL, code=17, cases=1)
         self.assertIn(f'failure {SAMPLE}#testA', output)
 
+    def test_assumption_is_skipped_only_for_successful_regression(self):
+        skipped = FAIL.replace("PRIVATE</failure>", "org.junit.AssumptionViolatedException: PRIVATE</failure>")
+        def execute(body):
+            with TemporaryDirectory() as tmp:
+                results = Path(tmp)
+                def gradle(command, **kwargs):
+                    (results / "TEST-report.xml").write_text(f"<testsuite>{body}</testsuite>")
+                    return CompletedProcess(command, 0)
+                with patch.object(runner.subprocess, "run", gradle), redirect_stdout(io.StringIO()):
+                    runner.android_regressions(["gradle"], results, False)
+        execute(PASS + skipped)
+        with self.assertRaisesRegex(RuntimeError, "No Android regression"):
+            execute(skipped)
+        with self.assertRaisesRegex(RuntimeError, "contain failures"):
+            execute(PASS + skipped + FAIL)
+        parsed, _ = self.phase(skipped, cases=1)
+        self.assertIsNotNone(parsed[0].find("failure"))
+
+    def test_assumption_never_hides_a_real_exception(self):
+        from xml.etree.ElementTree import Element
+        assumption = "org.junit.AssumptionViolatedException"
+        self.assertTrue(runner.junit_assumption(Element("failure", type=assumption)))
+        trace = Element("failure", message=assumption + ": unavailable")
+        trace.text = "  at Example.run(Example.kt:9)"
+        self.assertTrue(runner.junit_assumption(trace))
+        self.assertFalse(runner.junit_assumption(Element("failure", type="java.lang.AssertionError", message=assumption)))
+        self.assertFalse(runner.junit_assumption(Element("failure", message="Caused by: " + assumption)))
+        self.assertFalse(runner.junit_assumption(Element("failure", message=assumption + "Extra")))
+
     def test_missing(self):
         self.phase(code=5)
 

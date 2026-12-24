@@ -141,6 +141,21 @@ def android_report_snapshot(results):
     return reports
 
 
+def junit_assumption(detail):
+    """UTP can encode an assumption skip as a failure with a JUnit exception."""
+    kind = detail.get("type", "").strip()
+    assumption = "org.junit.AssumptionViolatedException"
+    if kind == assumption:
+        return True
+    if "." in kind:
+        return False
+    # Only accept the top-level exception, never a nested cause or a substring.
+    header = (detail.text or "").strip()
+    if not header or header.startswith("at "):
+        header = detail.get("message", "").strip()
+    return header == assumption or header.startswith(assumption + ":") or header.startswith(assumption + "\n")
+
+
 def android_phase(phase, command, results, *, run=None):
     before = android_report_snapshot(results)
     print(f"Android {phase} started", flush=True)
@@ -158,6 +173,9 @@ def android_phase(phase, command, results, *, run=None):
           f" unreadable={unreadable}", flush=True)
     for case in cases:
         for detail in case:
+            if (execution.returncode == 0 and phase in {"regression", "paired-regression"}
+                    and detail.tag == "failure" and junit_assumption(detail)):
+                detail.tag = "skipped"
             if detail.tag in {"failure", "error", "skipped"}:
                 cls, method = case.get("classname", ""), case.get("name", "")
                 ident = "unidentified"

@@ -24,6 +24,7 @@ import {
 import { BROKER_RESOURCE_DIRNAME } from './credential-broker.mjs';
 import { verifyProtocolRegistration } from './protocol-registration.mjs';
 import { modBunFilename, verifyModBun } from './mod-bun.mjs';
+import { assertDesktopZip, desktopArchiveListCommand } from './desktop-archive.mjs';
 import { verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
 import { verifyPortableGStreamerRuntime } from './gstreamer-portable.mjs';
 
@@ -106,7 +107,9 @@ export function verifyDesktopPackage(root, platform, arch) {
     || metadata.sha256 !== checksum
   ) throw new Error('build metadata does not match the requested target/artifact');
 
-  const archiveEntries = execFileSync('tar', ['-tf', paths.artifactPath], { encoding: 'utf8' })
+  if (platform === 'win32') assertDesktopZip(paths.artifactPath);
+  const archive = desktopArchiveListCommand(paths);
+  const archiveEntries = execFileSync(archive.command, archive.args, { cwd: archive.cwd, encoding: 'utf8' })
     .split(/\r?\n/)
     .filter(Boolean);
   const expectedRoot = platform === 'darwin' ? `${APP_NAME}.app` : APP_NAME;

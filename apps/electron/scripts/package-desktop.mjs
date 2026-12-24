@@ -2,6 +2,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { applyWindowsBrand } from './windows-brand.mjs';
+import { assertDesktopZip, desktopArchiveCreateCommand } from './desktop-archive.mjs';
 import {
   chmodSync,
   copyFileSync,
@@ -14,7 +15,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import {
   APP_NAME,
@@ -141,13 +142,12 @@ function createArchive(paths) {
     createDeterministicZip(paths.payloadRoot, paths.artifactPath);
     return;
   }
-  const args = paths.platform === 'win32'
-    ? ['-a', '-c', '-f', paths.artifactPath, basename(paths.payloadRoot)]
-    : ['-czf', paths.artifactPath, basename(paths.payloadRoot)];
-  const result = spawnSync('tar', args, { cwd: dirname(paths.payloadRoot), encoding: 'utf8' });
+  const { command, args, cwd } = desktopArchiveCreateCommand(paths);
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8' });
   if (result.status !== 0) {
-    throw new Error(`archive creation failed: ${(result.stderr || result.stdout || '').trim()}`);
+    throw new Error(`archive creation failed: ${result.error?.message || (result.stderr || result.stdout || '').trim()}`);
   }
+  if (paths.platform === 'win32') assertDesktopZip(paths.artifactPath);
 }
 
 async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompiler) {

@@ -19,6 +19,7 @@ import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_reviewed_import
+import verify_supplement
 
 
 SNAPSHOT_COMMIT = "f5ab635ad9b093ded46f53b744ea71bf695b21dc"
@@ -41,6 +42,7 @@ CURATED_IMPORTS = {
     "curated-zcash": "zcash.toml",
 }
 EXISTING_IMPORTS = {
+    verify_supplement.ALIAS: verify_supplement.URL,
     verify_reviewed_import.ALIAS: verify_reviewed_import.URL,
     "bytecode-alliance": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml",
     "google": "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml",
@@ -251,6 +253,7 @@ def main() -> int:
     try:
         validate(root)
         verify_reviewed_import.validate(root)
+        verify_supplement.validate(root)
     except (ValueError, OSError, AttributeError, KeyError, TypeError) as error:
         print(f"curated audit validation failed: {error}", file=sys.stderr)
         return 1

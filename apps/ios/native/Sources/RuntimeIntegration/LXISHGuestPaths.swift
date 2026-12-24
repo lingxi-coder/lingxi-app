@@ -6,9 +6,13 @@ enum LXISHGuestPaths {
 
     static var home: String { directories.guestHome }
     static let scratch = MobileLinuxNativeSupport.LXISHGuestPaths.scratch
-    // The shared container is an anchor for managed resources, not a
-    // conversation's working directory.
-    static var workspaceRoot: String { directories.configGuestPath }
+    // Keep arbitrary mount IDs in the same branded container as the SDK.
+    static var workspaceRoot: String {
+        let paths = directories
+        return MobileLinuxNativeSupport.LXISHGuestPaths.workspaceRoot(
+            linuxUser: paths.linuxUser, configDirName: paths.configDirName
+        )
+    }
 
     static func conversationWorkspace(for mode: SessionMode) -> String {
         switch mode {
@@ -20,7 +24,7 @@ enum LXISHGuestPaths {
     static func workspace(_ stableWorkspaceId: String) -> String {
         if stableWorkspaceId == "projects" { return directories.projectsGuestPath }
         if stableWorkspaceId == "scheduled" { return directories.scheduledGuestCwd }
-        if stableWorkspaceId.isEmpty { return directories.configGuestPath }
-        return directories.configGuestPath + "/" + stableWorkspaceId
+        if stableWorkspaceId.isEmpty { return workspaceRoot }
+        return workspaceRoot + "/" + stableWorkspaceId
     }
 }

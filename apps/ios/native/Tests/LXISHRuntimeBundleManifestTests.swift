@@ -129,12 +129,18 @@ final class LXISHRuntimeBundleManifestTests: XCTestCase {
         let directories = MobileUserStorage.directories()
         XCTAssertEqual(LXISHGuestPaths.home, directories.guestHome)
         XCTAssertEqual(LXISHGuestPaths.scratch, ["/tmp", "/var/tmp"])
-        XCTAssertEqual(LXISHGuestPaths.workspaceRoot, directories.configGuestPath)
+        let workspaceRoot = URL(fileURLWithPath: directories.projectsGuestPath).deletingLastPathComponent().path
+        XCTAssertNotEqual(workspaceRoot, directories.configGuestPath)
+        XCTAssertEqual(LXISHGuestPaths.workspaceRoot, workspaceRoot)
+        XCTAssertEqual(LXISHGuestPaths.workspace(""), workspaceRoot)
+        XCTAssertEqual(LXISHGuestPaths.workspace("chat"), directories.chatGuestCwd)
+        XCTAssertEqual(LXISHGuestPaths.workspace("code"), directories.codeGuestCwd)
+        XCTAssertEqual(LXISHGuestPaths.workspace("apps"), directories.appsGuestPath)
         XCTAssertEqual(LXISHGuestPaths.conversationWorkspace(for: .chat), directories.chatGuestCwd)
         XCTAssertEqual(LXISHGuestPaths.conversationWorkspace(for: .code), directories.codeGuestCwd)
         XCTAssertNotEqual(directories.chatGuestCwd, directories.codeGuestCwd)
         XCTAssertEqual(LXISHGuestPaths.workspace("projects"), directories.projectsGuestPath)
         XCTAssertEqual(LXISHGuestPaths.workspace("scheduled"), directories.scheduledGuestCwd)
-        XCTAssertEqual(LXISHGuestPaths.workspace("abc-123"), directories.configGuestPath + "/abc-123")
+        XCTAssertEqual(LXISHGuestPaths.workspace("abc-123"), workspaceRoot + "/abc-123")
     }
 }

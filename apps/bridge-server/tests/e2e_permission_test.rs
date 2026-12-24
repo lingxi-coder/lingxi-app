@@ -130,7 +130,7 @@ impl TurnDriver for ReconnectIsolationDriver {
 /// drives. The `tool_use` in turn 1 routes through the orchestrator's permission
 /// gate (`orch.perms.check`) — the live source of the permission round-trip.
 fn build_connection() -> BridgeConnection {
-    let (connection, gate, orchestrator) = scripted_permission_turn();
+    let (connection, gate, orchestrator, _) = scripted_permission_turn();
     let driver = OrchestratorTurnDriver {
         orchestrator: ConversationOrchestrator::into_shared(orchestrator),
     };
@@ -141,6 +141,7 @@ fn scripted_permission_turn() -> (
     BridgeConnection,
     Arc<AdapterPermissionGate>,
     ConversationOrchestrator,
+    Arc<MockStreamingApiClient>,
 ) {
     let tu_id = ToolUseId::new();
 
@@ -185,7 +186,7 @@ fn scripted_permission_turn() -> (
     let orchestrator = ConversationOrchestrator::new_with_streaming(
         OrchestratorConfig::default(),
         batched,
-        streaming,
+        streaming.clone(),
         tools,
         orchestrator::test_support::noop_hook_executor(),
         gate.clone() as Arc<dyn permission::gate::PermissionGate>,
@@ -193,7 +194,7 @@ fn scripted_permission_turn() -> (
         Arc::new(StaticMemoryProvider::empty()),
         PathBuf::from("/tmp"),
     );
-    (connection, gate, orchestrator)
+    (connection, gate, orchestrator, streaming)
 }
 
 #[cfg(unix)]
@@ -216,7 +217,7 @@ async fn desktop_goal_pause_survives_reopening_its_transcript() {
         )
         .await
         .unwrap();
-    let (connection, gate, orchestrator) = scripted_permission_turn();
+    let (connection, gate, orchestrator, _) = scripted_permission_turn();
     let orchestrator = ConversationOrchestrator::into_shared(
         orchestrator.with_session_id(id).with_jsonl_writer(writer),
     );
@@ -252,8 +253,8 @@ async fn desktop_goal_pause_survives_reopening_its_transcript() {
     ws.close(None).await.unwrap();
     endpoint.shutdown().await;
 
-    let (_, _, transcript) =
-        session::jsonl::load_routed_session_from_path_with_source(&path, id.as_uuid(), fs)
+    let (_, source, transcript) =
+        session::jsonl::load_routed_session_from_path_with_source(&path, id.as_uuid(), fs.clone())
             .await
             .unwrap();
     assert_eq!(transcript.malformed_line_count, 0);
@@ -271,6 +272,63 @@ async fn desktop_goal_pause_survives_reopening_its_transcript() {
         ),
         "desktop Pause must persist a pause before reconnect"
     );
+
+    // Rebuild the owning engine from disk, then drive the desktop Resume prompt
+    // through a new connection. The permission request fences its first API call.
+    let (cold_connection, cold_gate, cold, streaming) = scripted_permission_turn();
+    let cold = ConversationOrchestrator::into_shared(
+        cold.with_session_id(id)
+            .with_jsonl_writer(Arc::new(session::jsonl::JsonlWriter::new(path, fs))),
+    );
+    let (chain, _) =
+        session::jsonl::build_conversation_chain(&transcript, &id.as_uuid().to_string());
+    cold.restore_captured_session_history(
+        id.as_uuid(),
+        &chain,
+        &transcript.messages_in_order,
+        false,
+        permission::PermissionMode::Default,
+        lingxi_core::host::session_context::ConversationMode::Code,
+        &source,
+    )
+    .await
+    .unwrap();
+    let driver = bridge_server::driver::OrchestratorTurnDriver::new(cold.clone());
+    let endpoint = McpEndpoint::start_on_ephemeral_port_with_pump(Arc::new(
+        cold_connection.bind(cold_gate, Arc::new(driver)),
+    ))
+    .await
+    .unwrap();
+    endpoint.set_auth_token(TEST_TOKEN.to_string());
+    let mut ws = connect(endpoint.port()).await;
+    let paused = cold.get_active_goal().await.unwrap();
+    assert_eq!(cold.current_session_id().await, id);
+    assert_eq!(paused.condition.string_at(""), Some("fixture goal"));
+    assert!(paused.paused_by_user);
+    assert!(streaming.captured_calls().await.is_empty());
+    send_command(
+        &mut ws,
+        &ClientCommand::SendPrompt {
+            text: "Continue pursuing the current goal.".into(),
+            prompt_mode: None,
+            images: Vec::new(),
+            turn_id: Some(42),
+            visualization_context: None,
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(next_frame(&mut ws).await, Frame::PermissionRequest(_)) {}
+    })
+    .await
+    .expect("explicit resume must reach its first tool request");
+    let resumed = cold.get_active_goal().await.unwrap();
+    assert_eq!(resumed.condition, paused.condition);
+    assert_eq!(resumed.set_at, paused.set_at);
+    assert!(!resumed.paused_by_user);
+    assert_eq!(streaming.captured_calls().await.len(), 1);
+    ws.close(None).await.unwrap();
+    endpoint.shutdown().await;
 }
 
 /// Open an authenticated WS connection to `port`.

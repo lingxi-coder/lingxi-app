@@ -1,6 +1,10 @@
 //! Local interactive terminals. This mode never initializes the model engine.
 use anyhow::{bail, Context, Result};
-use platform_pty::{spawn_pty_process, ProcessHandle, TerminalSize};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+use platform_pty::spawn_pty_process;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use platform_pty::spawn_session_pty_process as spawn_pty_process;
+use platform_pty::{ProcessHandle, TerminalSize};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
@@ -11,6 +15,8 @@ use tokio::{
 
 const MAX_REQUEST: usize = 512 * 1024;
 const MAX_TERMINALS: usize = 32;
+// Matches the Electron manager's bound on unacknowledged commands.
+const MAX_PENDING: usize = 128;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -211,9 +217,40 @@ fn login_shell(_cwd: &Path) -> ShellLaunch {
     }
 }
 
+// Keep the old producer attached to its terminal until retirement. A late
+// output or exit frame must never be attributed to a replacement with the same ID.
+struct Terminal {
+    handle: Arc<ProcessHandle>,
+    output: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.output.abort();
+    }
+}
+
+async fn retire(terminals: &mut HashMap<String, Terminal>, id: &str) -> Result<()> {
+    let terminal = terminals.get_mut(id).context("unknown terminal")?;
+    // Keep ownership in the map across awaits. If shutdown wins the select
+    // during close, the broker's final sweep can still join or retry cleanup.
+    terminate_tree(terminal.handle.clone()).await?;
+    // Give the pump a chance to deliver the last bytes and exit. A detached
+    // descendant holding a slave fd must not prevent terminal ID reuse.
+    if tokio::time::timeout(Duration::from_secs(1), &mut terminal.output)
+        .await
+        .is_err()
+    {
+        terminal.output.abort();
+        let _ = (&mut terminal.output).await;
+    }
+    terminals.remove(id);
+    Ok(())
+}
+
 async fn dispatch(
     request: &Request,
-    terminals: &mut HashMap<String, Arc<ProcessHandle>>,
+    terminals: &mut HashMap<String, Terminal>,
     events: &mpsc::Sender<Value>,
     launch: fn(&Path) -> ShellLaunch,
 ) -> Result<()> {
@@ -226,22 +263,15 @@ async fn dispatch(
     }
     match request.kind.as_str() {
         "create" => {
-            // A shell the user exited is not a live terminal: without this the
-            // map fills with dead entries and `create` fails permanently. Reap
-            // each evicted handle the way `close` does — `ProcessHandle::drop`
-            // only kills the shell's own (already dead) process group, so a job
-            // the shell reparented (`nohup … &`) would otherwise survive both
-            // this eviction and the shutdown sweep, which iterates only the
-            // handles still in this map.
+            // Reap evicted sessions as well as explicitly closed sessions.
+            // A reparented job can outlive its shell and its process group.
             let exited: Vec<String> = terminals
                 .iter()
-                .filter(|(_, handle)| handle.has_exited())
+                .filter(|(_, terminal)| terminal.handle.has_exited())
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in exited {
-                if let Some(handle) = terminals.remove(&id) {
-                    terminate_tree(handle).await?;
-                }
+                retire(terminals, &id).await?;
             }
             if terminals.contains_key(&request.terminal_id) {
                 bail!("terminal already exists");
@@ -258,10 +288,10 @@ async fn dispatch(
                 spawn_pty_process(&program, &args, cwd, &env, &None, dimensions(request)?, &[])
                     .await?;
             let handle = Arc::new(process.session);
-            terminals.insert(request.terminal_id.clone(), handle.clone());
             let terminal_id = request.terminal_id.clone();
             let events = events.clone();
-            tokio::spawn(async move {
+            let owner = handle.clone();
+            let output = tokio::spawn(async move {
                 let mut output = process.stdout_rx;
                 let mut utf8 = Utf8Stream::default();
                 while let Some(bytes) = output.recv().await {
@@ -272,7 +302,8 @@ async fn dispatch(
                             .await
                             .is_err()
                     {
-                        handle.terminate();
+                        // Writer loss wakes the broker. Only its session-wide
+                        // teardown owns termination, including background jobs.
                         return;
                     }
                 }
@@ -287,11 +318,19 @@ async fn dispatch(
                     .send(json!({"kind":"exit","terminalId":terminal_id,"exitCode":code}))
                     .await;
             });
+            terminals.insert(
+                request.terminal_id.clone(),
+                Terminal {
+                    handle: owner,
+                    output,
+                },
+            );
         }
         "input" => {
-            let handle = terminals
+            let handle = &terminals
                 .get(&request.terminal_id)
-                .context("unknown terminal")?;
+                .context("unknown terminal")?
+                .handle;
             if handle.has_exited() {
                 bail!("terminal has exited");
             }
@@ -309,13 +348,9 @@ async fn dispatch(
         "resize" => terminals
             .get(&request.terminal_id)
             .context("unknown terminal")?
+            .handle
             .resize(dimensions(request)?)?,
-        "close" => {
-            let handle = terminals
-                .remove(&request.terminal_id)
-                .context("unknown terminal")?;
-            terminate_tree(handle).await?;
-        }
+        "close" => retire(terminals, &request.terminal_id).await?,
         _ => bail!("unknown terminal request"),
     }
     Ok(())
@@ -402,13 +437,13 @@ pub async fn run() -> Result<()> {
     result
 }
 
-async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
+async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     input: R,
     mut output: W,
     launch: fn(&Path) -> ShellLaunch,
 ) -> Result<()> {
     let (events, mut receiver) = mpsc::channel::<Value>(32);
-    let mut writer = tokio::spawn(async move {
+    let writer = async move {
         while let Some(event) = receiver.recv().await {
             let mut line = serde_json::to_vec(&event)?;
             line.push(b'\n');
@@ -416,41 +451,84 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
             output.flush().await?;
         }
         Ok::<_, anyhow::Error>(())
-    });
+    };
+    tokio::pin!(writer);
     let mut terminals = HashMap::new();
-    let mut reader = BufReader::new(input);
-    let operation = async {
+    // Electron can deliberately pause output. Keep reading independently of
+    // response delivery so a full event channel cannot hide stdin EOF.
+    let (requests, mut pending) = mpsc::channel::<Request>(MAX_PENDING);
+    let read = async move {
+        let mut reader = BufReader::new(input);
         loop {
-            // `take` bounds allocations even when stdin has no newline.
             let mut line = Vec::new();
-            let mut limited = (&mut reader).take((MAX_REQUEST + 1) as u64);
-            let count = tokio::select! {
-                result = limited.read_until(b'\n', &mut line) => result?,
-                _ = &mut writer => bail!("terminal output disconnected"),
-            };
+            let count = (&mut reader)
+                .take((MAX_REQUEST + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .await?;
             if count == 0 {
-                break;
+                return Ok::<_, anyhow::Error>(());
             }
             if count > MAX_REQUEST {
                 bail!("terminal request exceeds size limit");
             }
             let request: Request =
                 serde_json::from_slice(&line).context("invalid terminal request")?;
-            let error = dispatch(&request, &mut terminals, &events, launch)
+            // Yield to the dispatcher on a burst instead of failing a live
+            // broker only because all frames arrived in one scheduler turn.
+            // Bound a fully saturated producer so even a peer exceeding the
+            // Electron command window cannot indefinitely hide EOF.
+            tokio::time::timeout(Duration::from_secs(1), requests.send(request))
                 .await
-                .err()
-                .map(|e| e.to_string());
-            events.send(json!({"kind":"response","requestId":request.request_id,"terminalId":request.terminal_id,"error":error})).await.context("terminal output disconnected")?;
+                .context("terminal request queue stalled")?
+                .context("terminal dispatcher disconnected")?;
         }
-        Ok(())
     };
-    let result: Result<()> = tokio::select! {
-        result = operation => result,
-        () = shutdown_signal() => Ok(()),
+    let mut output_closed = false;
+    let mut signalled = false;
+    let result: Result<()> = {
+        let commands = async {
+            while let Some(request) = pending.recv().await {
+                let error = dispatch(&request, &mut terminals, &events, launch)
+                    .await
+                    .err()
+                    .map(|e| e.to_string());
+                let response = json!({
+                    "kind":"response", "requestId":request.request_id,
+                    "terminalId":request.terminal_id, "error":error,
+                });
+                events
+                    .send(response)
+                    .await
+                    .context("terminal output disconnected")?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::pin!(commands);
+        let operation = async {
+            tokio::select! {
+                result = read => result?,
+                result = &mut commands => return result,
+            }
+            // Only EOF starts this deadline. Live output pauses remain unbounded.
+            tokio::time::timeout(Duration::from_secs(1), &mut commands)
+                .await
+                .context("terminal commands stalled after EOF")?
+        };
+        tokio::select! {
+            result = operation => result,
+            result = &mut writer => {
+                output_closed = true;
+                result.context("terminal output disconnected")
+            },
+            () = shutdown_signal() => {
+                signalled = true;
+                Ok(())
+            },
+        }
     };
     let mut cleanup = tokio::task::JoinSet::new();
-    for (_, handle) in terminals {
-        cleanup.spawn(terminate_tree(handle));
+    for terminal in terminals.values() {
+        cleanup.spawn(terminate_tree(terminal.handle.clone()));
     }
     // Join every terminal even when an earlier sweep failed.
     let mut result = result;
@@ -462,12 +540,14 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
     }
     drop(events);
     // A parent that stopped reading must not prevent child process cleanup.
-    if !writer.is_finished()
-        && tokio::time::timeout(Duration::from_secs(2), &mut writer)
-            .await
-            .is_err()
-    {
-        writer.abort();
+    if !output_closed {
+        match tokio::time::timeout(Duration::from_secs(2), &mut writer).await {
+            Ok(delivery) => result = result.and(delivery.context("terminal output disconnected")),
+            // SIGTERM can be the parent's deliberate fallback when it can no
+            // longer read. EOF, in contrast, owes the caller a complete drain.
+            Err(_) if !signalled && result.is_ok() => bail!("terminal output stalled after EOF"),
+            Err(_) => {}
+        }
     }
     result
 }
@@ -652,7 +732,7 @@ mod tests {
             Duration::from_secs(5),
         )
         .await;
-        let first = terminals["one"].clone();
+        let first = terminals["one"].handle.clone();
         dispatch(
             &request("close", "one", directory.path(), None),
             &mut terminals,
@@ -664,7 +744,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), first.wait())
             .await
             .unwrap();
-        assert!(!terminals["two"].has_exited());
+        assert!(!terminals["two"].handle.has_exited());
         dispatch(
             &request("close", "two", directory.path(), None),
             &mut terminals,
@@ -737,6 +817,157 @@ mod tests {
     }
     #[cfg(unix)]
     #[tokio::test]
+    async fn request_burst_over_queue_capacity_keeps_the_session_alive() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut input = String::new();
+        for index in 0..=MAX_PENDING * 2 {
+            let command = json!({
+                "requestId":index.to_string(), "terminalId":"burst",
+                "kind":if index == 0 { "create" } else { "resize" },
+                "cwd":directory.path(), "cols":80, "rows":24
+            });
+            input.push_str(&format!("{command}\n"));
+        }
+        let mut bytes = Vec::new();
+        serve(input.as_bytes(), &mut bytes, fixture_shell)
+            .await
+            .unwrap();
+        let mut count = 0;
+        for response in bytes
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+            .filter(|event| event["kind"] == "response")
+        {
+            assert_eq!(response["requestId"], count.to_string());
+            assert!(response["error"].is_null(), "{response}");
+            count += 1;
+        }
+        assert_eq!(count, MAX_PENDING * 2 + 1);
+    }
+
+    #[tokio::test]
+    async fn eof_must_not_report_success_when_the_final_response_was_not_delivered() {
+        let (writer, _unread) = tokio::io::duplex(1);
+        let request = b"{\"requestId\":\"1\",\"terminalId\":\"missing\",\"kind\":\"close\"}\n";
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve(request.as_slice(), writer, login_shell),
+        )
+        .await
+        .expect("output drain must be bounded");
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("output stalled after EOF"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reused_id_cannot_receive_the_previous_shell_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut input = String::new();
+        for (id, kind) in [
+            ("first", "create"),
+            ("closed", "close"),
+            ("second", "create"),
+        ] {
+            let command = json!({"requestId":id, "kind":kind, "terminalId":"reused",
+                "cwd":directory.path(), "cols":80, "rows":24});
+            input.push_str(&format!("{command}\n"));
+        }
+        let mut bytes = Vec::new();
+        serve(input.as_bytes(), &mut bytes, fixture_shell)
+            .await
+            .unwrap();
+        let events: Vec<_> = bytes
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+            .filter(|event| event["kind"] != "output")
+            .map(|event| {
+                assert!(event["error"].is_null(), "{event}");
+                event["requestId"].as_str().unwrap_or("exit").to_owned()
+            })
+            .collect();
+        assert_eq!(events, ["first", "exit", "closed", "second", "exit"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn eof_while_response_delivery_is_blocked_still_reaps_the_job() {
+        assert_cleanup_after_output_loss(OutputLoss::Backpressure).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broken_output_with_stdin_open_still_reaps_the_job() {
+        assert_cleanup_after_output_loss(OutputLoss::Disconnect).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn cancelling_broker_does_not_detach_the_output_pump_or_its_job() {
+        assert_cleanup_after_output_loss(OutputLoss::Cancel).await;
+    }
+
+    #[cfg(unix)]
+    enum OutputLoss {
+        Backpressure,
+        Disconnect,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Cancel,
+    }
+
+    #[cfg(unix)]
+    async fn assert_cleanup_after_output_loss(loss: OutputLoss) {
+        let directory = tempfile::tempdir().unwrap();
+        let (reader, mut input) = tokio::io::duplex(32 * 1024);
+        // Leave the writer stalled on its first response while input is live.
+        let (writer, output) = tokio::io::duplex(1);
+        let broker = tokio::spawn(serve(reader, writer, fixture_shell));
+        let create = json!({"requestId":"open", "kind":"create", "terminalId":"jobs",
+            "cwd":directory.path(), "cols":80, "rows":24});
+        let start = json!({"requestId":"start", "kind":"input", "terminalId":"jobs",
+            "data":"sleep 300 & echo $! > child.pid\n"});
+        input
+            .write_all(format!("{create}\n{start}\n").as_bytes())
+            .await
+            .unwrap();
+        let pid = read_job_pid(directory.path()).await;
+        match loss {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            OutputLoss::Cancel => {
+                broker.abort();
+                assert!(broker.await.unwrap_err().is_cancelled());
+                assert_job_exited(pid).await;
+                return;
+            }
+            OutputLoss::Disconnect => drop(output),
+            OutputLoss::Backpressure => {
+                // More than the output channel capacity, within the maximum number
+                // of outstanding commands. EOF must remain observable.
+                for id in 0..48 {
+                    let resize = json!({"requestId":id.to_string(), "kind":"resize",
+                    "terminalId":"jobs", "cols":91, "rows":24});
+                    input
+                        .write_all(format!("{resize}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+                input.shutdown().await.unwrap();
+            }
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), broker)
+            .await
+            .expect("stalled output must not strand the session")
+            .unwrap();
+        assert!(result.is_err(), "lost responses must be reported");
+        assert_job_exited(pid).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn closing_shell_kills_background_job_with_separate_process_group() {
         assert_background_cleanup(false).await;
     }
@@ -778,29 +1009,16 @@ mod tests {
         )
         .await
         .unwrap();
-        let pid = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Ok(pid) = std::fs::read_to_string(directory.path().join("child.pid")) {
-                    if let Ok(pid) = pid.trim().parse::<u32>() {
-                        break pid;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .expect("background shell did not publish a child PID");
+        let pid = read_job_pid(directory.path()).await;
         if shell_exits {
-            tokio::time::timeout(Duration::from_secs(5), terminals["jobs"].wait())
+            tokio::time::timeout(Duration::from_secs(5), terminals["jobs"].handle.wait())
                 .await
                 .unwrap();
-            assert!(tokio::process::Command::new("/bin/kill")
-                .args(["-0", &pid.to_string()])
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success());
+            assert_eq!(
+                platform_pty::process_group::process_session_id(pid).unwrap(),
+                terminals["jobs"].handle.process_group_id(),
+                "the reparented job must still belong to the exited shell session",
+            );
         }
         dispatch(
             &request("close", "jobs", directory.path(), None),
@@ -810,24 +1028,38 @@ mod tests {
         )
         .await
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        assert_job_exited(pid).await;
+        drop(events);
+        drain.abort();
+    }
+
+    #[cfg(unix)]
+    async fn read_job_pid(directory: &Path) -> u32 {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if !tokio::process::Command::new("/bin/kill")
-                    .args(["-0", &pid.to_string()])
-                    .output()
-                    .await
-                    .unwrap()
-                    .status
-                    .success()
-                {
-                    break;
+                if let Ok(pid) = std::fs::read_to_string(directory.join("child.pid")) {
+                    if let Ok(pid) = pid.trim().parse::<u32>() {
+                        break pid;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .unwrap();
-        drop(events);
-        drain.abort();
+        .expect("background shell did not publish a child PID")
+    }
+
+    #[cfg(unix)]
+    async fn assert_job_exited(pid: u32) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while platform_pty::process_group::process_session_id(pid)
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("background job survived session teardown");
     }
 }

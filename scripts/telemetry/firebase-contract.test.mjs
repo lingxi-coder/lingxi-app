@@ -51,6 +51,7 @@ test('switching accounts after storage but before acknowledgement isolates both 
   const documents = new Map();
   const writes = [], requests = [], verified = [], issued = [];
   const savedA = Promise.withResolvers();
+  let aSignal;
   let epoch = 1;
   const pool = new TelemetryUploads({
     epoch: () => epoch,
@@ -79,6 +80,7 @@ test('switching accounts after storage but before acknowledgement isolates both 
     });
     assert.equal(receipt.accepted, 2);
     if (requests.length === 1) {
+      aSignal = init.signal;
       savedA.resolve(receipt.id);
       return new Promise((_, reject) => init.signal.addEventListener('abort',
         () => reject(init.signal.reason), {once: true}));
@@ -92,6 +94,7 @@ test('switching accounts after storage but before acknowledgement isolates both 
   assert.equal(documents.get(firstId)[0].prompt_length, 11);
   epoch = 2;
   const closing = pool.close(true);
+  assert.equal(aSignal.aborted, true);
   const b = pool.acquire();
   assert.notEqual(a, b);
   b.begin(22).finish('completed');

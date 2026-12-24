@@ -3208,6 +3208,28 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), native.entered.notified())
             .await
             .unwrap();
+        // The native fixture signals entry inside the first poll. Cancellation
+        // before that poll returns must report Busy (covered separately above).
+        // Wait for this exact incarnation to finish admission before cancelling.
+        let key = OperationRouteKey {
+            identity: context.identity.clone(),
+            incarnation: context.operation_incarnation(),
+        };
+        let flight = process_audio_attachments()
+            .lock()
+            .unwrap()
+            .operations
+            .get(&key)
+            .expect("native start has a registered route")
+            .flight
+            .clone();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !flight.dispatched.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("native start did not complete admission");
         let mut cancel = tokio::spawn({
             let facade = facade.clone();
             let context = context.clone();

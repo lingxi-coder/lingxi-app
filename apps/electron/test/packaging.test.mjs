@@ -17,6 +17,7 @@ import {
   copyProductionDependencies,
   createAsarArchive,
   normalizeTimestamp,
+  npmBuildCommand,
   preparePackageOutputRoot,
   resetMacPackageArtifacts,
   repoRoot,
@@ -718,4 +719,16 @@ test('ad hoc packaging seals an unsigned Electron renderer helper', { skip: proc
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Windows packaging runs npm via Node with a single unquoted script path', () => {
+  const node = 'C:/Program Files/nodejs/node.exe';
+  const cli = 'D:/User Tools/npm/bin/npm-cli.js';
+  assert.deepEqual(npmBuildCommand('win32', node, cli), [node, [cli, 'run', 'build']]);
+  for (const entry of [undefined, 'npm.cmd', './npm-cli.js']) {
+    assert.deepEqual(npmBuildCommand('win32', node, entry),
+      [node, ['C:/Program Files/nodejs/node_modules/npm/bin/npm-cli.js'.replaceAll('/', '\\'), 'run', 'build']]);
+  }
+  assert.deepEqual(npmBuildCommand('darwin', node), ['npm', ['run', 'build']]);
+  assert.deepEqual(npmBuildCommand('linux', node), ['npm', ['run', 'build']]);
 });

@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -706,4 +706,14 @@ export async function createAsarArchive(source, destination) {
   const output = await createPackage(source, destination);
   // Newer ASAR releases may await completion themselves and return void.
   if (output) await finished(output);
+}
+
+// Windows distributes npm as a command shim. Pass its JS entry point to
+// node directly so paths with spaces never need shell quoting.
+export function npmBuildCommand(platform, node, npmEntry) {
+  if (platform !== 'win32') return ['npm', ['run', 'build']];
+  const cli = npmEntry && win32.isAbsolute(npmEntry) && win32.basename(npmEntry) === 'npm-cli.js'
+    ? npmEntry
+    : win32.join(win32.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  return [node, [cli, 'run', 'build']];
 }

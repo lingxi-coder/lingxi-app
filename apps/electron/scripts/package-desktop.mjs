@@ -30,6 +30,7 @@ import {
   desktopArtifactPaths,
   formatError,
   normalizeTimestamps,
+  npmBuildCommand,
   packageRoot,
   parseDesktopTargetArgs,
   readJson,
@@ -60,7 +61,8 @@ function log(message) {
   process.stdout.write(`[package:desktop] ${message}\n`);
 }
 
-function run(command, args, cwd = packageRoot) {
+function buildPackage(cwd) {
+  const [command, args] = npmBuildCommand(process.platform, process.execPath, process.env.npm_execpath);
   log(`${command} ${args.join(' ')}`);
   execFileSync(command, args, { cwd, stdio: 'inherit' });
 }
@@ -261,9 +263,9 @@ async function main() {
 
   const expected = process.env.LINGXI_BRIDGE_CLIENT_FINGERPRINT;
   if (!expected || expected !== bridgeClientFingerprint()) {
-    run('npm', ['run', 'build'], join(repoRoot, 'packages', 'bridge-client'));
+    buildPackage(join(repoRoot, 'packages', 'bridge-client'));
   }
-  run('npm', ['run', 'build'], packageRoot);
+  buildPackage(packageRoot);
   resetDirectory(paths.stageRoot);
   unlinkIfPresent(paths.checksumPath);
   unlinkIfPresent(paths.metadataPath);

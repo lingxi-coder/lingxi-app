@@ -184,10 +184,26 @@ async fn terminate_tree(handle: &ProcessHandle) {
     handle.terminate();
 }
 
+struct ShellLaunch {
+    program: String,
+    args: Vec<String>,
+    env: HashMap<String, String>,
+}
+
+fn login_shell(_cwd: &Path) -> ShellLaunch {
+    let (program, args) = shell();
+    ShellLaunch {
+        program,
+        args,
+        env: shell_environment(),
+    }
+}
+
 async fn dispatch(
     request: &Request,
     terminals: &mut HashMap<String, Arc<ProcessHandle>>,
     events: &mpsc::Sender<Value>,
+    launch: fn(&Path) -> ShellLaunch,
 ) -> Result<()> {
     if request.request_id.is_empty()
         || request.request_id.len() > 128
@@ -225,17 +241,10 @@ async fn dispatch(
             if !cwd.is_absolute() || !cwd.is_dir() {
                 bail!("cwd must be an existing absolute directory");
             }
-            let (program, args) = shell();
-            let process = spawn_pty_process(
-                &program,
-                &args,
-                cwd,
-                &shell_environment(),
-                &None,
-                dimensions(request)?,
-                &[],
-            )
-            .await?;
+            let ShellLaunch { program, args, env } = launch(cwd);
+            let process =
+                spawn_pty_process(&program, &args, cwd, &env, &None, dimensions(request)?, &[])
+                    .await?;
             let handle = Arc::new(process.session);
             terminals.insert(request.terminal_id.clone(), handle.clone());
             let terminal_id = request.terminal_id.clone();
@@ -369,7 +378,7 @@ pub async fn run() -> Result<()> {
             }
         }
     });
-    let result = serve(input, output).await;
+    let result = serve(input, output, login_shell).await;
     pump.abort();
     if tokio::time::timeout(Duration::from_secs(1), &mut output_pump)
         .await
@@ -384,6 +393,7 @@ pub async fn run() -> Result<()> {
 async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
     input: R,
     mut output: W,
+    launch: fn(&Path) -> ShellLaunch,
 ) -> Result<()> {
     let (events, mut receiver) = mpsc::channel::<Value>(32);
     let mut writer = tokio::spawn(async move {
@@ -414,7 +424,7 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
             }
             let request: Request =
                 serde_json::from_slice(&line).context("invalid terminal request")?;
-            let error = dispatch(&request, &mut terminals, &events)
+            let error = dispatch(&request, &mut terminals, &events, launch)
                 .await
                 .err()
                 .map(|e| e.to_string());
@@ -473,11 +483,32 @@ mod tests {
 
     #[test]
     fn credentials_are_not_inherited() {
-        let env = shell_environment();
+        let launch = login_shell(Path::new("."));
+        #[cfg(unix)]
+        assert_eq!(launch.args, ["-l", "-i"]);
+        let env = launch.env;
         assert!(!env
             .keys()
             .any(|key| key.contains("API_KEY") || key.contains("TOKEN") || key.contains("SECRET")));
         assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+    }
+
+    // These tests send POSIX shell commands. A login shell can run arbitrary
+    // user startup hooks before reading the first byte from the real PTY.
+    // Keep the launch local to each request so concurrent tests share no
+    // process-wide environment or home directory.
+    #[cfg(unix)]
+    fn fixture_shell(cwd: &Path) -> ShellLaunch {
+        ShellLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-i".into()],
+            env: HashMap::from([
+                ("HOME".into(), cwd.to_string_lossy().into_owned()),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("SHELL".into(), "/bin/sh".into()),
+                ("TERM".into(), "xterm-256color".into()),
+            ]),
+        }
     }
 
     fn request(kind: &str, id: &str, cwd: &Path, data: Option<&str>) -> Request {
@@ -493,6 +524,35 @@ mod tests {
     }
 
     #[cfg(unix)]
+    async fn wait_for_output(
+        output: &mut mpsc::Receiver<Value>,
+        id: &str,
+        markers: &[&str],
+        limit: Duration,
+    ) {
+        // A PTY can split the prompt or a command's output across reads.
+        let mut text = String::new();
+        tokio::time::timeout(limit, async {
+            while let Some(event) = output.recv().await {
+                if event["terminalId"] != id {
+                    continue;
+                }
+                assert_ne!(
+                    event["kind"], "exit",
+                    "terminal exited before {markers:?}: {text:?}"
+                );
+                text.push_str(event["data"].as_str().unwrap_or_default());
+                if markers.iter().all(|marker| text.contains(marker)) {
+                    return;
+                }
+            }
+            panic!("terminal output closed before {markers:?}: {text:?}");
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {markers:?}: {text:?}"));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn real_shell_unicode_resize_interrupt_isolation_and_close() {
         let directory = tempfile::tempdir().unwrap();
@@ -502,6 +562,7 @@ mod tests {
             &request("create", "one", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -509,6 +570,7 @@ mod tests {
             &request("create", "two", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -516,6 +578,7 @@ mod tests {
             &request("resize", "one", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -528,45 +591,28 @@ mod tests {
             ),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
-        let mut text = String::new();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while let Some(event) = output.recv().await {
-                if event["terminalId"] == "one" {
-                    text.push_str(event["data"].as_str().unwrap_or_default());
-                }
-                if text.contains("中文") && text.contains("31 90") && text.contains("__READY__") {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_output(
+            &mut output,
+            "one",
+            &["中文", "31 90", "__READY__"],
+            Duration::from_secs(10),
+        )
+        .await;
         dispatch(
             &request("input", "one", directory.path(), Some("\u{3}")),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
         // The terminal line discipline flushes queued input on SIGINT. Wait
         // for the shell prompt before sending the next user command.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(event) = output.recv().await {
-                if event["terminalId"] == "one"
-                    && event["data"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .contains("TEST_READY>")
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_output(&mut output, "one", &["TEST_READY>"], Duration::from_secs(5)).await;
         dispatch(
             &request(
                 "input",
@@ -576,26 +622,23 @@ mod tests {
             ),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(event) = output.recv().await {
-                if event["terminalId"] == "one" {
-                    text.push_str(event["data"].as_str().unwrap_or_default());
-                }
-                if text.contains("INTERRUPTED_OK\r\n") {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_output(
+            &mut output,
+            "one",
+            &["INTERRUPTED_OK\r\n"],
+            Duration::from_secs(5),
+        )
+        .await;
         let first = terminals["one"].clone();
         dispatch(
             &request("close", "one", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -607,6 +650,7 @@ mod tests {
             &request("close", "two", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -615,13 +659,15 @@ mod tests {
     #[tokio::test]
     async fn oversize_and_malformed_frames_terminate_protocol() {
         let (input, mut client) = tokio::io::duplex(MAX_REQUEST + 2);
-        let task = tokio::spawn(serve(input, tokio::io::sink()));
+        let task = tokio::spawn(serve(input, tokio::io::sink(), login_shell));
         client
             .write_all(&vec![b'x'; MAX_REQUEST + 1])
             .await
             .unwrap();
         assert!(task.await.unwrap().is_err());
-        assert!(serve(&b"{}\n"[..], tokio::io::sink()).await.is_err());
+        assert!(serve(&b"{}\n"[..], tokio::io::sink(), login_shell)
+            .await
+            .is_err());
     }
 
     #[cfg(unix)]
@@ -632,7 +678,7 @@ mod tests {
         let input = format!("{request}\n");
         tokio::time::timeout(
             Duration::from_secs(5),
-            serve(input.as_bytes(), tokio::io::sink()),
+            serve(input.as_bytes(), tokio::io::sink(), fixture_shell),
         )
         .await
         .unwrap()
@@ -660,6 +706,7 @@ mod tests {
             &request("create", "jobs", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -676,6 +723,7 @@ mod tests {
             ),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();
@@ -690,7 +738,7 @@ mod tests {
             }
         })
         .await
-        .unwrap();
+        .expect("background shell did not publish a child PID");
         if shell_exits {
             tokio::time::timeout(Duration::from_secs(5), terminals["jobs"].wait())
                 .await
@@ -707,6 +755,7 @@ mod tests {
             &request("close", "jobs", directory.path(), None),
             &mut terminals,
             &events,
+            fixture_shell,
         )
         .await
         .unwrap();

@@ -14,6 +14,21 @@ export function appId(value: unknown): string {
   if (typeof value !== 'string' || !/^a[a-f0-9]{32}$/.test(value)) throw new Error('Invalid desktop application id');
   return value;
 }
+export async function commitTemporaryFile(temp: string, path: string, signal?: AbortSignal): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      await fs.rename(temp, path);
+      return;
+    } catch (error) {
+      // A Windows reader can temporarily deny replacement of a record.
+      // Keep the old file intact and retry only this atomic commit.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || attempt >= 4 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
+      await delay(20 * (attempt + 1));
+    }
+  }
+}
 export async function atomicJson(path: string, value: unknown, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -23,19 +38,7 @@ export async function atomicJson(path: string, value: unknown, signal?: AbortSig
     await fs.writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
     // Rename is the commit point; a revoked request must not publish its
     // temporary file after waiting for filesystem I/O.
-    for (let attempt = 0; ; attempt++) {
-      signal?.throwIfAborted();
-      try {
-        await fs.rename(temp, path);
-        break;
-      } catch (error) {
-        // A Windows reader can temporarily deny replacement of preferences.
-        // Keep the old file intact and retry only this atomic commit.
-        const code = (error as NodeJS.ErrnoException).code;
-        if (process.platform !== 'win32' || attempt >= 4 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
-        await delay(20 * (attempt + 1));
-      }
-    }
+    await commitTemporaryFile(temp, path, signal);
   }
   finally { await fs.rm(temp, { force: true }); }
 }

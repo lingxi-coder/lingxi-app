@@ -187,6 +187,6 @@ export async function downloadBotRelease(
       throw new Error('Duplicate Bot Skills');
     return { content, skills };
   } finally {
-    await fs.rm(stage, { recursive: true, force: true });
+    await fs.rm(stage, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   }
 }

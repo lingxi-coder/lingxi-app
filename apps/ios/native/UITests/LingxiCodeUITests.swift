@@ -351,7 +351,7 @@ final class LingxiCodeUITests: XCTestCase {
         settingsTopScreenshot.lifetime = .keepAlways
         add(settingsTopScreenshot)
 
-        let advanced = app.buttons["高级设置与权限"]
+        let advanced = app.buttons["设备与权限"]
         XCTAssertTrue(scrollUntilHittable(advanced, in: app.collectionViews.firstMatch), app.debugDescription)
         if !app.staticTexts["麦克风"].exists { advanced.tap() }
         XCTAssertTrue(scrollUntilHittable(app.staticTexts["麦克风"], in: app.collectionViews.firstMatch), app.debugDescription)
@@ -1428,13 +1428,11 @@ final class StartupResponsivenessUITests: XCTestCase {
         // XCTest waits for the automation session and app idleness even after
         // the button appears. Time its first presentation in the app process.
         app.launchEnvironment["MEASURE_ONBOARDING"] = "1"
-        let launchStarted = Date()
         app.launch()
         let primaryAction = app.buttons["onboarding.primaryAction"]
         XCTAssertTrue(primaryAction.waitForExistence(timeout: 3), app.debugDescription)
-        XCTAssertTrue(primaryAction.isHittable, app.debugDescription)
-        let appeared = try XCTUnwrap((primaryAction.value as? String).flatMap { Double($0) })
-        let elapsed = appeared - launchStarted.timeIntervalSince1970
+        XCTAssertTrue(primaryAction.wait(for: \.isHittable, toEqual: true, timeout: 3), app.debugDescription)
+        let elapsed = try XCTUnwrap((primaryAction.value as? String).flatMap { Double($0) })
         XCTAssertGreaterThanOrEqual(elapsed, 0)
         XCTAssertLessThan(elapsed, 8, "real engine bootstrap must not delay presentation of the setup UI")
 

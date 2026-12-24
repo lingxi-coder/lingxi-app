@@ -683,10 +683,11 @@ struct RootView: View {
                 }
             }
         }
+        let emptyFixtureDraft = ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1"
         let initialRetention = sessionHost.retainInitial(
             source: conversation, scope: initialScope, mode: initialMode,
             sessionID: storedSessionID, workspace: initialCwd,
-            draft: preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
+            draft: emptyFixtureDraft ? "" : preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
         ) {
             // The catalog may become unreadable after the first restore check.
             // Keep the saved draft and files intact; the fresh source's first
@@ -708,7 +709,7 @@ struct RootView: View {
             }
             #endif
             return (conversation, fallbackCwd,
-                    preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: ""))
+                    emptyFixtureDraft ? "" : preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: ""))
         }
         if let error = initialRetention.rejection, projects.errorMessage == nil {
             projects.errorMessage = String(localized: "project_switch_failed_message \(error.localizedDescription)")
@@ -792,10 +793,7 @@ struct RootView: View {
         _confirmedSession = State(initialValue: storedSessionID)
         _draftOwnerSessionID = State(initialValue: storedSessionID)
         _pendingSessionRestoreID = State(initialValue: storedSessionID.isEmpty ? nil : storedSessionID)
-        let initialDraft = ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1"
-            ? ""
-            : preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
-        _draft = State(initialValue: initialDraft)
+        _draft = State(initialValue: initialEntry.draft)
         _voiceInteraction = State(initialValue: initialEntry.voice)
         appSandboxRoot = root
         _scopedPreferences = State(initialValue: preferences)
@@ -830,6 +828,11 @@ struct RootView: View {
             } settings: {
                 settingsTab
             }
+
+            // Prevent the underlying navigation controls from competing
+            // with onboarding for touch and accessibility focus.
+            .allowsHitTesting(app.setupDone)
+            .accessibilityHidden(!app.setupDone)
 
             // Onboarding owns the whole window, tab bar included, so it sits above the shell.
             if !app.setupDone {

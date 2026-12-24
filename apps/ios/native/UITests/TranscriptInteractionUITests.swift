@@ -83,13 +83,23 @@ final class TranscriptInteractionUITests: XCTestCase {
         assertTailVisible()
         transcript.swipeDown()
         XCTAssertTrue(jump.waitForExistence(timeout: 5), app.debugDescription)
-        let markers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Scroll history "))
-            .allElementsBoundByIndex.filter {
-                $0.isHittable && $0.frame.minY > self.transcript.frame.minY + 15
-                    && $0.frame.maxY < self.transcript.frame.midY
-            }
-        XCTAssertFalse(markers.isEmpty, app.debugDescription)
-        let marker = markers[0]
+        // A slow simulator may deliver many paragraphs before the first
+        // swipe. Keep scrolling until an actual history row is in view.
+        func visibleHistory() -> XCUIElement? {
+            let viewport = transcript.frame
+            return app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Scroll history "))
+                .allElementsBoundByIndex.first {
+                    $0.frame.minY > viewport.minY + 15 && $0.frame.maxY < viewport.midY && $0.isHittable
+                }
+        }
+        var visible = visibleHistory()
+        for _ in 0..<6 where visible == nil {
+            transcript.swipeDown()
+            visible = visibleHistory()
+        }
+        guard let row = visible else { return XCTFail(app.debugDescription) }
+        // Resolve by label because the visible element indices can change.
+        let marker = app.staticTexts[row.label].firstMatch
         let offset = marker.frame.minY - transcript.frame.minY
         let settle = expectation(description: "more streaming deltas")
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { settle.fulfill() }

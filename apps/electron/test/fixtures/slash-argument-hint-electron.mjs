@@ -50,11 +50,19 @@ async function main() {
       const editor = ${prompt}, hint = ${shown};
       const end = document.createRange(); end.selectNodeContents(editor.firstChild); end.collapse(false);
       const caret = end.getBoundingClientRect(), box = hint.getBoundingClientRect();
-      return { x: Math.abs(caret.x - box.x), y: Math.abs(caret.y - box.y), visible: getComputedStyle(hint).visibility,
+      const probe = document.createElement('span');
+      probe.textContent = ' ';
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+      const editorStyle = getComputedStyle(editor);
+      probe.style.font = editorStyle.font;
+      editor.parentElement.appendChild(probe);
+      const blank = probe.getBoundingClientRect().width;
+      probe.remove();
+      return { x: box.x - caret.x, blank, y: Math.abs(caret.y - box.y), visible: getComputedStyle(hint).visibility,
         pointer: getComputedStyle(hint).pointerEvents, overflow: getComputedStyle(hint).textOverflow, truncated: hint.scrollWidth > hint.clientWidth };
     })()`);
-    assert.ok(geometry.x < 1 && geometry.y < 1, JSON.stringify(geometry));
-    assert.deepEqual({ ...geometry, x: 0, y: 0 }, { x: 0, y: 0, visible: 'visible', pointer: 'none', overflow: 'ellipsis', truncated: true });
+    assert.ok(Math.abs(geometry.x - geometry.blank) < 1 && geometry.y < 1, JSON.stringify(geometry));
+    assert.deepEqual({ ...geometry, x: geometry.blank, y: 0 }, { x: geometry.blank, y: 0, blank: geometry.blank, visible: 'visible', pointer: 'none', overflow: 'ellipsis', truncated: true });
     await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-slash-argument-hint-desktop-dark.png'), (await web.capturePage()).toPNG());
     await setDraft('/code-review ', 2);
     assert.equal(await hintText(), reviewHint);

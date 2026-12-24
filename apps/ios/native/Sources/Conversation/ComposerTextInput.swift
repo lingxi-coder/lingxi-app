@@ -278,8 +278,17 @@ final class ComposerInputView: UIView {
         }
         let caret = textView.caretRect(for: textView.endOfDocument)
         let position = convert(caret, from: textView)
-        let width = max(0, bounds.maxX - position.minX)
-        hintLabel.frame = CGRect(x: position.minX, y: position.minY, width: width, height: position.height)
+        // A caret sitting on the end of the draft needs the same blank the
+        // terminal composer reserves. Starting the ghost at the caret's left
+        // edge paints the hint over the focus cursor.
+        let atEnd = textView.selectedRange.length == 0
+            && textView.selectedRange.location >= (textView.text as NSString).length
+        let blank = atEnd
+            ? (" " as NSString).size(withAttributes: [.font: hintLabel.font ?? textView.font ?? UIFont.preferredFont(forTextStyle: .body)]).width
+            : 0
+        let originX = position.minX + blank
+        let width = max(0, bounds.maxX - originX)
+        hintLabel.frame = CGRect(x: originX, y: position.minY, width: width, height: position.height)
         hintLabel.isHidden = width <= 0 || !bounds.intersects(hintLabel.frame)
     }
 }

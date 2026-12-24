@@ -79,8 +79,8 @@ class SlashArgumentHintTest {
 
     @Test fun visualSuffixCannotBeSelectedOrInsertedIntoTheDraft() {
         val draft = AnnotatedString("/code-review ")
-        val transformed = SlashArgumentHintTransformation(reviewHint, Color.Gray).filter(draft)
-        assertEquals("/code-review $reviewHint", transformed.text.text)
+        val transformed = SlashArgumentHintTransformation(reviewHint, Color.Gray, caretAtEnd = true).filter(draft)
+        assertEquals("/code-review  $reviewHint", transformed.text.text)
         assertEquals("/code-review ", draft.text)
         for (offset in 0..draft.length) {
             assertEquals(offset, transformed.offsetMapping.originalToTransformed(offset))

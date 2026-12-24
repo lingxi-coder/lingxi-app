@@ -1025,6 +1025,16 @@ function ClientModuleSurface({ descriptor }: { descriptor: ClientElementDescript
     if (!result) return;
     if (!result.response.reached || runtimeIdRef.current !== runtimeAtStart
       || operationGeneration.current !== generation || currentRevisionRef.current !== revision) return;
+    // Resize and props operations can rotate held handles without changing
+    // the render revision. Resolve the reached element only after previously
+    // queued frames have been accepted, then enqueue runHeld synchronously.
+    let pending: Promise<void>;
+    do {
+      pending = operationTail.current;
+      await pending;
+      if (runtimeIdRef.current !== runtimeAtStart || operationGeneration.current !== generation
+        || currentRevisionRef.current !== revision || failedRuntimeEpochRef.current === runtimeEpochRef.current) return;
+    } while (pending !== operationTail.current);
     const currentFrame = frameRef.current;
     if (!currentFrame || currentFrame.renderRevision !== revision) return;
     const reachedElement = result.response.reached.element;

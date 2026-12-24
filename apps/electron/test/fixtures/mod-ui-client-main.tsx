@@ -465,6 +465,9 @@ const host: ModUiClientHostApi = {
     }
     if (session === rapidSessionId && request.runtimeId === 'runtime-rapid-input'
       && (request.type === 'resize' || request.type === 'render' || request.type === 'setProps')) {
+      if (request.type === 'resize' && rapidPostOrdinal === 1) {
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
       const frame = makeRuntimeFrame(request.runtimeId, request.render_revision, rapidSurfaceTree());
       call.returnedRevision = frame.renderRevision;
       call.returnedFrameSequence = frame.frameSequence;

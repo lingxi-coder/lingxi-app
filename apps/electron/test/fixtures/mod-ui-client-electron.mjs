@@ -502,6 +502,13 @@ async function main() {
     assert.equal(rapidBeforeRelease.controlRequests.length, 1);
     assert.equal(rapidBeforeRelease.runHeld.length, 1);
 
+    // A resize queued behind the held first callback rotates every handle.
+    // Ensure it reaches ResizeObserver before the second key can dispatch.
+    await run(`new Promise(resolve => {
+      const node = document.querySelector('[data-client="rapid-input"]');
+      node.style.width = (node.getBoundingClientRect().width - 40) + 'px';
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+    })`);
     await run(`window.__modUiClientFixture.releaseRapidPostAt(1)`);
     await wait(`window.__modUiClientFixture.rapidInputSnapshot().rapidPostOrdinal === 2 && window.__modUiClientFixture.rapidInputSnapshot().rapidInputCallbacks.length === 2`, 'first settled frame arrives while the second post is held');
     const rapidAfterFirstAck = await run(`window.__modUiClientFixture.rapidInputSnapshot()`);

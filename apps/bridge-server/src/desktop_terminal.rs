@@ -128,10 +128,21 @@ fn shell_environment() -> HashMap<String, String> {
     env
 }
 
+// EOF must not wait on external process-table or signal commands. Keep the
+// native session sweep off the async driver and join it before closing output.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn terminate_tree(handle: Arc<ProcessHandle>) -> Result<()> {
+    tokio::task::spawn_blocking(move || handle.terminate_session())
+        .await
+        .context("terminal cleanup worker failed")?
+        .context("could not terminate terminal session")
+}
+
 // Interactive jobs can have a different process group from their login shell.
 // Find all members by POSIX session ID even after the login shell exits, then
 // terminate the PTY group. Windows' PTY backend already owns a kill-on-close Job Object.
-async fn terminate_tree(handle: &ProcessHandle) {
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+async fn terminate_tree(handle: Arc<ProcessHandle>) -> Result<()> {
     #[cfg(unix)]
     // `process_group_id()` is the spawn-time child pid, and the sweep has to keep
     // working after the shell exits so reparented `nohup` jobs still die. Refuse
@@ -155,7 +166,7 @@ async fn terminate_tree(handle: &ProcessHandle) {
                 .is_some();
         if session_id <= 1 || Some(session_id) == own_session || recycled_pid {
             handle.terminate();
-            return;
+            return Ok(());
         }
         if let Ok(output) = tokio::process::Command::new("/bin/ps")
             .args(["-axo", "pid="])
@@ -182,6 +193,7 @@ async fn terminate_tree(handle: &ProcessHandle) {
         }
     }
     handle.terminate();
+    Ok(())
 }
 
 struct ShellLaunch {
@@ -228,7 +240,7 @@ async fn dispatch(
                 .collect();
             for id in exited {
                 if let Some(handle) = terminals.remove(&id) {
-                    terminate_tree(&handle).await;
+                    terminate_tree(handle).await?;
                 }
             }
             if terminals.contains_key(&request.terminal_id) {
@@ -302,7 +314,7 @@ async fn dispatch(
             let handle = terminals
                 .remove(&request.terminal_id)
                 .context("unknown terminal")?;
-            terminate_tree(&handle).await;
+            terminate_tree(handle).await?;
         }
         _ => bail!("unknown terminal request"),
     }
@@ -438,9 +450,16 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
     };
     let mut cleanup = tokio::task::JoinSet::new();
     for (_, handle) in terminals {
-        cleanup.spawn(async move { terminate_tree(&handle).await });
+        cleanup.spawn(terminate_tree(handle));
     }
-    while cleanup.join_next().await.is_some() {}
+    // Join every terminal even when an earlier sweep failed.
+    let mut result = result;
+    while let Some(completed) = cleanup.join_next().await {
+        let closed = completed
+            .context("terminal cleanup task failed")
+            .and_then(|r| r);
+        result = result.and(closed);
+    }
     drop(events);
     // A parent that stopped reading must not prevent child process cleanup.
     if !writer.is_finished()
@@ -674,15 +693,47 @@ mod tests {
     #[tokio::test]
     async fn eof_closes_real_terminal() {
         let directory = tempfile::tempdir().unwrap();
-        let request = json!({"requestId":"1","kind":"create","terminalId":"eof","cwd":directory.path(),"cols":80,"rows":24});
-        let input = format!("{request}\n");
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            serve(input.as_bytes(), tokio::io::sink(), fixture_shell),
-        )
+        // Exercise simultaneous session cleanup and the output drain. A
+        // successful serve() alone would also pass if creation failed or the
+        // writer timed out before it delivered the actual shell exits.
+        let ids = ["one", "two", "three", "four"];
+        let mut input = String::new();
+        for id in ids {
+            let create = json!({"requestId":id,"kind":"create","terminalId":id,
+                "cwd":directory.path(),"cols":80,"rows":24});
+            input.push_str(&format!("{create}\n"));
+        }
+        let (writer, mut reader) = tokio::io::duplex(32 * 1024);
+        let output = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut bytes = Vec::new();
+            tokio::try_join!(serve(input.as_bytes(), writer, fixture_shell), async {
+                reader
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(anyhow::Error::from)
+            })?;
+            Ok::<_, anyhow::Error>(bytes)
+        })
         .await
-        .unwrap()
+        .expect("EOF must reap all shells and close the output stream")
         .unwrap();
+        let events: Vec<Value> = output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        for id in ids {
+            let mut events = events
+                .iter()
+                .filter(|e| e["terminalId"] == id && e["kind"] != "output");
+            let response = events.next().expect("missing create response");
+            assert_eq!(response["kind"], "response");
+            assert!(response["error"].is_null(), "{response}");
+            let exit = events.next().expect("missing shell exit after EOF");
+            assert_eq!(exit["kind"], "exit");
+            assert!(exit["exitCode"].is_number());
+            assert!(events.next().is_none(), "duplicate terminal event for {id}");
+        }
     }
     #[cfg(unix)]
     #[tokio::test]

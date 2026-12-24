@@ -53,8 +53,7 @@ export function LookupCard({ workspace, locale, proof, result, renderAvatar, onD
 
 export function AddFriendDialog({ onClose, ...props }: FriendsViewProps & { onClose(): void }): ReactElement {
   const t = useTeamsText(props.locale);
-  return <Dialog className="tw-friend-dialog" title={t('friends_add')} closeLabel={t('common_close')} onClose={onClose}
-    icon={<span className="tw-dialog-icon"><Icon name="person" size={19} /></span>}>
+  return <Dialog className="tw-friend-dialog tw-add-friend-dialog" title={t('friends_add')} closeLabel={t('common_close')} onClose={onClose}>
     <AddFriendView {...props} onOpenChat={onClose} />
   </Dialog>;
 }
@@ -163,7 +162,7 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar, onOpe
         {text ? <button type="button" className="tw-icon-btn tw-friend-search-clear" disabled={confirming}
           aria-label={t('friends_search_clear')} title={t('friends_search_clear')} onClick={clear}><Icon name="x" size={14} /></button> : null}
       </form>
-      {showHint ? <p id={hintId} className="tw-hint tw-friend-search-hint">{t('friends_search_hint')}</p> : null}
+      {showHint ? <p id={hintId} className={inDialog && (!text || composing) ? 'tw-sr' : 'tw-hint tw-friend-search-hint'}>{t('friends_search_hint')}</p> : null}
       <div role="status" aria-atomic="true" className="tw-friend-search-status">
         {noMatch ? <div className="tw-friend-no-match">
           <span className="tw-friend-no-match-icon"><Icon name="search" size={22} /></span>

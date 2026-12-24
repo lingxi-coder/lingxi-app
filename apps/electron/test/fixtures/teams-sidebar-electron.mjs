@@ -947,6 +947,16 @@ try {
     await press(add);
     await wait(`document.activeElement?.matches(${JSON.stringify(search)})`);
     assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft for the review');
+    await run(`Promise.all(document.querySelector('${dialog} .tw-dialog-panel').getAnimations().map(animation => animation.finished)).then(() => true)`);
+    await capture('add-friend-empty-dark.png', dialog);
+    const fieldTop = () => run(`document.querySelector('${search}').getBoundingClientRect().top`);
+    const initialTop = await fieldTop();
+    await setValue(search, 'ca');
+    await wait(`document.querySelector('${dialog} .tw-friend-search-hint')`);
+    assert.equal(await fieldTop(), initialTop);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await wait(`document.activeElement?.matches('${search}') && !document.activeElement.value`);
     await setValue(search, 'casey');
     await wait(`document.querySelector('${dialog} .tw-friend-results')?.textContent.includes('@casey_design')`);
     const searchLayout = await run(`(() => {
@@ -954,11 +964,15 @@ try {
       const result = popup.querySelector('.tw-friend-results button');
       const bounds = popup.getBoundingClientRect();
       const row = result.getBoundingClientRect();
-      return { height: bounds.height, bottom: bounds.bottom, rowBottom: row.bottom, rowHeight: row.height };
+      return { height: bounds.height, bottom: bounds.bottom, rowBottom: row.bottom, rowHeight: row.height,
+        centerOffset: Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2), bottomMargin: innerHeight - bounds.bottom };
     })()`);
     assert.ok(searchLayout.height < 320 && searchLayout.rowBottom <= searchLayout.bottom && searchLayout.rowHeight >= 44,
       `a single result fits in the compact discovery window: ${JSON.stringify(searchLayout)}`);
-    await capture('add-friend-results-dark.png', dialog);
+    assert.ok(searchLayout.centerOffset <= 1 && searchLayout.bottomMargin >= 15);
+    assert.ok(await run(`document.activeElement.matches('${search}')`));
+    assert.equal(await fieldTop(), initialTop, 'results grow below the focused search field');
+    if (screenshots) writeFileSync(join(screenshots, 'add-friend-results-dark.png'), (await win.webContents.capturePage()).toPNG());
     await click(`${dialog} .tw-friend-results button`);
     await setValue(`${dialog} textarea`, 'See you at the review');
     await click(`${dialog} .tw-lookup-actions button.tw-primary`);

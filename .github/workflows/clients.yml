@@ -353,7 +353,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lingxi-coder/local-app-market
-          ref: ec2ff728b3625487554df8e016ec9aa5e2e5cd7d
+          ref: 7457a7dd587ea8dec49e0c8b026b5748060ac4c0
           path: .ci-market
           ssh-key: ${{ secrets.LOCAL_APP_MARKET_READ_SSH_KEY }}
           persist-credentials: false
@@ -443,7 +443,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lingxi-coder/local-app-market
-          ref: ec2ff728b3625487554df8e016ec9aa5e2e5cd7d
+          ref: 7457a7dd587ea8dec49e0c8b026b5748060ac4c0
           path: .ci-market
           ssh-key: ${{ secrets.LOCAL_APP_MARKET_READ_SSH_KEY }}
           persist-credentials: false

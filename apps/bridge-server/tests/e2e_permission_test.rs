@@ -130,6 +130,18 @@ impl TurnDriver for ReconnectIsolationDriver {
 /// drives. The `tool_use` in turn 1 routes through the orchestrator's permission
 /// gate (`orch.perms.check`) — the live source of the permission round-trip.
 fn build_connection() -> BridgeConnection {
+    let (connection, gate, orchestrator) = scripted_permission_turn();
+    let driver = OrchestratorTurnDriver {
+        orchestrator: ConversationOrchestrator::into_shared(orchestrator),
+    };
+    connection.bind(gate, Arc::new(driver))
+}
+
+fn scripted_permission_turn() -> (
+    BridgeConnection,
+    Arc<AdapterPermissionGate>,
+    ConversationOrchestrator,
+) {
     let tu_id = ToolUseId::new();
 
     // Turn 1: assistant text, then a tool_use whose `content_block_stop` triggers
@@ -170,21 +182,95 @@ fn build_connection() -> BridgeConnection {
     registry.register_builtin(Arc::new(AlwaysOkTool));
     let tools = Arc::new(registry);
 
-    let orchestrator =
-        ConversationOrchestrator::into_shared(ConversationOrchestrator::new_with_streaming(
-            OrchestratorConfig::default(),
-            batched,
-            streaming,
-            tools,
-            orchestrator::test_support::noop_hook_executor(),
-            gate.clone() as Arc<dyn permission::gate::PermissionGate>,
-            output,
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+    let orchestrator = ConversationOrchestrator::new_with_streaming(
+        OrchestratorConfig::default(),
+        batched,
+        streaming,
+        tools,
+        orchestrator::test_support::noop_hook_executor(),
+        gate.clone() as Arc<dyn permission::gate::PermissionGate>,
+        output,
+        Arc::new(StaticMemoryProvider::empty()),
+        PathBuf::from("/tmp"),
+    );
+    (connection, gate, orchestrator)
+}
 
-    let driver: Arc<dyn TurnDriver> = Arc::new(OrchestratorTurnDriver { orchestrator });
-    connection.bind(gate, driver)
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_goal_pause_survives_reopening_its_transcript() {
+    use client::protocol::events::TurnOutcomeDto;
+    use lingxi_core::host::OrchestratorHandle;
+    use lingxi_core::types::SessionId;
+
+    let root = tempfile::tempdir().unwrap();
+    let id = SessionId::new();
+    let path = root.path().join(format!("{}.jsonl", id.as_uuid()));
+    let fs = Arc::new(platform_posix::fs::PosixFileSystem::new(root.path().into()));
+    let writer = Arc::new(session::jsonl::JsonlWriter::new(path.clone(), fs.clone()));
+    writer
+        .initialize_fixed_session_mode(
+            &id.as_uuid().to_string(),
+            lingxi_core::host::session_context::ConversationMode::Code,
+            0,
+        )
+        .await
+        .unwrap();
+    let (connection, gate, orchestrator) = scripted_permission_turn();
+    let orchestrator = ConversationOrchestrator::into_shared(
+        orchestrator.with_session_id(id).with_jsonl_writer(writer),
+    );
+    orchestrator.set_active_goal(&"fixture goal".into()).await;
+    let driver = bridge_server::driver::OrchestratorTurnDriver::new(orchestrator);
+    let endpoint = McpEndpoint::start_on_ephemeral_port_with_pump(Arc::new(
+        connection.bind(gate, Arc::new(driver)),
+    ))
+    .await
+    .unwrap();
+    endpoint.set_auth_token(TEST_TOKEN.to_string());
+    let mut ws = connect(endpoint.port()).await;
+
+    send_command(
+        &mut ws,
+        &ClientCommand::SendPrompt {
+            text: "work on fixture goal".into(),
+            prompt_mode: None,
+            images: Vec::new(),
+            turn_id: Some(41),
+            visualization_context: None,
+        },
+    )
+    .await;
+    while !matches!(next_frame(&mut ws).await, Frame::PermissionRequest(_)) {}
+    send_command(&mut ws, &ClientCommand::Cancel { turn_id: Some(41) }).await;
+    loop {
+        if let Frame::Event(ClientEvent::TurnEnded { outcome, .. }) = next_frame(&mut ws).await {
+            assert_eq!(outcome, TurnOutcomeDto::Cancelled);
+            break;
+        }
+    }
+    ws.close(None).await.unwrap();
+    endpoint.shutdown().await;
+
+    let (_, _, transcript) =
+        session::jsonl::load_routed_session_from_path_with_source(&path, id.as_uuid(), fs)
+            .await
+            .unwrap();
+    assert_eq!(transcript.malformed_line_count, 0);
+    let restored =
+        orchestrator::resume::state_from_messages(id.as_uuid(), &transcript.messages_in_order);
+    let goal = restored
+        .active_goal
+        .expect("Pause must retain the same Goal");
+    assert_eq!(goal.condition.string_at(""), Some("fixture goal"));
+    assert_eq!(goal.iterations, 0, "blocked turn must not advance the Goal");
+    assert!(
+        matches!(
+            goal.paused_reason,
+            Some(lingxi_core::session::GoalPause::User)
+        ),
+        "desktop Pause must persist a pause before reconnect"
+    );
 }
 
 /// Open an authenticated WS connection to `port`.

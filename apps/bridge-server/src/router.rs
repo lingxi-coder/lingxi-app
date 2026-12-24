@@ -1129,15 +1129,11 @@ impl EngineCommandRouter {
                 lingxi_core::types::SessionId::from_uuid(uuid),
                 std::mem::take(&mut replayed.state.history),
                 replayed.last_message_uuid.map(|value| value.to_string()),
-                replayed.state.active_goal.take().map(|goal| {
-                    lingxi_core::host::ActiveGoalSnapshot {
-                        condition: goal.condition,
-                        set_at: goal.set_at,
-                        last_reason: goal.last_reason,
-                        iterations: goal.iterations,
-                        tokens_at_start: goal.tokens_at_start,
-                    }
-                }),
+                replayed
+                    .state
+                    .active_goal
+                    .as_ref()
+                    .map(lingxi_core::host::ActiveGoalSnapshot::from),
                 runtime_snapshot,
             )
             .await;

@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-REVISION = "ec2ff728b3625487554df8e016ec9aa5e2e5cd7d"
+REVISION = "7457a7dd587ea8dec49e0c8b026b5748060ac4c0"
 PORT = 8797
 ORIGIN = f"https://127.0.0.1:{PORT}"
 

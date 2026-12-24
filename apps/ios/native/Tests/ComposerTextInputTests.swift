@@ -35,11 +35,16 @@ final class ComposerTextInputTests: XCTestCase {
         let hint = "[low|medium|high|xhigh|max|ultra] [--fix] [--comment] [<pr#>|<branch>|<path>]"
         let view = input(text: draft, lines: 1)
         view.hintLabel.text = hint
+        view.textView.selectedRange = NSRange(location: (draft as NSString).length, length: 0)
         view.layoutHint()
 
         let caret = view.convert(view.textView.caretRect(for: view.textView.endOfDocument), from: view.textView)
+        let blank = (" " as NSString).size(withAttributes: [.font: view.hintLabel.font as Any]).width
         XCTAssertEqual(view.textView.text, draft)
         XCTAssertEqual(view.hintLabel.text, hint)
+        XCTAssertEqual(view.hintLabel.frame.minX, caret.minX + blank, accuracy: 0.5)
+        view.textView.selectedRange = NSRange(location: 1, length: 0)
+        view.layoutHint()
         XCTAssertEqual(view.hintLabel.frame.minX, caret.minX, accuracy: 0.5)
         XCTAssertEqual(view.hintLabel.frame.minY, caret.minY, accuracy: 0.5)
         XCTAssertEqual(view.hintLabel.frame.maxX, view.bounds.maxX, accuracy: 0.5)

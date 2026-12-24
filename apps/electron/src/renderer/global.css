@@ -2807,7 +2807,9 @@ textarea, input, select { font-family: inherit; }
   display: flex;
   align-items: baseline;
   gap: 12px;
-  padding: 0;
+  /* The editor caret sits on this same origin. One blank keeps that caret in
+     front of the ghost instead of under its first glyph. */
+  padding: 0 0 0 1ch;
   border: 0;
   background: transparent;
   font: inherit;

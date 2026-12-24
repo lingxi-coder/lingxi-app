@@ -20,10 +20,14 @@ internal fun fitSlashArgumentHint(
     width: Int,
     style: TextStyle,
     measurer: TextMeasurer,
+    caretAtEnd: Boolean = false,
 ): String? {
     if (hint.isNullOrEmpty() || width <= 0) return null
     val layout = measurer.measure(draft, style, constraints = Constraints(maxWidth = width))
-    val remaining = floor(width - layout.getCursorRect(draft.length).left).toInt()
+    var remaining = floor(width - layout.getCursorRect(draft.length).left).toInt()
+    // The end caret needs its own blank. Without it the ghost starts on the
+    // cursor and the focus caret draws behind the first hint glyph.
+    if (caretAtEnd) remaining -= measurer.measure(" ", style, softWrap = false).size.width
     return clipSlashArgumentHint(hint, remaining) { suffix ->
         measurer.measure(suffix, style, softWrap = false).size.width
     }
@@ -48,11 +52,13 @@ internal fun clipSlashArgumentHint(hint: String, available: Int, widthOf: (Strin
 internal class SlashArgumentHintTransformation(
     private val hint: String?,
     private val color: Color,
+    private val caretAtEnd: Boolean = false,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         if (hint.isNullOrEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val rendered = buildAnnotatedString {
             append(text)
+            if (caretAtEnd) append(" ")
             withStyle(SpanStyle(color = color)) { append(hint) }
         }
         val offsets = object : OffsetMapping {

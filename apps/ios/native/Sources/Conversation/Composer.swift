@@ -343,7 +343,12 @@ struct Composer: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .buttonStyle(.plain)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            // Match the field inset, then leave one blank so the
+                            // focus caret stays in front of the ghost prompt.
+                            .padding(.leading, 6)
+                            .padding(.leading, 8)
+                            .padding(.trailing, 6)
+                            .padding(.vertical, 2)
                             .accessibilityLabel(String(localized: "composer_use_suggestion \(visibleSuggestion)"))
                             .accessibilityIdentifier("composer.prompt-suggestion")
                             .onAppear {

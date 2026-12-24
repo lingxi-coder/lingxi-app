@@ -270,11 +270,12 @@ fun Composer(
                 // Native Claude clips the suffix to the current line. Measuring
                 // the original draft first keeps the hint from growing or
                 // scrolling the editor, including on narrow phone layouts.
-                val displayedHint = remember(text, slashHint, composerTextStyle, constraints.maxWidth, textMeasurer) {
-                    fitSlashArgumentHint(text, slashHint, constraints.maxWidth, composerTextStyle, textMeasurer)
+                val caretAtEnd = fieldValue.selection.collapsed && fieldValue.selection.end == text.length
+                val displayedHint = remember(text, slashHint, composerTextStyle, constraints.maxWidth, textMeasurer, caretAtEnd) {
+                    fitSlashArgumentHint(text, slashHint, constraints.maxWidth, composerTextStyle, textMeasurer, caretAtEnd)
                 }
-                val slashTransformation = remember(displayedHint, t.text4) {
-                    SlashArgumentHintTransformation(displayedHint, t.text4)
+                val slashTransformation = remember(displayedHint, t.text4, caretAtEnd) {
+                    SlashArgumentHintTransformation(displayedHint, t.text4, caretAtEnd)
                 }
                 if (text.isEmpty() && visibleSuggestion == null) {
                     Text(
@@ -330,8 +331,12 @@ fun Composer(
                     },
                 )
                 if (visibleSuggestion != null) {
+                    val caretGap = with(androidx.compose.ui.platform.LocalDensity.current) {
+                        textMeasurer.measure(" ", composerTextStyle, softWrap = false).size.width.toDp()
+                    }
                     Text(visibleSuggestion.displayText(), color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Use suggestion", onClick = acceptSuggestion)
+                        modifier = Modifier.fillMaxWidth().padding(start = caretGap)
+                            .clickable(onClickLabel = "Use suggestion", onClick = acceptSuggestion)
                             .testTag("composer.prompt-suggestion"))
                 }
             }

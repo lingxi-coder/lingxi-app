@@ -76,7 +76,20 @@ class LocalAppAgentAcceptanceTest {
             error.code='chat_creation_pending';
             throw error;
           }
-          const created=await localApp.agent.chats.create(options);
+          let created;
+          try {
+            created=await localApp.agent.chats.create(options);
+          } catch(error) {
+            // A lost reply must never submit a second creation. Require an
+            // authoritative read-back of this exact request and its title.
+            if(error?.definitive) throw error;
+            for(const pause of [100,250,500,1000]){
+              await new Promise(resolve=>setTimeout(resolve,pause));
+              created=await localApp.agent.chats.creationStatus(options);
+              if(created) break;
+            }
+            if(!created) throw error;
+          }
           if(created.id!==options.requestId) throw new Error('Created Chat ID differs from the request.');
           return created;
         }
@@ -1354,11 +1367,13 @@ class LocalAppAgentAcceptanceTest {
     private suspend fun agentCall(launch: AppLaunch, method: String, args: JSONObject): Any? {
         var response = browserCall(launch, method, args)
         // The page and native observer share the gateway's bounded read slots.
-        // Back off only on explicit throttling and never resubmit a task.
+        // Back off on throttling or temporarily unavailable storage. Never resubmit a task.
         if (method in setOf("agent.tasks.get", "agent.tasks.list", "agent.tasks.events",
                 "agent.chats.list", "agent.chats.history")) {
             for (pause in listOf(100L, 250L, 500L, 1_000L)) {
-                if (response.optInt("httpStatus") != 429) break
+                val code = response.optJSONObject("error")?.optString("code")
+                if (response.optInt("httpStatus") != 429 &&
+                    code !in setOf("busy", "agent_storage_unavailable", "chat_storage_unavailable")) break
                 delay(pause)
                 response = browserCall(launch, method, args)
             }

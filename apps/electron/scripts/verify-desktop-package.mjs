@@ -19,6 +19,7 @@ import {
   readJson,
   scanTreeForForbiddenContent,
   sha256File,
+  tarCommand,
   walkTree,
 } from './package-support.mjs';
 import { BROKER_RESOURCE_DIRNAME } from './credential-broker.mjs';
@@ -106,7 +107,8 @@ export function verifyDesktopPackage(root, platform, arch) {
     || metadata.sha256 !== checksum
   ) throw new Error('build metadata does not match the requested target/artifact');
 
-  const archiveEntries = execFileSync('tar', ['-tf', paths.artifactPath], { encoding: 'utf8' })
+  const tar = tarCommand(process.platform, process.env.SystemRoot);
+  const archiveEntries = execFileSync(tar, ['-tf', paths.artifactPath], { encoding: 'utf8' })
     .split(/\r?\n/)
     .filter(Boolean);
   const expectedRoot = platform === 'darwin' ? `${APP_NAME}.app` : APP_NAME;

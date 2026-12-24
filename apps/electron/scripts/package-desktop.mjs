@@ -40,6 +40,7 @@ import {
   rewriteInfoPlist,
   scanTreeForForbiddenContent,
   sha256File,
+  tarCommand,
   unlinkIfPresent,
   writeJson,
 } from './package-support.mjs';
@@ -144,7 +145,8 @@ function createArchive(paths) {
   const args = paths.platform === 'win32'
     ? ['-a', '-c', '-f', paths.artifactPath, basename(paths.payloadRoot)]
     : ['-czf', paths.artifactPath, basename(paths.payloadRoot)];
-  const result = spawnSync('tar', args, { cwd: dirname(paths.payloadRoot), encoding: 'utf8' });
+  const tar = tarCommand(process.platform, process.env.SystemRoot);
+  const result = spawnSync(tar, args, { cwd: dirname(paths.payloadRoot), encoding: 'utf8' });
   if (result.status !== 0) {
     throw new Error(`archive creation failed: ${(result.stderr || result.stdout || '').trim()}`);
   }

@@ -24,6 +24,7 @@ import {
   rewriteInfoPlist,
   runtimePackageJson,
   scanTreeForForbiddenContent,
+  tarCommand,
   validatePackageOutputRoot,
   validateZipEntries,
 } from '../scripts/package-support.mjs';
@@ -731,4 +732,10 @@ test('Windows packaging runs npm via Node with a single unquoted script path', (
   }
   assert.deepEqual(npmBuildCommand('darwin', node), ['npm', ['run', 'build']]);
   assert.deepEqual(npmBuildCommand('linux', node), ['npm', ['run', 'build']]);
+});
+
+test('Windows packaging does not use the tar of Git Bash', () => {
+  assert.equal(tarCommand('win32', 'C:\\WINDOWS'), 'C:\\WINDOWS\\System32\\tar.exe');
+  assert.equal(tarCommand('darwin'), 'tar');
+  assert.equal(tarCommand('linux'), 'tar');
 });

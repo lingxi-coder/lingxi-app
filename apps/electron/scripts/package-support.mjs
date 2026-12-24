@@ -717,3 +717,9 @@ export function npmBuildCommand(platform, node, npmEntry) {
     : win32.join(win32.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js');
   return [node, [cli, 'run', 'build']];
 }
+
+// In Git Bash `tar` is GNU tar, which interprets a Windows drive prefix as a remote
+// host and cannot write a zip. The tar of Windows can do both.
+export function tarCommand(platform, systemRoot) {
+  return platform === 'win32' ? win32.join(systemRoot, 'System32', 'tar.exe') : 'tar';
+}

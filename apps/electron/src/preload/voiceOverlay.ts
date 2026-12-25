@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import {
-  CH_VOICE_OVERLAY_LEVEL, CH_VOICE_OVERLAY_PRESS, CH_VOICE_OVERLAY_VIEW, type VoiceOverlayAction, type VoiceOverlayView,
-} from '../shared/voiceOverlay.js';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../shared/voiceOverlay.js';
+import { CH_VOICE_OVERLAY_LEVEL, CH_VOICE_OVERLAY_PRESS, CH_VOICE_OVERLAY_VIEW } from '../shared/voiceOverlayPage.js';
 
 const api = {
   onView: (listener: (view: VoiceOverlayView | null) => void): void => {

@@ -4,10 +4,6 @@ import type { NativeRealtimeAudioState } from './realtimeAudio.js';
 export const CH_VOICE_OVERLAY_UPDATE = 'lingxi:voice-overlay:update';
 /** Main → main renderer: a button of the overlay was pressed. */
 export const CH_VOICE_OVERLAY_ACTION = 'lingxi:voice-overlay:action';
-/** Main ↔ overlay page. */
-export const CH_VOICE_OVERLAY_VIEW = 'lingxi:voice-overlay:view';
-export const CH_VOICE_OVERLAY_LEVEL = 'lingxi:voice-overlay:level';
-export const CH_VOICE_OVERLAY_PRESS = 'lingxi:voice-overlay:press';
 
 export type VoiceOverlayPhase = NativeRealtimeAudioState['phase'];
 const PHASES: readonly VoiceOverlayPhase[] = ['requestingPermission', 'configurationRequired', 'listening',

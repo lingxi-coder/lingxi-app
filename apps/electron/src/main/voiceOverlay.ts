@@ -1,8 +1,9 @@
 import { BrowserWindow, ipcMain, screen, type IpcMainEvent } from 'electron';
 import {
-  CH_VOICE_OVERLAY_ACTION, CH_VOICE_OVERLAY_LEVEL, CH_VOICE_OVERLAY_PRESS, CH_VOICE_OVERLAY_UPDATE,
-  CH_VOICE_OVERLAY_VIEW, isVoiceOverlayAction, parseVoiceOverlayView, type VoiceOverlayAction, type VoiceOverlayView,
+  CH_VOICE_OVERLAY_ACTION, CH_VOICE_OVERLAY_UPDATE, isVoiceOverlayAction, parseVoiceOverlayView,
+  type VoiceOverlayAction, type VoiceOverlayView,
 } from '../shared/voiceOverlay.js';
+import { CH_VOICE_OVERLAY_LEVEL, CH_VOICE_OVERLAY_PRESS, CH_VOICE_OVERLAY_VIEW } from '../shared/voiceOverlayPage.js';
 
 const WIDTH = 460;
 const HEIGHT = 108;

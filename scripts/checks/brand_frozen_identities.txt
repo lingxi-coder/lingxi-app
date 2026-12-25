@@ -188,9 +188,13 @@ plugins/desktop-mods/token-weather/.lingxi-plugin/plugin.json:@line:"displayName
 # Revalidated independent test and package identities; see docs/validation/brand-test-identities-2026-11-04.md.
 scripts/tests/test_gstreamer_sdk.py:@line{.lingxi-gstreamer-sdk-sha256}:self.assertEqual((root / ".lingxi-gstreamer-sdk-sha256").read_text().strip(), artifact["sha256"])  # Independent assertion of the actual on-disk SDK cache marker written and read by the installer.
 supply-chain/config.toml:@line{.lingxi-hyper}:[policy.lingxi-hyper]  # Cargo package identity from the pinned LLM source, not a product namespace.
+supply-chain/config.toml:@line{.lingxi-hyper}:[[exemptions.lingxi-hyper]]  # Cargo package identity from the pinned LLM source, not a product namespace.
 supply-chain/config.toml:@line{.lingxi-hyper-rustls}:[policy.lingxi-hyper-rustls]  # Cargo package identity from the pinned LLM source, not a product namespace.
+supply-chain/config.toml:@line{.lingxi-hyper-rustls}:[[exemptions.lingxi-hyper-rustls]]  # Cargo package identity from the pinned LLM source, not a product namespace.
 supply-chain/config.toml:@line{.lingxi-hyper-util}:[policy.lingxi-hyper-util]  # Cargo package identity from the pinned LLM source, not a product namespace.
+supply-chain/config.toml:@line{.lingxi-hyper-util}:[[exemptions.lingxi-hyper-util]]  # Cargo package identity from the pinned LLM source, not a product namespace.
 supply-chain/config.toml:@line{.lingxi-reqwest}:[policy.lingxi-reqwest]  # Cargo package identity from the pinned LLM source, not a product namespace.
+supply-chain/config.toml:@line{.lingxi-reqwest}:[[exemptions.lingxi-reqwest]]  # Cargo package identity from the pinned LLM source, not a product namespace.
 
 # Reviewed 2026-11-21 identities added after the 2026-11-04 refresh; see docs/validation/brand-identities-2026-11-21.md.
 apps/android/ffi/src/lib/tests/tests.rs:/home/lingxi/.lingxi-workspaces  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.

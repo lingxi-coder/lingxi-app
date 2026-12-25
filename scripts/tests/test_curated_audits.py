@@ -27,6 +27,9 @@ class CuratedAuditRejectionTests(unittest.TestCase):
         target.parent.mkdir(parents=True)
         shutil.copytree(REPO / checker.SNAPSHOT_DIR, target)
         self.directory = target
+        self.unreviewed = self.root / checker.UNREVIEWED
+        self.unreviewed.parent.mkdir(parents=True)
+        shutil.copy(REPO / checker.UNREVIEWED, self.unreviewed)
         self.config = self.root / "supply-chain/config.toml"
         self.lock = self.root / "supply-chain/imports.lock"
         config = '[cargo-vet]\nversion = "0.10"\n'
@@ -149,7 +152,7 @@ class CuratedAuditRejectionTests(unittest.TestCase):
     def test_each_known_git_fork_requires_its_name_policy(self):
         names = (
             "askama_derive", "askama_parser", "git2", "libgit2-sys", "libssh2-sys",
-            "icu_collator", "lingxi-hyper", "lingxi-hyper-rustls", "lingxi-hyper-util",
+            "enigo", "icu_collator", "lingxi-hyper", "lingxi-hyper-rustls", "lingxi-hyper-util",
             "lingxi-reqwest", "mbedtls-sys", "platform-pty", "syntect", "xcap",
         )
         original = self.config.read_text()
@@ -182,6 +185,36 @@ class CuratedAuditRejectionTests(unittest.TestCase):
                 self.config.write_text(original + extra)
                 with self.assertRaises(checker.ValidationError):
                     self.run_check()
+
+    def test_exemptions_are_limited_to_the_unreviewed_list(self):
+        original = self.config.read_text()
+        rows = [line.split(" ") for line in self.unreviewed.read_text().splitlines()]
+        crate, version, criteria = next(row for row in rows if "@git" not in row[1])
+        fork, fork_version, fork_criteria = next(row for row in rows if row[1].endswith("@git"))
+        commit = ":" + "a" * 40
+        for name, exempted, criterion, accepted in (
+            (crate, version, criteria, True),
+            (fork, fork_version + commit, fork_criteria, True),
+            (crate, version + "1", criteria, False),
+            (crate, version, "safe-to-run" if criteria == "safe-to-deploy" else "safe-to-deploy", False),
+            ("unlisted", version, criteria, False),
+            (fork, fork_version + ":main", fork_criteria, False),
+        ):
+            with self.subTest(crate=name, version=exempted, criteria=criterion):
+                self.config.write_text(
+                    f'{original}\n[[exemptions."{name}"]]\nversion = "{exempted}"\ncriteria = "{criterion}"\n'
+                )
+                if accepted:
+                    self.run_check()
+                else:
+                    with self.assertRaisesRegex(checker.ValidationError, "not on the list"):
+                        self.run_check()
+
+    def test_unreviewed_list_is_fixed(self):
+        with self.unreviewed.open("a") as handle:
+            handle.write("hmac 0.12.1 safe-to-deploy\n")
+        with self.assertRaisesRegex(checker.ValidationError, "unreviewed versions changed"):
+            self.run_check()
 
 
 if __name__ == "__main__":

@@ -32,6 +32,19 @@ if (mode === 'pause_read') fs.lstat = async path => {
   }
   return entry;
 };
+if (mode === 'refused_shortly' || mode === 'refused') for (const name of ['lstat', 'open', 'link', 'unlink']) {
+  const original = fs[name];
+  const refusals = mode === 'refused' ? Infinity : 4;
+  let calls = 0;
+  fs[name] = async (...args) => {
+    const target = args[name === 'link' ? 1 : 0];
+    if (target.startsWith(join(root, account)) && calls < refusals) {
+      calls += 1;
+      throw Object.assign(new Error('access refused'), { code: ['EPERM', 'EBUSY', 'EACCES'][calls % 3] });
+    }
+    return original(...args);
+  };
+}
 syncBuiltinESMExports();
 const { withProviderAccountLock } = await import('../../src/main/provider-accounts.ts');
 try {
@@ -45,6 +58,6 @@ try {
   });
   process.send({ phase: 'done' });
 } catch (error) {
-  if (!['write_failure', 'publish_failure'].includes(mode)) throw error;
-  process.send({ phase: 'failed', code: error.code, remaining: await fs.readdir(root) });
+  if (!['write_failure', 'publish_failure', 'refused'].includes(mode)) throw error;
+  process.send({ phase: 'failed', code: error.code, message: error.message, remaining: await fs.readdir(root) });
 } finally { process.disconnect(); }

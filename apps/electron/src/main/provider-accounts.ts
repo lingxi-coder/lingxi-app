@@ -156,7 +156,25 @@ interface AccountLockOwner { version: 2; pid: number; token: string }
 interface AccountLockClaim { owner: AccountLockOwner; dev: number; ino: number }
 const lockRecoveryRequired = () => new Error('Provider account lock needs recovery.');
 
+/**
+ * Windows refuses access to a file while another process is removing it. That
+ * is over at once, so look again for a moment before it counts as an error.
+ */
+async function onceSettled<T>(operation: () => Promise<T>): Promise<T> {
+  for (let left = 40; ; left -= 1) {
+    try { return await operation(); }
+    catch (error) {
+      if (left === 0 || !['EACCES', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
 async function readAccountLock(path: string): Promise<AccountLockClaim | undefined> {
+  try { return await onceSettled(() => readAccountLockFile(path)); }
+  catch { throw lockRecoveryRequired(); }
+}
+async function readAccountLockFile(path: string): Promise<AccountLockClaim | undefined> {
   try {
     const entry = await lstat(path);
     if (!entry.isFile() || entry.size > 256 || (process.getuid && entry.uid !== process.getuid())
@@ -173,7 +191,7 @@ async function readAccountLock(path: string): Promise<AccountLockClaim | undefin
     } finally { await file.close(); }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw lockRecoveryRequired();
+    throw error;
   }
 }
 
@@ -184,13 +202,13 @@ const accountLockOwnerDead = (pid: number): boolean => {
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
 };
 async function publishAccountLock(candidate: string, path: string): Promise<boolean> {
-  try { await link(candidate, path); return true; }
+  try { await onceSettled(() => link(candidate, path)); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
 }
 async function releaseAccountLock(path: string, claim: AccountLockClaim): Promise<void> {
   const current = await readAccountLock(path);
   if (!current || !sameAccountLock(current, claim)) throw lockRecoveryRequired();
-  await unlink(path);
+  await onceSettled(() => unlink(path));
 }
 
 /**
@@ -226,7 +244,7 @@ export async function withProviderAccountLock<T>(root: string, accountId: string
         if (accountLockOwnerDead(observed.owner.pid) && await publishAccountLock(candidate, recovery)) {
           try {
             const current = await readAccountLock(lock);
-            if (current && sameAccountLock(current, observed) && accountLockOwnerDead(current.owner.pid)) await unlink(lock);
+            if (current && sameAccountLock(current, observed) && accountLockOwnerDead(current.owner.pid)) await onceSettled(() => unlink(lock));
           } finally { await releaseAccountLock(recovery, claim); }
           continue;
         }
@@ -235,7 +253,7 @@ export async function withProviderAccountLock<T>(root: string, accountId: string
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   } finally {
-    if (candidateCreated) await unlink(candidate).catch(error => {
+    if (candidateCreated) await onceSettled(() => unlink(candidate)).catch(error => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     });
   }

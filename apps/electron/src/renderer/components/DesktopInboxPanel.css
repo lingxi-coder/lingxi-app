@@ -40,6 +40,26 @@
   }
 }
 
+/* A local confirmation has no inbox action and leaves the chat interactive. */
+.friends-page > .friend-request-notice {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 29;
+}
+.desktop-inbox-toast.friend-request-toast {
+  inset-inline: 0;
+  margin-inline: auto;
+  inline-size: fit-content;
+  max-inline-size: calc(100% - 2rem);
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: .75rem 1rem;
+  font-size: .875rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.friend-request-toast > svg { color: var(--teams-online, var(--desktop-accent)); }
+
 .desktop-inbox-toast-icon {
   display: grid;
   place-items: center;

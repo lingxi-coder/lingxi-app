@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { app, BrowserWindow, screen } from 'electron';
+import { VoiceOverlay } from '../../src/main/voiceOverlay.js';
+import type { VoiceOverlayPhase, VoiceOverlayView } from '../../src/shared/voiceOverlay.js';
+
+const root = process.env['VOICE_OVERLAY_TEST_ROOT']!;
+const shots = process.env['VOICE_OVERLAY_TEST_SHOTS'];
+app.setPath('userData', join(root, 'user-data'));
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function until(what: string, check: () => unknown | Promise<unknown>): Promise<void> {
+  for (let tries = 0; tries < 160; tries += 1) { if (await check()) return; await delay(25); }
+  throw new Error(`timed out: ${what}`);
+}
+const view = (phase: VoiceOverlayPhase, detail: string, more: Partial<VoiceOverlayView> = {}): VoiceOverlayView => ({
+  phase, detail, language: 'en', label: 'Flow Mode', title: 'Current Agent conversation', status: phase, orbLabel: 'Finish',
+  orbEnabled: true, retryVisible: false, retryLabel: 'Retry', settingsLabel: 'Audio settings', closeLabel: 'Close Flow Mode', ...more,
+});
+
+async function main(): Promise<unknown> {
+  await app.whenReady();
+  process.stdout.write('READY\n');
+  let released = 0, presented = 0;
+  const owners = new Set<BrowserWindow>();
+  const overlay = new VoiceOverlay({
+    preload: join(root, 'voiceOverlay.cjs'), load: window => window.loadFile(join(root, 'page.html')),
+    isOwner: window => owners.has(window), present: () => { presented += 1; }, releaseAudio: () => { released += 1; },
+  });
+  // The page of a real main window, reduced to the two channels it uses.
+  const make = async () => {
+    const window = new BrowserWindow({ width: 500, height: 400, webPreferences: { preload: join(root, 'owner.cjs'), sandbox: true } });
+    await window.loadFile(join(root, 'owner.html'));
+    return window;
+  };
+  const owner = await make();
+  owners.add(owner);
+  const run = (window: BrowserWindow, code: string) => window.webContents.executeJavaScript(code);
+  const update = (window: BrowserWindow, value: unknown) => run(window, `owner.update(${JSON.stringify(value)})`);
+  const actions = () => run(owner, 'owner.actions()') as Promise<string[]>;
+  const find = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/page.html'));
+
+  const stranger = await make();
+  await update(stranger, view('listening', ''));
+  await delay(150);
+  assert.equal(find(), undefined, 'only a main window opens the overlay');
+  stranger.destroy();
+
+  await update(owner, view('listening', 'Say something, I am listening'));
+  await until('overlay shown', () => overlay.visible());
+  const window = find()!;
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const bounds = window.getBounds();
+  assert.equal(bounds.y, area.y, 'right below the menu bar');
+  assert.ok(Math.abs(bounds.x + bounds.width / 2 - (area.x + area.width / 2)) <= 1, 'centred');
+  assert.equal(window.isAlwaysOnTop(), true);
+  assert.equal(window.isFocused(), false, 'the overlay never takes the keyboard');
+  assert.equal(await run(window, `document.getElementById('panel').getAttribute('aria-label')`), 'Flow Mode');
+
+  // The conversation outlives its window being hidden or minimized.
+  for (const [away, back] of [[() => owner.hide(), () => owner.showInactive()], [() => owner.minimize(), () => owner.restore()]] as const) {
+    away();
+    await delay(700);
+    assert.equal(overlay.covers(owner), true);
+    assert.equal(await run(owner, 'document.hidden'), false, 'the owner page keeps running');
+    back();
+    await delay(300);
+  }
+
+  const painted = () => run(window, `(() => { const c = document.getElementById('canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, b = 0, hash = 0;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; b += d[i + 2]; hash = (hash * 31 + d[i] + d[i + 2]) | 0; } return { r, b, hash }; })()`) as Promise<{ r: number; b: number; hash: number }>;
+  const shows: [VoiceOverlayPhase, string, Partial<VoiceOverlayView>][] = [
+    ['listening', 'Say something, I am listening', { status: 'Listening' }],
+    ['thinking', 'Summarise the review comments and list what is still open', { status: 'Thinking' }],
+    ['speaking', 'Two comments are open. The first asks for a test of the retry path, the second is about naming, and neither blocks the merge today.', { status: 'Speaking' }],
+    ['failed', 'This turn has stopped. Retry or open voice settings', { status: 'Retry needed', retryVisible: true }],
+  ];
+  for (const [phase, detail, more] of shows) {
+    await update(owner, view(phase, detail, more));
+    await until(phase, () => run(window, `document.getElementById('detail').textContent === ${JSON.stringify(detail)}`));
+    for (let tick = 0; tick < 12; tick += 1) { overlay.level(phase === 'listening' ? 0.08 : 0); await delay(60); }
+    const first = await painted();
+    await delay(120);
+    assert.notEqual((await painted()).hash, first.hash, `${phase} moves`);
+    if (phase !== 'failed') assert.ok(first.b > first.r * 1.15, `${phase} is blue: ${JSON.stringify(first)}`);
+    assert.equal(await run(window, `document.getElementById('retry').hidden`), phase !== 'failed');
+    assert.equal(await run(window, `document.documentElement.scrollWidth <= innerWidth && document.getElementById('text').getBoundingClientRect().bottom <= document.getElementById('panel').getBoundingClientRect().bottom`), true, 'fits');
+    if (shots) writeFileSync(join(shots, `${phase}.png`), (await window.webContents.capturePage()).toPNG());
+  }
+
+  for (const id of ['orb', 'retry', 'settings']) await run(window, `document.getElementById('${id}').click()`);
+  await until('actions', async () => (await actions()).length === 3);
+  assert.deepEqual(await actions(), ['orb', 'retry', 'settings']);
+  assert.equal(presented, 1, 'settings brings the main window forward');
+
+  // Retry stops and starts again: the same window stays.
+  await update(owner, null);
+  await delay(40);
+  assert.equal(overlay.visible(), true, 'the next turn may start from another app');
+  await update(owner, view('listening', 'again'));
+  await delay(400);
+  assert.equal(find(), window);
+  assert.equal(overlay.visible(), true);
+
+  await run(window, `document.getElementById('close').click()`);
+  await until('close', async () => (await actions()).at(-1) === 'close');
+  await update(owner, null);
+  await until('overlay gone', () => window.isDestroyed());
+  assert.equal(released, 0, 'a confirmed Stop needs no forced release');
+  await delay(900);
+  owner.hide();
+  await until('normal visibility rules are back', () => run(owner, 'document.hidden'));
+  owner.show();
+  await until('owner back', async () => !await run(owner, 'document.hidden'));
+
+  // The same when the conversation ends while its window is minimized.
+  await update(owner, view('listening', ''));
+  await until('overlay over a minimized window', () => overlay.visible());
+  owner.minimize();
+  await delay(700);
+  await update(owner, null);
+  await until('overlay gone again', () => !overlay.visible());
+  await delay(800);
+  owner.restore();
+  await delay(1500);
+  assert.equal(await run(owner, 'document.hidden'), false, 'a restored page knows it is visible');
+  owner.hide();
+  await until('hidden after a restore', () => run(owner, 'document.hidden'));
+  owner.show();
+  await until('owner back again', async () => !await run(owner, 'document.hidden'));
+
+  // Without its overlay a conversation ends.
+  await update(owner, view('listening', ''));
+  await until('second overlay', () => overlay.visible());
+  find()!.destroy();
+  await until('released', () => released === 1);
+  await until('told the renderer', async () => (await actions()).filter(action => action === 'close').length === 2);
+
+  // So does one whose page reloads.
+  await update(owner, view('listening', ''));
+  await until('third overlay', () => overlay.visible());
+  owner.webContents.reload();
+  await until('reload ends it', () => released === 2 && !find());
+
+  if (process.platform === 'darwin') {
+    await delay(300);
+    await update(owner, view('listening', ''));
+    await until('fourth overlay', () => overlay.visible());
+    app.hide();
+    await delay(600);
+    assert.equal(overlay.visible(), false);
+    assert.equal((await actions()).at(-1), 'close', 'hiding the app ends the conversation');
+  }
+  overlay.dispose();
+  return { passed: true };
+}
+
+main().then(result => process.stdout.write(JSON.stringify(result) + '\n'),
+  error => process.stdout.write(JSON.stringify({ passed: false, error: String(error?.stack ?? error) }) + '\n'));

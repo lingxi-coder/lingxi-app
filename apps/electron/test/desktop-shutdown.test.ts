@@ -46,7 +46,7 @@ test('a cancelled quit keeps IPC alive and repeated quit requests wait for the s
     marketplaceSeed: new AbortController(), clearInterval, sanitizeDiagnostic,
     stopTeams: undefined, teamConnector: undefined, desktopUpdates: undefined,
     disposeProviderAccounts: undefined, notifier: undefined, localApps: undefined,
-    git: undefined, terminals: undefined, nativeAudio: undefined, bridge: undefined, browserIntegration: undefined,
+    git: undefined, terminals: undefined, nativeAudio: undefined, voiceOverlay: undefined, bridge: undefined, browserIntegration: undefined,
     remoteControl: undefined, remotePolicyTimer: undefined, remoteGateway: undefined, botRouter: undefined,
     marketplaceSeedStopped: undefined, flushConversationSpaces: undefined, shutdownDiagnostics: undefined,
   });

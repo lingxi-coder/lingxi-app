@@ -25,6 +25,7 @@ import type { AccountApi, AccountState } from '../shared/account.js';
 import { CH_ACCOUNT_SKILLS, CH_ACCOUNT_SKILLS_CHANGED, type AccountSkillsApi } from '../shared/accountSkills.js';
 import type { DesktopTeamsApi, TeamRosterSnapshot } from '../../../../packages/teams';
 import type { DesktopFriendsApi } from '../../../../packages/teams/friends';
+import { CH_VOICE_OVERLAY_ACTION, CH_VOICE_OVERLAY_UPDATE, type VoiceOverlayAction, type VoiceOverlayView } from '../shared/voiceOverlay.js';
 import { CH_APPLICATION_MENU, type ApplicationMenuAction } from '../shared/applicationMenu.js';
 import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, type ProjectCreationPurpose, type ProjectFolderSelection } from '../shared/projectCreation.js';
 import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, type NativeRealtimeAudioCommand, type NativeRealtimeAudioState } from '../shared/realtimeAudio.js';
@@ -416,6 +417,10 @@ export interface LingxiApi {
     onAvailable(callback: () => void): Unsubscribe;
   };
   onApplicationMenu(cb: (action: ApplicationMenuAction) => void): Unsubscribe;
+  voiceOverlay: {
+    update(view: VoiceOverlayView | null): void;
+    onAction(callback: (action: VoiceOverlayAction) => void): Unsubscribe;
+  };
   audio: NativeAudioApi;
   visualization: VisualizationApi;
   modUi: ModUiApi;
@@ -867,6 +872,10 @@ const api: LingxiApi = {
     onAvailable: callback => subscribe('lingxi:deep-link:available', callback),
   },
   onApplicationMenu: (callback) => subscribe(CH_APPLICATION_MENU, callback),
+  voiceOverlay: {
+    update: (view) => ipcRenderer.send(CH_VOICE_OVERLAY_UPDATE, view),
+    onAction: (callback) => subscribe(CH_VOICE_OVERLAY_ACTION, callback),
+  },
   modUi: {
     control: <T extends NativeUiControlRequest>(sessionId: string, request: T) =>
       modUiIpcQueue.request(

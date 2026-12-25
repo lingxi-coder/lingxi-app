@@ -152,7 +152,8 @@ import {
   type ContextMention, type MentionMenuEntry,
 } from '../bridge/composerMentions';
 import { MarkdownContent } from './MarkdownContent';
-import { VoiceFlowPanel } from './voice/VoiceFlowPanel';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../../shared/voiceOverlay';
+import { voiceOverlayView } from './voice/voiceOverlayView';
 import { providerById } from '../../shared/providers';
 import { MAX_IMAGE_ATTACHMENTS } from '../../shared/imageInput';
 import {
@@ -2829,6 +2830,34 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     return undefined;
   }, [audio]);
 
+  // The conversation is shown and controlled above every app, by a window of the host.
+  const voiceOverlay = typeof window === 'undefined' ? undefined : window.lingxi?.voiceOverlay;
+  const flowView = flowMode ? JSON.stringify(voiceOverlayView({
+    state: flowOwnerMode.current === 'realtime' ? bridge.audioRealtimeState : flowState,
+    duplex: flowDuplex.current,
+    realtimeTurnBased: flowOwnerMode.current === 'realtime',
+    recordedTurn,
+  })) : null;
+  const pressOverlay = useRef<(action: VoiceOverlayAction) => void>(() => {});
+  pressOverlay.current = action => {
+    if (action === 'settings') { onOpenSettingsPage('voice'); return; }
+    if (action === 'close') { void stopFlowMode(); return; }
+    if (action === 'retry') { void retryFlowMode(); return; }
+    const realtime = flowOwnerMode.current === 'realtime';
+    const phase = realtime ? bridge.audioRealtimeState.phase : flowState.phase;
+    if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void retryFlowMode();
+    else if (!realtime) void flowControllerRef.current?.orb();
+    else if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
+  };
+  useEffect(() => {
+    if (!flowMode || !voiceOverlay) return;
+    const off = voiceOverlay.onAction(action => pressOverlay.current(action));
+    return () => { off(); voiceOverlay.update(null); };
+  }, [flowMode, voiceOverlay]);
+  useEffect(() => {
+    if (flowView) voiceOverlay?.update(JSON.parse(flowView) as VoiceOverlayView);
+  }, [flowView, voiceOverlay]);
+
   // The same owner spans startup, capture, speech and the relisten delay.
   // Keep a failed panel available for explicit Retry after editing settings.
   useLayoutEffect(() => {
@@ -3890,24 +3919,6 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       </div>}
       {audioGuidance && <AudioSetupGuide guidance={audioGuidance}
         onOpenSettings={() => onOpenSettingsPage('voice')} onDismiss={() => setAudioGuidance(null)} />}
-      {flowMode && (
-        <VoiceFlowPanel
-          state={flowOwnerMode.current === 'realtime' ? bridge.audioRealtimeState : flowState}
-          duplex={flowDuplex.current}
-          realtimeTurnBased={flowOwnerMode.current === 'realtime'}
-          recordedTurn={recordedTurn}
-          onOrb={() => {
-            const realtime = flowOwnerMode.current === 'realtime';
-            const phase = realtime ? bridge.audioRealtimeState.phase : flowState.phase;
-            if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void retryFlowMode();
-            else if (!realtime) void flowControllerRef.current?.orb();
-            else if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
-          }}
-          onRetry={retryFlowMode}
-          onOpenSettings={() => onOpenSettingsPage('voice')}
-          onClose={() => { void stopFlowMode(); }}
-        />
-      )}
       {!sideChat && bridge.desktop.storagePaused ? <SessionStorageNotice key={activeSessionId}
         disabled={!ready || bridge.sessionLoading || bridge.running}
         onRetry={() => bridge.sendPrompt('继续之前因磁盘空间不足而暂停的任务，沿用此会话和已有历史。')} /> : null}

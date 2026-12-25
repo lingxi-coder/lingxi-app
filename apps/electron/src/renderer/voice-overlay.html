@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'" />
+    <title>LingXi Voice</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+      body { font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; user-select: none; cursor: default; }
+      /* The margin holds the shadow; the window itself starts right below the menu bar. */
+      #panel {
+        position: absolute; inset: 8px 20px 24px; padding: 0 14px 0 82px;
+        display: flex; align-items: center; gap: 8px; border-radius: 38px; color: #f5f7ff;
+        background: radial-gradient(120px 100px at 42px 50%, rgba(40, 92, 255, .34), transparent), linear-gradient(180deg, rgba(27, 31, 50, .97), rgba(10, 12, 24, .97));
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .13), inset 0 1px 0 rgba(255, 255, 255, .12), 0 8px 18px rgba(0, 0, 0, .34);
+        opacity: 0; transform: translateY(-16px) scale(.94); transition: opacity .2s ease, transform .24s cubic-bezier(.3, 1.3, .5, 1);
+        -webkit-app-region: drag;
+      }
+      #panel.shown { opacity: 1; transform: none; }
+      button { -webkit-app-region: no-drag; border: 0; color: inherit; font: inherit; }
+      button:not(:disabled) { cursor: pointer; }
+      #orb { position: absolute; left: 0; top: 0; width: 76px; height: 76px; padding: 0; border-radius: 50%; background: none; }
+      #canvas { position: absolute; left: -3px; top: -3px; width: 82px; height: 82px; pointer-events: none; }
+      #text { flex: 1; min-width: 0; }
+      #heading { display: flex; gap: 7px; align-items: baseline; white-space: nowrap; }
+      #status { font-weight: 650; flex: none; }
+      [data-phase="failed"] #status, [data-phase="configurationRequired"] #status { color: #ffb4a8; }
+      #title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: rgba(226, 232, 255, .62); }
+      #detail { margin-top: 2px; font-size: 12px; color: rgba(232, 237, 255, .84); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+      .action { flex: none; height: 30px; min-width: 30px; padding: 0; display: grid; place-items: center; border-radius: 15px; background: rgba(255, 255, 255, .11); transition: background .15s; }
+      .action[hidden] { display: none; }
+      .action:hover { background: rgba(255, 255, 255, .22); }
+      .action svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+      #retry { padding: 0 12px; font-size: 12px; font-weight: 600; background: #2f6bff; }
+      #retry:hover { background: #4a80ff; }
+      @media (prefers-reduced-motion: reduce) { #panel { transform: none; transition: opacity .15s; } }
+    </style>
+  </head>
+  <body>
+    <div id="panel" role="group">
+      <button id="orb" type="button"><canvas id="canvas" aria-hidden="true"></canvas></button>
+      <div id="text">
+        <div id="heading"><span id="status"></span><span id="title"></span></div>
+        <div id="detail" role="status" aria-live="polite"></div>
+      </div>
+      <button id="retry" class="action" type="button" hidden></button>
+      <button id="settings" class="action" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2v4M3 10v4M8 2v6M8 12v2M13 2v2M13 8v6M1.5 8h3M6.5 10h3M11.5 6h3" /></svg></button>
+      <button id="close" class="action" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button>
+    </div>
+    <script type="module" src="./voiceOverlay/main.ts"></script>
+  </body>
+</html>

@@ -46,6 +46,7 @@ import { ScheduledTaskService } from './scheduled.js';
 import { GitService } from './git.js';
 import { app, BrowserWindow, dialog, Menu, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session as electronSession, shell, Notification, type Session } from 'electron';
 import { applicationMenuTemplate } from './applicationMenu.js';
+import { VoiceOverlay } from './voiceOverlay.js';
 import { CH_APPLICATION_MENU } from '../shared/applicationMenu.js';
 import { installDesktopUpdates } from './desktopUpdates.js';
 import { desktopUpdateManifestUrl } from '../shared/productConfig.js';
@@ -165,6 +166,7 @@ let scheduled: ScheduledTaskService | null = null;
 let git: GitService | null = null;
 let terminals: TerminalManager | null = null;
 let nativeAudio: NativeAudioManager | null = null;
+let voiceOverlay: VoiceOverlay | null = null;
 let notifier: HostNotifier | null = null;
 let inboxService: InboxService | null = null;
 /** The signed-in owner's data plane for the Agent data tools, once Teams is up. */
@@ -278,14 +280,14 @@ function rendererTarget(): { url: string; load: (window: BrowserWindow) => Promi
   return { url: pathToFileURL(file).toString(), load: (window) => window.loadFile(file) };
 }
 
-/** The hidden page of Remote Control's WebRTC window: the dev server's in development, the built file otherwise. */
-function remoteRtcPage(): (window: BrowserWindow) => Promise<void> {
+/** Another page of the app's renderer: the dev server's in development, the built file otherwise. */
+function rendererPage(name: string): (window: BrowserWindow) => Promise<void> {
   const devUrl = developmentRendererUrl();
   if (devUrl) {
-    const url = new URL('remote-rtc.html', devUrl).toString();
+    const url = new URL(name, devUrl).toString();
     return (window) => window.loadURL(url);
   }
-  const file = join(moduleDirectory, '../renderer/remote-rtc.html');
+  const file = join(moduleDirectory, '../renderer', name);
   return (window) => window.loadFile(file);
 }
 
@@ -350,8 +352,10 @@ function createWindow(): BrowserWindow | undefined {
   const releaseAudio = (): void => {
     void nativeAudio?.suspend('window hidden').catch(() => undefined);
   };
-  mainWindow.on('hide', releaseAudio);
-  mainWindow.on('minimize', releaseAudio);
+  // A conversation the overlay shows above every app goes on without this window.
+  const releaseUnseenAudio = (): void => { if (!voiceOverlay?.covers(mainWindow)) releaseAudio(); };
+  mainWindow.on('hide', releaseUnseenAudio);
+  mainWindow.on('minimize', releaseUnseenAudio);
   mainWindow.on('closed', releaseAudio);
   // Taking focus is the strongest available proof the user came back, which is
   // exactly what `idle_prompt` re-checks before firing.
@@ -564,9 +568,21 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         },
         getAudioDurationSeconds: () => settings.getPublic().audioDurationSeconds,
         getAudioConfigurationRevision: () => settings.getPublic().voiceRevision ?? 0,
-        isForeground: () => windowFocused,
+        // The overlay keeps the open microphone in sight, so its next turn may start from any app.
+        isForeground: () => windowFocused || voiceOverlay?.visible() === true,
       })
     : null;
+  voiceOverlay = new VoiceOverlay({
+    preload: join(moduleDirectory, '../preload/voiceOverlay.cjs'),
+    load: rendererPage('voice-overlay.html'),
+    isOwner: window => mainWindows.has(window),
+    present: presentMainWindow,
+    releaseAudio: () => { void nativeAudio?.suspend('voice overlay closed').catch(() => undefined); },
+  });
+  nativeAudio?.onEvent(event => { if (event.type === 'input_level') voiceOverlay?.level(event.level); });
+  // Nobody sees the overlay on a locked or sleeping computer.
+  powerMonitor.on('lock-screen', () => voiceOverlay?.stop());
+  powerMonitor.on('suspend', () => voiceOverlay?.stop());
   // Off unless the owner (or, unpackaged, LINGXI_REMOTE_CONTROL=1) turns Remote Control on for this computer.
   const remoteControlOn = (): boolean => settings.getRemoteControlEnabled() || (!app.isPackaged && process.env.LINGXI_REMOTE_CONTROL === '1');
   // The one refresher of the Codex session. Engines get only access tokens.
@@ -975,7 +991,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   host.attachAccountSkills(accountSkills);
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);
   const callPeers = new PeerHost({
-    createWindow: () => createRtcWindow({preload:join(moduleDirectory,'../preload/remoteRtc.cjs'),load:remoteRtcPage()}),
+    createWindow: () => createRtcWindow({preload:join(moduleDirectory,'../preload/remoteRtc.cjs'),load:rendererPage('remote-rtc.html')}),
   });
   host.liveVoice.bind(new VoiceExchange(teamsService,callPeers));
   app.once('will-quit',()=>callPeers.dispose());
@@ -1197,7 +1213,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     credentialBroker,
     userData,
     preload: join(moduleDirectory, '../preload/remoteRtc.cjs'),
-    loadPage: remoteRtcPage(),
+    loadPage: rendererPage('remote-rtc.html'),
     parentWindow: getMainWindow,
     diagnostics: remoteDiagnostics,
   });
@@ -1533,7 +1549,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         if (!ice) throw new Error('Invalid ICE configuration');
         const appHost = localApps;
         const peers = new PeerHost({
-          createWindow: () => createRtcWindow({ preload: join(moduleDirectory, '../preload/remoteRtc.cjs'), load: remoteRtcPage() }),
+          createWindow: () => createRtcWindow({ preload: join(moduleDirectory, '../preload/remoteRtc.cjs'), load: rendererPage('remote-rtc.html') }),
           diagnostics: remoteDiagnostics,
         });
         appHost.setRemoteRtc(new LocalAppRtc({
@@ -1660,6 +1676,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   git = null;
   const currentTerminals = terminals;
   terminals = null;
+  voiceOverlay?.dispose();
+  voiceOverlay = null;
   const currentAudio = nativeAudio;
   nativeAudio = null;
   const currentBridge = bridge;

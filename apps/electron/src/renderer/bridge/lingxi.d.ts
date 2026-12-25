@@ -300,6 +300,11 @@ export interface LingxiApi {
     onAvailable(callback: () => void): Unsubscribe;
   };
   onApplicationMenu(cb: (action: import('../../shared/applicationMenu').ApplicationMenuAction) => void): Unsubscribe;
+  /** The voice conversation shown above every app; null when it ended. */
+  voiceOverlay: {
+    update(view: import('../../shared/voiceOverlay').VoiceOverlayView | null): void;
+    onAction(callback: (action: import('../../shared/voiceOverlay').VoiceOverlayAction) => void): Unsubscribe;
+  };
   audio: NativeAudioApi;
   visualization: VisualizationApi;
   modUi: ModUiApi;

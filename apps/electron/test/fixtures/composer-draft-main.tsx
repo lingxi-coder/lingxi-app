@@ -11,6 +11,7 @@ import { tokens } from '../../src/renderer/theme/tokens';
 import { emptyRuntimeCenterState } from '../../src/renderer/bridge/runtimeCenterState';
 import { emptyConversation } from '../../src/renderer/bridge/conversation';
 import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../../src/shared/voiceOverlay';
 import type { AudioOperationDto, AudioOperationResultDto } from '@lingxi/bridge-client';
 import {
   defaultNativeAudioSnapshot,
@@ -145,7 +146,38 @@ function audioResponse(command: NativeAudioCommand): NativeAudioResponse {
   }
 }
 
-if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown } }).lingxi = {
+/** Stands in for the overlay window: shows the view it is sent and returns button presses. */
+const overlayStandIn = document.createElement('div');
+document.documentElement.append(overlayStandIn);
+let overlayAction: ((action: VoiceOverlayAction) => void) | undefined;
+const voiceOverlay = {
+  update(view: VoiceOverlayView | null) {
+    overlayStandIn.replaceChildren();
+    if (!view) return;
+    const group = document.createElement('div');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', view.label);
+    group.append(view.title, view.status, view.detail);
+    const add = (action: VoiceOverlayAction, name: string, text = '') => {
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', name);
+      button.textContent = text;
+      button.onclick = () => overlayAction?.(action);
+      group.append(button);
+    };
+    add('orb', view.orbLabel);
+    if (view.retryVisible) add('retry', view.retryLabel, view.retryLabel);
+    add('close', view.closeLabel);
+    overlayStandIn.append(group);
+  },
+  onAction(callback: (action: VoiceOverlayAction) => void) {
+    overlayAction = callback;
+    return () => { overlayAction = undefined; };
+  },
+};
+
+if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown; voiceOverlay: unknown } }).lingxi = {
+  voiceOverlay,
   audio: {
     request: async (command: NativeAudioCommand) => {
       audioRequests.push(command);

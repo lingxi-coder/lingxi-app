@@ -130,8 +130,10 @@ export function verifyDesktopPackage(root, platform, arch) {
       join(extracted, 'out', 'main', 'index.js'),
       join(extracted, 'out', 'preload', 'index.cjs'),
       join(extracted, 'out', 'preload', 'remoteRtc.cjs'),
+      join(extracted, 'out', 'preload', 'voiceOverlay.cjs'),
       join(extracted, 'out', 'renderer', 'index.html'),
       join(extracted, 'out', 'renderer', 'remote-rtc.html'),
+      join(extracted, 'out', 'renderer', 'voice-overlay.html'),
       join(extracted, 'node_modules', '@lingxi', 'bridge-client', 'dist', 'index.js'),
     ]) requirePath(path, 'runtime file');
     const runtimeMetadata = readJson(join(extracted, 'package.json'));

@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import {
   DEFAULT_VOICE_FLOW_STATE, VoiceFlowController, voiceFlowDetail,
   type VoiceFlowBridge, type VoiceFlowState,
 } from '../src/renderer/audio/flow/controller';
-import { VoiceFlowPanel } from '../src/renderer/components/voice/VoiceFlowPanel';
+import { voiceOverlayView } from '../src/renderer/components/voice/voiceOverlayView';
+import { parseVoiceOverlayView } from '../src/shared/voiceOverlay';
 import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, invalidateLanguagePreference, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
-import { Theme } from '../src/renderer/theme/ThemeContext';
-import { tokens } from '../src/renderer/theme/tokens';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { AudioOperationResultDto } from '@lingxi/bridge-client';
-
-(globalThis as { React?: typeof React }).React = React;
 
 async function withLocale(body: (select: (locale: DesktopLocale) => void) => void | Promise<void>): Promise<void> {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -29,22 +24,17 @@ async function withLocale(body: (select: (locale: DesktopLocale) => void) => voi
   }
 }
 
-function escaped(text: string): string {
-  return renderToStaticMarkup(React.createElement(React.Fragment, null, text));
-}
-
-test('Flow panel translates controls and saved status for all five languages without replacing raw content', async () => {
+test('Flow overlay translates controls and saved status for all five languages without replacing raw content', async () => {
   await withLocale(select => {
     for (const locale of DESKTOP_LOCALES) {
       select(locale);
-      const render = (state: VoiceFlowState) => renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) },
-        React.createElement(VoiceFlowPanel, { state, onOrb() {}, onRetry() {}, onOpenSettings() {}, onClose() {} })));
+      const render = (state: VoiceFlowState) => Object.values(parseVoiceOverlayView(voiceOverlayView({ state }))).join('\n');
       const html = render(DEFAULT_VOICE_FLOW_STATE);
       for (const key of ['voice_flow_mode_label', 'desktop_flow_idle', 'desktop_flow_orb_start', 'audio_guide_settings', 'voice_close_flow_mode_a11y']) {
-        assert.ok(html.includes(escaped(translate(key, locale))), `${locale}: ${key}`);
+        assert.ok(html.includes(translate(key, locale)), `${locale}: ${key}`);
       }
       const raw = 'User transcript: 心流模式 %1$s <untouched>';
-      assert.ok(render({ phase: 'thinking', detail: raw, generation: 1 }).includes(escaped(raw)), locale);
+      assert.ok(render({ phase: 'thinking', detail: raw, generation: 1 }).includes(raw), locale);
       assert.equal(voiceFlowDetail({ ...DEFAULT_VOICE_FLOW_STATE, detail: raw }), raw, 'external adapters can replace the default detail');
       assert.doesNotMatch(html, /desktop_flow_|voice_flow_mode_label|audio_guide_settings/);
     }

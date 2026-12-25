@@ -12,7 +12,8 @@ import { BotStore } from '../src/main/bots/store.js';
  */
 export function botFixture(t: { after(fn: () => void): void }, options: { ids?: boolean } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-bots-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A connector may still be writing when its test ends, and then the folder is not empty.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const home = join(root, 'home');
   const defaultConfigHome = join(home, '.lingxi');
   const defaultWorkspaceRoot = join(home, '.lingxi-workspaces');

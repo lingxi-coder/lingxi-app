@@ -128,7 +128,8 @@ export async function runPackagedSidecarSmoke(root, platform, arch) {
     assert.deepEqual(plaintextCredentials, [], 'packaged keyless smoke must not create plaintext credentials');
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    rmSync(tempRoot, { recursive: true, force: true });
+    // Windows can keep the files of a program that has just ended in use for a moment.
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

@@ -65,6 +65,10 @@ async function main() {
     await waitForFixture(wc, `document.querySelector('.image-viewer-image')?.naturalWidth === 1600`);
     await key('Escape');
     await waitForFixture(wc, `!document.querySelector('.image-viewer')`);
+    // Remember the callback of the viewer's observer, to repeat its report below.
+    await run(`window.ResizeObserver = class extends window.ResizeObserver {
+      constructor(callback) { super(callback); window.__reportSize = () => callback([], this); }
+    }; true`);
     await open('portrait'); await delay(180);
     const desktop = await inspect(); await screenshot('portrait-desktop');
     for (let n = 0; n < 8; n++) await key('Tab');
@@ -99,7 +103,10 @@ async function main() {
     await waitForFixture(wc, "document.querySelector('.image-viewer-viewport').dataset.dragging === 'false'");
     const afterPan = await inspect();
     await run(`document.querySelector('.image-viewer-viewport').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 720, clientY: 420, deltaY: -100 }))`);
-    await delay(50); const wheelZoomed = (await inspect()).width > afterPan.width;
+    await delay(50); const wheelZoom = await inspect(), wheelZoomed = wheelZoom.width > afterPan.width;
+    // On a slow display the first report comes after the first zoom.
+    await run('window.__reportSize()'); await delay(50);
+    const zoomKept = (await inspect()).width === wheelZoom.width;
     await key('0');
     const clickSave = async () => {
       await run(`document.querySelector('.image-viewer-actions button').click()`);
@@ -148,7 +155,7 @@ async function main() {
     const errorShown = await run(`!!document.querySelector('.image-viewer [role="alert"]') && document.querySelector('.image-viewer-zoom button').disabled`);
     await key('Escape');
     const errorClosed = errorShown && await run(`!document.querySelector('.image-viewer')`);
-    console.log(JSON.stringify({ desktop, zoomed, afterPan, wheelZoomed, buttonsZoomed, doubleClickZoomed, focusTrapped, focusRestored, narrow, landscape, resized, downloaded, cancelled, saveError, savedOriginal, backdropClosed, buttonClosed, errorClosed, reducedMotion, backgroundScrollRestored }));
+    console.log(JSON.stringify({ desktop, zoomed, afterPan, wheelZoomed, zoomKept, buttonsZoomed, doubleClickZoomed, focusTrapped, focusRestored, narrow, landscape, resized, downloaded, cancelled, saveError, savedOriginal, backdropClosed, buttonClosed, errorClosed, reducedMotion, backgroundScrollRestored }));
   } finally { window.destroy(); }
 }
 main().then(() => app.exit(0), (error) => { console.error(error); app.exit(1); });

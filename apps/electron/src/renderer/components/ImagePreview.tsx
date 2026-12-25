@@ -124,8 +124,14 @@ function ImageViewer({ source, sessionId, alt, onClose }: { source: string; sess
 
   useLayoutEffect(() => {
     const element = viewport.current!;
+    let width = -1, height = -1;
     const resize = () => {
-      setBounds({ width: element.clientWidth, height: element.clientHeight });
+      // The observer also reports once without a new size. On a slow display that
+      // comes after the first zoom, which must stay.
+      if (element.clientWidth === width && element.clientHeight === height) return;
+      width = element.clientWidth;
+      height = element.clientHeight;
+      setBounds({ width, height });
       setView(FIT);
     };
     resize();

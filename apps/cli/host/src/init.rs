@@ -1467,9 +1467,10 @@ fn bind_tui_permission_gate(gate: &tui::permission_gate::TuiPermissionGate, runt
     });
     if let Some(policy_gate) = &runtime.enforcing_permission_gate {
         let policy_gate = Arc::downgrade(policy_gate);
+        let cwd = runtime.session_cwd.clone();
         gate.set_policy_rule_authority(Arc::new(move |name, input| {
             policy_gate.upgrade().is_none_or(|gate| {
-                gate.check_noninteractive_with_allow_rules(name, input, &[])
+                gate.check_noninteractive_with_allow_rules(name, input, &[], &cwd.cwd())
                     .is_some()
             })
         }));

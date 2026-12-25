@@ -276,6 +276,10 @@ function holdFrameResult(frame: UiClientFrameDto): Promise<UiClientFrameDto> {
   return new Promise((resolve) => heldFrameOperationReleases.push(() => resolve(frame)));
 }
 
+async function animationFrames(count: number): Promise<void> {
+  for (let left = count; left > 0; left -= 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
 const host: ModUiClientHostApi = {
   async control<T extends NativeUiControlRequest>(session: string, request: T): Promise<UiControlCallResultDto<NativeUiControlResponseFor<T>>> {
     if (session !== sessionId && session !== lateSessionId && session !== rapidSessionId) throw new Error('unexpected session');
@@ -352,6 +356,9 @@ const host: ModUiClientHostApi = {
       }
       return { handled, renderRevision: request.render_revision } as UiClientOperationResponseFor<T>;
     }
+    // The first measurement of a Client starts a mount again that is already running. Answer after the page has
+    // measured this drawing, so that every Client is mounted once, however slow the machine is.
+    if (request.type === 'draw_commit') await animationFrames(2);
     if (request.type === 'draw_commit' || request.type === 'draw_unmount' || request.type === 'unmount') {
       call.returnedRevision = request.render_revision;
       call.handled = true;
@@ -494,6 +501,11 @@ const host: ModUiClientHostApi = {
   onInvalidate(listener) { invalidationListeners.add(listener); return () => invalidationListeners.delete(listener); },
 };
 
+/** A parent renders once more whenever its size changes. Here it keeps its size, also without scroll bars. */
+function FixedSurface({ children }: { children: React.ReactNode }) {
+  return <div style={{ display: 'grid', gridTemplateRows: '320px', overflow: 'hidden' }}>{children}</div>;
+}
+
 function Fixture() {
   const [enabled, updateEnabled] = React.useState(true);
   setEnabled = updateEnabled;
@@ -518,7 +530,7 @@ function Fixture() {
   }, []);
   return <Theme.Provider value={tokens(false)}>
     <main className="desktop-main" style={{ width: 720, height: 480, padding: 12 }}>
-      {identityClientsAttached && enabled && <ModUiSurfaceClientIdProvider clientId={primaryClientId}><ModUiAbovePrompt
+      {identityClientsAttached && enabled && <FixedSurface><ModUiSurfaceClientIdProvider clientId={primaryClientId}><ModUiAbovePrompt
         sessionId={sessionId}
         host={host}
         engineFallback={({ ref, requestProps, responseProps }) => (
@@ -528,13 +540,13 @@ function Fixture() {
             className="fixture-engine-fallback"
           >{typeof responseProps.engineLabel === 'string' ? responseProps.engineLabel : 'Original engine row'}</div>
         )}
-      /></ModUiSurfaceClientIdProvider>}
+      /></ModUiSurfaceClientIdProvider></FixedSurface>}
       {identityClientsAttached && <div style={{ display: 'none' }}><ModUiSurfaceClientIdProvider clientId={probeClientId}>
         <ModUiParentSite sessionId={sessionId} host={host} surface="desktop" component="InfoNotice"
           instanceId="identity-probe-client-two" props={identityProbeProps} viewport={identityProbeViewport} />
       </ModUiSurfaceClientIdProvider></div>}
-      {rapidEnabled && <ModUiParentSite sessionId={rapidSessionId} host={host} surface="desktop" component="AbovePrompt"
-        instanceId="rapid-input-site" props={{}} />}
+      {rapidEnabled && <FixedSurface><ModUiParentSite sessionId={rapidSessionId} host={host} surface="desktop" component="AbovePrompt"
+        instanceId="rapid-input-site" props={{}} /></FixedSurface>}
       <div style={{ display: 'none' }}>{lateEnabled && <ModUiAbovePrompt sessionId={lateSessionId} host={host} />}</div>
       <BetaComposer bridge={composerBridge} ready={false} onOpenSettings={() => undefined} onOpenSettingsPage={() => undefined}
         onSetTheme={() => undefined} onOpenProviderSettings={() => undefined} />

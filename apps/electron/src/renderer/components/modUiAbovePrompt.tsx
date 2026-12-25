@@ -499,7 +499,8 @@ function ModUiParentSiteRuntime({
     let lastGrid = '';
     let scheduled = 0;
     const updateViewport = () => {
-      if (!active) return;
+      // A surface that has left the page would measure the window and render once more.
+      if (!active || !root.isConnected) return;
       const grid = measureGrid(root, true);
       const nextViewport = viewport ?? grid;
       if (!nextViewport) return;

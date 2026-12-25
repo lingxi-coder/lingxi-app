@@ -18,6 +18,23 @@ async function main() {
     await configureFixtureWindow(window);
     const documentFocusedAfterActivation = await window.webContents.executeJavaScript('document.hasFocus()');
     const run = (script) => window.webContents.executeJavaScript(script);
+    // Every step starts when the page has stopped talking to the host. A step that overlaps the drawing before it can
+    // lose a click, and whether it overlaps depends on the speed of the machine.
+    const act = async (script) => {
+      await run(`new Promise((resolve) => {
+        const { calls } = window.__modUiClientFixture;
+        let seen = -1;
+        let quiet = 0;
+        const frame = () => {
+          quiet = calls.length === seen ? quiet + 1 : 0;
+          seen = calls.length;
+          if (quiet === 4) resolve();
+          else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      })`);
+      return run(script);
+    };
     const wait = async (expression) => {
       const deadline = Date.now() + 8_000;
       while (Date.now() < deadline) {
@@ -51,22 +68,22 @@ async function main() {
       && document.querySelector('.fixture-engine-fallback')?.textContent === 'Response engine row'
       && document.querySelector('.fixture-engine-fallback')?.getAttribute('data-engine-ref') === '0'`);
 
-    await run(`document.querySelector('.mod-ui-parent-button').click()`);
+    await act(`document.querySelector('.mod-ui-parent-button').click()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_press' && call.request.key === 'parent-run')`);
     const parentButtonRequest = await run(`(() => window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_press' && call.request.key === 'parent-run').at(-1)?.request)()`);
 
-    await run(`(() => {
+    await act(`(() => {
       const input = document.querySelector('.mod-ui-parent-input input');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'parent-typed');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_input' && call.request.kind === 'change' && call.request.value === 'parent-typed')`);
     const parentInputChangeRequest = await run(`(() => window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_input' && call.request.kind === 'change').at(-1)?.request)()`);
-    await run(`document.querySelector('.mod-ui-parent-input').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
+    await act(`document.querySelector('.mod-ui-parent-input').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_input' && call.request.kind === 'submit' && call.request.value === 'parent-typed')`);
     const parentInputSubmitRequest = await run(`(() => window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_input' && call.request.kind === 'submit').at(-1)?.request)()`);
 
-    await run(`(() => {
+    await act(`(() => {
       const select = document.querySelector('.mod-ui-parent-select-label select');
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'week');
       select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -74,7 +91,7 @@ async function main() {
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_select' && call.request.key === 'parent-period' && call.request.value === 'week')`);
     const parentSelectRequest = await run(`(() => window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_select').at(-1)?.request)()`);
 
-    await run(`document.querySelector('.mod-ui-parent-markdown a[href]')?.click()`);
+    await act(`document.querySelector('.mod-ui-parent-markdown a[href]')?.click()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_press' && call.request.key === 'parent-markdown')`);
     const parentMarkdownRequest = await run(`(() => window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_press' && call.request.key === 'parent-markdown').at(-1)?.request)()`);
     const parentControlRequestsMatchNativeBodies = await run(`(() => {
@@ -126,7 +143,7 @@ async function main() {
     await run(`window.__modUiClientFixture.releaseHeldFrameOperations()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'resize' && call.request.runtimeId === 'runtime-status')`);
 
-    await run(`(() => {
+    await act(`(() => {
       const button = document.querySelector('.mod-ui-client-button');
       window.__modUiClientFixture.clickReachedTarget = false;
       button.addEventListener('click', (event) => {
@@ -138,7 +155,7 @@ async function main() {
     const buttonPressHandled = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_client_press' && call.request.event.type === 'press').length === 1`);
     const buttonUsesCurrentHandle = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 17 && !('event' in call.request)).length === 1`);
 
-    await run(`(() => {
+    await act(`(() => {
       const input = document.querySelector('.mod-ui-client-input');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'typed');
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -146,14 +163,14 @@ async function main() {
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 18 && call.request.event?.kind === 'change' && call.request.event?.value === 'normalized-input')`);
     const inputUsesHookReachedValue = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 18 && call.request.event?.kind === 'change' && call.request.event?.value === 'normalized-input').length === 1`);
 
-    await run(`(() => {
+    await act(`(() => {
       document.querySelector('.mod-ui-client-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     })()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 18 && call.request.event?.kind === 'submit' && call.request.event?.value === 'normalized-submitted-input')`);
     const inputSubmitUsesHookReachedValue = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 18 && call.request.event?.kind === 'submit' && call.request.event?.value === 'normalized-submitted-input').length === 1`);
     const inputRunHeldEvents = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 18).map((call) => call.request.event)`);
 
-    await run(`(() => {
+    await act(`(() => {
       const select = document.querySelector('.mod-ui-client-select');
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'week');
       select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -185,12 +202,12 @@ async function main() {
     const markdownLinksDoNotDispatchClientCallbacks = await run(`!window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_client_press' && (call.request.element === 'docs' || call.request.element === 'open-links'))
       && !window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'runHeld' && (call.request.handle === 20 || call.request.handle === 21))`);
 
-    await run(`window.__modUiClientFixture.ignoreNextRunAsStale(); document.querySelector('.mod-ui-client-button').click()`);
+    await act(`window.__modUiClientFixture.ignoreNextRunAsStale(); document.querySelector('.mod-ui-client-button').click()`);
     await wait(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'operation' && call.request.type === 'runHeld' && call.request.handle === 17).length === 2`);
     await delay(80);
     const staleOperationIgnoredWithoutFault = await run(`!document.querySelector('.mod-ui-client-fallback') && window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_client_fault').length === 0`);
 
-    await run(`window.__modUiClientFixture.holdNextFrameOperation(); window.__modUiClientFixture.updateParentProps('Updated from props')`);
+    await act(`window.__modUiClientFixture.holdNextFrameOperation(); window.__modUiClientFixture.updateParentProps('Updated from props')`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'setProps' && call.request.props.title === 'Updated from props')`);
     await run(`window.__modUiClientFixture.emitNewerAsyncFrame()`);
     await wait(`document.querySelector('.mod-ui-client-surface')?.textContent.includes('Newest asynchronous frame')`);
@@ -203,7 +220,7 @@ async function main() {
     await delay(80);
     const staleFrameIgnored = await run(`!document.querySelector('.mod-ui-client-surface')?.textContent.includes('Stale revision frame') && !document.querySelector('.mod-ui-client-surface')?.textContent.includes('Old session frame')`);
 
-    await run(`window.__modUiClientFixture.failNextRunInWorker(); document.querySelector('.mod-ui-client-button').click()`);
+    await act(`window.__modUiClientFixture.failNextRunInWorker(); document.querySelector('.mod-ui-client-button').click()`);
     await wait(`document.querySelector('.mod-ui-client-fallback') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.workerFault === true && call.request.type === 'runHeld' && call.request.handle === 17 && call.request.runtimeId === 'runtime-status')`);
     // A failure is local to this Client. Force the sibling to resize after the
     // fault so its valid operation cannot be mistaken for a failed-runtime call.
@@ -245,7 +262,7 @@ async function main() {
     })()`);
 
     const statusMountCountBeforeOrdinaryRevision = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'operation' && call.request.type === 'mount' && call.request.client === 'status').length`);
-    await run(`window.__modUiClientFixture.updateParentProps('Ordinary revision with failed environment')`);
+    await act(`window.__modUiClientFixture.updateParentProps('Ordinary revision with failed environment')`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.sessionId === 'mod-ui-client-fixture-session' && call.request.subtype === 'ui_render' && call.request.component === 'AbovePrompt' && call.returnedRevision === 3)`);
     await delay(80);
     const workerFaultNotClearedByParentRevision = await run(`(() => {
@@ -260,12 +277,12 @@ async function main() {
         && sameRuntimeCalls.length === 0;
     })()`);
 
-    await run(`window.__modUiClientFixture.reloadStatusPluginEnvironment()`);
+    await act(`window.__modUiClientFixture.reloadStatusPluginEnvironment()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'mount' && call.returnedRuntimeId === 'runtime-status-epoch-2')`);
     await wait(`document.querySelector('.mod-ui-client-surface')?.textContent.includes('Recovered after environment remount')`);
     const workerFaultRecoveredFromEnvironmentRemount = await run(`!document.querySelector('.mod-ui-client-fallback') && document.querySelector('.mod-ui-client-surface')?.textContent.includes('Recovered after environment remount') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'mount' && call.returnedRuntimeId === 'runtime-status-epoch-2')`);
 
-    await run(`window.__modUiClientFixture.emitAsyncWorkerFault()`);
+    await act(`window.__modUiClientFixture.emitAsyncWorkerFault()`);
     await wait(`document.querySelector('.mod-ui-client-fallback') !== null`);
     await run(`window.__modUiClientFixture.emitHighSequenceFrameForFailedRuntime('runtime-status-epoch-2')`);
     await delay(80);
@@ -282,18 +299,18 @@ async function main() {
         && calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_client_fault').length === 0;
     })()`);
 
-    await run(`window.__modUiClientFixture.reloadStatusPluginEnvironment()`);
+    await act(`window.__modUiClientFixture.reloadStatusPluginEnvironment()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'mount' && call.returnedRuntimeId === 'runtime-status-epoch-3')`);
     await wait(`document.querySelector('.mod-ui-client-surface')?.textContent.includes('Recovered after environment remount')`);
 
-    await run(`window.__modUiClientFixture.enableAsyncFaultClient()`);
+    await act(`window.__modUiClientFixture.enableAsyncFaultClient()`);
     await wait(`document.querySelector('[data-client="async-fault"] .mod-ui-client-fallback') !== null`);
     const bufferedAsyncWorkerFaultIsLeafLocal = await run(`document.querySelector('[data-client="async-fault"] .mod-ui-client-fallback') !== null
       && document.querySelector('[data-client="status"] .mod-ui-client-fallback') === null
       && document.querySelector('[data-client="sibling"]')?.textContent.includes('Sibling Alive')
       && !document.querySelector('[data-client="async-fault"] .mod-ui-client-surface')?.textContent.includes('Buffered pre-fault frame')
       && window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_client_fault').length === 0`);
-    await run(`window.__modUiClientFixture.disableAsyncFaultClient()`);
+    await act(`window.__modUiClientFixture.disableAsyncFaultClient()`);
     await wait(`!document.querySelector('[data-client="async-fault"]') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'unmount' && call.request.runtimeId === 'runtime-async-fault')`);
     const statusReadyAfterAsyncClientRemovalExpression = `(() => {
       const calls = window.__modUiClientFixture.calls;
@@ -337,7 +354,7 @@ async function main() {
     const statusReadyAfterAsyncClientRemoval = await run(statusReadyAfterAsyncClientRemovalExpression);
     const statusReadinessTimeline = await run(statusReadinessTimelineExpression);
 
-    await run(`window.__modUiClientFixture.rejectNextRunAtAdapter(); document.querySelector('.mod-ui-client-button').click()`);
+    await act(`window.__modUiClientFixture.rejectNextRunAtAdapter(); document.querySelector('.mod-ui-client-button').click()`);
     try {
       await wait(`document.querySelector('.mod-ui-client-fallback') && window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.request.subtype === 'ui_client_fault' && call.request.phase === 'run')`);
     } catch (error) {
@@ -347,40 +364,40 @@ async function main() {
     const adapterFaultReportedAsRun = await run(`window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_client_fault' && call.request.phase === 'run' && call.request.client === 'status').length === 1`);
     const faultLeavesSiblingVisible = await run(`Boolean(document.querySelector('[data-client="sibling"]')) && document.querySelector('[data-client="sibling"]').textContent.includes('Sibling Alive')`);
     const adapterRunFaultSurvivedPassiveFrames = await run(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') !== null`);
-    await run(`window.__modUiClientFixture.rerenderParentWithoutClientChange()`);
+    await act(`window.__modUiClientFixture.rerenderParentWithoutClientChange()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.sessionId === 'mod-ui-client-fixture-session' && call.request.subtype === 'ui_render' && call.request.component === 'AbovePrompt' && call.returnedRevision === 8)`);
     const adapterRunFaultSurvivedNewRevisionSameIdentity = await run(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') !== null`);
-    await run(`window.__modUiClientFixture.updateParentProps('Changed props after run fault')`);
+    await act(`window.__modUiClientFixture.updateParentProps('Changed props after run fault')`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.sessionId === 'mod-ui-client-fixture-session' && call.request.subtype === 'ui_render' && call.request.component === 'AbovePrompt' && call.returnedRevision === 9)`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'setProps' && call.request.props.title === 'Changed props after run fault')`);
     const adapterRunFaultSurvivedSameIdentityPropsUpdate = await run(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') !== null`);
 
     const statusRuntimeBeforeStateChange = await run(`window.__modUiClientFixture.debugSnapshot().currentStatusRuntimeId`);
-    await run(`window.__modUiClientFixture.advanceClientStateToken()`);
+    await act(`window.__modUiClientFixture.advanceClientStateToken()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'control' && call.sessionId === 'mod-ui-client-fixture-session' && call.request.subtype === 'ui_render' && call.request.component === 'AbovePrompt' && call.returnedRevision === 10)`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'render' && call.request.runtimeId === '${statusRuntimeBeforeStateChange}' && call.request.render_revision === 10)`);
     await wait(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') === null && document.querySelector('[data-client="status"] .mod-ui-client-surface') !== null`);
     const adapterRunFaultRecoveredAfterStateTokenChange = await run(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') === null && window.__modUiClientFixture.debugSnapshot().currentStatusRuntimeId === '${statusRuntimeBeforeStateChange}' && !window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'mount' && call.request.client === 'status' && call.returnedRevision === 10)`);
 
-    await run(`window.__modUiClientFixture.rejectNextRunAtAdapter(); document.querySelector('[data-client="status"] .mod-ui-client-button').click()`);
+    await act(`window.__modUiClientFixture.rejectNextRunAtAdapter(); document.querySelector('[data-client="status"] .mod-ui-client-button').click()`);
     await wait(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') !== null && window.__modUiClientFixture.calls.filter((call) => call.kind === 'control' && call.request.subtype === 'ui_client_fault' && call.request.phase === 'run' && call.request.client === 'status').length === 2`);
 
-    await run(`window.__modUiClientFixture.unloadStatusPlugin()`);
+    await act(`window.__modUiClientFixture.unloadStatusPlugin()`);
     await wait(`!document.querySelector('.mod-ui-client-instance[data-client="status"]') && document.querySelector('[data-client="sibling"]')?.textContent.includes('Sibling Alive') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'unmount' && call.request.runtimeId === 'runtime-status-epoch-3')`);
-    await run(`window.__modUiClientFixture.loadStatusPlugin()`);
+    await act(`window.__modUiClientFixture.loadStatusPlugin()`);
     await wait(`window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'mount' && call.returnedRuntimeId === 'runtime-status-epoch-3-mount-2')`);
     await wait(`document.querySelector('[data-client="status"] .mod-ui-client-surface')?.textContent.includes('Recovered after environment remount')`);
     const adapterRunFaultRecoveredAfterClientRemount = await run(`document.querySelector('[data-client="status"] .mod-ui-client-fallback') === null && document.querySelector('[data-client="status"] .mod-ui-client-surface')?.textContent.includes('Recovered after environment remount')`);
 
-    await run(`window.__modUiClientFixture.unloadStatusPlugin()`);
+    await act(`window.__modUiClientFixture.unloadStatusPlugin()`);
     await wait(`!document.querySelector('.mod-ui-client-instance[data-client="status"]') && document.querySelector('[data-client="sibling"]')?.textContent.includes('Sibling Alive') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'unmount' && call.request.runtimeId === 'runtime-status-epoch-3-mount-2')`);
     const pluginUnloadInvalidationRendered = await run(`!document.querySelector('.mod-ui-client-instance[data-client="status"]') && Boolean(document.querySelector('[data-client="sibling"]')) && document.querySelector('[data-client="sibling"]').textContent.includes('Sibling Alive') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'unmount' && call.request.runtimeId === 'runtime-status-epoch-3-mount-2')`);
 
-    await run(`window.__modUiClientFixture.showNoMods()`);
+    await act(`window.__modUiClientFixture.showNoMods()`);
     await wait(`!document.querySelector('.mod-ui-client-instance') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'draw_unmount')`);
     const emptyNoHostIsQuietAndCleansUp = await run(`!document.querySelector('.mod-ui-client-fallback') && !document.querySelector('.mod-ui-client-instance') && window.__modUiClientFixture.calls.some((call) => call.kind === 'operation' && call.request.type === 'draw_unmount')`);
 
-    await run(`window.__modUiClientFixture.disable()`);
+    await act(`window.__modUiClientFixture.disable()`);
     await wait(`!document.querySelector('.mod-ui-above-prompt')`);
     await delay(80);
     const runtimeLifecycleSnapshot = await run(`(() => {

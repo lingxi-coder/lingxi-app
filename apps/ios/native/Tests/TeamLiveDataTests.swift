@@ -175,3 +175,37 @@ final class TeamLiveDataTests: XCTestCase {
         XCTAssertEqual(Set(cases.map { $0.1.messageKey }).count, 7)
     }
 }
+
+final class TeamDatasetWriteTargetTests: XCTestCase {
+    func testCurrentSchemaIsUsedWithoutRewritingHistoricalReferenceOrRevision() throws {
+        let historical = DatasetResourceRef.record(dataset: "orders", record: "one", revision: 7, schemaVersion: 1)
+        let target = try TeamDatasetWriteTarget(reference: historical,
+                                                activeSchemaVersion: TeamDatasetWriteTarget.activeVersion(2), partition: "north")
+        let value: [String: Any] = ["qty": 9, "tag": "pending"]
+        let command = target.command(value)
+        XCTAssertEqual(target.reference, historical)
+        XCTAssertEqual(command["action"] as? String, "put")
+        XCTAssertEqual(command["record"] as? String, "one")
+        XCTAssertEqual(command["partition"] as? String, "north")
+        XCTAssertEqual(command["expectedRevision"] as? Int64, 7)
+        XCTAssertEqual(command["schemaVersion"] as? Int64, 2)
+        let expectedValue: [String: AnyHashable] = ["qty": 9, "tag": "pending"]
+        XCTAssertEqual(command["value"] as? [String: AnyHashable], expectedValue)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: command, options: [.sortedKeys]),
+                       try JSONSerialization.data(withJSONObject: target.command(value), options: [.sortedKeys]))
+        let unchanged = try TeamDatasetWriteTarget(reference: historical, activeSchemaVersion: 1, partition: "north")
+        XCTAssertEqual(unchanged.command(value)["schemaVersion"] as? Int64, 1)
+    }
+
+    func testMalformedActiveSchemaAndRowNewerThanDescribeFailClosed() throws {
+        for invalid: Any? in [nil, NSNull(), true, "2", 2.5, 0, -1, Int64(9_007_199_254_740_992)] {
+            XCTAssertThrowsError(try TeamDatasetWriteTarget.activeVersion(invalid)) {
+                XCTAssertEqual(($0 as? TeamMessageFailure)?.code, "INVALID_DATA")
+            }
+        }
+        let newer = DatasetResourceRef.record(dataset: "orders", record: "one", revision: 8, schemaVersion: 3)
+        XCTAssertThrowsError(try TeamDatasetWriteTarget(reference: newer, activeSchemaVersion: 2, partition: "north")) {
+            XCTAssertEqual(($0 as? TeamMessageFailure)?.code, "DATA_CONFLICT")
+        }
+    }
+}

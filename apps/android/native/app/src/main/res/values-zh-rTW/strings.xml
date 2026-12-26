@@ -2830,10 +2830,10 @@
     <string name="provider_account_remote_oauth_hint">請在執行請求的主機上新增或重新連線 OAuth 帳號。</string>
     <string name="provider_accounts_read_failed">無法讀取帳號狀態，請重新整理或重新連線主機。</string>
     <string name="provider_account_last_selected">最近一次呼叫使用此帳號</string>
-    <string name="provider_account_usage_hours">%1$s 小時</string>
+    <string name="provider_account_usage_hours_fmt">%1$s 小時</string>
     <string name="provider_account_usage_week">每週</string>
-    <string name="provider_account_usage_used">已用 %1$s</string>
-    <string name="provider_account_usage_reset">%1$s 重設</string>
+    <string name="provider_account_usage_used_fmt">已使用 %1$s</string>
+    <string name="provider_account_usage_reset_fmt">%1$s 重設</string>
     <string name="provider_account_usage_unavailable">暫時無法取得額度</string>
     <string name="provider_account_auth_invalid">授權已過期或無效</string>
     <string name="provider_account_key_invalid">API Key 無效或已過期</string>

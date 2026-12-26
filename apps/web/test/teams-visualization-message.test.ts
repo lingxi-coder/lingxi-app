@@ -240,7 +240,7 @@ scenario('inserts are host-owned, never automatic or duplicated, and an ambiguou
   assert.equal(tree.root.findAllByType('dialog').length, 0);
   assert.match(textOf(tree.root), /18/u);
   assert.equal(pending.length, 1);
-  await assert.rejects(send('patch', 1, { record: 'lunch', changes: { amount: 35 } }), /DATA_BUSY/u);
+  await assert.rejects(send('patch', 1, { record: 'lunch', changes: { amount: 35 }, expectedRevision: 1 }), /DATA_BUSY/u);
   await act(() => click('Save', false));
   assert.equal(pending.length, 1);
   await act(() => { click('Save'); click('Save'); });
@@ -274,18 +274,18 @@ scenario('patch conflicts re-read the row and keep its draft until the next expl
   assert.deepEqual(await result, { revision: 4 });
 });
 
-scenario('read-only bindings, older servers, disabled local actions and cancelled drafts cannot submit', async context => {
+scenario('read-only bindings, disabled local actions and cancelled drafts cannot submit', async context => {
   const { pending, send, click, tree } = await mountCard(context, false, 'edit');
-  for (const changes of [{ canInsert: undefined }, { access: 'live' }, { access: 'live', requiresLocalApp: true }]) {
+  for (const changes of [{ access: 'live' }, { access: 'live', requiresLocalApp: true }]) {
     const denied = assert.rejects(send('insert', 1, { changes: { amount: 18 } }), /DATA_READ_ONLY/u);
     await act(async () => { pending.at(-1)!.deliver({ ...editable(1, 32), ...changes }); await denied; });
   }
   assert.match(textOf(tree.root), /local app/u);
-  const cancelled = assert.rejects(send('patch', 1, { record: 'lunch', changes: { amount: 35 } }), /DATA_CANCELLED/u);
+  const cancelled = assert.rejects(send('patch', 1, { record: 'lunch', changes: { amount: 35 }, expectedRevision: 1 }), /DATA_CANCELLED/u);
   await act(async () => pending.at(-1)!.deliver(editable(1, 32)));
   await act(() => click('Cancel'));
   await cancelled;
-  assert.deepEqual(pending.map(p => p.action), ['read', 'read', 'read', 'read']);
+  assert.deepEqual(pending.map(p => p.action), ['read', 'read', 'read']);
 });
 
 scenario('revoking the exact grant immediately clears its visible frame and rejects an open draft without writing', async context => {

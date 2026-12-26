@@ -20,7 +20,7 @@ const schema = { type: 'object', additionalProperties: false, properties: {
 test('the first card embeds only typed field metadata and escapes script termination', () => {
   const hostile = '</script><script>throw 1</script>';
   const { bytes, manifest } = datasetCardPackage('Expenses', { ...schema, records: ['private-record'],
-    properties: { item: { type: 'string', title: hostile, enum: ['private-option'] } },
+    properties: { item: { type: 'string', title: hostile, enum: ['private-option'] } }, required: ['item'],
   }, hostile);
   assert.equal(manifest.htmlBytes, bytes.length);
   assert.deepEqual(manifest.parts, [hash(bytes)]);
@@ -33,7 +33,7 @@ test('the first card embeds only typed field metadata and escapes script termina
     datasetCardPackage('Expenses', { ...schema, properties: { amount: schema.properties.amount, item: schema.properties.item } }, 'default'));
 });
 
-for (const native of [true, false]) test('generated table uses ' + (native ? 'one host form' : 'the optional-field fallback') + ' and follows totals and access', async t => {
+test('generated table opens the host form and follows current totals and access', async t => {
   const guest = new URL('../../../resources/team-visualization/guest.js', import.meta.url);
   const requireGuest = createRequire(guest);
   let build;
@@ -44,7 +44,7 @@ for (const native of [true, false]) test('generated table uses ' + (native ? 'on
   }
   const script = (await build({ entryPoints: [fileURLToPath(guest)], bundle: true, write: false,
     platform: 'browser', format: 'iife' })).outputFiles[0].text;
-  const html = datasetCardPackage('Expenses', native ? schema : { ...schema, required: ['item'] }, 'default').bytes.toString();
+  const html = datasetCardPackage('Expenses', schema, 'default').bytes.toString();
   const requests = [];
   const env = { atob, btoa, __lingxiEmit: value => requests.push(JSON.parse(value)), __lingxiSchedule() {}, __lingxiCancel() {} };
   runInNewContext(script, env);
@@ -63,23 +63,11 @@ for (const native of [true, false]) test('generated table uses ' + (native ? 'on
   await reply(page(32));
   assert.equal(total(), 'Total 32');
   click('Add');
-  const [amount, item] = document.querySelectorAll('section input');
-  if (native) {
-    assert.equal(amount, undefined);
-    assert.equal(requests.at(-1).action, 'form');
-    assert.deepEqual(requests.at(-1).changes, { partition: 'default' });
-  } else {
-    amount.value = '18';
-    item.value = 'Coffee';
-    assert.equal(requests.length, 1);
-    click('Review');
-    assert.equal(requests.at(-1).action, 'insert');
-    assert.deepEqual(requests.at(-1).changes, { partition: 'default', changes: { item: 'Coffee', amount: 18 } });
-  }
+  assert.equal(requests.at(-1).action, 'form');
+  assert.deepEqual(requests.at(-1).changes, { partition: 'default' });
   surface.result({ id: requests.at(-1).id, error: 'DATA_CANCELLED' });
   await tick();
-  if (!native) assert.equal(item.value, 'Coffee');
-  click(native ? 'Add' : 'Review');
+  click('Add');
   await reply({ reference: { record: 'coffee', revision: 1 } });
   assert.equal(requests.at(-1).action, 'read');
   await reply(page(32, 18));
@@ -88,15 +76,8 @@ for (const native of [true, false]) test('generated table uses ' + (native ? 'on
   update(page(35, 18));
   assert.equal(total(), 'Total 53');
   [...document.querySelectorAll('tbody button')].at(-1).click();
-  if (native) {
-    assert.equal(requests.at(-1).action, 'form');
-    assert.deepEqual(requests.at(-1).changes, { record: 'coffee', expectedRevision: 1 });
-  } else {
-    document.querySelector('section input').value = '20';
-    click('Review');
-    assert.equal(requests.at(-1).action, 'patch');
-    assert.deepEqual(requests.at(-1).changes, { record: 'coffee', changes: { amount: 20 }, expectedRevision: 1 });
-  }
+  assert.equal(requests.at(-1).action, 'form');
+  assert.deepEqual(requests.at(-1).changes, { record: 'coffee', expectedRevision: 1 });
   await reply({ reference: { record: 'coffee', revision: 2 } });
   await reply(page(35, 20));
   assert.equal(total(), 'Total 55');
@@ -136,7 +117,8 @@ test('owner publishes only to approved audience, recovers a failed upload and re
     const service = createTeamVisualizations({ db, channels: '*', bucket: { file: () => ({
       async save(bytes) {
         if (++uploads === 1) throw new Error('Temporary storage outage');
-        assert.match(bytes.toString(), /data\.insert/u);
+        assert.match(bytes.toString(), /data\.form\('records'/u);
+        assert.doesNotMatch(bytes.toString(), /data\.(?:insert|patch)\(/u);
       },
     }) }, core: async (token, body) => {
       assert.equal(token, 'owner-token');

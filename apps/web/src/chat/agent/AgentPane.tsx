@@ -223,7 +223,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     if (chatRef.current?.id === current.id) update(current);
   };
 
-  const requestDataTurn = async (base: AgentChat, answer: AgentMessage, request: DatasetTurnRequest, fallback?: () => void) => {
+  const requestDataTurn = async (base: AgentChat, answer: AgentMessage, request: DatasetTurnRequest) => {
     if (!client.datasetTurn || !answer.datasetTurn || !answer.model) return;
     const controller = new AbortController();
     live.current = controller;
@@ -237,12 +237,6 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
       let turn: DatasetTurn;
       try { turn = await client.datasetTurn(request, controller.signal); }
       catch (error) {
-        // A missing route means this old server never accepted a turn. Never
-        // replay an ambiguous timeout, resumed proposal or approval as chat.
-        if (fallback && request.action === 'start' && error instanceof LlmError && error.code === 'NOT_FOUND') {
-          if (!controller.signal.aborted && chatRef.current?.id === base.id) fallback();
-          return;
-        }
         if (request.action !== 'get' || !(error instanceof LlmError) || error.code !== 'AGENT_TURN_GONE') throw error;
         turn = await client.datasetTurn(start, controller.signal);
       }
@@ -283,7 +277,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     }
   };
 
-  const startDataTurn = (base: AgentChat, pick: { provider: VaultProvider; model: string }, conversational = false) => {
+  const startDataTurn = (base: AgentChat, pick: { provider: VaultProvider; model: string }) => {
     const dataset = base.messages.at(-1)?.datasetAttachment;
     const answer: AgentMessage = { id: crypto.randomUUID(), role: 'assistant', content: '', model: pick.model,
       at: Date.now(), datasetTurn: { providerId: pick.provider.id, pending: true, attachment: dataset } };
@@ -292,7 +286,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     const request: DatasetTurnRequest = { action: 'start', id: answer.id,
       chat: { providerId: pick.provider.id, model: pick.model, messages: contextOf(base.messages) }, attachment: dataset };
     void persist(next);
-    void requestDataTurn(next, answer, request, conversational ? () => void run(base, pick) : undefined);
+    void requestDataTurn(next, answer, request);
   };
 
   const send = () => {
@@ -309,7 +303,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     chatRef.current = base;
     if (!chat) open({ kind: 'agent', id: base.id }, true);
     const conversational = !teamsFeatures.datasetManagement && wantsDataTools(text, !!dataAnswer?.datasetTurn);
-    if ((useData || attachment || conversational) && client.datasetTurn) startDataTurn(base, selected, conversational);
+    if ((useData || attachment || conversational) && client.datasetTurn) startDataTurn(base, selected);
     else void run(base, selected);
   };
   const retry = () => {

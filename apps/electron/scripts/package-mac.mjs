@@ -56,7 +56,7 @@ import { prepareModBun, sealModBun, stageModBun } from './mod-bun.mjs';
 import { stageCrashlytics, signCrashlytics } from './desktop-crashlytics.mjs';
 import { preflightMacGStreamerRuntime, prepareMacGStreamerRuntime, verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
 import { buildDataHost, DATA_HOST_BINARY, resolvePackagedDataHost } from './data-host.mjs';
-import { assertConversationDataRuntime, buildTeamRuntime, resolvePackagedTeamBinaries, runtimeDirectory, TEAM_BINARIES } from './team-runtime.mjs';
+import { buildTeamRuntime, resolvePackagedTeamBinaries, runtimeDirectory, TEAM_BINARIES } from './team-runtime.mjs';
 
 function log(message) {
   process.stdout.write(`[package:mac] ${message}\n`);
@@ -367,7 +367,6 @@ async function main() {
   );
   verifyMacGStreamerRuntime(join(contents, 'Frameworks'), packagedSidecar);
   assertBridgeEdition(packagedSidecar, internal);
-  if (!internal) assertConversationDataRuntime(binDir);
 
   console.timeEnd('[package:mac] sign and verify');
   console.time('[package:mac] ZIP and SHA-256');

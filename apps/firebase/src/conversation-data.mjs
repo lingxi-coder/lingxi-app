@@ -308,12 +308,12 @@ export function createConversationData({ db, core, visualizations, clock = Date.
       if (!meta || meta.deleted || !share || share.status === 'revoked'
         || share.destination?.team !== input.teamId || share.destination.conversation !== input.conversationId) return [];
       const row = values.get(managed.get(item.dataset).path);
-      const direct = row?.active && row.grant === item.grant;
+      if (!row?.active || row.grant !== item.grant) return [];
       const canManage = isOwner(meta, env.access, user.uid);
-      const renewal = direct && canManage ? renewalFor(row, share, env, user.uid) : undefined;
+      const renewal = canManage ? renewalFor(row, share, env, user.uid) : undefined;
       if (!known.has(item.grant) && (!renewal || meta.owner.kind !== 'team' || share.visualization?.message !== row.messageId)) return [];
-      return [{ ...item, title: direct ? row.title : item.dataset, canManage,
-        canChangeMode: Boolean(direct && (renewal || (covers(row, env) && share.issuer === user.uid))),
+      return [{ ...item, title: row.title, canManage,
+        canChangeMode: Boolean(canManage && (renewal || (covers(row, env) && share.issuer === user.uid))),
         ...(renewal ? { renewal } : {}) }];
     });
   }
@@ -438,7 +438,7 @@ export function createConversationData({ db, core, visualizations, clock = Date.
         ? { action: 'patch', record: row.record, changes: value, expectedRevision: row.expectedRevision }
         : { action: 'put', record: op('record'), value, expectedRevision: 0 };
       try {
-        await call(token, dataset, { ...command, schemaVersion: binding?.schemaVersion ?? 1, partition: 'default' },
+        await call(token, dataset, { ...command, schemaVersion: create ? 1 : binding.schemaVersion, partition: 'default' },
           { ...(create ? {} : { via: row.grant }), operation: op('write'), agent: { kind: 'bot', id: row.sharedBotId } });
         if (create) await ref.update({ initialRecordSaved: true });
       } catch (error) {
@@ -486,16 +486,14 @@ export function createConversationData({ db, core, visualizations, clock = Date.
       const meta = root.data(), old = current.data(), share = source.data();
       requireAccess(!meta?.deleted && isOwner(meta, env.access, user.uid) && share?.destination?.team === input.teamId
         && share.destination.conversation === input.conversationId && share.reference?.kind === 'dataset');
-      const direct = old?.grant === grant;
       if (saved.exists) {
         const previous = saved.data();
         if (previous.intent !== intent) fail(409, 'DATA_CONFLICT');
         if (previous.status) return { status: previous.status };
         if (mode !== 'revoke') checkCurrent(previous.membership === env.membership);
       } else {
-        checkCurrent(share.status !== 'revoked' && (!direct || old.active));
+        checkCurrent(share.status !== 'revoked' && old?.active && old.grant === grant);
         if (mode !== 'revoke') {
-          requireAccess(direct);
           const renewal = renewalFor(old, share, env, user.uid);
           checkCurrent(request.renewal === renewal);
           if (renewal) requireAccess(meta.owner.kind === 'team' && share.visualization?.message === old.messageId);
@@ -503,12 +501,12 @@ export function createConversationData({ db, core, visualizations, clock = Date.
           checkCurrent(meta.schemaVersion === old.schemaVersion);
         }
         tx.create(journal, { intent, createdAt: clock(), pendingUid: user.uid, generation: input.generation,
-          dataset, grant, mode, operation, membership: env.membership, title: direct ? old.title : dataset,
+          dataset, grant, mode, operation, membership: env.membership, title: old.title,
           messageId: share.visualization?.message ?? null, alias: share.visualization?.binding ?? null });
-        if (direct) tx.update(target, { active: false, change: receipt });
+        tx.update(target, { active: false, change: receipt });
       }
-      if (mode !== 'revoke') checkCurrent(direct && (!saved.exists || old.change === receipt));
-      return { target, journal, direct, old, audienceDigest: env.audienceDigest, membership: env.membership };
+      if (saved.exists) checkCurrent(old?.grant === grant && old.change === receipt);
+      return { target, journal, old, audienceDigest: env.audienceDigest, membership: env.membership };
     });
     if (change.status) return change;
     await call(token, dataset, { action: 'revokeShare', grant });
@@ -518,12 +516,10 @@ export function createConversationData({ db, core, visualizations, clock = Date.
     await db.runTransaction(async tx => {
       const saved = (await tx.get(change.journal)).data();
       if (saved.status) return;
-      if (change.direct) {
-        const now = (await tx.get(change.target)).data();
-        checkCurrent(now?.grant === grant && now.change === receipt);
-        if (published) tx.set(change.target, { ...published, schemaVersion: change.old.schemaVersion });
-        else tx.delete(change.target);
-      }
+      const now = (await tx.get(change.target)).data();
+      checkCurrent(now?.grant === grant && now.change === receipt);
+      if (published) tx.set(change.target, { ...published, schemaVersion: change.old.schemaVersion });
+      else tx.delete(change.target);
       tx.update(change.journal, { status, pendingUid: null, expiresAt: new Date(clock() + 7 * 86400000) });
     });
     return { status };

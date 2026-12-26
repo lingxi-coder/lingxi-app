@@ -1,6 +1,3 @@
-import { mount, scenario, withDom } from './support/workspacePage';
-import { botCard, conversation } from './support/fakeTeams';
-import type { TeamsSnapshot, TeamsWorkspace } from '../../../packages/teams/workspace';
 import './support/remoteSharedUi';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +18,7 @@ const { LlmError } = await import('../src/chat/agent/client');
 const { DatasetsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/DatasetsWorkspace')>('DatasetsWorkspace');
 const { create, act } = createRequire(import.meta.url)('react-test-renderer');
 
-test('public builds refuse management, old application routes and direct RPC actions while keeping Bot Market and remote services', async () => {
+test('public builds refuse management, application routes and direct RPC actions while keeping Bot Market and remote services', async () => {
   assert.deepEqual(teamsFeatures, { localApps: false, localProviders: false, datasetManagement: false, cloudDatasets: true });
   const internal = teamsFeaturesFor(true);
   for (const route of ['apps/example', 'settings/datasets', 'settings/data-providers', 'market/app1']) {
@@ -87,24 +84,6 @@ test('public personal chat offers a write proposal without a picker or toggle an
   assert.match(task.json, /Expenses/u);
   assert.match(task.json, /Approve/u);
   assert.deepEqual((await send('Say hello')).calls, ['stream']);
-  assert.deepEqual((await send('create a dataset', 'NOT_FOUND')).calls, ['start', 'stream']);
+  assert.deepEqual((await send('create a dataset', 'NOT_FOUND')).calls, ['start']);
   assert.deepEqual((await send('create a dataset', 'NETWORK')).calls, ['start']);
-});
-
-scenario('resetting dataset scope in a public client cannot lift app restrictions on an older Bot host', async context => {
-  withDom(context);
-  const { BotScopeDialog } = loadTeamsModule<typeof import('../../../packages/teams/BotScopeDialog')>('BotScopeDialog');
-  const bot = botCard({ scope: { localApps: [{ id: 'app', name: 'Older app' }], datasets: [{ dataset: 'expenses', write: false, reportReview: false }] } });
-  const group = conversation('group-test', { kind: 'group', participants: ['user:alice', 'shared_bot:' + bot.sharedBotId],
-    botScopes: { [bot.sharedBotId]: { revision: 3, localApps: [], datasets: [] } } });
-  const snapshot = { uid: 'alice', bots: [bot] } as TeamsSnapshot;
-  const requests: unknown[] = [];
-  const workspace = { api: { messages: async (command: { payload: { scope: unknown } }) => { requests.push(command.payload.scope); } },
-    async run(action: () => Promise<void>) { await action(); return true; } } as unknown as TeamsWorkspace;
-  const page = await mount({ subscribe: () => () => {}, getSnapshot: () => 0 }, () => createElement(BotScopeDialog,
-    { workspace, snapshot, conversation: group, locale: 'en', scope: { teamId: 'team-test', generation: 1 }, onClose() {} }));
-  assert.doesNotMatch(page.text(), /Older app|Local Apps/u);
-  await page.click(page.button('Allow everything shared'));
-  assert.deepEqual(requests, [{ localApps: [] }]);
-  await page.unmount();
 });

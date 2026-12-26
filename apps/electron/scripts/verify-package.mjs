@@ -45,7 +45,7 @@ import {
 import { verifyModBun } from './mod-bun.mjs';
 import { verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
 import { DATA_HOST_BINARY } from './data-host.mjs';
-import { assertConversationDataRuntime, TEAM_BINARIES } from './team-runtime.mjs';
+import { TEAM_BINARIES } from './team-runtime.mjs';
 
 function requirePath(path, kind = 'path') {
   if (!existsSync(path)) throw new Error(`required ${kind} is missing: ${path}`);
@@ -148,7 +148,6 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     throw new Error('A release package contains an internal-only preload or provider host');
   }
   assertBridgeEdition(join(resources, 'bin', 'bridge-server'), internal);
-  if (!internal) assertConversationDataRuntime(join(resources, 'bin'));
   verifyCrashlytics(resources, identifiers.desktopBundleId);
   const audioIdentifiers = audioHelperIdentifiers(manifest.channel);
 

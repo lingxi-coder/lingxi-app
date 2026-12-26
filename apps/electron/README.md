@@ -104,8 +104,8 @@ a Bridge built with `--features bridge-server/internal-desktop`. Both packagers
 check the staged binary's `--desktop-edition` before archiving.
 
 Release builds preserve existing application and provider files, omit the
-application preload and local provider binary, and ignore legacy application
-links and saved workspace selections. Cloud Dataset access and inline
+application preload and local provider binary, and restrict navigation to
+public features. Cloud Dataset access and inline
 visualizations remain available. Personal Bot mutations require confirmation
 in the active Desktop window. The shared Bot model catalog runs independently
 of application discovery.

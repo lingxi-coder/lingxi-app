@@ -4,12 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import * as React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 
 // node:test isolates this file. Load the production policy before importing
 // either host or renderer modules, exactly as Electron's bundler does.
-Object.assign(globalThis, { __LINGXI_INTERNAL_BUILD__: false, React });
+Object.assign(globalThis, { __LINGXI_INTERNAL_BUILD__: false });
 
 test('direct authoring IPC cannot open, create, recover or select app folders and leaves the project intact', async t => {
   const { desktopFeatures } = await import('../src/shared/releaseFeatures');
@@ -50,25 +48,10 @@ test('direct authoring IPC cannot open, create, recover or select app folders an
   } finally { await host.dispose(); }
 });
 
-test('historical application cards preserve their name and summary without a launch control', async () => {
-  const { LocalAppCard } = await import('../src/renderer/components/LocalApps');
-  const { Theme } = await import('../src/renderer/theme/ThemeContext');
-  const { tokens } = await import('../src/renderer/theme/tokens');
-  const item = { tool: 'LocalApp', status: 'done', nativeOutput: {
-    action: 'publish', id: 'a' + 'a'.repeat(32), name: 'Preserved recipe', summary: 'History retained', revision: 3,
-  } };
-  const html = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) },
-    React.createElement(LocalAppCard, { item: item as never })));
-  assert.match(html, /Preserved recipe/);
-  assert.match(html, /History retained/);
-  assert.match(html, /role="status"/);
-  assert.doesNotMatch(html, /<button/);
-});
-
 test('application and management links stop before delivery, while Bot market handoffs stay available', async () => {
   const { DeepLinkQueue } = await import('../src/main/deepLinkQueue');
   const queue = new DeepLinkQueue();
-  for (const url of ['lingxi://apps/legacy', 'lingxi://market/app-id', 'https://lingxios.net/open/market/app-id', 'lingxi://settings/datasets']) {
+  for (const url of ['lingxi://apps/app-id', 'lingxi://market/app-id', 'https://lingxios.net/open/market/app-id', 'lingxi://settings/datasets']) {
     assert.throws(() => queue.enqueue(url), { code: 'unsupported' });
     assert.equal(queue.hasPending, false);
   }

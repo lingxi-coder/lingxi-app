@@ -28,7 +28,7 @@ import type { BotSandboxAvailability } from '../../shared/bots.js';
 import { validateBotManifest } from '../bots/package.js';
 import { hostDisplayName } from '../remoteControl/config.js';
 import { TeamPrivateStore, digest, validateTeamModelRoute, type AppCallOutcome, type TeamModelSelection, type TeamPersonaSnapshot, type SharedBotBinding, type PublishedDocument, type SavedExecution, type SavedDelivery, type TeamDataRef, type SavedGrantIntent } from './privateStore.js';
-import { supportsChatSchedules, supportsTeamDataset, validScheduleCursor, runTeamHost, runResult, LOCAL_APPS_OFFERED, DELEGATES_OFFERED, DELEGATION_REQUEST_BYTES, OPERATION_BYTES, TeamHostFailure, type ChatScheduleCapability, type TeamHostProcessOptions, type TeamHostResult, type TeamRunResult, type TeamTaskCheckpoint, type TeamTaskWait, type TeamContinuation, type BotChatScope, type TeamOperation, type TeamOperationOutcome } from './process.js';
+import { supportsChatSchedules, validScheduleCursor, runTeamHost, runResult, LOCAL_APPS_OFFERED, DELEGATES_OFFERED, DELEGATION_REQUEST_BYTES, OPERATION_BYTES, TeamHostFailure, type ChatScheduleCapability, type TeamHostProcessOptions, type TeamHostResult, type TeamRunResult, type TeamTaskCheckpoint, type TeamTaskWait, type TeamContinuation, type BotChatScope, type TeamOperation, type TeamOperationOutcome } from './process.js';
 import type { ScheduleManagement, HostScheduledOccurrence, TeamDataProof, TeamDatasetOffer } from './process.js';
 import type { LocalTeamHost, TeamAccountContext } from './service.js';
 import type { OpenBotVisualization } from './privateStore.js';
@@ -74,7 +74,6 @@ export interface TeamConnectorOptions {
   service: TeamHostApi; store: BotStore; privateStore: TeamPrivateStore;
   binaries(): TeamBinaries | Promise<TeamBinaries>;
   supportsChatSchedules?: typeof supportsChatSchedules;
-  supportsTeamDataset?: typeof supportsTeamDataset;
   defaultModel(): string | undefined;
   modelRoute(selected: string): Promise<TeamModelSelection>;
   probeModel?(bindingId: string, profiles: readonly Record<string, unknown>[], signal: AbortSignal, context: TeamAccountContext): Promise<boolean>;
@@ -2767,8 +2766,7 @@ export class TeamConnector implements LocalTeamHost {
         // What the service offers is already what the Bot published and the Chat allows; this Bot's own scope, as it is on this computer now, can only take more away.
         const offers = dataProof && service.hostDataOffers && service.hostDataOperation
           ? this.withinOwnScope(b, await frame(() => service.hostDataOffers!(c, dataProof))) : [];
-        const teamDataset = Boolean(record.teamDataset && dataProof && service.hostBotDataset
-          && await (this.options.supportsTeamDataset ?? supportsTeamDataset)(bins) === true);
+        const teamDataset = Boolean(record.teamDataset && dataProof && service.hostBotDataset);
         const localApps = await this.offeredLocalApps(b, frameAuthorize, () => liveApps); assert();
         const discovered = new Map<string, string>();
         const datasetInputs = dataRun ? await frame(() => dataRun.modelInputs(signal)) : [];

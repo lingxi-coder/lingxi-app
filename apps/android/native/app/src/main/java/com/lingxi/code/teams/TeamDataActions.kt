@@ -42,18 +42,18 @@ internal class CardEdit private constructor(
             val partition = raw.opt("partition") as? String
             val changes = raw.optJSONObject("changes")
             val expected = raw.opt("expectedRevision") as? Number
-            val validRevision = expected != null && expected.toLong() > 0 && expected.toLong().toDouble() == expected.toDouble()
+            val validRevision = expected != null && expected.toLong() in 1L..9_007_199_254_740_991L && expected.toLong().toDouble() == expected.toDouble()
             if (action == "form") {
                 val add = keys == setOf("partition") && partition == "default"
                 val edit = keys == setOf("record", "expectedRevision") && record != null &&
-                    record.matches(Regex("[A-Za-z0-9_-]{1,64}")) && validRevision && expected.toLong() <= 9_007_199_254_740_991L
+                    record.matches(Regex("[A-Za-z0-9_-]{1,64}")) && validRevision
                 if (!add && !edit) throw TeamMessageFailure("INVALID_DATA_REQUEST")
                 return CardEdit(alias, record, partition, expected?.toLong(), null)
             }
             val valid = when (action) {
                 "insert" -> keys == setOf("changes") || keys == setOf("changes", "partition") && !partition.isNullOrBlank()
-                "patch" -> record != null && record.matches(Regex("[A-Za-z0-9_-]{1,64}")) && (keys == setOf("changes", "record") ||
-                    validRevision && keys == setOf("changes", "record", "expectedRevision"))
+                "patch" -> record != null && record.matches(Regex("[A-Za-z0-9_-]{1,64}")) &&
+                    validRevision && keys == setOf("changes", "record", "expectedRevision")
                 else -> false
             }
             if (!valid || changes == null || changes.length() == 0 ||

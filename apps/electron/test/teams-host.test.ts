@@ -2788,10 +2788,10 @@ test('dataset offers are cut to this Bot\'s own scope as it is now, and a data o
  assert.deepEqual(dataCalls.map(call=>[call.operation.action,call.operation.dataset,call.version,call.stepId]),[['getReport','d1',1,undefined]]);
 });
 
-for (const [kind, supported, requester, enabled] of [
-  ['bot_dm', true, 'human1', true], ['channel', true, 'human1', true],
-  ['channel', false, 'human1', false], ['bot_dm', true, 'another', false], ['group', true, 'human1', false],
-] as const) test('conversation dataset offer checks ' + [kind, supported, requester].join(' '), async t => {
+for (const [kind, requester, enabled] of [
+  ['bot_dm', 'human1', true], ['channel', 'human1', true],
+  ['bot_dm', 'another', false], ['group', 'human1', false],
+] as const) test('conversation dataset offer checks ' + [kind, requester].join(' '), async t => {
   const outcomes: unknown[] = [];
   const calls: unknown[] = [];
   const f = durable(t, async run => {
@@ -2803,7 +2803,6 @@ for (const [kind, supported, requester, enabled] of [
     }));
     return done();
   });
-  Object.assign((f.connector as any).options, { supportsTeamDataset: async () => supported });
   const backend = f.mock.service.hostMessages.bind(f.mock.service);
   f.mock.service.hostMessages = async (context, command) => {
     const result: any = await backend(context, command);

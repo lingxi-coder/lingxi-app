@@ -143,7 +143,7 @@ const data = Object.freeze({
     binding(alias);
     return request('form', { alias, changes: options });
   },
-  // Legacy cards may still propose a set of values for host review.
+  // Custom Visualize cards stage typed changes for the host’s Save action.
   insert(alias, changes) {
     binding(alias);
     return request('insert', { alias, changes });

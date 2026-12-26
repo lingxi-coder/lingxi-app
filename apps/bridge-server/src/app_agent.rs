@@ -1904,7 +1904,7 @@ mod tests {
         assert!(serde_json::from_value::<CatalogRequest>(request).is_err());
         let mut config = DesktopConfig::default();
         config.local_apps = true;
-        config.mcp_paths.push("/legacy/.mcp.json".into());
+        config.mcp_paths.push("/untrusted/.mcp.json".into());
         isolate_team_catalog(&mut config);
         assert!(!config.local_apps && config.app_invocation.is_none());
         assert!(config.customization_gates.safe_mode && config.customization_gates.bare);

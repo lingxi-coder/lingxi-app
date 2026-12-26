@@ -160,7 +160,7 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
 
 export function LocalAppCard({ item }: { item: ToolRunItem }) {
   const t = useT();
-  const app = localAppReference(item);
+  const app = desktopFeatures.localApps ? localAppReference(item) : null;
   const [error, setError] = useState('');
   const [opening, setOpening] = useState(false);
   const openingRef = useRef(false);
@@ -175,15 +175,14 @@ export function LocalAppCard({ item }: { item: ToolRunItem }) {
       <strong>{app.name}</strong>
       {app.summary && <p>{app.summary}</p>}
     </div>
-    {!desktopFeatures.localApps ? <span role="status">{tr('desktop_link_destination_unavailable')}</span>
-      : <button type="button" disabled={opening} aria-busy={opening} aria-label={tr(opening ? 'desktop_opening_app_named' : 'desktop_open_app_named', app.name)} onClick={async () => {
+    <button type="button" disabled={opening} aria-busy={opening} aria-label={tr(opening ? 'desktop_opening_app_named' : 'desktop_open_app_named', app.name)} onClick={async () => {
       if (openingRef.current) return;
       openingRef.current = true;
       setOpening(true); setError('');
       try { await appsApi().open(app.id); }
       catch (error) { setError(error instanceof Error ? error.message : String(error)); }
       finally { openingRef.current = false; setOpening(false); }
-    }}>{opening ? tr('desktop_opening') : tr('desktop_open_app')}</button>}
+    }}>{opening ? tr('desktop_opening') : tr('desktop_open_app')}</button>
     {error && <p className="local-app-chat-error" role="alert">{error}</p>}
   </div>;
 }

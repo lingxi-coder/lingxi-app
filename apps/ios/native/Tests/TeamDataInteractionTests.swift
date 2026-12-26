@@ -132,7 +132,7 @@ final class TeamDataInteractionTests: XCTestCase {
         XCTAssertEqual(target.fields["expectedRevision"] as? Int, 3)
         XCTAssertEqual(draft.expectedRevision, 2)
         XCTAssertEqual(target.request(draft.updates)["changes"] as? [String: Int], ["price": 20])
-        let different = try VisualizationDraft(action: "patch", input: ["record": "other", "changes": ["price": 0]])
+        let different = try VisualizationDraft(action: "patch", input: ["record": "other", "expectedRevision": 2, "changes": ["price": 0]])
         XCTAssertThrowsError(try different.prepare(snapshot))
         XCTAssertNil(TeamDataValue.parse("true", like: 19))
         XCTAssertNil(TeamDataValue.parse("1", like: false))
@@ -162,7 +162,7 @@ final class TeamDataInteractionTests: XCTestCase {
         let list: [[String: Any]] = [
             ["dataset": "data", "grant": "a", "mode": "live", "canManage": false],
             ["dataset": "data", "grant": "b", "mode": "edit", "canManage": true, "canChangeMode": false],
-            ["dataset": "data", "grant": "c", "mode": "edit", "canManage": true]
+            ["dataset": "data", "grant": "c", "mode": "edit", "canManage": true, "canChangeMode": true]
         ]
         let bytes = try JSONSerialization.data(withJSONObject: ["grants": list, "proposals": []])
         let grants = try ConversationData(bytes).grants

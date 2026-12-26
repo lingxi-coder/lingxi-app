@@ -145,12 +145,12 @@ export async function cleanScheduledWork(host: string, occurrence: string): Prom
 export type ChatScheduleCapability = boolean | 'unknown';
 const capabilityCache = new Map<string, { identity: string; result: Promise<ChatScheduleCapability>; retryAt: number; failures: number }>();
 
-async function probeTeamBinary(path: string, feature: 'chat-schedules' | 'team-dataset'): Promise<ChatScheduleCapability> {
+async function probeChatScheduleBinary(path: string): Promise<ChatScheduleCapability> {
   try {
-    const { stdout } = await probeBinary(path, ['--' + feature + '-capability'], {
+    const { stdout } = await probeBinary(path, ['--chat-schedules-capability'], {
       encoding: 'buffer', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 1024, env: { PATH: '/usr/bin:/bin', LANG: 'C' },
     });
-    return stdout.toString('utf8').trim() === feature + '-v3';
+    return stdout.toString('utf8').trim() === 'chat-schedules-v3';
   } catch (failure) {
     const { code, signal, killed } = failure as { code?: number; signal?: string; killed?: boolean };
     return !killed && !signal && typeof code === 'number' ? false : 'unknown';
@@ -159,14 +159,6 @@ async function probeTeamBinary(path: string, feature: 'chat-schedules' | 'team-d
 
 /** Check the actual pair. Development overrides and partial binary upgrades can differ from the product pin. */
 export async function supportsChatSchedules(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
-  return supportsFeature(binaries, 'chat-schedules');
-}
-
-export async function supportsTeamDataset(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
-  return supportsFeature(binaries, 'team-dataset');
-}
-
-async function supportsFeature(binaries: { host: string; worker: string }, feature: 'chat-schedules' | 'team-dataset'): Promise<ChatScheduleCapability> {
   const supports = async (role: 'host' | 'worker'): Promise<ChatScheduleCapability> => {
     const path = binaries[role];
     const info = await lstat(path, { bigint: true }).catch(() => undefined);
@@ -174,18 +166,17 @@ async function supportsFeature(binaries: { host: string; worker: string }, featu
     // Windows has no execute bits. Probe native executables only, without a shell.
     if (process.platform === 'win32' ? !isAbsolute(path) || !/\.exe$/iu.test(path) : (info.mode & 0o111n) === 0n) return 'unknown';
     const identity = [info.dev, info.ino, info.size, info.ctimeNs].join('/');
-    const key = feature + ':' + path;
-    const cached = capabilityCache.get(key);
+    const cached = capabilityCache.get(path);
     if (cached?.identity === identity && cached.retryAt > performance.now()) return cached.result;
     const entry = { identity, retryAt: Infinity, failures: cached?.identity === identity ? cached.failures : 0,
-      result: probeTeamBinary(path, feature).then(result => {
+      result: probeChatScheduleBinary(path).then(result => {
         if (result === 'unknown') {
           entry.retryAt = performance.now() + Math.min(30_000, 1000 * 2 ** entry.failures);
           entry.failures = Math.min(5, entry.failures + 1);
         }
         return result;
       }) };
-    capabilityCache.set(key, entry);
+    capabilityCache.set(path, entry);
     return entry.result;
   };
   const results = await Promise.all([supports('host'), supports('worker')]);

@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { assertBridgeEdition } from '../scripts/package-support.mjs';
-import { assertConversationDataRuntime, TEAM_BINARIES } from '../scripts/team-runtime.mjs';
 
 async function bundle(contents, internal, electron = {}) {
   const result = await build({
@@ -76,28 +75,11 @@ for (const internal of [false, true]) {
   });
 }
 
-test('packaging rejects an internal or pre-policy bridge in release output', { skip: process.platform === 'win32' }, t => {
+test('packaging rejects an internal bridge in release output', { skip: process.platform === 'win32' }, t => {
   const directory = mkdtempSync(join(tmpdir(), 'lingxi-edition-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, 'bridge-server');
   const stage = value => writeFileSync(file, '#!/bin/sh\n[ "$1" = "--desktop-edition" ] || exit 1\necho ' + value + '\n', { mode: 0o700 });
   stage('internal'); assert.throws(() => assertBridgeEdition(file), /release/); assertBridgeEdition(file, true);
-  stage('legacy'); assert.throws(() => assertBridgeEdition(file), /release/);
   stage('release'); assertBridgeEdition(file); assert.throws(() => assertBridgeEdition(file, true), /internal/);
-});
-
-test('a public Mac package must have a compatible Bot host and worker', { skip: process.platform === 'win32' }, t => {
-  const directory = mkdtempSync(join(tmpdir(), 'lingxi-team-data-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const stage = (file, version) => writeFileSync(join(directory, file),
-    '#!/bin/sh\n[ "$1" = "--team-dataset-capability" ] || exit 1\necho ' + version + '\n', { mode: 0o700 });
-  const [host, worker] = TEAM_BINARIES;
-  stage(host, 'team-dataset-v3');
-  assert.throws(() => assertConversationDataRuntime(directory), /worker/);
-  stage(worker, 'legacy');
-  assert.throws(() => assertConversationDataRuntime(directory), /worker/);
-  stage(worker, 'team-dataset-v3');
-  assertConversationDataRuntime(directory);
-  stage(host, 'legacy');
-  assert.throws(() => assertConversationDataRuntime(directory), /host/);
 });

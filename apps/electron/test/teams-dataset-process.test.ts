@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { runTeamHost, supportsChatSchedules, supportsTeamDataset, type TeamHostBootstrap, type TeamOperation } from '../src/main/teams/process.js';
+import { runTeamHost, type TeamHostBootstrap, type TeamOperation } from '../src/main/teams/process.js';
 
 const scope = { teamId: 'team00001', sharedBotId: 'sharedbot001', conversationId: 'chat00001', sessionEpoch: 1 };
 const taskId = 'task00001';
@@ -84,19 +82,4 @@ test('missing capability, foreign task, approval, automation and private executi
   const resumed = exchange(args, { logicalStepId }, { type: 'continue', addressed: true, mayDecline: true });
   assert.equal((await resumed.run).status, 'completed');
   assert.deepEqual(resumed.calls, [{ tool: 'team_dataset', arguments: args, logicalStepId }]);
-});
-
-test('probe both actual binaries independently from schedule support and notice upgrades', { skip: process.platform === 'win32' }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'team-dataset-process-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const pair = { worker: join(root, 'worker'), host: join(root, 'host') };
-  const old = '#!/bin/sh\nif [ "$1" = "--chat-schedules-capability" ]; then echo chat-schedules-v3; exit; fi\n';
-  const current = old + 'if [ "$1" = "--team-dataset-capability" ]; then echo team-dataset-v3; fi\n';
-  assert.equal(await supportsTeamDataset(pair), 'unknown');
-  await writeFile(pair.host, current, { mode: 0o700 });
-  await writeFile(pair.worker, old, { mode: 0o700 });
-  assert.equal(await supportsChatSchedules(pair), true);
-  assert.equal(await supportsTeamDataset(pair), false);
-  await writeFile(pair.worker, current);
-  assert.equal(await supportsTeamDataset(pair), true);
 });

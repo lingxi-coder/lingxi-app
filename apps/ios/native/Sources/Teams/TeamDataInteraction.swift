@@ -75,15 +75,14 @@ struct ConversationData {
         grants = try access.map { row in
             guard let id = row["grant"] as? String, !id.isEmpty,
                   let dataset = row["dataset"] as? String, !dataset.isEmpty,
-                  let mode = row["mode"] as? String else { throw invalid }
+                  let mode = row["mode"] as? String, ["live", "edit"].contains(mode) else { throw invalid }
             let renewal = row["renewal"] as? String
             if row["renewal"] != nil, renewal?.range(of: #"\A[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) == nil {
                 throw invalid
             }
-            let mayChange = row["canChangeMode"] as? Bool
             return Grant(id: id, dataset: dataset, title: row["title"] as? String ?? dataset,
                          mode: mode, canManage: row["canManage"] as? Bool == true,
-                         canChangeMode: renewal == nil ? mayChange != false && ["edit", "live"].contains(mode) : mayChange == true,
+                         canChangeMode: row["canChangeMode"] as? Bool == true,
                          renewal: renewal)
         }
         pendingAccess = try (root["pendingAccess"] as? [[String: Any]] ?? []).map { row in
@@ -150,15 +149,20 @@ struct VisualizationDraft {
               changes.keys.allSatisfy({ $0.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil }),
               JSONSerialization.isValidJSONObject(changes) else { throw invalid }
         updates = changes
-        expectedRevision = action == "patch" ? input["expectedRevision"] as? Int : nil
         switch action {
         case "patch":
-            guard let id = input["record"] as? String, !id.isEmpty else { throw invalid }
+            guard let id = input["record"] as? String,
+                  id.range(of: #"\A[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil,
+                  let revision = input["expectedRevision"] as? NSNumber,
+                  CFGetTypeID(revision) != CFBooleanGetTypeID(),
+                  let number = revision as? Int, (1...9_007_199_254_740_991).contains(number) else { throw invalid }
+            expectedRevision = number
             record = id
             partition = nil
         case "insert":
             guard input["partition"] == nil || input["partition"] is String else { throw invalid }
             record = nil
+            expectedRevision = nil
             partition = input["partition"] as? String
         default: throw invalid
         }

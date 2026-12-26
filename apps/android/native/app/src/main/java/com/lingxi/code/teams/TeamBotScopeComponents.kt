@@ -129,10 +129,9 @@ private fun TeamBotScopeBotSection(
         sending = true; result = null
         scope.launch {
             try {
-                // A reset of the visible dataset selection must not lift a hidden app restriction.
-                val visibleChange = if (com.lingxi.code.distribution.localApps) narrowing else
-                    TeamBotScopeNarrowing(entry?.localApps, narrowing?.datasets).takeIf { it.localApps != null || it.datasets != null }
-                written = onSave(bot.sharedBotId, basis.revision, visibleChange)
+                val scope = if (com.lingxi.code.distribution.localApps) narrowing
+                    else narrowing?.datasets?.let { TeamBotScopeNarrowing(null, it) }
+                written = onSave(bot.sharedBotId, basis.revision, scope)
                 result = ""
             }
             catch (failure: CancellationException) { throw failure }

@@ -7,7 +7,7 @@ import { Dialog, Icon, PopupMenu } from './ui.js';
 import { invalidateVisualizationGrant, type TeamVisualization, type VisualizationScope } from './visualization.js';
 
 type Access = 'live' | 'edit';
-type Grant = { dataset: string; grant: string; title: string; mode: Access; canManage: boolean; canChangeMode?: boolean; renewal?: string };
+type Grant = { dataset: string; grant: string; title: string; mode: Access; canManage: boolean; canChangeMode: boolean; renewal?: string };
 type Proposal = {
   id: string; title: string; action: 'create' | 'insert' | 'patch'; dataset?: string; record?: string;
   fields?: { id: string; label: string; type: string }[]; value?: Record<string, unknown>; previous?: Record<string, unknown>;
@@ -130,8 +130,7 @@ function GrantRow({ grant, locale, busy, send }: {
   // A replacement audience needs explicit authorization, even if the owner
   // chooses the same mode. Never carry a stale token into a stop or retry.
   const renewal = grant.renewal;
-  const canChange = renewal === undefined ? grant.canChangeMode !== false
-    : grant.canChangeMode === true && /^[A-Za-z0-9_-]{43}$/u.test(renewal);
+  const canChange = grant.canChangeMode === true && (renewal === undefined || /^[A-Za-z0-9_-]{43}$/u.test(renewal));
   const change = (mode: Access | 'revoke') => {
     if (!grant.canManage || busy || (mode !== 'revoke' && (!canChange || (!renewal && mode === grant.mode)))) return;
     void send({ action: 'access', dataset: grant.dataset, grant: grant.grant, mode, operation: crypto.randomUUID(),

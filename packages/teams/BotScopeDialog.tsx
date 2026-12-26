@@ -61,16 +61,13 @@ function BotScopeEditor({ bot, conversation, busy, locale, result, onEdit, onSen
   bot: SharedBotCard; conversation: TeamConversation; busy: boolean; locale: string; result: string | undefined; onEdit(): void; onSend(narrowing: BotScopeNarrowing | null): void;
 }): ReactElement {
   const t = useTeamsText(locale);
-  const published = bot.scope ?? emptyBotScope(), entry = conversation.botScopes?.[bot.sharedBotId];
+  const scope = bot.scope ?? emptyBotScope(), entry = conversation.botScopes?.[bot.sharedBotId];
+  const published = teamsFeatures.localApps ? scope : { datasets: scope.datasets, localApps: [] };
   const allowed = choiceOf(effectiveBotScope(published, entry));
   // The ticks start from what the Chat allows. When that changes (a save, someone else, the maintainer), they start again from it.
   const now = JSON.stringify([entry?.revision ?? 0, published, allowed]);
   const [seen, setSeen] = useState(now), [choice, setChoice] = useState<BotScopeChoice>(allowed);
   if (seen !== now) { setSeen(now); setChoice(allowed); }
-  // Reset only the visible dimensions. On a mixed-version team, resetting
-  // dataset scope must never re-enable hidden app permissions on an older host.
-  const submit = (next: BotScopeNarrowing | null) => onSend(!teamsFeatures.localApps && entry?.localApps !== undefined
-    ? { ...next, localApps: allowed.localApps } : next);
   const canReset = teamsFeatures.localApps ? botScopeLimits(entry) : entry?.datasets !== undefined;
   const changed = !sameIds(choice.localApps, allowed.localApps) || !sameIds(choice.datasets, allowed.datasets);
   const edit = (next: BotScopeChoice) => { setChoice(next); onEdit(); };
@@ -88,8 +85,8 @@ function BotScopeEditor({ bot, conversation, busy, locale, result, onEdit, onSen
     {result === '' ? <p role="status" className="tw-hint">{t('teams_bot_scope_saved')}</p> : null}
     {result ? <p role="alert" className="tw-error">{messageErrorText(result, locale)}</p> : null}
     <div className="tw-dialog-actions">
-      <button type="button" disabled={busy || !canReset} onClick={() => submit(null)}>{t('teams_bot_scope_reset')}</button>
-      <button type="button" className="tw-primary" disabled={busy || !changed} onClick={() => submit(narrowingOf(published, choice))}>{t('common_save')}</button>
+      <button type="button" disabled={busy || !canReset} onClick={() => onSend(null)}>{t('teams_bot_scope_reset')}</button>
+      <button type="button" className="tw-primary" disabled={busy || !changed} onClick={() => onSend(narrowingOf(published, choice))}>{t('common_save')}</button>
     </div>
   </fieldset>;
 }

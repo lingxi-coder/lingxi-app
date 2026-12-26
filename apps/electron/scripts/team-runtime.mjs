@@ -10,22 +10,6 @@ import { assertArm64Executable, sha256File } from './package-support.mjs';
 const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 export const TEAM_BINARIES = ['harness-team-host', 'harness-team-worker'];
 
-// TeamDataset is an optional wire capability for mixed installations. A new
-// macOS release must actually contain it in both halves of the private protocol.
-export function assertConversationDataRuntime(directory) {
-  for (const name of TEAM_BINARIES) {
-    let capability;
-    try {
-      capability = execFileSync(join(directory, name), ['--team-dataset-capability'], {
-        encoding: 'utf8', timeout: 10_000, maxBuffer: 1024, stdio: ['ignore', 'pipe', 'pipe'],
-        env: { PATH: '/usr/bin:/bin', LANG: 'C' },
-      }).trim();
-    } catch {
-      throw new Error(name + ' cannot report TeamDataset support. Verify the Harness pin and rebuild both binaries.');
-    }
-    if (capability !== 'team-dataset-v3') throw new Error(name + ' is missing TeamDataset v3');
-  }
-}
 const output = () => resolve(productRoot, process.env.CARGO_TARGET_DIR || 'target');
 export const runtimeDirectory = fast => fast ? join(productRoot, 'target', FAST_PROFILE) : join(output(), 'release');
 const provenancePath = fast => join(fast ? runtimeDirectory(true) : output(), 'team-runtime-provenance.json');

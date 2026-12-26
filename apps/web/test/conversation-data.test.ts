@@ -13,7 +13,7 @@ const target = { title: 'Product · Expenses', locale: 'en', scope };
 const proposal = { id: 'req', title: 'Lunch', action: 'create', canDecide: true, requester: 'alice',
   teamOwned: true, sharedBotId: 'ledger', botName: 'Ledger', expiresAt: Date.now() + 120000,
   fields: [{ id: 'amount', label: 'Total', type: 'number' }], value: { amount: 32 } };
-const grant = { grant: 'grant1', dataset: 'expenses', title: 'Expenses', canManage: true, mode: 'edit' };
+const grant = { grant: 'grant1', dataset: 'expenses', title: 'Expenses', canManage: true, canChangeMode: true, mode: 'edit' };
 function service(answer: (body: Record<string, unknown>) => unknown) {
   const calls: Record<string, unknown>[] = [];
   const api = { async datasets(body: Record<string, unknown>) {
@@ -90,16 +90,15 @@ scenario('conversation details retry only the selected grant and do not mutate o
   await page.unmount();
 });
 
-scenario('card menu limits the shared permissions panel to its own alias, legacy grants only support revocation', async context => {
+scenario('card menu manages the current binding for its own alias', async context => {
   withDom(context);
-  const { api, calls } = service(body => body.action === 'list' ? { grants: [{ ...grant, canChangeMode: false }], proposals: [] } : { status: 'revoked' });
+  const { api, calls } = service(body => body.action === 'list' ? { grants: [grant], proposals: [] } : { status: 'revoked' });
   const visualization: TeamVisualization = { reference: { kind: 'pageVersion', page: 'viz_1', version: 'a'.repeat(64) },
     title: 'Lunch', bindings: [{ alias: 'costs', reference: { kind: 'dataset', dataset: 'expenses' }, mode: 'edit', grant: 'grant1' }] };
   const page = await mount(still, () => createElement(CardDataPermissions, { ...target, api, visualization }));
   await page.click(page.oneByLabel('More'));
   await page.click(page.button('Data permissions'));
   assert.deepEqual(calls[0], { action: 'list', messageId: 'viz_1', alias: 'costs' });
-  assert.equal(page.has('View only'), false);
   await page.click(page.button('Stop sharing'));
   assert.equal(calls[1].mode, 'revoke');
   assert.deepEqual(calls[2], calls[0]);

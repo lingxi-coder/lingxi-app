@@ -10,9 +10,8 @@ import type { BridgeManagerOptions, SessionRef } from './bridgeTypes.js';
 import { isSessionId } from './sessionIdentity.js';
 import { validateBridgeLockfile } from './validation.js';
 
-// A pre-upgrade or internal sidecar can still advertise LocalApp and its MCP
-// tools. Preserve its files but never adopt it into the public edition.
-export const bridgeLaunchPrefix = desktopFeatures.localApps ? 'launch-' : 'launch-release-v1-';
+// Keep public and internal sessions separate so a public client cannot adopt an internal bridge.
+export const bridgeLaunchPrefix = desktopFeatures.localApps ? 'launch-' : 'launch-release-';
 
 const SERVER_BIN_NAME = process.platform === 'win32' ? 'bridge-server.exe' : 'bridge-server';
 const execFileAsync = promisify(execFile);

@@ -28,7 +28,10 @@ export function parseDraft(action: 'insert' | 'patch', alias: string, dataset: s
   const changes = structuredClone(raw.changes);
   if (action === 'patch') {
     if (typeof raw.record !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/u.test(raw.record)) throw new Error('INVALID_DATA_REQUEST');
-    return { alias, dataset, record: raw.record, changes, expectedRevision: typeof raw.expectedRevision === 'number' ? raw.expectedRevision : undefined };
+    if (typeof raw.expectedRevision !== 'number' || !Number.isSafeInteger(raw.expectedRevision) || raw.expectedRevision < 1) {
+      throw new Error('INVALID_DATA_REQUEST');
+    }
+    return { alias, dataset, record: raw.record, changes, expectedRevision: raw.expectedRevision };
   }
   if (raw.partition !== undefined && (typeof raw.partition !== 'string' || !raw.partition)) throw new Error('INVALID_DATA_REQUEST');
   return { alias, dataset, changes, partition: raw.partition as string | undefined };

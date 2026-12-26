@@ -12,7 +12,7 @@ final class LingxiCodeUITests: XCTestCase {
         // intentionally verify the zh-Hans product copy.
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
-        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+        app.isolateSimulatorServices()
         app.launch()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 12), app.debugDescription)
     }
@@ -57,7 +57,7 @@ final class LingxiCodeUITests: XCTestCase {
             // the compact footer so its visual gap stays distinct from hit padding.
             let footerBottom = copies.element(boundBy: 0).frame.maxY - 8
             XCTAssertEqual(interrupted.frame.minY - 12 - footerBottom, 16, accuracy: 1)
-            XCTAssertTrue(copy.isHittable)
+            XCTAssertTrue(copy.wait(for: \.isHittable, toEqual: true, timeout: 5))
             XCTAssertFalse(copy.staticTexts["Copy"].exists)
             XCTAssertEqual(copy.frame.height, 44, accuracy: 1)
             let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -439,7 +439,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         for (id, frame) in zip(ids, frames) {
             let control = app.buttons[id]
-            XCTAssertTrue(control.isHittable, id)
+            XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 5), id)
             XCTAssertEqual(control.frame.minX, frame.minX, accuracy: 1, id)
             XCTAssertEqual(control.frame.width, frame.width, accuracy: 1, id)
             XCTAssertEqual(control.frame.midY - input.frame.minY,

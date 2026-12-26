@@ -2,19 +2,45 @@ import crypto from 'node:crypto'
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-export async function request(url, options) {
-  const response = await fetch(url, {
-    redirect: 'error',
-    signal: AbortSignal.timeout(55000),
-    ...options,
-  })
-  if (!response.ok) throw Error('HTTP failure')
-  return JSON.parse(await response.text(), (key, value, ctx) =>
+// The body can be compressed or chunked. Enforce the limit on decoded bytes,
+// and never parse a partial batch or advance a cursor on overflow.
+async function readJSON(response, limit, exactIds = false) {
+  if (!response.body) throw Error('Missing channel response')
+  let size = 0, text = ''
+  const decoder = new TextDecoder()
+  for await (const part of response.body) {
+    size += part.byteLength
+    if (size > limit) throw Error('Channel response too large')
+    text += decoder.decode(part, { stream: true })
+  }
+  text += decoder.decode()
+  if (!exactIds) return JSON.parse(text)
+  return JSON.parse(text, (key, value, ctx) =>
     key === 'message_id' && typeof value === 'number' && ctx?.source ? ctx.source : value,
   )
 }
 
-export function post(url, body, token, headers = {}) {
+export async function request(url, options, exactIds = false) {
+  const response = await fetch(url, {
+    redirect: 'error',
+    ...options,
+    signal: options?.signal ?? AbortSignal.timeout(55000),
+  })
+  if (response.ok) return readJSON(response, 32 * 1024 * 1024, exactIds)
+  const error = Object.assign(Error('HTTP failure'), { status: response.status })
+  const after = response.headers.get('retry-after')
+  if (after) {
+    const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
+    if (ms > 0) error.retryAfter = Math.min(ms, 3600000)
+  }
+  if (response.status === 400) {
+    const data = await readJSON(response, 65536).catch(() => null)
+    if (data?.code === 'BAD_EVENT_QUEUE_ID') error.code = data.code
+  } else await response.body?.cancel().catch(() => {})
+  throw error
+}
+
+export function post(url, body, token, headers = {}, exactIds = false) {
   return request(url, {
     method: 'POST',
     headers: {
@@ -23,7 +49,7 @@ export function post(url, body, token, headers = {}) {
       ...headers,
     },
     body: JSON.stringify(body),
-  })
+  }, exactIds)
 }
 
 // Adapted from Tencent/openclaw-weixin src/api/api.ts and src/messaging/send.ts.
@@ -45,6 +71,7 @@ export function weixin(token, send = post) {
         'iLink-App-Id': 'bot',
         'iLink-App-ClientVersion': '65536',
       },
+      method === 'getupdates',
     )
     if (data.ret || data.errcode) throw Error('iLink rejected request')
     return data
@@ -87,29 +114,42 @@ function serverOrigin(server) {
 
 export function matrix(server, token, user, rooms, send = request) {
   const api = serverOrigin(server) + '/_matrix/client/v3'
+  const allowedRooms = [...new Set(rooms)]
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
+  const filter = encodeURIComponent(JSON.stringify({
+    room: { rooms: allowedRooms, timeline: { types: ['m.room.message'] }, state: { types: [] }, ephemeral: { types: [] } },
+    presence: { types: [] },
+  }))
+  // Keep long room lists out of oversized URLs. The local allowlist and
+  // encryption checks are authoritative regardless of server-side filtering.
+  const sync = api + '/sync?timeout=30000' + (filter.length <= 4096 ? '&filter=' + filter : '')
   async function plaintext(room) {
     const state = await send(api + '/rooms/' + encodeURIComponent(room) + '/state', { headers })
     return Array.isArray(state) && !state.some((e) => e.type === 'm.room.encryption')
   }
   return async (cursor, receive) => {
     const data = await send(
-      api + '/sync?timeout=30000' + (cursor ? '&since=' + encodeURIComponent(cursor) : ''),
+      sync + (cursor ? '&since=' + encodeURIComponent(cursor) : ''),
       { headers },
     )
     if (!data.next_batch) throw Error('matrix sync')
     if (cursor)
-      for (const room of rooms) {
+      for (const room of allowedRooms) {
         const events = data.rooms?.join?.[room]?.timeline?.events ?? []
-        if (!events.length || !(await plaintext(room))) continue
+        let checked = false
         for (const event of events) {
           if (
             event.sender === user ||
             event.type !== 'm.room.message' ||
             event.content?.msgtype !== 'm.text' ||
+            typeof event.content.body !== 'string' || !event.content.body.trim() ||
             event.content['m.relates_to']?.rel_type === 'm.replace'
           )
             continue
+          if (!checked) {
+            if (!(await plaintext(room))) break
+            checked = true
+          }
           await receive({
             sender: event.sender,
             room,
@@ -143,9 +183,10 @@ export async function poll(next, receive, root, account, status = () => {}) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e
   }
+  const admit = event => receive(event, () => { throw Error('IM queue full') })
   while (true) {
     try {
-      const value = await next(cursor, receive)
+      const value = await next(cursor, admit, status)
       if (path && value && value !== cursor) {
         const tmp = path + '.' + process.pid
         writeFileSync(tmp, value, { mode: 0o600 })
@@ -155,10 +196,11 @@ export async function poll(next, receive, root, account, status = () => {}) {
       status('connected')
       delay = 1000
       await Bun.sleep(250)
-    } catch {
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) throw error
       status('retrying')
       console.error('Channel poll failed, retrying')
-      await Bun.sleep(delay)
+      await Bun.sleep(Math.max(delay, error?.retryAfter ?? 0))
       delay = Math.min(60000, delay * 2)
     }
   }
@@ -167,28 +209,34 @@ export async function poll(next, receive, root, account, status = () => {}) {
 export function zulip(server, email, key, send = request) {
   const base = serverOrigin(server) + '/api/v1/'
   const headers = { Authorization: 'Basic ' + Buffer.from(email + ':' + key).toString('base64') }
-  let queue, last
-  return async (_, receive) => {
+  let queue, last, timeout
+  return async (_, receive, status) => {
     if (!queue) {
       const init = await send(base + 'register', {
         method: 'POST',
         headers,
-        body: new URLSearchParams({ event_types: '["message"]', apply_markdown: 'false' }),
+        body: new URLSearchParams({
+          event_types: '["message"]', fetch_event_types: '["realm"]', apply_markdown: 'false',
+        }),
       })
       if (!init.queue_id) throw Error('Zulip queue')
       queue = init.queue_id
       last = init.last_event_id
+      const seconds = init.event_queue_longpoll_timeout_seconds
+      timeout = Number.isSafeInteger(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : 90000
+      // Registration proves the connection before the first idle long poll returns.
+      status?.('connected')
     }
     let batch
     try {
       batch = await send(
         base +
           'events?' +
-          new URLSearchParams({ queue_id: queue, last_event_id: last, dont_block: 'true' }),
-        { headers },
+          new URLSearchParams({ queue_id: queue, last_event_id: last }),
+        { headers, signal: AbortSignal.timeout(timeout) },
       )
     } catch (e) {
-      queue = undefined
+      if (e?.code === 'BAD_EVENT_QUEUE_ID') queue = undefined
       throw e
     }
     for (const event of batch.events) {
@@ -217,7 +265,6 @@ export function zulip(server, email, key, send = request) {
       }
       last = event.id
     }
-    await Bun.sleep(2000)
     return ''
   }
 }

@@ -108,9 +108,11 @@ function bindCallbackPort(server: Server, preferred?: number): Promise<void> {
 export async function loginCodex(options: {
   openExternal: (url: string) => Promise<unknown>;
   signal: AbortSignal;
+  onAuthorized?: () => void;
   fetch?: typeof fetch;
   port?: number;
   timeoutMs?: number;
+  exchangeTimeoutMs?: number;
 }): Promise<CodexOAuthSession> {
   const abort = new AbortController();
   const cancel = () => abort.abort();
@@ -177,21 +179,29 @@ export async function loginCodex(options: {
       id_token_add_organizations: 'true', codex_cli_simplified_flow: 'true', originator: 'lingxi',
     });
     if (abort.signal.aborted) throw new Error('Codex 登录已取消。');
-    await options.openExternal(`${CODEX_ISSUER}/oauth/authorize?${params}`);
+    // A browser may deliver the callback before the OS finishes opening it.
+    // Neither a validated callback nor cancellation should wait on the opener.
+    void options.openExternal(`${CODEX_ISSUER}/oauth/authorize?${params}`)
+      .catch(() => fail(new Error('Codex 无法打开浏览器，请重试。')));
     const code = await callback;
+    abort.signal.throwIfAborted();
+    options.onAuthorized?.();
+    // The interactive ten-minute budget is inappropriate for a network request.
+    const exchange = AbortSignal.any([abort.signal, AbortSignal.timeout(options.exchangeTimeoutMs ?? 30_000)]);
     const response = await (options.fetch ?? fetch)(`${CODEX_ISSUER}/oauth/token`, {
-      method: 'POST', signal: abort.signal, redirect: 'error',
+      method: 'POST', signal: exchange, redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'authorization_code', client_id: CODEX_CLIENT_ID,
         code, code_verifier: verifier, redirect_uri: redirect }),
     });
     if (!response.ok) throw new Error(`Codex 令牌交换失败（HTTP ${response.status}）。`);
     const session = sessionFromTokenResponse(await response.json());
-    if (abort.signal.aborted) throw new Error('Codex 登录已取消。');
+    exchange.throwIfAborted();
     return session;
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'EADDRINUSE') throw new Error(`Codex 登录端口 ${CALLBACK_PORTS.join(' 和 ')} 都被占用，请关闭其他登录窗口后重试。`);
     if (abort.signal.aborted) throw new Error('Codex 登录已取消或超时。');
+    if (error instanceof Error && error.name === 'TimeoutError') throw new Error('Codex 登录超时，请重试。');
     // Never relay provider response bodies, callback URLs or tokens as errors.
     if (error instanceof Error && error.message.startsWith('Codex ')) throw error;
     throw new Error('Codex 登录失败，请检查网络或重试。');

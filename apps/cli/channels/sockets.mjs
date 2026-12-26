@@ -7,8 +7,17 @@ const silentLogger = {
   setLevel() {}, setName() {}, getLevel() { return 'error' },
 }
 
+// Acknowledge accepted and intentionally ignored events immediately. Leave a
+// saturated worker's event unacknowledged so the transport can retry.
+function admit(receive, event, acknowledge) {
+  let busy = false
+  const result = receive(event, () => { busy = true })
+  if (!busy) acknowledge()
+  return result
+}
+
 export function slack({ body, ack, type }, receive, token, send = post) {
-  void ack().catch(() => console.error('Slack ACK failed'))
+  const acknowledge = () => { void ack().catch(() => console.error('Slack ACK failed')) }
   const e = body?.event
   if (
     type !== 'events_api' ||
@@ -17,8 +26,8 @@ export function slack({ body, ack, type }, receive, token, send = post) {
     e.subtype ||
     !(e.type === 'app_mention' || (e.type === 'message' && e.channel_type === 'im'))
   )
-    return
-  return receive({
+    return acknowledge()
+  return admit(receive, {
     sender: e.user,
     room: e.type === 'app_mention' ? JSON.stringify([e.channel, e.thread_ts || e.ts]) : e.channel,
     id: body.event_id,
@@ -38,7 +47,7 @@ export function slack({ body, ack, type }, receive, token, send = post) {
       )
       if (!r.ok) throw Error('Slack delivery')
     },
-  })
+  }, acknowledge)
 }
 
 export function wecom(frame, receive, client) {
@@ -79,20 +88,20 @@ export function lark(data, receive, client) {
 }
 
 export function ding(frame, receive, client, send = post) {
-  client.socketCallBackResponse(frame.headers.messageId, {})
+  const acknowledge = () => client.socketCallBackResponse(frame.headers.messageId, {})
   let m
   try {
     m = JSON.parse(frame.data)
   } catch {
-    return
+    return acknowledge()
   }
   if (
     m?.msgtype !== 'text' ||
     m.conversationType !== '1' ||
     !/^https:\/\/oapi\.dingtalk\.com\/robot\/sendBySession\?/.test(m.sessionWebhook)
   )
-    return
-  return receive({
+    return acknowledge()
+  return admit(receive, {
     sender: m.senderId,
     room: m.conversationId,
     id: m.msgId,
@@ -101,7 +110,7 @@ export function ding(frame, receive, client, send = post) {
       const r = await send(m.sessionWebhook, { msgtype: 'text', text: { content } })
       if (r.errcode) throw Error('DingTalk delivery')
     },
-  })
+  }, acknowledge)
 }
 
 export function startWecom(WSClient, get, receive, status, terminal = () => process.exit(1)) {

@@ -194,16 +194,12 @@ pub enum ChatOutcome {
     /// `TurnEvent::SystemNotice`. When on and the active model supports fast
     /// mode (opus-4-8/opus-5), subsequent turns send `speed:"fast"`.
     FastMode(Option<bool>),
-    /// `/plan`: enter plan mode, or view/open the current session's real plan
+    /// `/plan`: enter or exit plan mode, or view/open the current plan
     /// file. The reads and mutations run OFF-LOOP via [`OrchestratorHandle`]
     /// methods, and the outcome is reported through
     /// `TurnEvent::SystemNotice`. The `String` is the trimmed action tail.
     PlanMode(String),
-    /// Shift+Tab cycled the session permission mode. The `String` is the wire
-    /// mode id (`default`/`acceptEdits`/`plan`/`bypassPermissions`); the caller
-    /// pushes it to the live engine OFF-LOOP via
-    /// `OrchestratorHandle::set_permission_mode` so enforcement follows the
-    /// indicator. The pane already updated its displayed mode.
+    /// Shift+Tab selects only the session's permission mode.
     SetPermissionMode(String),
     /// Reset the backend session off-loop; the UI waits for a success acknowledgment.
     ClearSession(Option<String>),
@@ -421,6 +417,7 @@ fn focus_refresh_for_turn_event(event: &TurnEvent) -> FocusRefreshKind {
         TurnEvent::PermissionRequest { .. }
         | TurnEvent::ModelChanged { .. }
         | TurnEvent::PermissionModeChanged(_)
+        | TurnEvent::PlanModeChanged(_)
         | TurnEvent::SessionCleared { .. }
         | TurnEvent::SessionClearFailed(_)
         | TurnEvent::ToolHeartbeat { .. }
@@ -1051,31 +1048,13 @@ impl ChatWidget {
         self.bottom_pane.set_auto_available(auto_available);
     }
 
-    /// Wire mode id for the engine `set_permission_mode` control request
-    /// (claude-code `PermissionMode.ts` string form).
-    fn permission_mode_wire(mode: permission::PermissionMode) -> &'static str {
-        use permission::PermissionMode::{
-            AcceptEdits, Auto, Bubble, BypassPermissions, Default, DontAsk, Plan,
-        };
-        match mode {
-            Default | Bubble => "default",
-            Plan => "plan",
-            AcceptEdits => "acceptEdits",
-            BypassPermissions => "bypassPermissions",
-            DontAsk => "dontAsk",
-            Auto => "auto",
-        }
-    }
-
-    /// Shift+Tab cycled the session permission mode. The pane already flipped its
-    /// displayed indicator; push the new mode to the live engine OFF-LOOP so
-    /// enforcement follows. Without an engine handle the indicator still cycled
-    /// (cosmetic), so nothing further to do.
+    /// The pane has already updated its indicator. Apply the Shift+Tab
+    /// selection off-loop when an engine is attached.
     fn cycle_permission_mode(&mut self, mode: permission::PermissionMode) -> ChatOutcome {
         if self.orchestrator.is_none() {
             return ChatOutcome::Continue;
         }
-        ChatOutcome::SetPermissionMode(Self::permission_mode_wire(mode).to_string())
+        ChatOutcome::SetPermissionMode(mode.wire_str().to_string())
     }
 
     /// Wire the composition-root's shared sandbox-enabled cell (the same
@@ -2450,9 +2429,11 @@ impl ChatWidget {
                     s.dirty = true;
                 });
             }
+            TurnEvent::PlanModeChanged(active) => self.bottom_pane.set_plan_mode(active),
             TurnEvent::PermissionModeChanged(mode) => {
-                self.bottom_pane
-                    .set_permission_mode(permission::permission_mode_from_cli_string(&mode));
+                if let Some(mode) = permission::PermissionMode::from_chat_wire(&mode) {
+                    self.bottom_pane.set_permission_mode(mode);
+                }
             }
             // An asynchronous command effect
             // finished off-loop; surface its result as a transcript line —
@@ -5823,16 +5804,8 @@ impl ChatWidget {
         }
     }
 
-    /// `/plan`: enter plan mode (the model plans before acting, like the
-    /// `EnterPlanMode` tool), or — when already in plan mode — report the
-    /// current plan. Mirrors claude-code `commands/plan/plan.tsx`. View/open
-    /// reuse the same on-disk plan store the plan reminder exposes. Entering
-    /// flips `SessionState.plan_mode`, which the turn loop honors (routes tool
-    /// checks through `check_in_plan_mode`, sends `permission_mode:"plan"`). The
-    /// read + flip are a session read + mutation, so they run OFF-LOOP
-    /// ([`ChatOutcome::PlanMode`] → `OrchestratorHandle::plan_mode` /
-    /// `set_plan_mode`); the result is reported via `TurnEvent::SystemNotice`.
-    /// Graceful "unavailable" when no handle is wired.
+    /// Enter planning, show the stored plan, or leave planning with /plan off.
+    /// The host handles this operation off-loop.
     pub(crate) fn cmd_plan(&mut self, args: &str) -> ChatOutcome {
         if self.orchestrator.is_none() {
             return self.show_system_text("/plan is unavailable (no engine handle wired)", true);
@@ -8415,6 +8388,7 @@ mod tests {
             panic!("expected PlanMode");
         };
         assert_eq!(a, "open", "arg is trimmed, not dropped");
+        assert!(matches!(w.cmd_plan("  off "), ChatOutcome::PlanMode(action) if action == "off"));
     }
 
     #[test]
@@ -13143,16 +13117,13 @@ mod tests {
         widget.bottom_pane().settle_permission_input_for_test();
         assert_eq!(widget.pending_prompts.len(), 1);
         // Resolve the first; the queued plan-approval prompt surfaces with its
-        // own variant-specific keyboard ('2' = auto-accept edits).
+        // own variant-specific keyboard ('2' = keep planning).
         widget.handle_key(press(KeyCode::Esc));
         assert_eq!(first_rx.blocking_recv().unwrap(), PermissionResponse::Deny);
         assert!(widget.has_open_permission(), "queued plan prompt surfaced");
         widget.bottom_pane().settle_permission_input_for_test();
         widget.handle_key(press(KeyCode::Char('2')));
-        assert_eq!(
-            plan_rx.blocking_recv().unwrap(),
-            PermissionResponse::AllowAlways
-        );
+        assert_eq!(plan_rx.blocking_recv().unwrap(), PermissionResponse::Deny);
         assert!(!widget.has_open_permission());
 
         // Dropping the widget with an open AND a queued exchange closes both

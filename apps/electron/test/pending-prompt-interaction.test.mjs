@@ -1,10 +1,10 @@
-import { execFile } from 'node:child_process';
+import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { runSettingsScreenProcess as runFixture } from './fixtures/settings-screen-process.mjs';
 import electron from 'electron';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
@@ -25,9 +25,12 @@ test('Electron protects newer drafts and retires pending prompts on withdrawal a
   try {
     await vite.listen();
     const url = `http://127.0.0.1:${vite.httpServer.address().port}/side-chat-fixture.html`;
-    await promisify(execFile)(electron, [join(fixtures, 'pending-prompt-electron.mjs'), url], {
-      cwd: root, timeout: 60_000, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temp, 'user-data') },
+    const env = { ...process.env, LINGXI_TEST_USER_DATA: join(temp, 'user-data') };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const result = await runFixture(electron, [join(fixtures, 'pending-prompt-electron.mjs'), url], {
+      cwd: root, scenario: 'pending-prompt', env,
     });
+    assert.equal(result.passed, true);
   } finally {
     await vite.close();
     await rm(temp, { recursive: true, force: true });

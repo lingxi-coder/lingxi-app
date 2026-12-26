@@ -162,6 +162,14 @@ final class EngineConversationSource: ConversationSource {
     /// Session-scoped event guard. Increment whenever the visible session
     /// changes so late events from an abandoned session/turn are ignored.
     private var sessionEpoch: UInt64 = 1
+    private struct PlanModeRequest {
+        let id = UUID()
+        let epoch: UInt64
+        let enabled: Bool
+    }
+    private var pendingPlanMode: PlanModeRequest? {
+        didSet { model.planModePending = pendingPlanMode != nil }
+    }
     private var activeTurnEpoch: UInt64?
     /// The executor that owns the visible turn while it is live. A
     /// `WaitingForUser` snapshot can therefore mean either an ordinary
@@ -219,6 +227,9 @@ final class EngineConversationSource: ConversationSource {
         didSet { deliverFailedSideSubmission() }
     }
     var isSideChat: Bool { durableTurns == nil }
+    var supportsPlanMode: Bool {
+        !isRemoteProjection && !sideEnded && !sideClosing && (!isSideChat || sideID != nil)
+    }
     var hasActiveRealtimeAudio: Bool {
         IOSRealtimeAudioService.shared.isActive(ownerID: audioContextOwnerID)
     }
@@ -967,6 +978,8 @@ final class EngineConversationSource: ConversationSource {
             }
         }
         sessionEpoch &+= 1
+        model.planActive = false
+        pendingPlanMode = nil
         pendingGoalClears.removeAll()
         streamingIndex = nil
         streamingItemIndex = nil
@@ -4704,6 +4717,12 @@ final class EngineConversationSource: ConversationSource {
         guard model.activeModelId.isEmpty || model.activeModelId == dto.qualifiedModel else {
             return
         }
+        // Bootstrap and model changes can deliver the previous Plan value
+        // while a request is in flight. Only its target unlocks the composer.
+        model.planActive = dto.planActive
+        if let request = pendingPlanMode, request.epoch == sessionEpoch, request.enabled == dto.planActive {
+            pendingPlanMode = nil
+        }
         let snapshot = Self.controlsState(from: dto)
         model.controls = snapshot
         model.requestedPermissionMode = snapshot.requestedPermission
@@ -5133,6 +5152,12 @@ final class EngineConversationSource: ConversationSource {
                 "tool result id=\(id, privacy: .public) name=\(tool, privacy: .public) is_error=\(isError, privacy: .public) turn=\(self.currentTurnId ?? 0, privacy: .public) accepted=\(accepted, privacy: .public)"
             )
             guard accepted else { return }
+            if supportsPlanMode, !isError, tool == "EnterPlanMode" || tool == "ExitPlanMode" {
+                let epoch = sessionEpoch
+                Task { [weak self] in
+                    try? await self?.submitCommand(.getConversationControls, expectedSessionEpoch: epoch)
+                }
+            }
             // The current protocol requires the engine-derived result block.
             let derivedDisplay = Self.resultDisplay(from: display)
             let wasCancelled = ConversationExecutionParsing.isCancellationResult(resultJson)
@@ -7292,6 +7317,26 @@ final class EngineConversationSource: ConversationSource {
                 try await self.submitCommand(.setModel(model: id.clientTextDto))
             } catch {
                 self.model.controlsError = String(localized: "chat_switch_model_failed \(error)")
+            }
+        }
+    }
+
+    func setPlanMode(_ enabled: Bool) {
+        guard supportsPlanMode, enabled != model.planActive, pendingPlanMode == nil, !model.controlsPending,
+              !model.streaming, !model.slashCommandPending, !model.sessionTransitionPending,
+              !hasActiveRealtimeAudio, isAvailableForPrompts else { return }
+        let request = PlanModeRequest(epoch: sessionEpoch, enabled: enabled)
+        pendingPlanMode = request
+        model.controlsError = nil
+        Task { [weak self] in
+            guard let self, self.pendingPlanMode?.id == request.id else { return }
+            do {
+                // Only the engine's controls snapshot confirms a transition.
+                try await self.submitCommand(.setPlanMode(enabled: enabled), expectedSessionEpoch: request.epoch)
+            } catch {
+                guard self.sessionEpoch == request.epoch, self.pendingPlanMode?.id == request.id else { return }
+                self.pendingPlanMode = nil
+                self.model.controlsError = error.localizedDescription
             }
         }
     }

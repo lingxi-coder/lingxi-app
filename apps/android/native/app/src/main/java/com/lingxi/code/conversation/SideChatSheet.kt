@@ -151,6 +151,22 @@ private fun SideChatControls(entry: SideChatEntry, manager: SideChatManager, ope
         }
         DropdownMenu(expanded = open, onDismissRequest = { onOpenChange(false) }) {
             controls?.let { current ->
+                val state by entry.viewModel.state.collectAsState()
+                val canChangePlan = !closing && state.sessionReady && !state.sessionTransitioning && !state.streaming
+                DropdownMenuItem(
+                    modifier = Modifier.testTag("side-chat.plan"),
+                    text = { Text(stringResource(R.string.chat_execution_plan)) },
+                    trailingIcon = { Switch(checked = current.planActive, onCheckedChange = null, enabled = canChangePlan) },
+                    enabled = canChangePlan,
+                    onClick = {
+                        onOpenChange(false)
+                        scope.launch {
+                            runCatching { entry.source.submitClientCommand(ClientCommand.SetPlanMode(enabled = !current.planActive)) }
+                                .onFailure { manager.error.value = it.message }
+                        }
+                    },
+                )
+                HorizontalDivider()
                 current.reasoning.spec.options.forEach { option ->
                     DropdownMenuItem(text = { Text(reasoningLabel(option.selection)) },
                         enabled = current.reasoning.spec.editable && !closing,

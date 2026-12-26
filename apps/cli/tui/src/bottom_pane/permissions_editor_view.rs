@@ -1742,8 +1742,16 @@ mod tests {
             text.contains("Extra rules for the auto mode classifier"),
             "{text}"
         );
-        assert!(text.contains("Soft allow"), "{text}");
-        assert!(text.contains("Built-in rules · 17"), "{text}");
+        // The 2.1.358 defaults have 16 allow, 72 soft deny and one hard
+        // deny entry. The configured environment replaces the fourth slot.
+        for (label, count) in [("Soft allow", 16), ("Soft deny", 72), ("Hard deny", 1)] {
+            let builtins = format!("Built-in rules · {count} ");
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(label) && line.contains(&builtins)),
+                "{text}"
+            );
+        }
         assert!(text.contains("custom classifier rule"), "{text}");
         // The fixed-width dialog can clip the tail of the full source label;
         // assert the visible, source-specific prefix and the model value.

@@ -97,10 +97,10 @@ test('only the bounded Desktop command surface passes the runtime allowlist', ()
 });
 
 test('permission commands accept only supported string modes at the host boundary', () => {
-  for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']) {
+  for (const mode of ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions']) {
     assert.deepEqual(validateClientCommand({ type: 'set_permission_mode', mode }), { type: 'set_permission_mode', mode });
   }
-  for (const mode of ['', 'futureMode', ['default'], null, { toString: () => 'default' }]) {
+  for (const mode of ['', 'plan', 'futureMode', ['default'], null, { toString: () => 'default' }]) {
     assert.throws(() => validateClientCommand({ type: 'set_permission_mode', mode }), /invalid permission mode/);
   }
 });

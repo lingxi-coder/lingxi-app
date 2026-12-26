@@ -25,11 +25,11 @@ For the permission mode, the CLI reads the user settings.json and then the proje
 
 --settings FILE_OR_JSON is applied after those files and still applies when --restricted is set. --setting-sources user,project,local chooses which ambient files this reader opens. With no flag, it reads user and project. --restricted reads neither. This reader does not open settings.local.json. Other keys, including hooks, have their own files and are not merged by this same rule.
 
-### Plan mode in your user settings
+### Ask before unmatched tool calls by default
 
 ```json
 {
-  "permissions": { "defaultMode": "plan" }
+  "permissions": { "defaultMode": "default" }
 }
 ```
 

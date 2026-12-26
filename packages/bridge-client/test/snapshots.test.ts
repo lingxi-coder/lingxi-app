@@ -417,7 +417,7 @@ function validateTurnRecoveryState(v: unknown): void {
 
 function validatePermissionMode(v: unknown): void {
   assert.ok(
-    ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'].includes(
+    ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'].includes(
       v as string,
     ),
   );

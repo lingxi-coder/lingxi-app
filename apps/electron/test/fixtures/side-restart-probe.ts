@@ -78,12 +78,36 @@ async function run(phase: number) {
       if (event.type === 'side_chat_error') console.log(event.message);
     });
     await client.connect();
+    const submit = async (command: object) => {
+      const request_id = randomUUID();
+      const start = events.length;
+      client!.sendCommand({
+        type: 'side_chat_submit',
+        side_id: id,
+        request_id,
+        command_json: JSON.stringify(command),
+      });
+      await until(() => events.find((e) =>
+        e.type === 'side_chat_submitted' && e.side_id === id && e.request_id === request_id));
+      return events.slice(start).flatMap((e) =>
+        e.type === 'side_chat_event' && e.side_id === id ? [JSON.parse(e.event_json) as ClientEvent] : []);
+    };
+    const checkPlan = async (command: object, active: boolean) => {
+      const replies = await submit(command);
+      assert.ok(!replies.some((e) => e.type === 'permission_mode_changed'));
+      const snapshot = replies.find((e) => e.type === 'conversation_controls_changed');
+      assert.ok(snapshot?.type === 'conversation_controls_changed');
+      assert.equal(snapshot.controls.plan_active ?? false, active);
+      assert.equal(snapshot.controls.permission.effective, 'default');
+    };
     if (phase === 1) {
       client.sendCommand({ type: 'side_chat_create', request_id: randomUUID() });
       const checkpoint = await until(() => events.find((e) => e.type === 'side_chat_checkpoint'));
       if (checkpoint.type !== 'side_chat_checkpoint') throw Error();
       assert.equal(JSON.parse(checkpoint.checkpoint_json).host_session_id, 'sess:' + session);
       id = checkpoint.side_id;
+      await submit({ type: 'set_permission_mode', mode: 'default' });
+      await checkPlan({ type: 'set_plan_mode', enabled: true }, true);
       // Synthetic replay row, no provider call or genuine user conversation.
       recovery.observe({
         type: 'side_chat_event',
@@ -113,24 +137,8 @@ async function run(phase: number) {
       assert.ok(
         !events.some((e) => e.type === 'side_chat_event' && JSON.parse(e.event_json).type === 'turn_started'),
       );
-      const request = randomUUID();
-      client.sendCommand({
-        type: 'side_chat_submit',
-        side_id: id,
-        request_id: request,
-        command_json: JSON.stringify({ type: 'set_permission_mode', mode: 'plan' }),
-      });
-      await until(() =>
-        events.find((e) => e.type === 'side_chat_submitted' && e.side_id === id && e.request_id === request),
-      );
-      assert.ok(
-        events.some(
-          (e) =>
-            e.type === 'side_chat_event' &&
-            e.side_id === id &&
-            JSON.parse(e.event_json).type === 'permission_mode_changed',
-        ),
-      );
+      await checkPlan({ type: 'get_conversation_controls' }, true);
+      await checkPlan({ type: 'set_plan_mode', enabled: false }, false);
       recovery.requestEnd(id);
       client.sendCommand({ type: 'side_chat_end', side_id: id });
       await until(() => events.find((e) => e.type === 'side_chat_ended'));

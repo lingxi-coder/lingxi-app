@@ -306,7 +306,7 @@ class RemoteConversationSource(
 
     override suspend fun setReasoningSelection(id: String) { requireConversation(); port.setReasoning(ReasoningControl.selection(id)) }
 
-    /** [mode] is a permission mode id (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`). */
+    /** [mode] is a permission mode id (`default`, `acceptEdits`, `auto`, `dontAsk`). */
     override suspend fun setPermissionMode(mode: String) {
         requireConversation()
         port.setPermissionMode(remotePermissionMode(mode) ?: throw IllegalArgumentException("mode $mode is not available remotely"))
@@ -387,7 +387,6 @@ class RemoteConversationSource(
 internal fun remotePermissionMode(id: String): RemotePermissionModeFfi? = when (id) {
     "default" -> RemotePermissionModeFfi.DEFAULT
     "acceptEdits" -> RemotePermissionModeFfi.ACCEPT_EDITS
-    "plan" -> RemotePermissionModeFfi.PLAN
     "auto" -> RemotePermissionModeFfi.AUTO
     "dontAsk" -> RemotePermissionModeFfi.DONT_ASK
     else -> null

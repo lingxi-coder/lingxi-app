@@ -2101,13 +2101,8 @@ pub(crate) fn ensure_live_messaging(
 /// boot/config defaults. `None` (the whole `Option`) on a cold `--resume` — the
 /// runtime opens on config/CLI defaults, matching claude-code.
 ///
-/// PARITY NOTE: claude-code's `/rewind`/`/resume` are in-place React `setState`
-/// transitions — the process/runtime is never rebuilt, so `mainLoopModel`,
-/// fast-mode and plan-mode (all separate state) naturally persist, and
-/// claude-code has NO per-session persistence for any of them. Our synchronous
-/// ratatui loop must tear down + rebuild (the JSONL-writer-retarget seam), so we
-/// carry this state IN MEMORY to reproduce the same observable behavior WITHOUT
-/// writing config keys the upstream never had.
+/// Rebuilding after a rewind retains the current session's live controls.
+/// Switching sessions restores planning from the target transcript.
 pub(crate) type RemountDraftStore = Arc<
     std::sync::Mutex<std::collections::HashMap<uuid::Uuid, Vec<tui::chat_widget::SwitchDraft>>>,
 >;
@@ -2157,7 +2152,8 @@ pub(crate) struct RemountState {
     pub user_model_setting: Option<lingxi_core::host::ModelSourceBinding>,
     /// `/fast` toggle. Applied via `set_fast_mode`.
     pub fast_mode: bool,
-    /// `/plan` mode. Applied via `set_plan_mode`.
+    /// The planning flag and its owner are captured under the same lock.
+    pub plan_owner: uuid::Uuid,
     pub plan_mode: bool,
     /// The live permission mode as a wire string (Shift+Tab indicator +
     /// enforcing gate), or `None` when no enforcing gate is wired. Carried so
@@ -2169,6 +2165,12 @@ pub(crate) struct RemountState {
     /// `/branch` success confirmation — claude-code renders it in the NEW
     /// branch). `None` for /resume switches and rewinds.
     pub notice: Option<String>,
+}
+
+impl RemountState {
+    pub(crate) fn plan_mode_for(&self, session_id: uuid::Uuid) -> Option<bool> {
+        (self.plan_owner == session_id).then_some(self.plan_mode)
+    }
 }
 
 pub(crate) enum RunOutcome {
@@ -2392,7 +2394,6 @@ pub(crate) async fn run_ratatui_with_initial_state(
     let auto_available = tui_build.auto_available;
     lingxi_core::host::live_sessions::set_process_permission_mode(
         initial_permission_mode.wire_str(),
-        bypass_available,
     );
     let current_session_id = orchestrator.current_session_id().await.to_string();
     ensure_live_messaging(
@@ -2417,6 +2418,9 @@ pub(crate) async fn run_ratatui_with_initial_state(
     };
     let workflow_events = tui_build.workflow_events;
     let turn_tx = tui_build.turn_tx;
+    if orchestrator.plan_mode().await {
+        let _ = turn_tx.send(tui::TurnEvent::PlanModeChanged(true));
+    }
     let _ = pending_slashes.recovery_tx.set(turn_tx.clone());
     // (companyAnnouncements) The merged array, moved out before `tui_build` is
     // consumed further below; selected + rendered into the startup banner.
@@ -3400,8 +3404,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             });
         });
     };
-    // `/plan`: enter plan mode, then reuse the orchestrator's real plan-file
-    // path for view/open instead of maintaining a second TUI-only store.
+    // Planning controls and plan-file actions use the current orchestrator.
     let plan_pending = pending_slashes.clone();
     let on_plan_mode = move |args: String| {
         let Some(reservation) = PendingLocalOperation::try_new(&plan_pending) else {
@@ -3411,23 +3414,29 @@ pub(crate) async fn run_ratatui_with_initial_state(
         let tx = plan_turn_tx.clone();
         plan_handle.spawn(async move {
             let _reservation = reservation;
-            let already_in_plan_mode = orch.plan_mode().await;
-            if !already_in_plan_mode {
-                if orch.set_permission_mode("plan").await.is_err()
-                    || orch.set_plan_mode(true).await.is_err()
-                {
-                    let _ = tx.send(tui_core::orchestrator_bridge::TurnEvent::SystemNotice {
-                        body: "Error entering plan mode".to_string().into(),
-                        is_error: true,
-                    });
-                    return;
+            let enable = args.trim() != "off";
+            if !enable || !orch.plan_mode().await {
+                match orch.set_plan_mode(enable).await {
+                    Ok(()) => {
+                        let _ = tx.send(tui::TurnEvent::PlanModeChanged(enable));
+                        let _ = tx.send(tui::TurnEvent::SystemNotice {
+                            body: if enable {
+                                "Enabled plan mode"
+                            } else {
+                                "Disabled plan mode"
+                            }
+                            .to_string()
+                            .into(),
+                            is_error: false,
+                        });
+                    }
+                    Err(error) => {
+                        let _ = tx.send(tui::TurnEvent::SystemNotice {
+                            body: format!("Could not change plan mode: {error}").into(),
+                            is_error: true,
+                        });
+                    }
                 }
-                crate::permission_mode_preference::remember("plan");
-                let _ = tx.send(tui::TurnEvent::PermissionModeChanged("plan".to_string()));
-                let _ = tx.send(tui_core::orchestrator_bridge::TurnEvent::SystemNotice {
-                    body: "Enabled plan mode".to_string().into(),
-                    is_error: false,
-                });
                 return;
             }
 
@@ -3466,10 +3475,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             });
         });
     };
-    // (Shift+Tab) Push the cycled permission mode through the orchestrator
-    // off the render thread, so enforcement follows the bottom-of-composer
-    // indicator (the pane already updated its display). On failure — e.g. the
-    // bypass killswitch — report via `TurnEvent::SystemNotice`.
+    // Shift+Tab changes only the live permission mode.
     let set_mode_pending = pending_slashes.clone();
     let on_set_permission_mode = move |mode: String| {
         let Some(reservation) = PendingLocalOperation::try_new(&set_mode_pending) else {
@@ -3477,7 +3483,6 @@ pub(crate) async fn run_ratatui_with_initial_state(
         };
         let orch = set_mode_orch.clone();
         let tx = set_mode_turn_tx.clone();
-        let bypass_available = bypass_available;
         let set_mode_reg = set_mode_reg.clone();
         set_mode_handle.spawn(async move {
             let _reservation = reservation;
@@ -3488,16 +3493,10 @@ pub(crate) async fn run_ratatui_with_initial_state(
                 });
             } else {
                 crate::permission_mode_preference::remember(&mode);
-                lingxi_core::host::live_sessions::set_process_permission_mode(
-                    &mode,
-                    bypass_available,
-                );
+                lingxi_core::host::live_sessions::set_process_permission_mode(&mode);
                 if let Some(reg) = set_mode_reg.as_ref() {
                     reg.set_permission_class(
-                        lingxi_core::host::live_sessions::permission_class_for(
-                            &mode,
-                            bypass_available,
-                        ),
+                        lingxi_core::host::live_sessions::permission_class_for(&mode),
                     );
                 }
             }
@@ -3552,6 +3551,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
                         home,
                         cwd,
                     });
+                    let _ = tx.send(tui::TurnEvent::PlanModeChanged(orch.plan_mode().await));
                     if let Some(error) = background_error {
                         let _ = tx.send(tui::TurnEvent::SystemNotice {
                             body: format!("Could not update background session identity: {error}")
@@ -4553,13 +4553,14 @@ pub(crate) async fn run_ratatui_with_initial_state(
             }
             None => resume_transcript_path,
         };
-        let user_model_setting = {
+        let (plan_owner, plan_mode, user_model_setting) = {
             let session = concrete_orchestrator.session();
             let session = session.lock().await;
-            (session.user_model_setting_source
+            let model = (session.user_model_setting_source
                 == lingxi_core::session::SessionModelSettingSource::UserSelection)
                 .then(|| session.user_model_setting.clone())
-                .flatten()
+                .flatten();
+            (session.session_id.as_uuid(), session.plan_mode, model)
         };
         Some(RemountState {
             draft_store,
@@ -4574,7 +4575,8 @@ pub(crate) async fn run_ratatui_with_initial_state(
             model: Some((status.model, status.model_profile)),
             user_model_setting,
             fast_mode: summary_orch.fast_mode().await,
-            plan_mode: summary_orch.plan_mode().await,
+            plan_owner,
+            plan_mode,
             permission_mode: carried_mode_gate.as_ref().and_then(|g| g.permission_mode()),
             notice: None,
         })

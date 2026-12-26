@@ -12,6 +12,17 @@ use clap::Parser;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use std::path::PathBuf;
 
+pub(crate) fn permission_mode_parser() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new([
+        clap::builder::PossibleValue::new("acceptEdits"),
+        clap::builder::PossibleValue::new("auto"),
+        clap::builder::PossibleValue::new("bypassPermissions"),
+        clap::builder::PossibleValue::new("manual"),
+        clap::builder::PossibleValue::new("default").hide(true),
+        clap::builder::PossibleValue::new("dontAsk"),
+    ])
+}
+
 fn parse_prompt_source(value: &str) -> Result<Utf16JsonProjection, String> {
     Ok(value.into())
 }
@@ -776,17 +787,13 @@ pub struct Argv {
         // lowercase placeholder so the help line and the commander-style
         // invalid-value error read `--permission-mode <mode>` (not `<MODE>`).
         value_name = "mode",
-        value_parser = clap::builder::PossibleValuesParser::new([
-            clap::builder::PossibleValue::new("acceptEdits"),
-            clap::builder::PossibleValue::new("auto"),
-            clap::builder::PossibleValue::new("bypassPermissions"),
-            clap::builder::PossibleValue::new("manual"),
-            clap::builder::PossibleValue::new("default").hide(true),
-            clap::builder::PossibleValue::new("dontAsk"),
-            clap::builder::PossibleValue::new("plan"),
-        ])
+        value_parser = permission_mode_parser()
     )]
     pub permission_mode: Option<String>,
+
+    /// Set only from a validated private worker launch, never from command-line flags.
+    #[arg(skip)]
+    pub(crate) background_agent_policy: Option<crate::background_launch::BackgroundAgentPolicy>,
 
     // ── v2.1.191 parity: previously-missing public top-level flags ───────────
     // These are accepted by clap so `lingxi-cli` no longer HARD-ERRORS on a
@@ -870,12 +877,12 @@ pub struct Argv {
     #[arg(long = "disable-slash-commands")]
     pub disable_slash_commands: bool,
 
-    /// Enable Claude in Chrome integration
-    #[arg(long = "chrome", conflicts_with = "no_chrome")]
+    /// Turn on Claude in Chrome
+    #[arg(long = "chrome", overrides_with_all = ["chrome", "no_chrome"])]
     pub chrome: bool,
 
-    /// Disable Claude in Chrome integration
-    #[arg(long = "no-chrome", conflicts_with = "chrome")]
+    /// Turn off Claude in Chrome
+    #[arg(long = "no-chrome", overrides_with_all = ["chrome", "no_chrome"])]
     pub no_chrome: bool,
 
     /// Render screen-reader friendly output (flat text, no decorative borders

@@ -10,6 +10,10 @@ internal fun ChatState.blocksEngineReconnect(hasPendingPermission: Boolean): Boo
         workflowRuns.values.any { it.status == TaskStatusDto.PENDING || it.status == TaskStatusDto.RUNNING } ||
         sessionAgents.any { it.status.lowercase() in setOf("running", "working", "pending", "queued", "initializing") }
 
+/** The Plan switch affects only its own session, even while another owner is running. */
+internal fun ChatState.canChangePlan(hasPendingPermission: Boolean): Boolean =
+    sessionReady && !blocksEngineReconnect(hasPendingPermission)
+
 /** Recovery may replace an unconfirmed session transition, never live engine work. */
 internal fun ChatState.blocksWorkspaceReplacement(
     hasPendingPermission: Boolean,

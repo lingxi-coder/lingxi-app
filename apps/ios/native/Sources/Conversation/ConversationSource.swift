@@ -74,7 +74,7 @@ protocol ConversationSource: AnyObject {
     /// engine model id when `model.availableModels` is populated.
     func setModel(_ id: String)
     /// Change the permission mode through the same engine coordinator used by
-    /// Settings. The string is the wire mode (default/acceptEdits/plan/auto/
+    /// Settings. The string is the wire mode (default/acceptEdits/auto/
     /// dontAsk/bypassPermissions).
     func setPermissionMode(_ mode: String)
     /// Apply `bypassPermissions` only after the controls sheet has shown and the

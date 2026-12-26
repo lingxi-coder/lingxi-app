@@ -7,20 +7,26 @@ import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
 import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
-import type { ProviderAccountCommand, ProviderAccountsApi } from '../../src/shared/providerAccounts';
+import type { ProviderAccountCommand, ProviderAccountsApi, ProviderSignInProgress } from '../../src/shared/providerAccounts';
 
 // Entirely synthetic: this fixture never opens a browser or accesses native storage.
-setLanguagePreference('zh-Hans');
+await setLanguagePreference('zh-Hans');
 let state = fixtureAccountSnapshot(['openai-chatgpt', 'openai']);
 state.accounts[0].displayName = '日常使用'; state.accounts[1].displayName = '备用 API';
 state.modelEntitlements = [{ accountId: state.accounts[0].accountId, identityGeneration: 1, modelId: 'gpt-5', status: 'confirmed', observedAtMs: 0 }, { accountId: state.accounts[1].accountId, identityGeneration: 1, modelId: 'gpt-5', status: 'forbidden', observedAtMs: 0 }];
 let pending: { request: ProviderAccountCommand; resolve: () => void; reject: (error: Error) => void } | undefined;
+const signInListeners = new Set<(event: ProviderSignInProgress & { operationId: number }) => void>();
+let delivery: { resolve: () => void; reject: (error: Error) => void } | undefined;
 let releaseReorder: (() => void) | undefined;
 let calls: ProviderAccountCommand[] = [];
 let lastCredential: string | undefined;
 let failSnapshot = false;
 let identityReads = 0;
 const api: ProviderAccountsApi = {
+  onSignInProgress: callback => {
+    signInListeners.add(callback);
+    return () => { signInListeners.delete(callback); };
+  },
   displayIdentities: async () => {
     identityReads++;
     return [
@@ -51,6 +57,10 @@ const api: ProviderAccountsApi = {
     if (request.action === 'enable') state.accounts.find(account => account.accountId === request.accountId)!.enabled = request.enabled!;
     if (request.action === 'remove') state.accounts = state.accounts.filter(account => account.accountId !== request.accountId);
     state.configRevision++;
+    if (request.authKind === 'oauth') {
+      for (const notify of signInListeners) notify({ operationId: request.operationId!, phase: 'saved', snapshot: structuredClone(state) });
+      await new Promise<void>((resolve, reject) => { delivery = { resolve, reject }; });
+    }
     return structuredClone(state);
   },
 };
@@ -73,6 +83,38 @@ const click = (selector: string) => { const element = document.querySelector<HTM
   ready: () => document.querySelectorAll('.pa-account').length === 2,
   show: async (dark: boolean, directory = false) => { show(dark, directory); await new Promise(resolve => setTimeout(resolve, 80)); },
   open: async () => { click('.pa-toolbar .pa-primary'); await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form'))); },
+  signIn: async () => {
+    await (window as any).accountDesign.open();
+    click('.pa-account-dialog button[type=submit]');
+    await until(() => Boolean(pending && document.querySelector('.pa-sign-in[data-phase="browser"]')));
+    if (document.querySelector('.pa-account-dialog button[type=submit], .pa-account-dialog .pa-segment, .pa-form-options') ||
+        document.activeElement !== document.querySelector('.pa-account-dialog footer button')) throw new Error('Sign-in must only offer Cancel');
+    for (const notify of signInListeners) notify({ operationId: pending!.request.operationId! + 1, phase: 'saved', snapshot: structuredClone(state) });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!document.querySelector('.pa-account-dialog[open] .pa-sign-in[data-phase="browser"]')) throw new Error('Unrelated progress closed sign-in');
+  },
+  progress: async (phase: 'exchanging' | 'saving') => {
+    const previous = document.querySelector('.pa-sign-in strong')?.textContent;
+    for (const notify of signInListeners) notify({ operationId: pending!.request.operationId!, phase });
+    await until(() => Boolean(document.querySelector(`.pa-sign-in[data-phase="${phase}"]`)));
+    if (document.querySelector('.pa-sign-in strong')?.textContent === previous) throw new Error('Stale sign-in instructions');
+  },
+  saveSignIn: async () => {
+    const count = state.accounts.length;
+    pending!.resolve(); pending = undefined;
+    await until(() => Boolean(delivery && !document.querySelector('dialog[open], .pa-progress, .pa-list[aria-busy=true]') &&
+      document.querySelector('.pa-toast:popover-open .pa-toast-success') && document.querySelectorAll('.pa-account').length === count + 1));
+    if (document.activeElement !== document.querySelector('.pa-toolbar .pa-primary')) throw new Error('Saved account did not restore focus');
+  },
+  finishDelivery: async (failed: boolean) => {
+    if (failed) delivery!.reject(new Error('Synthetic runtime disconnected'));
+    else delivery!.resolve();
+    delivery = undefined;
+    await until(() => signInListeners.size === 0);
+    if (failed) await until(() => Boolean(document.querySelector('.pa-toast:popover-open .pa-toast-error')));
+    if (document.querySelector('dialog[open], .pa-progress')) throw new Error('Delivery reopened sign-in');
+    click('.pa-toast:popover-open button');
+  },
   fiveAccounts: async (enabled: boolean) => {
     if (enabled) {
       const extra = fixtureAccountSnapshot(['openai-chatgpt', 'openai', 'openai', 'openai-chatgpt', 'openai-chatgpt']);
@@ -90,8 +132,8 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     if (enabled) {
       const rows = Array.from(document.querySelectorAll('.pa-account'));
       const labels = rows.map(row => row.querySelector('.pa-identity')!.textContent);
-      if (!labels[3]?.includes('lin.work@example.org') || labels[4] !== 'ChatGPT 订阅' ||
-          rows.some(row => row.scrollWidth > row.clientWidth)) throw new Error('Duplicate names or absent identity rendered incorrectly');
+      if (!labels[3]?.includes('lin.work@example.org') || labels[4] !== 'ChatGPT 订阅') throw new Error('Incorrect fixture identities ' + JSON.stringify(labels));
+      if (rows.some(row => row.scrollWidth > row.clientWidth)) throw new Error('Provider rows overflowed');
     }
   },
   running: async (running: boolean) => {
@@ -154,10 +196,15 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     click('.pa-account-dialog[open] form button[type=submit]');
     await until(() => Boolean(document.querySelector('.pa-progress')));
     assert(pending?.request.authKind === 'oauth', 'OAuth remains the default');
-    assert(document.querySelector<HTMLButtonElement>('.pa-account-dialog[open] form button[type=submit]')!.disabled, 'Duplicate login prevented');
+    assert(!document.querySelector('.pa-account-dialog[open] form button[type=submit]'), 'Duplicate login prevented');
     click('.pa-account-dialog[open] form footer button[type=button]');
     await until(() => !document.querySelector('.pa-progress'));
-    assert(document.querySelector('.pa-account-dialog[open] form [role=alert]')?.textContent === '已取消登录', 'Cancellation hides Electron transport details');
+    assert(!document.querySelector('.pa-account-dialog [role=alert]'), 'Explicit cancellation returns to the form without an error');
+    click('.pa-account-dialog button[type=submit]');
+    await until(() => Boolean(pending && document.querySelector('.pa-progress')));
+    pending!.reject(new Error("Error invoking remote method 'lingxi:provider-accounts': Error: 授权未完成，请重试。")); pending = undefined;
+    await until(() => !document.querySelector('.pa-progress'));
+    assert(document.querySelector('.pa-account-dialog[open] form [role=alert]')?.textContent === '授权未完成，请重试。', 'Failed authorization allows retry and hides Electron transport details');
     click('.pa-account-dialog[open] form footer button[type=button]');
     await until(() => !document.querySelector('.pa-account-dialog[open] form'));
     assert(document.activeElement === document.querySelector('.pa-toolbar .pa-primary'), 'Focus returns to Add');

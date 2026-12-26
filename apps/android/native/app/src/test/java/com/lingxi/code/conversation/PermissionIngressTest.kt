@@ -78,14 +78,7 @@ class PermissionIngressTest {
     fun autoModePromptRequest_isPublishedVerbatim() {
         val permissions = MutableStateFlow<PermissionPromptState?>(null)
         val ingress = PermissionIngress(permissions)
-        val auto = PermissionRequest(
-            requestId = 7uL,
-            kind = PermissionKindDto.ExitPlanMode(plan = "step 1"),
-            worker = null,
-            owner = null,
-            suppressAlwaysAllowRule = false,
-            autoModePrompt = AutoModePromptDto.EXIT_PLAN_MODE,
-        )
+        val auto = request(7uL, "pwd").copy(autoModePrompt = AutoModePromptDto.WORKFLOW_BASH)
 
         ingress.publish(auto)
 

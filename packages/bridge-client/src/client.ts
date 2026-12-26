@@ -25,6 +25,7 @@
 
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { parseTurnFileState, validTurnFileKeys, type TurnFileKey, type TurnFileState } from './turnFiles.js';
 import WebSocket from 'ws';
 
 import {
@@ -96,6 +97,11 @@ import {
 const WS_SUBPROTOCOL = 'mcp';
 /** Auth header the endpoint validates against the lockfile `authToken`. */
 const AUTH_HEADER_NAME = 'X-LingXi-Ide-Authorization';
+
+class BridgeRequestTimeout extends Error {}
+
+/** Keep the workspace lease until the retiring socket's writers drain. */
+export class TurnFileUnconfirmedError extends Error {}
 
 /** A metadata receipt is private to the socket that captured it. */
 export interface SessionMetadataOwner {
@@ -570,7 +576,7 @@ export class BridgeClient extends EventEmitter {
       const timer = timeoutMs === null ? undefined : setTimeout(() => {
         this.pendingResponses.delete(id);
         cleanup();
-        reject(new Error(`bridge request "${method}" (id=${id}) timed out after ${timeoutMs}ms`));
+        reject(new BridgeRequestTimeout(`bridge request "${method}" (id=${id}) timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
       if (signal?.aborted) { aborted(); return; }
@@ -701,21 +707,48 @@ export class BridgeClient extends EventEmitter {
     }
   }
 
-  /** Runtime-issued identity only. Neither file paths nor bytes are accepted. */
-  async turnFiles(sessionId: string, snapshot: string, ids: string[], action: 'state' | 'undo' | 'redo'): Promise<{
-    turnAction: 'undo' | 'redo' | 'unavailable' | 'conflict' | 'partial'; paths?: string[];
-  }> {
+  async turnFileStates(sessionId: string, entries: TurnFileKey[]): Promise<TurnFileState[]> {
+    if (!validTurnFileKeys(entries)) throw new Error('Invalid snapshot keys');
     const socket = this.ws;
     if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Turn files require a connected owner');
-    const response = await this.request('desktop_turn_files', { session_id: sessionId, snapshot, ids, action },
-      action === 'state' ? 30_000 : null);
-    if (socket !== this.ws || !response || typeof response !== 'object') throw new Error('Turn file owner changed');
-    const { turnAction, paths } = response as Record<string, unknown>;
-    if (turnAction === 'undo' || turnAction === 'redo' || turnAction === 'unavailable' || turnAction === 'conflict') return { turnAction };
-    if (turnAction === 'partial' && Array.isArray(paths) && paths.length && paths.every(path => typeof path === 'string')) {
-      return { turnAction, paths };
+    const result = await this.request('desktop_turn_files', {
+      session_id: sessionId, entries: entries.map(({ snapshot, ids }) => ({ snapshot, ids })),
+    });
+    if (socket !== this.ws || !Array.isArray(result) || result.length !== entries.length) throw new Error('Invalid snapshot batch');
+    return result.map(parseTurnFileState);
+  }
+
+  /** A lost mutation response is reconciled by a read on the same FIFO.
+   * Never send a second write. If both deadlines expire, retire the socket
+   * so the host can obtain a reconnect/drain proof instead of guessing. */
+  async turnFiles(sessionId: string, snapshot: string, ids: string[], action: 'state' | 'undo' | 'redo',
+    onSlow?: () => void): Promise<TurnFileState> {
+    if (!validTurnFileKeys([{ snapshot, ids }])) throw new Error('Invalid snapshot keys');
+    const socket = this.ws;
+    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Turn files require a connected owner');
+    const current = () => socket === this.ws && socket.readyState === WebSocket.OPEN;
+    const key = { session_id: sessionId, snapshot, ids };
+    const mutation = action !== 'state';
+    const params = mutation ? { ...key, operation_id: randomUUID(), action } : { ...key, action };
+    let response: unknown;
+    try {
+      response = await this.request('desktop_turn_files', params, 30_000);
+    } catch (error) {
+      if (!mutation) throw error;
+      if (!current()) throw new TurnFileUnconfirmedError('Turn file owner disconnected', { cause: error });
+      if (!(error instanceof BridgeRequestTimeout)) throw error;
+      try { onSlow?.(); } catch { /* Diagnostics must not release the writer. */ }
+      try {
+        if (!current()) throw new Error('Turn file owner changed');
+        response = await this.request('desktop_turn_files', { ...params, action: 'state' }, 30_000);
+      } catch (cause) {
+        // A synchronous failure to send the probe is not a drain proof either.
+        if (current()) socket.terminate();
+        throw new TurnFileUnconfirmedError('Turn file receipt unavailable', { cause });
+      }
     }
-    throw new Error('Invalid turn file response');
+    if (!current()) throw new Error('Turn file owner changed');
+    return parseTurnFileState(response);
   }
 
   async restoreWorkspaceControls(snapshot: string): Promise<void> {

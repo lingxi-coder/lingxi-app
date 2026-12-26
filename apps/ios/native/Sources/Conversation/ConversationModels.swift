@@ -548,6 +548,8 @@ final class ConversationModel: ObservableObject {
     /// `default`).
     @Published var effectivePermissionMode: String = "auto"
     @Published var controls: ConversationControlsState?
+    @Published var planActive = false
+    @Published var planModePending = false
     /// Engine-authoritative conversation controls. These remain provider
     /// neutral so the composer never guesses which effort values are valid.
     @Published var requestedPermissionMode: String = "auto"
@@ -707,7 +709,7 @@ final class ConversationModel: ObservableObject {
         ]
         self.reasoningOptions = ["automatic"]
         self.permissionOptions = [
-            "default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"
+            "default", "acceptEdits", "auto", "dontAsk", "bypassPermissions"
         ].map { ConversationPermissionOption(id: $0, available: true, disabledReason: nil) }
         rebuildMessageIndex()
         rebuildItemIndex()

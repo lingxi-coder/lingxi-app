@@ -75,13 +75,7 @@ mod tests {
         let b = Argv::from_iter(["lingxi-cli", "--permission-mode", "default"]).unwrap();
         assert_eq!(b.permission_mode.as_deref(), Some("default"));
         // Every other real mode still parses.
-        for mode in [
-            "acceptEdits",
-            "auto",
-            "bypassPermissions",
-            "dontAsk",
-            "plan",
-        ] {
+        for mode in ["acceptEdits", "auto", "bypassPermissions", "dontAsk"] {
             let p = Argv::from_iter(["lingxi-cli", "--permission-mode", mode]).unwrap();
             assert_eq!(p.permission_mode.as_deref(), Some(mode));
         }
@@ -391,8 +385,8 @@ mod tests {
 
     #[test]
     fn permission_mode_flag_parses() {
-        let a = Argv::from_iter(["lingxi-cli", "--permission-mode", "plan"]).unwrap();
-        assert_eq!(a.permission_mode.as_deref(), Some("plan"));
+        let a = Argv::from_iter(["lingxi-cli", "--permission-mode", "acceptEdits"]).unwrap();
+        assert_eq!(a.permission_mode.as_deref(), Some("acceptEdits"));
         let b = Argv::from_iter(["lingxi-cli"]).unwrap();
         assert!(b.permission_mode.is_none());
         assert!(!b.dangerously_skip_permissions);
@@ -763,8 +757,15 @@ mod tests {
     }
 
     #[test]
-    fn chrome_flags_are_mutually_exclusive() {
-        assert!(Argv::from_iter(["lingxi-cli", "--chrome", "--no-chrome", "hi"]).is_err());
+    fn last_chrome_flag_wins_including_repetitions() {
+        for first in ["--chrome", "--no-chrome"] {
+            for last in ["--chrome", "--no-chrome"] {
+                let argv = Argv::from_iter(["lingxi-cli", "-p", first, last, "hi"]).unwrap();
+                assert_eq!(argv.chrome, last == "--chrome");
+                assert_eq!(argv.no_chrome, last == "--no-chrome");
+                assert_eq!(argv.prompt.as_deref(), Some("hi"));
+            }
+        }
     }
 
     #[test]

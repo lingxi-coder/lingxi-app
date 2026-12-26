@@ -6,15 +6,6 @@ use std::path::Path;
 
 const KEY: &str = "cliLastPermissionMode";
 
-fn parse(value: &str) -> Option<PermissionMode> {
-    match value {
-        "default" | "acceptEdits" | "plan" | "auto" | "dontAsk" | "bypassPermissions" => {
-            Some(permission::permission_mode_from_cli_string(value))
-        }
-        _ => None,
-    }
-}
-
 pub(crate) fn load(argv: &Argv) -> Option<PermissionMode> {
     if argv.restricted_enabled()
         || crate::permission_settings::subprocess_env_scrubbed()
@@ -37,7 +28,7 @@ pub(crate) fn load(argv: &Argv) -> Option<PermissionMode> {
 
 fn load_at(path: &Path, bypass_authorized: bool) -> Option<PermissionMode> {
     let config = migrations::global_config::read_map(path).ok()?;
-    let mode = parse(config.get(KEY)?.as_str()?)?;
+    let mode = PermissionMode::from_chat_wire(config.get(KEY)?.as_str()?)?;
     if mode == PermissionMode::BypassPermissions && !bypass_authorized {
         return None;
     }
@@ -56,7 +47,8 @@ pub(crate) fn remember(mode: &str) {
 }
 
 fn remember_at(path: &Path, mode: &str) -> Result<(), String> {
-    let mode = parse(mode).ok_or_else(|| format!("Invalid permission mode: {mode}"))?;
+    let mode = PermissionMode::from_chat_wire(mode)
+        .ok_or_else(|| format!("Invalid permission mode: {mode}"))?;
     migrations::global_config::save_map(path, |mut config| {
         config.insert(
             KEY.to_string(),
@@ -90,7 +82,7 @@ mod tests {
         );
         assert_eq!(
             load(&Argv {
-                settings: Some(r#"{"permissions":{"defaultMode":"plan"}}"#.into()),
+                settings: Some(r#"{"permissions":{"defaultMode":"acceptEdits"}}"#.into()),
                 ..Argv::default()
             }),
             None
@@ -102,9 +94,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(&path, r#"{"other":true}"#).unwrap();
-        for mode in ["acceptEdits", "plan", "auto", "dontAsk", "default"] {
+        for mode in ["acceptEdits", "auto", "dontAsk", "default"] {
             remember_at(&path, mode).unwrap();
-            assert_eq!(load_at(&path, false), parse(mode));
+            assert_eq!(load_at(&path, false), PermissionMode::from_chat_wire(mode));
         }
         assert_eq!(
             migrations::global_config::read_map(&path).unwrap()["other"],
@@ -125,12 +117,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_selection_cannot_overwrite_last_successful_mode() {
+    fn invalid_selections_preserve_the_last_permission_mode() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        remember_at(&path, "plan").unwrap();
+        remember_at(&path, "acceptEdits").unwrap();
         assert!(remember_at(&path, "invalid").is_err());
-        assert_eq!(load_at(&path, false), Some(PermissionMode::Plan));
+        assert_eq!(load_at(&path, false), Some(PermissionMode::AcceptEdits));
         std::fs::write(&path, "broken").unwrap();
         assert_eq!(load_at(&path, true), None);
         assert!(remember_at(&path, "default").is_err());

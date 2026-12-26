@@ -17,7 +17,7 @@
 | /lingxi-api | 询问产品用法，例如如何创建团队或共享 Local App。 |
 | /create-bot | 起草个人 Bot，在桌面版审核并创建。 |
 | /permissions | 管理允许和拒绝规则。 |
-| /plan | 使用计划模式，或查看这次会话的计划。 |
+| /plan | 进入规划或查看当前计划。输入 /plan off 退出，保留当前权限。 |
 | /doctor | 在会话里检查当前环境。 |
 | /resume | 打开之前的对话。continue 是别名。 |
 | /clear | 开始新的上下文。上一份会话仍留在磁盘上。 |

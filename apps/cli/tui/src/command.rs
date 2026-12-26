@@ -673,9 +673,9 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/plan",
         aliases: &[],
-        description: "Enable plan mode or view the current session plan",
+        description: "Enable or disable plan mode, or view the current plan",
         dynamic_description: None,
-        hint: "[open|share|<description>]",
+        hint: "[off|open|share|<description>]",
         // Optional (NOT Required): a trailing `open`/`<description>` must reach
         // the handler (which enters plan mode) rather than falling through as an
         // LLM prompt. The handler reuses the live plan store for view/open.

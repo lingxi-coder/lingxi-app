@@ -98,15 +98,24 @@ fn ultrareview_unsupported_is_stable() {
 }
 
 #[test]
-fn chrome_flag_is_explicitly_unavailable() {
-    Command::cargo_bin("lingxi-cli")
-        .unwrap()
-        .args(["--chrome", "hi"])
-        .assert()
-        .code(64) // exit_codes::NOT_IMPLEMENTED
-        .stderr(predicate::str::contains(
-            "lingxi-cli: --chrome requires the unavailable Anthropic Chrome extension protocol.",
-        ));
+fn interactive_chrome_setup_is_still_unavailable() {
+    for args in [
+        &["--chrome"][..],
+        &["--bg", "--chrome", "hi"],
+        &["--teammate-launch-file", "missing", "--chrome", "hi"],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        Command::cargo_bin("lingxi-cli")
+            .unwrap()
+            .env(branding::CONFIG_DIR_ENV, home.path())
+            .current_dir(home.path())
+            .args(args)
+            .assert()
+            .code(64) // exit_codes::NOT_IMPLEMENTED
+            .stderr(predicate::str::contains(
+                "lingxi-cli: --chrome requires the unavailable Anthropic Chrome extension protocol.",
+            ));
+    }
 }
 
 #[test]

@@ -13,12 +13,13 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync } from 'fs'
+import { readFileSync, mkdirSync, statSync, copyFileSync } from 'fs'
 import { homedir } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
 
 const PORT = Number(process.env.FAKECHAT_PORT ?? 8787)
+const textOnly = process.env.LINGXI_IM_TEXT_ONLY === '1'
 const STATE_DIR = process.env.FAKECHAT_STATE_DIR!
 const INBOX_DIR = join(STATE_DIR, 'inbox')
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')
@@ -189,11 +190,11 @@ Bun.serve({
         const f = form.get('file')
         if (!validMessage(id, text)) return new Response('Invalid message', { status: 400 })
         let file: { path: string; name: string } | undefined
-        if (f instanceof File && f.size > 0) {
+        if (!textOnly && f instanceof File && f.size > 0) {
           mkdirSync(INBOX_DIR, { recursive: true })
           const ext = extname(f.name).toLowerCase() || '.bin'
-          const path = join(INBOX_DIR, `${Date.now()}${ext}`)
-          writeFileSync(path, Buffer.from(await f.arrayBuffer()))
+          const path = join(INBOX_DIR, crypto.randomUUID() + ext)
+          await Bun.write(path, f)
           file = { path, name: f.name }
         }
         deliver(id, text, file)
@@ -243,7 +244,7 @@ form { position: fixed; bottom: 0; left: 0; right: 0; padding: 1em; background: 
   <div id=status role=status>Connecting…</div>
   <textarea id=text rows=2 autocomplete=off autofocus></textarea>
   <div id=row>
-    <button type=button onclick="file.click()">attach</button><input type=file id=file>
+    <button type=button onclick="file.click()">${textOnly ? 'attach for local preview' : 'attach'}</button><input type=file id=file>
     <span id=chip></span>
     <button type=submit disabled>send</button>
   </div>
@@ -256,7 +257,8 @@ const form = document.getElementById('form')
 const input = document.getElementById('text')
 const fileIn = document.getElementById('file')
 const chip = document.getElementById('chip')
-const msgs = Object.create(null)
+const msgs = new Map()
+const textOnly = ${textOnly}
 
 const ws = new WebSocket('ws://' + location.host + '/ws')
 const statusText = document.getElementById('status')
@@ -269,10 +271,9 @@ ws.onclose = ws.onerror = () => {
 ws.onmessage = e => {
   const m = JSON.parse(e.data)
   if (m.type === 'msg') add(m)
-  if (m.type === 'edit') { const x = msgs[m.id]; if (x) { x.body.textContent = m.text + ' (edited)' } }
+  if (m.type === 'edit') { const x = msgs.get(m.id); if (x) { x.body.textContent = m.text + ' (edited)' } }
 }
 
-let uid = 0
 form.onsubmit = async e => {
   e.preventDefault()
   if (send.disabled || ws.readyState !== WebSocket.OPEN) return
@@ -282,11 +283,15 @@ form.onsubmit = async e => {
     statusText.textContent = 'Enter 1–16,000 characters. Attachments require a caption.'
     return
   }
-  const id = 'u' + Date.now() + '-' + (++uid)
+  if (file && file.size > 1024 * 1024) {
+    statusText.textContent = 'Choose an attachment up to 1 MB.'
+    return
+  }
+  const id = 'u' + crypto.randomUUID()
   send.disabled = input.readOnly = fileIn.disabled = true
   statusText.textContent = ''
   try {
-    if (file) {
+    if (file && !textOnly) {
       const fd = new FormData(); fd.set('id', id); fd.set('text', text); fd.set('file', file)
       const res = await fetch('/upload', { method: 'POST', body: fd })
       if (!res.ok) throw Error('upload')
@@ -306,14 +311,23 @@ form.onsubmit = async e => {
 function add(m) {
   const who = m.from === 'user' ? 'you' : 'bot'
   const el = line(who, m.text, m.replyTo, m.file)
-  log.appendChild(el); scroll()
-  msgs[m.id] = { body: el.querySelector('.body') }
+  log.appendChild(el)
+  msgs.set(m.id, { el, body: el.querySelector('.body'), blob: m.from === 'user' && m.file?.url })
+  if (msgs.size > 512) {
+    const id = msgs.keys().next().value
+    const oldest = msgs.get(id)
+    if (oldest.blob) URL.revokeObjectURL(oldest.blob)
+    oldest.el.remove()
+    msgs.delete(id)
+  }
+  scheduleScroll()
 }
 
 function line(who, text, replyTo, file) {
   const div = document.createElement('div')
   const t = new Date().toTimeString().slice(0, 8)
-  const reply = replyTo && msgs[replyTo] ? ' ↳ ' + (msgs[replyTo].body.textContent || '(file)').slice(0, 40) : ''
+  const parent = replyTo && msgs.get(replyTo)
+  const reply = parent ? ' ↳ ' + (parent.body.textContent || '(file)').slice(0, 40) : ''
   const author = document.createElement('b')
   author.textContent = who
   const body = document.createElement('span')
@@ -330,7 +344,15 @@ function line(who, text, replyTo, file) {
   return div
 }
 
-function scroll() { window.scrollTo(0, document.body.scrollHeight) }
+let scrolling = false
+function scheduleScroll() {
+  if (scrolling) return
+  scrolling = true
+  requestAnimationFrame(() => {
+    scrolling = false
+    window.scrollTo(0, document.body.scrollHeight)
+  })
+}
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit() } })
 </script>
 `

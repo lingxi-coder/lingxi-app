@@ -154,11 +154,16 @@ function loadAccess(): Access {
   return BOOT_ACCESS ?? readAccessFile()
 }
 
+const staticSenders = BOOT_ACCESS && new Set(BOOT_ACCESS.allowFrom)
+function allowedSender(access: Access, id: string) {
+  return staticSenders?.has(id) ?? access.allowFrom.includes(id)
+}
+
 // Outbound gate — reply/react/edit can only target chats the inbound gate
 // would deliver from. Telegram DM chat_id == user_id, so allowFrom covers DMs.
 function assertAllowedChat(chat_id: string): void {
   const access = loadAccess()
-  if (access.allowFrom.includes(chat_id)) return
+  if (allowedSender(access, chat_id)) return
   if (chat_id in access.groups) return
   throw new Error(`chat ${chat_id} is not allowlisted — add via /telegram:access`)
 }
@@ -201,7 +206,7 @@ function gate(ctx: Context): GateResult {
   const chatType = ctx.chat?.type
 
   if (chatType === 'private') {
-    if (access.allowFrom.includes(senderId)) return { action: 'deliver', access }
+    if (allowedSender(access, senderId)) return { action: 'deliver', access }
     if (access.dmPolicy === 'allowlist') return { action: 'drop' }
 
     // pairing mode — check for existing non-expired code for this sender
@@ -257,7 +262,7 @@ function dmCommandGate(ctx: Context): { access: Access; senderId: string } | nul
   const pruned = pruneExpired(access)
   if (pruned) saveAccess(access)
   if (access.dmPolicy === 'disabled') return null
-  if (access.dmPolicy === 'allowlist' && !access.allowFrom.includes(senderId)) return null
+  if (access.dmPolicy === 'allowlist' && !allowedSender(access, senderId)) return null
   return { access, senderId }
 }
 

@@ -77,9 +77,9 @@ try {
   await wait(`!document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').disabled`);
   await run('sideFixture.state.commands = []');
   await run(`document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').click()`);
-  await wait(`document.querySelectorAll('.side-chat-panel .composer-toolbar .composer-permission-choice').length === 6`);
+  await wait(`document.querySelectorAll('.side-chat-panel .composer-toolbar .composer-permission-choice').length === 3`);
   await run('sideFixture.state.delayAck = true');
-  await run(`document.querySelectorAll('.side-chat-panel .composer-toolbar .composer-permission-choice')[3].click()`);
+  await run(`document.querySelectorAll('.side-chat-panel .composer-toolbar .composer-permission-choice')[1].click()`);
   await check(`${theme}: permission change locks prompt admission`, `document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').disabled`);
   await wait(`document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').innerText.includes('Auto')`);
   await wait(`!document.querySelector('.side-chat-panel .composer-toolbar .composer-model-control > button').disabled`);
@@ -104,8 +104,12 @@ try {
   await run(`sideFixture.state.delayAck = true; sideFixture.state.commands = []; document.querySelector('[aria-label="Send Side Chat message"]').click()`);
   await check(`${theme}: plan admission locks permission picker`, `document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').disabled`);
   await wait(`document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === '' && document.querySelector('.side-chat-panel .desktop-stage').innerText.includes('inspect project')`);
-  await check(`${theme}: plan mode precedes side prompt only`, `sideFixture.state.commands.filter(c => c.sideId === 'side-1').map(c => c.type).join(',') === 'set_permission_mode,send_prompt' && !sideFixture.state.parentPrompts.length && document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').innerText.includes('Plan')`);
+  await check(`${theme}: side plan leaves the approval selection intact`, `sideFixture.state.commands.filter(c => c.sideId === 'side-1').map(c => c.type).join(',') === 'set_plan_mode,send_prompt' && !sideFixture.state.parentPrompts.length && document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').innerText.includes('Auto')`);
   await run('sideFixture.state.delayAck = false');
+  await wait(`document.querySelector('.side-chat-panel button[aria-label="Close Plan mode"]:enabled')`);
+  await run(`document.querySelector('.side-chat-panel button[aria-label="Close Plan mode"]').click()`);
+  await wait(`!document.querySelector('.side-chat-panel button[aria-label="Close Plan mode"]')`);
+  await check(`${theme}: closing side plan preserves Auto`, `!sideFixture.state.commands.some(c => c.type === 'set_permission_mode') && document.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').innerText.includes('Auto')`);
   await sideDraft('/review-doc sample.md');
   await run(`document.querySelector('[aria-label="Send Side Chat message"]').click()`);
   await wait(`document.querySelector('.side-chat-panel .desktop-stage').innerText.includes('Skill completed.')`);

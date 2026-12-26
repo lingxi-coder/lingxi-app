@@ -43,7 +43,6 @@ pub(crate) struct WorkspaceCommands {
 struct RuntimeControls {
     session_id: uuid::Uuid,
     permission_mode: String,
-    #[serde(default)]
     plan_active: bool,
     reasoning: lingxi_core::host::ReasoningSelection,
     fast_mode: bool,
@@ -994,28 +993,19 @@ impl WorkspaceCommands {
         if runtime.orchestrator.current_session_id().await.as_uuid() != controls.session_id {
             return Err("runtime controls belong to another session".into());
         }
-        let planning = controls.plan_active || controls.permission_mode == "plan";
-        if planning {
+        if runtime.orchestrator.permission_mode().as_deref()
+            != Some(controls.permission_mode.as_str())
+        {
             runtime
                 .orchestrator
-                .set_plan_mode(true)
-                .await
-                .map_err(|e| e.to_string())?;
+                .set_permission_mode(&controls.permission_mode)
+                .await?;
         }
-        if controls.permission_mode != "plan" {
-            runtime
-                .orchestrator
-                .set_chat_permission_mode(&controls.permission_mode)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if !planning {
-            runtime
-                .orchestrator
-                .set_plan_mode(false)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
+        runtime
+            .orchestrator
+            .set_plan_mode(controls.plan_active)
+            .await
+            .map_err(|e| e.to_string())?;
         runtime
             .orchestrator
             .set_reasoning_selection(controls.reasoning)
@@ -1029,10 +1019,9 @@ impl WorkspaceCommands {
         runtime
             .orchestrator
             .restore_native_proactivity_remount_state(controls.proactivity);
-        lingxi_core::host::live_sessions::set_process_permission_mode(
-            &controls.permission_mode,
-            controls.permission_mode == "bypassPermissions",
-        );
+        if let Some(mode) = runtime.orchestrator.permission_mode() {
+            lingxi_core::host::live_sessions::set_process_permission_mode(&mode);
+        }
         Ok(response(serde_json::json!({"status":"ok"})))
     }
     pub(crate) async fn set_working_directory(
@@ -2137,11 +2126,8 @@ mod tests {
             .to_owned();
         let defaults = config_home.join("settings.json");
         let defaults_before = std::fs::read(&defaults).ok();
-        runtime
-            .orchestrator
-            .set_permission_mode("plan")
-            .await
-            .unwrap();
+        let selected = runtime.orchestrator.permission_mode();
+        runtime.orchestrator.set_plan_mode(true).await.unwrap();
         runtime
             .orchestrator
             .set_reasoning_selection(lingxi_core::host::ReasoningSelection::Disabled)
@@ -2158,14 +2144,14 @@ mod tests {
             .await
             .unwrap_err()
             .contains("another session"));
-        assert_eq!(
-            runtime.orchestrator.permission_mode().as_deref(),
-            Some("plan")
-        );
+        assert!(runtime.orchestrator.plan_mode().await);
+        assert_eq!(runtime.orchestrator.permission_mode(), selected);
         commands
             .restore_runtime_controls(restore(&carrier))
             .await
             .unwrap();
+        assert!(!runtime.orchestrator.plan_mode().await);
+        assert_eq!(runtime.orchestrator.permission_mode(), selected);
         assert_eq!(
             commands
                 .state()

@@ -29,7 +29,7 @@
 
 | 参数 | 作用 |
 | --- | --- |
-| --permission-mode MODE | manual、acceptEdits、plan、dontAsk、bypassPermissions 或 auto。default 是 manual 的隐藏别名。 |
+| --permission-mode MODE | manual、acceptEdits、dontAsk、bypassPermissions 或 auto。default 是 manual 的隐藏别名。 |
 | --dangerously-skip-permissions | 这一次启动使用 bypassPermissions。 |
 | --allow-dangerously-skip-permissions | 把绕过权限作为一个可选项，这一次并不直接选中。 |
 | --settings FILE_OR_JSON | 在用户和项目文件之后再应用的设置。 |

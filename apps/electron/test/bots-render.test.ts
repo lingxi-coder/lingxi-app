@@ -169,14 +169,12 @@ test('new Bots explicitly ask for approval, while an unset mode is shown as the 
   assert.match(html, /<option value="default" selected="">Ask for approval<\/option>/);
   assert.match(html, /never changes your own preference/);
 
-  const plan = render(React.createElement(BotPermissionField, { draft: { ...emptyBotDraft(), permissionMode: 'plan' }, onChange: noop }));
-  assert.match(plan, /<option hidden="" disabled="" value="plan" selected="">Existing configuration<\/option>/);
   const unset = render(React.createElement(BotPermissionField, { draft: { ...emptyBotDraft(), permissionMode: '' }, onChange: noop }));
   assert.match(unset, /<option value="" selected="">App default<\/option>/);
   assert.match(unset, /configured mode/);
 
   assert.equal(permissionModeNeedsConfirmation('bypassPermissions'), true);
-  for (const mode of ['', 'default', 'acceptEdits', 'plan', 'auto', 'dontAsk'] as const) assert.equal(permissionModeNeedsConfirmation(mode), false, mode);
+  for (const mode of ['', 'default', 'acceptEdits', 'auto', 'dontAsk'] as const) assert.equal(permissionModeNeedsConfirmation(mode), false, mode);
 });
 
 test('the sandbox is a switch that is on for a Bot that has it, with the hosts it may reach listed under it and a way to take each away', () => {

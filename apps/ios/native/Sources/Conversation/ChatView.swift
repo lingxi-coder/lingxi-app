@@ -111,6 +111,14 @@ struct ChatView: View {
     var onInboxJumpToLatest: (() -> Void)?
     @ObservedObject private var convo: ConversationModel
     private var displayedSessionMode: SessionMode { source.isTemporaryConversation ? convo.sessionMode : sessionMode }
+    private var planModeBinding: Binding<Bool>? {
+        #if canImport(harness_runtimeFFI)
+        guard let engine = source as? EngineConversationSource, engine.supportsPlanMode else { return nil }
+        return Binding(get: { convo.planActive }, set: { engine.setPlanMode($0) })
+        #else
+        return nil
+        #endif
+    }
     private var usesLocalAccountCatalog: Bool {
         #if canImport(harness_runtimeFFI)
         !(source is RemoteConversationSource)
@@ -351,12 +359,13 @@ struct ChatView: View {
                          permissionMode: convo.requestedPermissionMode,
                          effectivePermissionMode: convo.effectivePermissionMode,
                          permissionOptions: convo.permissionOptions,
+                         planMode: planModeBinding,
                          fastModeEnabled: convo.fastMode,
                          fastModePending: convo.fastModePending || convo.sessionTransitionPending,
                          fastModeError: convo.fastModeError,
                          onSetFastMode: { source.setFastMode($0) },
                          showsFastMode: !source.isTemporaryConversation,
-                         controlsPending: convo.controlsPending,
+                         controlsPending: convo.controlsPending || convo.planModePending,
                          controlsError: convo.controlsError,
                          bypassWarningSuppressed: convo.bypassPermissionsWarningSuppressed,
                          onSelectReasoning: { source.setReasoningSelection($0) },
@@ -388,6 +397,7 @@ struct ChatView: View {
                          showDiscardRecovery: convo.hasInactiveDurableRecovery,
                          isCancelling: convo.isCancelling,
                          sendEnabled: !convo.sessionTransitionPending
+                             && !convo.planModePending
                              && !convo.slashCommandPending
                              && !pendingSubmissionOwners.contains(ObjectIdentifier(source))
                              && !source.hasActiveRealtimeAudio
@@ -706,7 +716,6 @@ struct ChatView: View {
         case "auto": return String(localized: "settings_permission_mode_auto")
         case "default": return String(localized: "settings_permission_mode_default")
         case "acceptEdits": return String(localized: "settings_permission_mode_accept_edits")
-        case "plan": return String(localized: "settings_permission_mode_plan")
         case "dontAsk": return String(localized: "settings_permission_mode_dont_ask")
         default: return convo.effectivePermissionMode
         }

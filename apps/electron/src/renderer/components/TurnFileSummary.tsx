@@ -1,6 +1,9 @@
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
-import type { GitScope, GitResult } from '../../shared/git';
+import { desktopHost } from '../bridge/bridgeConnection';
+import { turnFileState } from '../model/turnFileState';
+import type { TurnFileState } from '@lingxi/bridge-client/protocol';
+import type { GitScope } from '../../shared/git';
 import { memo, useState, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import type { TurnFileChange } from '../model/runItem';
 import { useT } from '../theme/ThemeContext';
@@ -8,9 +11,10 @@ import { DiffView } from './DiffView';
 import { Icon } from './Icon';
 import { FileTypeIcon } from './FileTypeIcon';
 
-export const TurnFileSummary = memo(function TurnFileSummary({ files, scope, running, onReview }: {
+export const TurnFileSummary = memo(function TurnFileSummary({ files, scope, running, revision, onReview }: {
   scope?: GitScope;
   running?: boolean;
+  revision?: string;
   files: readonly TurnFileChange[];
   onReview?(path?: string): void;
 }) {
@@ -19,41 +23,43 @@ export const TurnFileSummary = memo(function TurnFileSummary({ files, scope, run
   const ids = useMemo(() => files.flatMap(file => file.toolIds ?? []), [files]);
   const snapshot = files.every(file => file.snapshot === files[0]?.snapshot && file.toolIds?.length)
     ? files[0]?.snapshot : undefined;
-  const [result, setResult] = useState<GitResult>();
+  const [result, setResult] = useState<TurnFileState>();
   const [busy, setBusy] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [failed, setFailed] = useState(false);
   const generation = useRef(0);
   const projectPath = scope?.projectPath;
   const sessionId = scope?.sessionId;
+  const git = desktopHost()?.git;
   const action = result?.turnAction;
+  const canRestore = git && projectPath && sessionId && snapshot && !running && !busy
+    && (action === 'undo' || action === 'redo');
   useEffect(() => {
     const epoch = ++generation.current;
     setResult(undefined);
     setFailed(false);
     setBusy(false);
-    if (projectPath && sessionId && snapshot && ids.length) {
-      window.lingxi?.git?.request({ projectPath, sessionId }, { kind: 'turnFiles', snapshot, action: 'state', ids })
-        .then(state => { if (epoch === generation.current) setResult(state); })
-        .catch(() => { if (epoch === generation.current) setResult({ turnAction: 'unavailable' }); });
+    if (git && projectPath && sessionId && snapshot && !running) {
+      void turnFileState(git, { projectPath, sessionId }, { snapshot, ids }, revision)
+        .then(state => { if (epoch === generation.current) setResult(state); });
     }
     return () => { generation.current++; };
-  }, [projectPath, sessionId, snapshot, ids]);
+  }, [git, projectPath, sessionId, snapshot, ids, running, revision]);
+  useEffect(() => {
+    if (!busy) { setSlow(false); return; }
+    const timer = setTimeout(() => setSlow(true), 5000);
+    return () => clearTimeout(timer);
+  }, [busy]);
   async function restore() {
-    if (!projectPath || !sessionId || !snapshot || !window.lingxi?.git || busy || running ||
-      (action !== 'undo' && action !== 'redo')) return;
+    if (!canRestore) return;
     const epoch = generation.current;
     setBusy(true);
     setFailed(false);
-    try {
-      const next = await window.lingxi.git.request({ projectPath, sessionId }, { kind: 'turnFiles', snapshot, action, ids });
-      if (epoch !== generation.current) return;
-      if (next.turnAction !== 'conflict') setResult(next);
-      setFailed(next.turnAction === 'conflict' || next.turnAction === 'unavailable');
-    } catch {
-      if (epoch === generation.current) setFailed(true);
-    } finally {
-      if (epoch === generation.current) setBusy(false);
-    }
+    const next = await turnFileState(git, { projectPath, sessionId }, { snapshot, ids }, revision, action);
+    if (epoch !== generation.current) return;
+    setResult(next);
+    setFailed(next.turnAction === action || next.turnAction === 'conflict' || next.turnAction === 'unavailable');
+    setBusy(false);
   }
   if (!files.length) return null;
   const additions = files.reduce((sum, file) => sum + file.additions, 0);
@@ -68,10 +74,10 @@ export const TurnFileSummary = memo(function TurnFileSummary({ files, scope, run
       <div className="turn-file-summary-heading"><strong>{tr(files.length === 1 ? 'desktop_ui_edited_one' : 'desktop_ui_edited_count', files.length)}</strong><span className="turn-file-counts" aria-label={tr('desktop_ui_edit_counts', additions, removals)}>
         <span>+{additions.toLocaleString(locale)}</span><span>−{removals.toLocaleString(locale)}</span>
       </span></div>
-      <button type="button" className="turn-file-undo" disabled={running || busy || (action !== 'undo' && action !== 'redo')}
+      <button type="button" className="turn-file-undo" disabled={!canRestore}
         aria-busy={busy} title={action === 'unavailable' || !scope || !snapshot ? tr('desktop_ui_turn_unavailable') : undefined}
         onClick={restore}>
-        <span aria-live="polite">{tr(action === 'redo' ? 'desktop_ui_turn_redo' : 'desktop_ui_turn_undo')}</span>
+        <span aria-live="polite">{tr(busy && slow ? 'desktop_ui_turn_waiting' : action === 'redo' ? 'desktop_ui_turn_redo' : 'desktop_ui_turn_undo')}</span>
         <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path transform={action === 'redo' ? 'translate(20 0) scale(-1 1)' : undefined} d="M7 3 3 7l4 4M3 7h9a5 5 0 0 1 0 10H9" />
         </svg>

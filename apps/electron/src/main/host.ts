@@ -4,7 +4,7 @@ import type { DecisionHost } from './decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, historyCursor, isHistoryImageReference, type SessionHistoryPreview, type SessionResumePreview, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
 import type { UsageAccountKey, UsageReport, ReportQuery } from '../../../../packages/usage/model.js';
-import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand } from '../shared/providerAccounts.js';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand, type ProviderSignInProgress } from '../shared/providerAccounts.js';
 import type { DesktopProviderAccounts } from './provider-accounts.js';
 import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstallPlan, vaultUpsertFor } from './provider-vault.js';
 import { ProviderVaultLinks } from './provider-vault-links.js';
@@ -34,7 +34,7 @@ import { CH_SCHEDULED } from '../shared/scheduled.js';
 import type { ScheduledTaskService } from './scheduled.js';
 import type { HostNotifier } from './notifications.js';
 import type { GitService } from './git.js';
-import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest } from '../shared/git.js';
+import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest, type TurnFileStatesRequest } from '../shared/git.js';
 import type { RemoteControlUi } from './remoteControl/rendererIpc.js';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../shared/generatedAudioConfiguration.js';
 import { defaultBotVoice, resolveBotVoice } from '../shared/botVoice.js';
@@ -69,7 +69,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { AskUserQuestionRequestDto, CronJobDto, SessionRowDto } from '@lingxi/bridge-client';
-import { isSessionUsageRevision } from '@lingxi/bridge-client/protocol';
+import { isSessionUsageRevision, validTurnFileKeys } from '@lingxi/bridge-client/protocol';
 import type {
   BridgeRuntimeVersions,
   ConnectionState,
@@ -770,6 +770,7 @@ export class HostController {
     return { accounts: [], providers: [], ...accounts, accountsUnavailable: !accounts, providersUnavailable: !accounts || accounts.providersUnavailable, observedAt };
   }
   private providerAccounts?: DesktopProviderAccounts;
+  private readonly providerSignIns = new WeakMap<WebContents, Map<number, AbortController>>();
   private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>;
   attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>): void { this.usageService = service; }
   attachProviderAccounts(service: DesktopProviderAccounts): void { this.providerAccounts = service; this.attachUsageService(service); }
@@ -1112,12 +1113,17 @@ export class HostController {
       this.assertSender(event);
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid Git request');
       if (this.isProjectClosing(scope.projectPath)) throw new Error('project is closing');
-      if ((request as TurnFileRequest).kind === 'turnFiles') {
-        const operation = request as TurnFileRequest;
-        const { snapshot, action, ids } = operation;
+      const operation = request as TurnFileRequest | TurnFileStatesRequest;
+      if (operation.kind === 'turnFileStates') {
+        if (!validTurnFileKeys(operation.entries)) throw new Error('Invalid snapshot keys');
         const runtime = this.bridge.get(scope.sessionId);
-        if (!runtime || typeof snapshot !== 'string' || !/^[0-9a-f-]{36}$/.test(snapshot)
-          || !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) return { turnAction: 'unavailable' };
+        return { turnStates: runtime ? await runtime.turnFileStates(operation.entries)
+          : operation.entries.map(() => ({ turnAction: 'unavailable' })) };
+      }
+      if (operation.kind === 'turnFiles') {
+        const { action } = operation;
+        const runtime = this.bridge.get(scope.sessionId);
+        if (!runtime || !validTurnFileKeys([operation])) return { turnAction: 'unavailable' };
         if (action === 'state') return runtime.turnFiles(operation);
         if (action !== 'undo' && action !== 'redo') throw new Error('Invalid turn file action');
         const workspace = runtime.engineWorkspacePath || scope.projectPath;
@@ -1126,7 +1132,7 @@ export class HostController {
           const active = this.settings.getPublic().activeSession;
           if (active?.sessionId !== scope.sessionId || active.projectPath !== scope.projectPath ||
               this.isProjectClosing(scope.projectPath) || this.bridge.get(scope.sessionId) !== runtime ||
-              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents) throw new Error('Session changed or busy');
+              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents || runtime.hasWorkspaceActivity) throw new Error('Session changed or busy');
           return runtime.turnFiles(operation);
         });
       }
@@ -1988,11 +1994,30 @@ export class HostController {
       }
       const abort = new AbortController();
       const cancel = () => abort.abort();
+      const operationId = (command.action === 'add' && command.authKind === 'oauth') || command.action === 'reconnect'
+        ? command.operationId : undefined;
+      const progress = (update: ProviderSignInProgress) => {
+        try {
+          this.assertSender(event);
+          event.senderFrame?.send(CH_PROVIDER_SIGN_IN_PROGRESS, { operationId, ...update });
+        } catch { /* A closed or navigated window must not interrupt a credential commit. */ }
+      };
+      if (operationId !== undefined) {
+        const signIns = this.providerSignIns.get(event.sender) ?? new Map<number, AbortController>();
+        if (signIns.has(operationId)) throw new Error('Sign-in already in progress.');
+        signIns.set(operationId, abort);
+        this.providerSignIns.set(event.sender, signIns);
+      }
       event.sender.once('destroyed', cancel);
-      const before = cloudSync && command.action === 'add' ? new Set((await this.providerAccounts.snapshot()).accounts.map(account => account.accountId)) : undefined;
+      let before: Set<string> | undefined;
       let result: ProviderAccountSnapshot;
-      try { result = await this.providerAccounts.command(command, credential as string | undefined, abort.signal); }
-      finally { event.sender.removeListener('destroyed', cancel); }
+      try {
+        if (cloudSync && command.action === 'add') before = new Set((await this.providerAccounts.snapshot()).accounts.map(account => account.accountId));
+        result = await this.providerAccounts.command(command, credential as string | undefined, abort.signal, operationId === undefined ? undefined : progress);
+      } finally {
+        event.sender.removeListener('destroyed', cancel);
+        if (operationId !== undefined) this.providerSignIns.get(event.sender)?.delete(operationId);
+      }
       // The key is saved on this Mac first and the reply goes now; the cloud sync runs behind it, reports through
       // CH_PROVIDER_VAULT_SYNCED, and a vault that cannot take the key never undoes the local save.
       if (!cloudSync || typeof credential !== 'string' || !credential.trim()) return result;
@@ -2011,7 +2036,7 @@ export class HostController {
     this.ipc.handle(CH_PROVIDER_ACCOUNTS_CANCEL, (event: IpcMainInvokeEvent, operationId?: unknown) => {
       this.assertSender(event);
       if (typeof operationId !== 'number' || !Number.isSafeInteger(operationId) || operationId < 0) throw new Error('Invalid account operation.');
-      this.providerAccounts?.cancel(operationId as number | undefined);
+      this.providerSignIns.get(event.sender)?.get(operationId)?.abort();
     });
     this.ipc.handle(CH_PLUGIN_SECRET_GET, async (
       event: IpcMainInvokeEvent,

@@ -9,6 +9,7 @@ final class TranscriptInteractionUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)"]
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.isolateSimulatorServices()
         app.launchEnvironment["LINGXI_UI_TEST_TRANSCRIPT_SCROLL"] = "1"
         app.launch()
         XCTAssertTrue(transcript.waitForExistence(timeout: 15), app.debugDescription)

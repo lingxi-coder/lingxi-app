@@ -26,7 +26,7 @@ Do not log whole configuration or credential structs. Field-specific Debug imple
 
 PolicyGate is the dispatch enforcement seam. Allow proceeds, Deny returns a denied tool outcome, and Ask uses the injected prompting transport when required. Session visibility filters and per-invocation authorization are separate controls. The same authorization seam applies to subagents and teammates.
 
-Wire mode names are default, plan, acceptEdits, bypassPermissions, dontAsk and auto; Bubble is internal. Mode availability and persistent-settings acceptance are not identical. Auto additionally depends on model/provider and host policy. Use mode/rule implementations for exact decisions; a mode label alone does not summarize every rule, hook or managed ceiling.
+Chat permission modes are default, acceptEdits, bypassPermissions, dontAsk and auto. The plan_active field tracks planning independently. Mode availability and persistent-settings acceptance are not identical. Auto additionally depends on model/provider and host policy. Use mode/rule implementations for exact decisions; a mode label alone does not summarize every rule, hook or managed ceiling.
 
 <a id="sandbox-and-watchers"></a>
 

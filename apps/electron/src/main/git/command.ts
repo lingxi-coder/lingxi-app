@@ -29,13 +29,15 @@ function resolveOnPath(name: string): string | null {
 // "no Git", which is what makes the unavailable-Git path testable at all.
 let gitBinPath: string | null = null;
 let gitBinFor: string | undefined;
+export class GitUnavailableError extends Error {
+  readonly code = 'ENOENT';
+  constructor() { super('Git was not found on PATH.'); }
+}
 function gitBin(): string {
   const search = process.env.PATH ?? '';
   if (gitBinFor !== search) { gitBinFor = search; gitBinPath = resolveOnPath('git'); }
   if (gitBinPath) return gitBinPath;
-  const error: NodeJS.ErrnoException = new Error('Git was not found on PATH.');
-  error.code = 'ENOENT';
-  throw error;
+  throw new GitUnavailableError();
 }
 const TASKKILL_BIN = (process.platform === 'win32' ? resolveOnPath('taskkill') : null) ?? 'taskkill';
 // Git runs repository-controlled code — `pre-commit`/`post-checkout`/`pre-push`

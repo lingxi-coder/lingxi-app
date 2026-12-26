@@ -5,7 +5,7 @@ import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity } from '../shared/providerAccounts.js';
+import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity, ProviderSignInProgress } from '../shared/providerAccounts.js';
 import { builtinAccountGroup, canDisplayProviderIdentity, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
@@ -287,7 +287,7 @@ export class DesktopProviderAccounts {
     registry: (request: ProviderAccountCommand, credentialPresence?: string[]) => Promise<ProviderAccountSnapshot>;
     broker: ProviderCredentialBroker;
     tokens: CodexTokenManager;
-    login: (signal: AbortSignal) => Promise<CodexOAuthSession>;
+    login: (signal: AbortSignal, onAuthorized: () => void) => Promise<CodexOAuthSession>;
     changed: (snapshot: ProviderAccountSnapshot) => Promise<void>;
     publishVersions: (versions: readonly ProviderAccountCredentialVersion[]) => Promise<void>;
     probe: (account: ProviderAccountMetadata, credential: ProviderAccountCredential) => Promise<void>;
@@ -419,26 +419,34 @@ export class DesktopProviderAccounts {
     return snapshot;
   }
   cancel(target?: string | number): void { for (const [id, flow] of this.flows) if (target === undefined || id === target || flow.operationId === target) flow.abort.abort(); }
-  command(request: ProviderAccountCommand, credential?: string, signal?: AbortSignal): Promise<ProviderAccountSnapshot> {
+  command(request: ProviderAccountCommand, credential?: string, signal?: AbortSignal,
+    onSignInProgress?: (progress: ProviderSignInProgress) => void): Promise<ProviderAccountSnapshot> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
     const submitted = request.action === 'add' ? { ...request, accountId: randomUUID() } : request;
     const result = this.queue.catch(() => undefined).then(async () => {
       if (this.closing) throw new Error('Provider accounts are shutting down.');
       if (signal?.aborted) throw new Error('Account operation cancelled.');
-      const run = () => this.execute(submitted, credential, Boolean(this.options.withAccountMutationLock), signal);
+      const run = () => this.execute(submitted, credential, Boolean(this.options.withAccountMutationLock && submitted.accountId), signal, onSignInProgress);
       let snapshot: ProviderAccountSnapshot;
       if (this.options.withAccountMutationLock && submitted.accountId) {
         const current = await this.options.registry({ action: 'list', expectedRevision: 0 });
         const reference = current.accounts.find(a => a.accountId === submitted.accountId)?.credentialRef.secretRef ?? `acct.${submitted.accountId}`;
         snapshot = await this.options.withAccountMutationLock(reference, run);
-      } else snapshot = await this.execute(submitted, credential, false, signal);
+      } else snapshot = await run();
+      // The grant, metadata and version are committed, and the lock has been
+      // released. Runtime delivery may still be waiting on other sessions.
+      if (onSignInProgress && (submitted.action === 'add' || submitted.action === 'reconnect') &&
+          snapshot.accounts.some(row => row.accountId === submitted.accountId && row.authKind === 'oauth')) {
+        onSignInProgress({ phase: 'saved', snapshot });
+      }
       if (submitted.action !== 'list') await this.options.changed(snapshot);
       return snapshot;
     });
     this.queue = result;
     return this.track(result);
   }
-  private async execute(request: ProviderAccountCommand, credential: string | undefined, lockHeld: boolean, signal?: AbortSignal): Promise<ProviderAccountSnapshot> {
+  private async execute(request: ProviderAccountCommand, credential: string | undefined, lockHeld: boolean, signal?: AbortSignal,
+    onSignInProgress?: (progress: ProviderSignInProgress) => void): Promise<ProviderAccountSnapshot> {
     if (signal?.aborted) throw new Error('Account operation cancelled.');
     const before = await this.snapshot();
     if (request.action === 'list') return before;
@@ -482,7 +490,7 @@ export class DesktopProviderAccounts {
           if (signal?.aborted) abort.abort();
           this.flows.set(accountId, { abort, operationId: request.operationId });
           try {
-            const session = await this.options.login(abort.signal);
+            const session = await this.options.login(abort.signal, () => onSignInProgress?.({ phase: 'exchanging' }));
             if (abort.signal.aborted) throw new Error('Sign-in cancelled.');
             const latest = await this.snapshot();
             if (latest.configRevision !== before.configRevision) throw new Error('Account settings changed during sign-in. Retry.');
@@ -494,6 +502,8 @@ export class DesktopProviderAccounts {
               if (other.accountId === accountId && ((stored.kind.subject && stored.kind.subject !== session.subject) || stored.kind.account_id !== session.account_id)) throw new Error('This is a different account. Add it as a new account.');
               if (other.accountId !== accountId && stored.kind.subject === session.subject && stored.kind.account_id === session.account_id) throw new Error('This ChatGPT account is already added.');
             }
+            if (abort.signal.aborted) throw new Error('Sign-in cancelled.');
+            onSignInProgress?.({ phase: 'saving' });
             await this.options.broker.set(mutationRef, JSON.stringify({ operation: randomUUID(), expectedRevision: before.configRevision, identityGeneration: account?.identityGeneration ?? 1 }));
             mutationStarted = true;
             await this.options.tokens.signIn(session, secretRef, account ? account.identityGeneration + 1 : 1, lockHeld, async () => {
@@ -527,15 +537,18 @@ export class DesktopProviderAccounts {
         if (authKind === 'oauth') this.options.tokens.watch(secretRef);
         return this.snapshot();
       } catch (error) {
+        // Cancellation and exchange failures have not touched storage. Do not
+        // hold the dialog open for a registry read when there is nothing to undo.
+        if (!mutationStarted) throw error;
         const latest = await this.options.registry({ action: 'list', expectedRevision: 0 }).catch(() => undefined);
         const retained = latest?.accounts.find(a => a.accountId === accountId);
         // Restore only before metadata commit. A committed operation survives
         // delivery errors, and an interrupted commit leaves its durable marker.
-        if (mutationStarted && !metadataCommitted && latest && account && retained?.configRevision === account.configRevision) {
+        if (!metadataCommitted && latest && account && retained?.configRevision === account.configRevision) {
           if (previousSecret) await this.options.broker.set(secretRef, previousSecret);
           await this.options.broker.delete(mutationRef);
           this.options.tokens.invalidate(secretRef);
-        } else if (mutationStarted && latest && !latest.accounts.some(a => a.credentialRef.secretRef === secretRef)) {
+        } else if (latest && !latest.accounts.some(a => a.credentialRef.secretRef === secretRef)) {
           await this.options.tokens.signOut(secretRef, lockHeld);
           await this.options.broker.delete(mutationRef);
         }

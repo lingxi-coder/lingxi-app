@@ -17,7 +17,7 @@ Type / to open the list. A command that opens a screen belongs to the interactiv
 | /lingxi-api | Ask a product question, such as how to create a team or share a Local App. |
 | /create-bot | Draft a personal Bot for review on Desktop. |
 | /permissions | Manage allow and deny rules. |
-| /plan | Use plan mode, or view the plan for this session. |
+| /plan | Enter planning or view the current plan. Use /plan off to exit without changing permissions. |
 | /doctor | Check this setup from inside the session. |
 | /resume | Open a previous conversation. continue is an alias. |
 | /clear | Start a fresh context. The previous session stays on disk. |

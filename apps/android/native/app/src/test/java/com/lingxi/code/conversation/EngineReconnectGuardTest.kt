@@ -11,6 +11,15 @@ import org.junit.Test
 class EngineReconnectGuardTest {
     private val idle = ChatState(SessionRef("s", "Session"), emptyList(), model = EngineModelCatalog.pending)
 
+    @Test fun otherSessionWorkBlocksReconnectButNotTheSelectedPlanControl() {
+        val running = idle.copy(session = SessionRef("other", "Other"), streaming = true)
+        assertTrue(listOf(running, idle).any { it.blocksEngineReconnect(hasPendingPermission = false) })
+        assertTrue(idle.canChangePlan(hasPendingPermission = false))
+        assertFalse(running.canChangePlan(hasPendingPermission = false))
+        assertFalse(idle.canChangePlan(hasPendingPermission = true))
+        assertFalse(idle.copy(sessionReady = false).canChangePlan(hasPendingPermission = false))
+    }
+
     @Test fun permissionAndQuestionsBlockEvenWithoutStreaming() {
         assertTrue(idle.blocksEngineReconnect(hasPendingPermission = true))
         assertTrue(idle.copy(pendingQuestions = listOf(AskUserQuestionRequestDto(1uL, emptyList(), null, false)))

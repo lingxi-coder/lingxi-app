@@ -349,11 +349,12 @@ impl lingxi_core::host::OrchestratorHandle for ResumingHandle {
             .await
             .push("resume_session".to_string());
         let permission_mode = self.permission_mode.lock().await.clone();
-        let plan_mode = *self.plan_mode.lock().await;
+        let plan_mode = runtime.plan_mode;
         *self.resume_context.lock().await = Some((permission_mode, plan_mode));
         if let Some(reason) = self.resume_error.lock().await.take() {
             return Err(HandleError::ActionFailed(reason));
         }
+        *self.plan_mode.lock().await = plan_mode;
         self.session_mode.lock().await.session_id = session_id.as_uuid().to_string();
         *self.resumed.lock().await =
             Some((session_id, history, last_jsonl_uuid, active_goal, runtime));
@@ -723,7 +724,8 @@ fn seed_plan_replay_session(root: &std::path::Path) -> String {
         "cwd": cwd,
         "version": "0.12.0",
         "isSidechain": false,
-        "permissionMode": "plan",
+        "permissionMode": "acceptEdits",
+        "planActive": true,
         "message": {"role": "user", "content": "keep planning"}
     });
     std::fs::write(
@@ -2812,7 +2814,43 @@ async fn resume_session_adopts_history_and_keeps_older_rows_available_by_cursor(
 }
 
 #[tokio::test]
-async fn resume_session_sets_plan_state_before_replay() {
+async fn toggling_plan_leaves_the_live_permission_selection_alone() {
+    let handle = Arc::new(ResumingHandle::new());
+    handle
+        .set_current_permission_mode("bypassPermissions")
+        .await;
+    let router = EngineCommandRouter::new(
+        handle.clone() as Arc<dyn lingxi_core::host::OrchestratorHandle>,
+        Arc::new(MockTaskRegistry { rows: vec![] }) as Arc<dyn TaskRegistryHandle>,
+        None,
+        None,
+    );
+    let sink = CapturingSink::arc();
+    router
+        .route(ClientCommand::SetPlanMode { enabled: true }, sink.clone())
+        .await;
+    assert!(handle.current_plan_mode().await);
+    router
+        .route(ClientCommand::SetPlanMode { enabled: false }, sink.clone())
+        .await;
+    assert!(!handle.current_plan_mode().await);
+    assert_eq!(
+        handle.current_permission_mode().await.as_deref(),
+        Some("bypassPermissions")
+    );
+    assert_eq!(
+        handle.operation_log().await,
+        ["set_plan_mode:true", "set_plan_mode:false"]
+    );
+    assert!(!sink
+        .events()
+        .await
+        .iter()
+        .any(|event| matches!(event, ClientEvent::PermissionModeChanged { .. })));
+}
+
+#[tokio::test]
+async fn resume_session_adopts_plan_in_the_target_snapshot_only() {
     let root = tempfile::tempdir().unwrap();
     let session_id = seed_plan_replay_session(root.path());
     let handle = Arc::new(ResumingHandle::new());
@@ -2842,13 +2880,7 @@ async fn resume_session_sets_plan_state_before_replay() {
         )
         .await;
 
-    assert_eq!(
-        handle.operation_log().await,
-        vec![
-            "set_plan_mode:true".to_string(),
-            "resume_session".to_string(),
-        ]
-    );
+    assert_eq!(handle.operation_log().await, ["resume_session"]);
     assert_eq!(
         *handle.resume_context.lock().await,
         Some((Some("acceptEdits".to_string()), true))
@@ -2869,12 +2901,35 @@ async fn resume_session_sets_plan_state_before_replay() {
 }
 
 #[tokio::test]
-async fn resume_session_rolls_back_plan_preset_when_plan_mode_enable_fails() {
+async fn resume_session_honors_plan_exit_without_another_user_message() {
     let root = tempfile::tempdir().unwrap();
     let session_id = seed_plan_replay_session(root.path());
     let handle = Arc::new(ResumingHandle::new());
     handle.set_current_permission_mode("acceptEdits").await;
-    handle.set_plan_mode_error("plan latch failed").await;
+    handle.set_current_plan_mode(true).await;
+    handle
+        .set_plan_mode_error("must not toggle the departing session")
+        .await;
+    let transcript = root
+        .path()
+        .join(".lingxi")
+        .join("projects")
+        .join(session::jsonl::project_dir_name(
+            &root.path().to_string_lossy(),
+        ))
+        .join(format!("{session_id}.jsonl"));
+    let marker = serde_json::json!({
+        "type": "plan-workflow", "sessionId": session_id, "planActive": false
+    });
+    use std::io::Write;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap(),
+        "{marker}"
+    )
+    .unwrap();
     let cwd = root.path().to_string_lossy().into_owned();
     let router = EngineCommandRouter::new(
         handle.clone() as Arc<dyn lingxi_core::host::OrchestratorHandle>,
@@ -2900,20 +2955,12 @@ async fn resume_session_rolls_back_plan_preset_when_plan_mode_enable_fails() {
         )
         .await;
 
+    assert_eq!(handle.operation_log().await, ["resume_session"]);
     assert_eq!(
-        handle.operation_log().await,
-        vec!["set_plan_mode:true".to_string(),]
-    );
-    assert!(handle.resume_context.lock().await.is_none());
-    assert_eq!(
-        handle.current_permission_mode().await.as_deref(),
-        Some("acceptEdits")
+        *handle.resume_context.lock().await,
+        Some((Some("acceptEdits".to_string()), false))
     );
     assert!(!handle.current_plan_mode().await);
-    assert!(matches!(
-        sink.events().await.as_slice(),
-        [ClientEvent::Error { message, .. }] if message.display().contains("resume plan mode failed")
-    ));
 }
 
 #[tokio::test]
@@ -2963,7 +3010,7 @@ async fn resume_session_does_not_reselect_permissions_while_already_planning() {
 }
 
 #[tokio::test]
-async fn resume_session_rolls_back_plan_state_when_replay_fails() {
+async fn resume_session_does_not_touch_the_departing_plan_when_replay_fails() {
     let root = tempfile::tempdir().unwrap();
     let session_id = seed_plan_replay_session(root.path());
     let handle = Arc::new(ResumingHandle::new());
@@ -2995,14 +3042,7 @@ async fn resume_session_rolls_back_plan_state_when_replay_fails() {
         )
         .await;
 
-    assert_eq!(
-        handle.operation_log().await,
-        vec![
-            "set_plan_mode:true".to_string(),
-            "resume_session".to_string(),
-            "set_plan_mode:false".to_string(),
-        ]
-    );
+    assert_eq!(handle.operation_log().await, ["resume_session"]);
     assert_eq!(
         *handle.resume_context.lock().await,
         Some((Some("acceptEdits".to_string()), true))

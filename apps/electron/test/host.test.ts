@@ -15,7 +15,7 @@ import {
 } from '../src/main/host';
 import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
-import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_IDENTITIES } from '../src/shared/providerAccounts';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, type ProviderSignInProgress } from '../src/shared/providerAccounts';
 import { CH_PROJECT_OPEN } from '../src/shared/conversationSpaces';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 
@@ -1101,6 +1101,50 @@ test('display identities require a trusted local main frame and are detached on 
     assert.deepEqual(calls, [['openai', 'scope', 4]]);
   } finally { host.dispose(); }
   assert.equal(handlers.has(CH_PROVIDER_IDENTITIES), false);
+});
+
+test('only the initiating account window gets OAuth progress and can cancel its operation', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const ipc = {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
+    removeHandler: (channel: string) => handlers.delete(channel),
+  };
+  const settings = { conversationSpaces: fakeConversationSpaces(), getPublic: () => ({}) };
+  const bridge = { registerIpc() {}, registerWindow() {}, runtimeSummaries: [] };
+  const host = new HostController(settings as any, bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
+  const received: unknown[][] = [];
+  const window = () => {
+    const frame = { url: 'http://127.0.0.1:4242', send: (...args: unknown[]) => received.push([frame, ...args]) };
+    const sender = { mainFrame: frame, isDestroyed: () => false, once() {}, removeListener() {} };
+    host.registerWindow(sender as any, frame.url);
+    return { sender, senderFrame: frame };
+  };
+  const first = window(), other = window();
+  let active!: AbortSignal, started!: () => void;
+  const pending = new Promise<void>(resolve => { started = resolve; });
+  host.attachProviderAccounts({
+    async command(_request: unknown, _credential: unknown, signal: AbortSignal, progress: (event: ProviderSignInProgress) => void) {
+      active = signal;
+      progress({ phase: 'exchanging' });
+      started();
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    },
+    cancel() {},
+  } as any);
+  try {
+    host.registerIpc();
+    const signIn = handlers.get(CH_PROVIDER_ACCOUNTS)!(first, { action: 'add', expectedRevision: 1, operationId: 10,
+      providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' });
+    await pending;
+    assert.deepEqual(received, [[first.senderFrame, CH_PROVIDER_SIGN_IN_PROGRESS, { phase: 'exchanging', operationId: 10 }]]);
+    const cancel = handlers.get(CH_PROVIDER_ACCOUNTS_CANCEL)!;
+    cancel(other, 10);
+    cancel(first, 11);
+    assert.equal(active.aborted, false);
+    cancel(first, 10);
+    assert.equal(active.aborted, true);
+    await signIn;
+  } finally { host.dispose(); }
 });
 
 test('a live turn allows adding accounts and changing priority while protecting credential edits', async () => {

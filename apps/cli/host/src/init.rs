@@ -125,10 +125,7 @@ pub struct TuiBuild {
     /// below-composer permission-mode indicator.
     pub initial_permission_mode: permission::PermissionMode,
     pub bypass_available: bool,
-    /// Whether `auto` is an available Shift+Tab cycle target — claude-code
-    /// `I1(e)` = `!!e.isAutoModeAvailable && aC()` (2.1.270 `src_178976794.js`
-    /// @~760). Without it `sKe`'s `plan`/`bypassPermissions` arms fall through
-    /// to `default` and auto mode is unreachable from the keyboard.
+    /// Whether Shift+Tab can select Auto.
     pub auto_available: bool,
     /// Bridge receiver — the TUI render loop drains this into
     /// `tui::streaming::apply_event`.
@@ -689,7 +686,16 @@ fn cli_tool_permission_rules(
                             .chars()
                             .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
                 });
-                if !read && !mcp && parsed.tool_name != "Agent" && name != "SendMessage" {
+                // A denied shell cannot replace dedicated search. Never turn
+                // search opt-in or a command pattern into a whole-tool grant.
+                let denied_search = behavior == PermissionBehavior::Deny
+                    && matches!(name, "Bash" | "Glob" | "Grep");
+                if !read
+                    && !mcp
+                    && !denied_search
+                    && parsed.tool_name != "Agent"
+                    && name != "SendMessage"
+                {
                     continue;
                 }
                 rules.push(PermissionRule {
@@ -701,6 +707,20 @@ fn cli_tool_permission_rules(
         }
     }
     rules
+}
+
+#[test]
+fn search_cli_rules_only_forward_explicit_whole_tool_denials() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Bash,Glob,Grep".into()]),
+        Some(&["Bash(echo a,Glob,b),Bash,Grep,Glob".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    for (rule, name) in rules.iter().zip(["Bash", "Grep", "Glob"]) {
+        assert_eq!(rule.value.tool_name, name);
+        assert!(rule.value.rule_content.is_none());
+        assert_eq!(rule.behavior, permission::PermissionBehavior::Deny);
+    }
 }
 
 #[test]
@@ -1142,8 +1162,9 @@ pub(crate) fn resolve_desktop_config_at(
         // settings `defaultMode`.
         __desktop_config.permission_mode_preference = crate::permission_mode_preference::load(argv);
         __desktop_config.permission_mode_cli = argv.permission_mode.clone();
-        __desktop_config.permission_mode_cli_explicit =
-            argv.permission_mode.is_some() || argv.dangerously_skip_permissions;
+        __desktop_config.permission_mode_cli_explicit = argv.background_agent_policy.is_some()
+            || argv.permission_mode.is_some()
+            || argv.dangerously_skip_permissions;
         __desktop_config.allow_dangerously_skip_permissions =
             argv.allow_dangerously_skip_permissions;
         // CLI `--system-prompt` / `--system-prompt-file` (print-mode only):
@@ -1444,6 +1465,15 @@ pub(crate) async fn build_cli_runtime_from_config(
     let interactive = cfg.session_composition()
         == harness_runtime::desktop::DesktopSessionComposition::InteractiveCli;
     let mut runtime = build_runtime_from_config(cfg, output).await?;
+    if argv.background_agent_policy.is_some()
+        && runtime.orchestrator.permission_mode().as_deref()
+            != Some(permission::PermissionMode::Plan.wire_str())
+    {
+        runtime.session_lifecycle.shutdown_and_drain().await;
+        return Err(InitError::Orchestrator(
+            "background agent read-only policy is unavailable".into(),
+        ));
+    }
     if interactive {
         runtime
             .orchestrator
@@ -2246,9 +2276,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         let id = resume_session_id.ok_or_else(|| {
             InitError::Orchestrator("resumed runtime requires a session id".into())
         })?;
-        cfg.permission_mode_cli_explicit = argv.permission_mode.is_some()
-            || argv.dangerously_skip_permissions
-            || crate::permission_mode_preference::load(argv).is_some();
+        cfg.permission_mode_cli_explicit |= crate::permission_mode_preference::load(argv).is_some();
         cfg.session_transcript_path = resume_transcript_path;
         if let Some(published) = published_branch {
             install_published_branch(&mut cfg, id, published)?;
@@ -2344,15 +2372,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
     let resume_transcript_path = cfg.session_transcript_path.clone();
     let mut runtime = build_cli_runtime_from_config(cfg, bridge, argv).await?;
     bind_tui_permission_gate(&gate, &runtime);
-    if let Some(policy_gate) = &runtime.enforcing_permission_gate {
-        let policy_gate = Arc::downgrade(policy_gate);
-        bridge_output.set_permission_mode_provider(move || {
-            let gate = policy_gate.upgrade()?;
-            let mode = lingxi_core::host::PermissionGate::permission_mode(gate.as_ref())?;
-            crate::permission_mode_preference::remember(&mode);
-            Some(mode)
-        });
-    }
+    bridge_output.bind_plan_session(&runtime.orchestrator.session());
     #[cfg(test)]
     {
         runtime.test_home = test_home;
@@ -2375,7 +2395,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         .orchestrator
         .permission_mode()
         .as_deref()
-        .map(permission::permission_mode_from_cli_string)
+        .and_then(permission::PermissionMode::from_policy_wire)
         .unwrap_or(permission_mode);
     Ok(TuiBuild {
         resume_transcript_authority: captured_resume
@@ -3177,6 +3197,80 @@ mod tests {
     }
 
     #[test]
+    fn cli_background_fork_preserves_live_read_only_agent_restriction() {
+        run_on_supported_runtime_stack(|| async {
+            let home = tempfile::tempdir().unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let argv = argv_of(&[
+                "--agent",
+                "reviewer",
+                "--agents",
+                r#"{"reviewer":{"description":"a test agent","prompt":"review code","permissionMode":"plan"}}"#,
+            ]);
+            let mut cfg = resolve_desktop_config_at(
+                &argv,
+                permission::PermissionMode::Default,
+                workspace.path().to_owned(),
+            );
+            cfg.lingxi_home = home.path().to_owned();
+            let output = Arc::new(orchestrator::test_support::MockOutputStream::new());
+            let runtime = build_cli_runtime_from_config(cfg, output.clone(), &argv)
+                .await
+                .unwrap();
+            assert_eq!(
+                runtime.orchestrator.permission_mode().as_deref(),
+                Some("plan")
+            );
+            assert!(!runtime.orchestrator.plan_mode().await);
+            let (_, context) = runtime
+                .background_forker
+                .as_ref()
+                .unwrap()
+                .launch_identity()
+                .unwrap();
+            assert_eq!(
+                context.resolved_permission_mode,
+                Some(permission::PermissionMode::Plan)
+            );
+            let mut options = context.options.unwrap();
+            options
+                .freeze_permission_mode(context.resolved_permission_mode.unwrap())
+                .unwrap();
+            assert!(
+                runtime
+                    .session_lifecycle
+                    .shutdown_and_drain()
+                    .await
+                    .complete
+            );
+
+            // Even when the agent definition is no longer installed in the
+            // worker's catalog, the frozen policy must override preferences.
+            let mut child = Argv::default();
+            options.apply(&mut child);
+            child.agent = None;
+            child.agents = None;
+            let mode =
+                crate::permission_settings::resolve_permission_mode_at(&child, workspace.path()).0;
+            let mut cfg =
+                resolve_resumed_desktop_config_at(&child, mode, workspace.path().to_owned());
+            cfg.lingxi_home = home.path().to_owned();
+            cfg.permission_mode_preference = Some(permission::PermissionMode::AcceptEdits);
+            assert!(cfg.permission_mode_cli_explicit);
+            assert!(cfg.permission_mode_cli.is_none());
+            let worker = build_cli_runtime_from_config(cfg, output, &child)
+                .await
+                .unwrap();
+            assert_eq!(
+                worker.orchestrator.permission_mode().as_deref(),
+                Some("plan")
+            );
+            assert!(!worker.orchestrator.plan_mode().await);
+            assert!(worker.session_lifecycle.shutdown_and_drain().await.complete);
+        });
+    }
+
+    #[test]
     fn cli_background_fork_uses_live_permission_and_cd_authority() {
         run_on_supported_runtime_stack(|| async {
             let home = tempfile::tempdir().unwrap();
@@ -3199,20 +3293,29 @@ mod tests {
             assert_eq!(runtime.session_cwd.cwd(), second.path());
             runtime
                 .orchestrator
-                .set_permission_mode("plan")
+                .set_permission_mode("acceptEdits")
                 .await
                 .unwrap();
+            runtime.orchestrator.set_plan_mode(true).await.unwrap();
+            assert!(runtime
+                .orchestrator
+                .set_permission_mode("bypassPermissions")
+                .await
+                .is_err());
+            assert!(runtime.orchestrator.plan_mode().await);
             let (cwd, context) = forker.launch_identity().unwrap();
             assert_eq!(cwd, second.path());
             assert_eq!(
                 context.resolved_permission_mode,
-                Some(permission::PermissionMode::Plan)
+                Some(permission::PermissionMode::AcceptEdits)
             );
             let mut argv = Argv::default();
             let mut options = context.options.unwrap();
-            options.freeze_permission_mode(context.resolved_permission_mode.unwrap());
+            options
+                .freeze_permission_mode(context.resolved_permission_mode.unwrap())
+                .unwrap();
             options.apply(&mut argv);
-            assert_eq!(argv.permission_mode.as_deref(), Some("plan"));
+            assert_eq!(argv.permission_mode.as_deref(), Some("acceptEdits"));
             assert!(!argv.dangerously_skip_permissions);
             // The same forker sees subsequent changes, rather than freezing the first read.
             runtime
@@ -3220,6 +3323,8 @@ mod tests {
                 .set_permission_mode("default")
                 .await
                 .unwrap();
+            assert!(runtime.orchestrator.plan_mode().await);
+            runtime.orchestrator.set_plan_mode(false).await.unwrap();
             assert_eq!(
                 forker.launch_identity().unwrap().1.resolved_permission_mode,
                 Some(permission::PermissionMode::Default)

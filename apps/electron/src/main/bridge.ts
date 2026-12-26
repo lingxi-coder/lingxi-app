@@ -17,6 +17,7 @@ import {
   BridgeClient,
   BridgeEventValidationError,
   SessionMetadataUnconfirmedError,
+  TurnFileUnconfirmedError,
   SessionEventCorrelator,
   buildNativeUiControlCommand,
   parseUiFrameEvent,
@@ -130,7 +131,7 @@ import type {
 import {
   configuredCredentialProviderIds,
 } from './credential-broker.js';
-import type { TurnFileRequest } from '../shared/git.js';
+import type { TurnFileRequest, TurnFileStatesRequest } from '../shared/git.js';
 import { GitActivityTracker } from './git-activity.js';
 import { scheduledRunIdentity } from './scheduled-run-identity.js';
 import { NativeMediaDevices } from './media/nativeMediaDevices.js';
@@ -425,7 +426,6 @@ export class SessionRuntime {
   } | undefined;
 
   private applyPermissionMode(mode: PermissionModeId, persist: boolean): Promise<void> {
-    if (mode === 'plan') return this.applyPlanMode(true); // Legacy saved preference.
     if (this.pendingPermissionSwitch) return Promise.reject(new Error('A permission mode change is already in progress.'));
     const client = this.requireClient();
     return new Promise<void>((resolve, reject) => {
@@ -684,6 +684,7 @@ export class SessionRuntime {
   startRealtimeAudio(requestJson: string): void {
     const client = this.requireClient();
     if (this.releaseRealtime) throw new Error('A realtime call is active.');
+    this.assertTurnStartAllowed();
     this.releaseRealtime = this.retainAudioOperation();
     try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
     catch (error) { this.finishRealtime(); throw error; }
@@ -1379,6 +1380,7 @@ export class SessionRuntime {
       if (this.reconcileBot && this.needsBotReconciliation)
         throw new Error('interrupted: Bot settings changed during scheduled preparation.');
       return await new Promise<string>((resolve, reject) => {
+        this.assertTurnStartAllowed();
         this.pendingScheduledTurns.set(runId, { resolve, reject });
         this.activeTurn = true;
         this.activeTurnGeneration = this.generation;
@@ -1554,8 +1556,32 @@ export class SessionRuntime {
     return pending?.generation === this.generation && pending.client === this.client && !this.disposed ? pending : null;
   }
 
+  get hasWorkspaceActivity(): boolean {
+    if (this.turnActive || this.hasWorkBeyondSideChats || this.runningSides.size > 0
+      || this.compactingSides.size > 0 || this.pendingSideWork.size > 0) return true;
+    // A submitted prompt can start in the engine without another Desktop
+    // admission between its predecessor's end and the next turn_started.
+    for (const prompt of this.unconsumedReplayPrompts.values()) {
+      if (prompt.composer) return true;
+    }
+    return false;
+  }
+
+  private assertTurnStartAllowed(): void {
+    this.opts.assertTurnStartAllowed?.(this.engineWorkspacePath || this.projectPath);
+  }
+
+  turnFileStates(entries: TurnFileStatesRequest['entries']) {
+    return this.requireClient().turnFileStates(this.sessionId, entries);
+  }
+
   turnFiles({ snapshot, ids, action }: TurnFileRequest) {
-    return this.requireClient().turnFiles(this.sessionId, snapshot, ids, action);
+    const client = this.requireClient();
+    if (action === 'state') return client.turnFiles(this.sessionId, snapshot, ids, action);
+    return this.withWriterLease(client, this.generation, 'file restore', () =>
+      client.turnFiles(this.sessionId, snapshot, ids, action, () => {
+        this.diagnostics.add('warn', 'bridge', 'File restore exceeded 30 seconds. Checking the original receipt.');
+      }));
   }
 
   private readonly gitActivity = new GitActivityTracker();
@@ -2058,6 +2084,7 @@ export class SessionRuntime {
       reloadSkills: /^\/reload-skills(?:\s|$)/i.test(command.raw.trim()),
       client, generation: this.generation, fusion: /^\/fusion(?:\s|$)/i.test(command.raw.trim()),
     };
+    this.assertTurnStartAllowed();
     this.pendingSlashCommands.set(turnId, pending);
     this.notifyActivityChanged();
     try {
@@ -4395,6 +4422,7 @@ export class SessionRuntime {
     // bridge send, excluding only this prompt's own hydration lease.
     if (this.accountDeliveryPending) this.refreshAccountSkills();
     admission?.authorize?.();
+    this.assertTurnStartAllowed();
     // Exclude only this admission's hydration token, never concurrent work
     // opened while awaiting the capabilities reply or provider credentials.
     if (admission?.requireIdleFor === 'desktop' && this.hasNonTurnWork) throw new Error('Desktop session busy');
@@ -4617,41 +4645,45 @@ export class SessionRuntime {
         if (this.client !== client || this.generation !== generation || this.disposed || this.sessionMode !== mode) {
           throw new Error('The metadata runtime owner changed.');
         }
-        if (this.disposing || this.metadataShutdown?.aborted || this.metadataAdmissionBlocked
-          || this.changingWorkspace || this.isStarting || this.state.status !== 'connected') {
-          throw new Error('The metadata runtime is changing.');
-        }
-        const child = this.child;
-        const pid = child?.pid ?? this.adoptedPid;
-        if (!pid) throw new Error('The metadata writer process is unavailable.');
-        this.metadataOperations++;
-        this.notifyActivityChanged();
-        try {
-          try { await owner.apply(action, title); }
-          catch (error) {
-            if (!(error instanceof SessionMetadataUnconfirmedError)) throw error;
-            // A closed socket does not mean its admitted writer stopped. The
-            // server admits a new hello only after those writes have joined.
-            await this.waitForMetadataDrain(pid, child, generation, client);
-            throw new Error('The metadata result is unknown after the connection changed.', { cause: error });
-          }
-          if (this.client !== client || this.generation !== generation || this.disposed) {
-            throw new Error('The metadata result is unconfirmed after the runtime changed.');
-          }
-        } finally {
-          this.metadataOperations--;
-          if (!this.hasActiveMetadata) {
-            for (const resolve of this.metadataDrainWaiters) resolve();
-            this.metadataDrainWaiters.clear();
-          }
-          this.notifyActivityChanged();
-        }
+        return this.withWriterLease(client, generation, 'metadata', () => owner.apply(action, title));
       },
       release: () => owner.release(),
     };
   }
 
-  /** Retain this sidecar until its old metadata writes have a drain proof. */
+  /** The server joins both metadata and restore writers before admitting a new hello. */
+  private async withWriterLease<T>(client: BridgeClient, generation: number, operation: 'metadata' | 'file restore',
+    run: () => Promise<T>): Promise<T> {
+    if (this.disposing || this.metadataShutdown?.aborted || this.metadataAdmissionBlocked
+      || this.changingWorkspace || this.isStarting || this.state.status !== 'connected') {
+      throw new Error(`The ${operation} runtime is changing.`);
+    }
+    const child = this.child;
+    const pid = child?.pid ?? this.adoptedPid;
+    if (!pid) throw new Error(`The ${operation} writer process is unavailable.`);
+    this.metadataOperations++;
+    this.notifyActivityChanged();
+    try {
+      const result = await run();
+      if (this.client !== client || this.generation !== generation || this.disposed) {
+        throw new Error(`The ${operation} result is unconfirmed after the runtime changed.`);
+      }
+      return result;
+    } catch (error) {
+      if (!(error instanceof SessionMetadataUnconfirmedError || error instanceof TurnFileUnconfirmedError)) throw error;
+      await this.waitForMetadataDrain(pid, child, generation, client);
+      throw new Error(`The ${operation} result is unknown after the connection changed.`, { cause: error });
+    } finally {
+      this.metadataOperations--;
+      if (!this.hasActiveMetadata) {
+        for (const resolve of this.metadataDrainWaiters) resolve();
+        this.metadataDrainWaiters.clear();
+      }
+      this.notifyActivityChanged();
+    }
+  }
+
+  /** Retain this sidecar until its old writes have a drain proof. */
   private async waitForMetadataDrain(pid: number, child: ChildProcess | null, generation: number, client: BridgeClient): Promise<void> {
     const alive = () => (child === null || (child.exitCode === null && child.signalCode === null)) && this.processIsAlive(pid);
     const recovered = () => (this.child?.pid ?? this.adoptedPid) === pid && this.client !== client && this.generation !== generation
@@ -4889,6 +4921,7 @@ export class SessionRuntime {
       if (validated.type === 'side_chat_submit') {
         const child = JSON.parse(validated.command_json);
         if (child.type === 'send_prompt' || child.type === 'run_slash_command') {
+          this.assertTurnStartAllowed();
           this.pendingSideWork.set(validated.request_id, { side: validated.side_id, turn: child.turn_id });
         }
       }
@@ -4998,6 +5031,8 @@ export class SessionRuntime {
     checkSkills();
     authorize?.();
     const client = this.requireClient();
+    if (['force_compact', 'task_message', 'send_prompt', 'send_audio_prompt', 'start_realtime_audio'].includes(validated.type))
+      this.assertTurnStartAllowed();
     if (validated.type === 'force_compact') {
       if (this.pendingCompaction) return;
       this.setCompactionActive(true);

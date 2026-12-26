@@ -364,6 +364,7 @@ class MainActivity : ComponentActivity() {
             val desktopProjectStore: com.lingxi.code.project.ProjectStore = viewModel(key = "projects", factory = com.lingxi.code.project.ProjectStore.factory(applicationContext))
             var activeConversationBusy by remember { mutableStateOf(false) }
             var activeConversationSource by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
+            var planControlOwner by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
             LaunchedEffect(requestedInboxLaunch, prefs.setupDone, inboxAccount.uid, tabState.connectSheetOpen) {
                 if (tabState.connectSheetOpen) return@LaunchedEffect
                 val launch = requestedInboxLaunch ?: return@LaunchedEffect
@@ -709,6 +710,7 @@ class MainActivity : ComponentActivity() {
                                 requestedProjectSwitch = pendingProjectSwitch,
                                 onProjectSwitchHandled = { pendingProjectSwitch = null },
                                 onConversationBusyChanged = { activeConversationBusy = it },
+                                onPlanControlOwnerChanged = { planControlOwner = it },
                                 requestedDeepLink = requestedFeatureLink,
                                 onDeepLinkBlockingChanged = { deepLinkBlocked = it },
                                 onDeepLinkNativeReady = { link, source -> preparedNativeSource = source; preparedNativeLink = link },
@@ -744,6 +746,7 @@ class MainActivity : ComponentActivity() {
                                 state = tabState,
                                 appearanceStore = store,
                                 engineSource = activeConversationSource,
+                                conversationBusy = planControlOwner !== activeConversationSource,
                                 projectStore = desktopProjectStore,
                                 store = settingsStore,
                                 isDark = darkTheme,

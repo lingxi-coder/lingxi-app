@@ -56,6 +56,8 @@ export type ImStatus =
   | 'deliveryError';
 export type ImState = {
   id: string;
+  // Scoped to this host/account. Config revisions alone miss status and session changes.
+  version?: number;
   configError?: 'damaged' | 'unreadable';
   status: ImStatus;
   values: Record<string, string>;
@@ -65,7 +67,7 @@ export type ImState = {
   scope: string;
 };
 export type ImCommand =
-  | { action: 'list' }
+  | { action: 'list'; scope?: string; known?: Record<string, number> }
   | {
       action: 'open' | 'save' | 'start' | 'stop' | 'remove' | 'reset' | 'pause' | 'resume';
       id: string;

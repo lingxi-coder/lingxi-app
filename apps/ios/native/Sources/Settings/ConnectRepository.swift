@@ -1,6 +1,6 @@
 import Foundation
 
-struct ConnectChannel: Decodable, Identifiable {
+struct ConnectChannel: Decodable, Identifiable, Sendable {
     let id: String
     let label: String
     let fields: [String]
@@ -64,7 +64,8 @@ struct ConnectRecord {
     var saved: Set<String>
 
     func hasChanges(_ draft: [String: String]) -> Bool {
-        Set(fields.keys).union(draft.keys).contains { (fields[$0] ?? "") != (draft[$0] ?? "") }
+        fields.contains { key, value in value != (draft[key] ?? "") } ||
+            draft.contains { key, value in fields[key] == nil && !value.isEmpty }
     }
 
     func canKeep(_ key: String, draft: [String: String]) -> Bool {

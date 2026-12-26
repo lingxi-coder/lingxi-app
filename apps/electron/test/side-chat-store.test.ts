@@ -45,11 +45,29 @@ function checkpoint(id = child): ClientEvent {
       version: 1,
       side_id: id,
       host_session_id: 'sess:' + session,
-      context: { permission_mode: 'bypassPermissions', history: ['private parent context'] },
+      context: { plan_mode: false, permission_mode: 'bypassPermissions', history: ['private parent context'] },
     }),
     events_json: [JSON.stringify({ type: 'text_delta', text: 'private reply' })],
   };
 }
+
+test('cold Side Chat restore keeps Plan independent without reviving a prior Full access grant', async (t) => {
+  const { store, warnings } = environment(t);
+  const disk = store();
+  for (const [id, context] of Object.entries({
+    planning: { plan_mode: true, permission_mode: 'bypassPermissions' },
+    selected: { plan_mode: true, permission_mode: 'auto' },
+  })) {
+    const row = checkpoint(id) as Extract<ClientEvent, { type: 'side_chat_checkpoint' }>;
+    const saved = JSON.parse(row.checkpoint_json);
+    assert.ok(disk.save(id, { context: JSON.stringify({ ...saved, context }), events: [] }));
+  }
+  const restored = await store().load();
+  const context = (id: string) => JSON.parse(restored.get(id)!.context).context;
+  assert.deepEqual(context('planning'), { plan_mode: true, permission_mode: 'default' });
+  assert.deepEqual(context('selected'), { plan_mode: true, permission_mode: 'auto' });
+  assert.deepEqual(warnings, []);
+});
 
 test('quit flushes a pending save, cold startup restores only the same owner, explicit end removes it', async (t) => {
   const { storage, store, warnings } = environment(t);

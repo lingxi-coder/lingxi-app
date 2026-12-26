@@ -102,7 +102,6 @@ internal fun ComposerPermissionButton(mode: String, onClick: () -> Unit) {
     val t = LingXiTheme.palette
     val modeLabel = stringResource(when (mode) {
         "acceptEdits" -> R.string.settings_permission_mode_accept_edits
-        "plan" -> R.string.settings_permission_mode_plan
         "auto" -> R.string.settings_permission_mode_auto
         "dontAsk" -> R.string.settings_permission_mode_dont_ask
         "bypassPermissions" -> R.string.settings_permission_mode_bypass

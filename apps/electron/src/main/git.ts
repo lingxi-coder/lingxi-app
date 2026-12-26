@@ -1,10 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { watch as fsWatch, type FSWatcher } from 'node:fs';
+import { watch as fsWatch, realpathSync, type FSWatcher } from 'node:fs';
 import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { GitScope, GitRequest, GitResult, GitStatus, GitFile, GitEvent, GitDiff } from '../shared/git';
-import { git as runGit, stopGitCommands } from './git/command';
+import { git as runGit, GitUnavailableError, stopGitCommands } from './git/command';
 interface Repository {
     root: string;
     gitDir: string;
@@ -18,7 +18,15 @@ function byPath(files: readonly GitFile[]): Map<string, GitFile> {
     for (const file of files) if (!result.has(file.path)) result.set(file.path, file);
     return result;
 }
+function overlaps(a: string, b: string): boolean {
+    const contains = (parent: string, child: string) => {
+        const relative = path.relative(parent, child);
+        return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    };
+    return contains(a, b) || contains(b, a);
+}
 export class GitService {
+    private readonly restoring = new Set<string>();
     private events = new EventEmitter();
     private disposed = false;
     private async remove(target: string, options: Parameters<typeof rm>[1]) { this.assertActive(); return rm(target, options); }
@@ -35,13 +43,16 @@ export class GitService {
         close: () => void;
     }>();
     constructor(private options: {
+        activeWorkspaces?: () => readonly string[];
         isBusy?: (root: string) => boolean | Promise<boolean>;
         watchDirectory?: typeof fsWatch;
     } = {}) { }
     onChanged(callback: (event: GitEvent) => void): () => void { this.events.on('change', callback); return () => { this.events.off('change', callback); }; }
     async resolve(scope: GitScope): Promise<Repository | null> {
         this.assertActive();
-        const cwd = await realpath(scope.projectPath);
+        return this.resolveCanonical(await realpath(scope.projectPath));
+    }
+    private async resolveCanonical(cwd: string): Promise<Repository | null> {
         this.assertActive();
         const result = await this.git(cwd, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'], undefined, true);
         if (result.code !== 0) {
@@ -49,7 +60,7 @@ export class GitService {
             throw new Error(result.stderr.trim() || 'Unable to read Git repository');
         }
         const [root, gitDir, common] = result.stdout.toString().trimEnd().split('\n');
-        return { root: await realpath(root), gitDir, commonDir: path.resolve(cwd, common) };
+        return { root: root === cwd ? cwd : await realpath(root), gitDir, commonDir: path.resolve(cwd, common) };
     }
     async watch(scope: GitScope): Promise<() => void> {
         this.assertActive();
@@ -205,7 +216,7 @@ export class GitService {
         const merging = !!mergeHead;
         if (!merging || this.ownedMerges.get(repo.root) !== mergeHead)
             this.ownedMerges.delete(repo.root);
-        return { available: true, repository: true, ...repo, branch, head, upstream, ahead: Number(counts[0]) || 0, behind: Number(counts[1]) || 0, files, token: await this.token(repo, files, head), busy: await this.options.isBusy?.(repo.root) || false, mergeOwned: this.ownedMerges.has(repo.root), merging, remotes: (await this.text(repo.root, ['remote'])).split('\n').filter(Boolean) };
+        return { available: true, repository: true, ...repo, branch, head, upstream, ahead: Number(counts[0]) || 0, behind: Number(counts[1]) || 0, files, token: await this.token(repo, files, head), busy: await this.busy(repo.root), mergeOwned: this.ownedMerges.has(repo.root), merging, remotes: (await this.text(repo.root, ['remote'])).split('\n').filter(Boolean) };
     }
     private async checkedPath(repo: Repository, value: string): Promise<string> {
         if (!value || value.includes('\0') || path.isAbsolute(value) || value.split(/[\\/]/).includes('..') || value.split(/[\\/]/).includes('.git'))
@@ -268,20 +279,70 @@ export class GitService {
     }
     private async workspace(scope: GitScope) {
         const cwd = await realpath(scope.projectPath);
-        const repo = await this.resolve(scope).catch(error => {
-            if (error.code !== 'ENOENT') throw error;
-            return null; // No Git binary. The runtime can still restore a folder.
+        const repo = await this.resolveCanonical(cwd).catch(error => {
+            if (!(error instanceof GitUnavailableError)) throw error;
+            return null;
         });
         return { root: repo?.root ?? cwd, queue: repo?.commonDir ?? cwd };
     }
+
+    // A Git worktree root always contains the cwd used to discover it. Once
+    // the target root is known, other sessions need only realpath, not Git.
+    private async busy(root: string): Promise<boolean> {
+        if (this.options.isBusy && await this.options.isBusy(root)) return true;
+        const active = this.options.activeWorkspaces;
+        if (!active) return false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const paths = new Set(active());
+            const pending = paths.values();
+            let busy = false;
+            const scan = async () => {
+                while (!busy) {
+                    const item = pending.next();
+                    if (item.done) return;
+                    try {
+                        const cwd = item.value === root ? root : await realpath(item.value);
+                        if (overlaps(root, cwd)) busy = true;
+                    } catch (error) {
+                        // Ignore a removed project. A transient I/O failure
+                        // cannot establish that a live writer is unrelated.
+                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') busy = true;
+                    }
+                }
+            };
+            await Promise.all(Array.from({ length: Math.min(4, paths.size) }, scan));
+            if (busy) return true;
+            if (active().every(cwd => paths.has(cwd))) return false;
+        }
+        return true;
+    }
+
+    /** Synchronous with prompt admission. No filesystem work in the normal case. */
+    assertTurnStartAllowed(workspace: string): void {
+        if (!this.restoring.size) return;
+        const cwd = realpathSync.native(workspace);
+        for (const root of this.restoring) {
+            if (overlaps(root, cwd)) throw new Error('Workspace is restoring files');
+        }
+    }
+
     async changeTurnFiles<T>(scope: GitScope, run: () => Promise<T>): Promise<T> {
         const { root, queue } = await this.workspace(scope);
         return this.serialize(queue, async () => {
-            if (await this.options.isBusy?.(root)) throw new Error('Workspace is busy');
             this.assertActive();
-            const result = await run();
-            this.events.emit('change', { root });
-            return result;
+            for (const other of this.restoring) {
+                if (overlaps(other, root)) throw new Error('Workspace is busy');
+            }
+            this.restoring.add(root);
+            try {
+                if (await this.busy(root)) throw new Error('Workspace is busy');
+                this.assertActive();
+                const result = await run();
+                this.events.emit('change', { root });
+                return result;
+            } finally {
+                this.restoring.delete(root);
+            }
         });
     }
     private async serialize<T>(key: string, run: () => Promise<T>) {

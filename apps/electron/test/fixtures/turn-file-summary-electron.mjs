@@ -1,3 +1,4 @@
+import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 import { join } from 'node:path';
 import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
@@ -71,11 +72,26 @@ async function main() {
     result.darkHeadingMatchesTheme = await run(`getComputedStyle(document.querySelector('.turn-file-diffs h3')).color === getComputedStyle(document.querySelector('.turn-file-summary-heading strong')).color`);
     result.narrowOverflow = await run(`document.documentElement.scrollWidth > innerWidth`);
     await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-turn-files-dark.png'), (await win.webContents.capturePage()).toPNG());
+    for (const scenario of ['lost', 'conflict']) {
+      await win.loadURL(`${url}?${scenario}`);
+      await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
+      await run(`document.querySelector('.turn-file-undo').click()`);
+      await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Redo' && !document.querySelector('.turn-file-summary [role="alert"]')`);
+    }
+    await win.loadURL(`${url}?evict`);
+    await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
+    await run(`document.querySelector('#toggle-turn').click()`);
+    await waitFor(`!!document.querySelector('.turn-file-undo:disabled')`);
+    await run(`document.querySelector('#toggle-turn').click()`);
+    await waitFor(`!!document.querySelector('.turn-file-undo:disabled[title]')`);
     await win.loadURL(`${url}?partial`);
     await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
     await run(`document.querySelector('.turn-file-undo').click()`);
     await waitFor(`document.querySelector('.turn-file-summary [role="alert"]')?.textContent.includes('src/recover.ts') && document.querySelector('.turn-file-undo').disabled`);
-    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
-  } finally { win.destroy(); }
+    return result;
+  } finally {
+    if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
+    win.destroy();
+  }
 }
-main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+void runFixture(app, main);

@@ -54,21 +54,34 @@ export async function turn(text, session, binary = process.env.LINGXI_IM_CLI || 
 export function channelEvents(emit) {
   let transport = 'starting'
   let failed = false
-  const status = () => failed && transport !== 'retrying' ? 'deliveryError' : transport
+  let previous
+  function publish(data, delivered = false) {
+    if (delivered) failed = false
+    const status = failed && transport !== 'retrying' ? 'deliveryError' : transport
+    if (!data && previous === status) return
+    previous = status
+    emit({ ...data, status })
+  }
   return {
     transport(state) {
       transport = state
-      emit({ status: status() })
+      publish()
     },
     deliveryError() {
       failed = true
-      emit({ status: status() })
+      publish()
     },
     sessions(rows, delivered) {
-      if (delivered) failed = false
-      emit({ sessions: rows, status: status() })
+      publish({ sessions: rows }, delivered)
+    },
+    update(row) {
+      publish({ updatedSession: row }, true)
     },
   }
+}
+
+function summary({ key, sender, room, count, paused, updated }) {
+  return { key, sender, room, count, paused, updated }
 }
 
 // Each process owns one connection. Only transport closures hold reply addresses.
@@ -76,9 +89,10 @@ export function bridge(
   allow,
   ask = turn,
   warn = () => console.error('IM turn or delivery failed'),
-  changed = () => {},
+  changed,
   store,
   rooms,
+  updated,
 ) {
   // Keep queued and in-flight conversations alive until their replies settle.
   const outstanding = new Map()
@@ -101,8 +115,14 @@ export function bridge(
   let closed = false,
     queue = Promise.resolve(),
     pending = 0
-  const publish = (delivered = false) =>
-    changed(Array.from(sessions.values(), ({ session, version, ...summary }) => summary), delivered)
+  // Admission can add or evict a row while a previous turn is awaiting delivery.
+  // Only send a delta if the host already has exactly this set of keys.
+  let membershipChanged = false
+  function publish(deliveredRow) {
+    if (deliveredRow && updated && !membershipChanged) updated(summary(deliveredRow))
+    else changed?.(Array.from(sessions.values(), summary), !!deliveredRow)
+    membershipChanged = false
+  }
   receive.close = () => { closed = true }
   receive.control = (action, key) => {
     const row = sessions.get(key)
@@ -116,7 +136,7 @@ export function bridge(
   }
   if (store) publish()
   return receive
-  function receive({ sender, room, id, text, reply }) {
+  function receive({ sender, room, id, text, reply }, onBusy) {
     if (
       closed ||
       ![sender, room, id, text].every((v) => typeof v === 'string' && v.trim()) ||
@@ -130,17 +150,29 @@ export function bridge(
     const key = JSON.stringify([room, sender]),
       event = JSON.stringify([key, id])
     if (seen.has(event)) return false
-    if (pending >= 32) {
-      console.error('IM queue full')
+    if (pending >= 32 && !sessions.get(key)?.paused) {
+      warn(Error('IM queue full'))
+      onBusy?.()
       return false
     }
     if (!sessions.has(key)) {
       if (sessions.size >= 512) {
-        const victim = Array.from(sessions.values()).find((s) => !s.paused && !outstanding.has(s))
-        if (!victim) return false
+        let victim
+        for (const candidate of sessions.values()) {
+          if (!candidate.paused && !outstanding.has(candidate)) {
+            victim = candidate
+            break
+          }
+        }
+        if (!victim) {
+          warn(Error('No free IM session'))
+          onBusy?.()
+          return false
+        }
         sessions.delete(victim.key)
       }
       sessions.set(key, { key, sender, room, version: 0, count: 0, paused: false, updated: Date.now() })
+      membershipChanged = true
     }
     const row = sessions.get(key),
       version = row.version
@@ -156,15 +188,19 @@ export function bridge(
         const result = await ask(text, row.session)
         if (!current()) return
         if (store && !validSession(result.session)) throw Error('Invalid session')
-        row.session = result.session
-        persist()
-        if (store) publish()
+        // A new model binding must survive a failed reply. A resumed turn
+        // with the same ID already has that checkpoint on disk.
+        if (row.session !== result.session || membershipChanged) {
+          row.session = result.session
+          persist()
+          if (store && membershipChanged) publish()
+        }
         await reply(result.text)
         if (!current()) return
         row.updated = Date.now()
         row.count++
         persist()
-        publish(true)
+        publish(row)
       })
       .catch((error) => { if (current()) warn(error) })
       .finally(() => {

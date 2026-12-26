@@ -167,6 +167,11 @@ function loadAccess(): Access {
   return BOOT_ACCESS ?? readAccessFile()
 }
 
+const staticSenders = BOOT_ACCESS && new Set(BOOT_ACCESS.allowFrom)
+function allowedSender(access: Access, id: string) {
+  return staticSenders?.has(id) ?? access.allowFrom.includes(id)
+}
+
 function saveAccess(a: Access): void {
   if (STATIC) return
   mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
@@ -219,7 +224,7 @@ async function gate(msg: Message): Promise<GateResult> {
   const isDM = msg.channel.type === ChannelType.DM
 
   if (isDM) {
-    if (access.allowFrom.includes(senderId)) return { action: 'deliver', access }
+    if (allowedSender(access, senderId)) return { action: 'deliver', access }
     if (access.dmPolicy === 'allowlist') return { action: 'drop' }
 
     // pairing mode — check for existing non-expired code for this sender
@@ -382,7 +387,7 @@ async function fetchAllowedChannel(id: string) {
   const access = loadAccess()
   if (ch.type === ChannelType.DM) {
     const userId = ch.recipientId ?? dmChannelUsers.get(id)
-    if (userId && access.allowFrom.includes(userId)) return ch
+    if (userId && allowedSender(access, userId)) return ch
   } else {
     const key = ch.isThread() ? ch.parentId ?? ch.id : ch.id
     if (key in access.groups) return ch
@@ -754,6 +759,8 @@ client.on('messageCreate', msg => {
 })
 
 async function handleInbound(msg: Message): Promise<void> {
+  const content = msg.content
+  if (!content?.trim() && process.env.LINGXI_IM_TEXT_ONLY) return
   const result = await gate(msg)
 
   if (result.action === 'drop') return
@@ -791,14 +798,15 @@ async function handleInbound(msg: Message): Promise<void> {
   // calls download_attachment when it wants them. Keeps the notification
   // fast and avoids filling inbox/ with images nobody looked at.
   const atts: string[] = []
-  for (const att of msg.attachments.values()) {
-    const kb = (att.size / 1024).toFixed(0)
-    atts.push(`${safeAttName(att)} (${att.contentType ?? 'unknown'}, ${kb}KB)`)
+  if (!process.env.LINGXI_IM_TEXT_ONLY) {
+    for (const att of msg.attachments.values()) {
+      const kb = (att.size / 1024).toFixed(0)
+      atts.push(`${safeAttName(att)} (${att.contentType ?? 'unknown'}, ${kb}KB)`)
+    }
   }
 
   // Attachment listing goes in meta only — an in-content annotation is
   // forgeable by any allowlisted sender typing that string.
-  const content = msg.content
   if (!content?.trim()) return
 
   mcp.notification({

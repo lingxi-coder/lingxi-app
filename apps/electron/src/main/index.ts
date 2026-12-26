@@ -631,7 +631,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       const accountId = /^[a-f0-9-]{36}$/.test(event.accountId) ? event.accountId : 'invalid';
       diagnostics.add(event.outcome === 'failed' ? 'warn' : 'info', 'host', diagnosticEvent('provider_account_launch_credential', { ...event, accountId }));
     },
-    login: signal => loginCodex({ openExternal: url => shell.openExternal(url), signal }),
+    login: (signal, onAuthorized) => loginCodex({ openExternal: url => shell.openExternal(url), signal, onAuthorized }),
     changed: async () => {
       decisionHost.providerSettingsChanged();
       if (bridge) await bridge.refreshProviderAccounts();
@@ -648,7 +648,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   };
   disposeProviderAccounts = () => providerAccounts?.dispose() ?? codexTokens?.dispose() ?? Promise.resolve();
   codexTokens?.start();
-  codexTokens?.subscribe(() => { void bridge?.refreshProviderAccounts().catch(() => {}); });
+  codexTokens?.subscribe((_session, _accountId, source) => {
+    // Explicit sign-in already delivers the directory via changed() after releasing
+    // the account lock. Only independent token changes need a separate refresh.
+    if (source !== 'sign-in') void bridge?.refreshProviderAccounts().catch(() => {});
+  });
   app.on('browser-window-focus', () => bridge?.refreshProviderCatalog('foreground'));
   app.on('browser-window-blur', () => {
     setImmediate(() => {
@@ -733,6 +737,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     host?.sendToWindows('lingxi:usage:changed', undefined));
   dailyUsageStore = dailyUsage;
   bridge = new SessionRuntimeManager({
+    assertTurnStartAllowed: workspace => git?.assertTurnStartAllowed(workspace),
     getPendingMessagePriority: (sessionId, flow) => host ? host.pendingMessagePriority(sessionId, flow) : settings.getPublic().pendingMessagePriority,
     onRendererVisibility: (sender, hiddenAndFocused) => visibilityObservers.get(sender)?.(hiddenAndFocused),
     onDailyUsage: (scope, session, rows, baseline) => {
@@ -1277,17 +1282,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   host.attachNotifier(notifier);
   terminals = new TerminalManager({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
   host.attachTerminals(terminals);
-  git = new GitService({ isBusy: async (root) => {
+  git = new GitService({ activeWorkspaces: () => {
+    const paths: string[] = [];
     for (const summary of bridge?.runtimeSummaries ?? []) {
-      if (!summary.turnActive && !summary.pendingInteractions && !bridge?.get(summary.sessionId)?.hasActiveAgents) continue;
-      // A session whose project directory was deleted or renamed makes
-      // `workspaceRoot` throw, and this callback runs at the head of EVERY git
-      // request — an unrelated, healthy repository would stop working.
-      try {
-        if (await git?.workspaceRoot(bridge?.get(summary.sessionId)?.engineWorkspacePath || summary.projectPath) === root) return true;
-      } catch { /* A stale runtime cannot make a live repository busy. */ }
+      const runtime = bridge?.get(summary.sessionId);
+      if (summary.turnActive || summary.pendingInteractions || runtime?.hasWorkspaceActivity)
+        paths.push(runtime?.engineWorkspacePath || summary.projectPath);
     }
-    return false;
+    return paths;
   } });
   const channels = makeImChannels(userData, () => account.snapshot().user?.uid ?? 'local');
   imChannels = channels;

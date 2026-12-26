@@ -52,26 +52,26 @@ test('only an acknowledged selection persists, and a new runtime restores it aft
 test('rejected and interrupted choices retain the last saved mode', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-permission-runtime-'));
   try {
-    const store = new SettingsStore(dir); store.setLastPermissionMode('plan');
+    const store = new SettingsStore(dir); store.setLastPermissionMode('acceptEdits');
     const { instance, client } = runtime(store);
     const rejected = instance.dispatchCommand({ type: 'set_permission_mode', mode: 'auto' });
     client.emit('event', { type: 'error', kind: { type: 'rejected' }, message: 'set_permission_mode failed: managed settings' });
     await assert.rejects(rejected, /managed settings/);
-    assert.equal(new SettingsStore(dir).getLastPermissionMode(), 'plan');
+    assert.equal(new SettingsStore(dir).getLastPermissionMode(), 'acceptEdits');
     const interrupted = instance.dispatchCommand({ type: 'set_permission_mode', mode: 'default' });
     (instance as any).setState({ status: 'disconnected', reason: 'closed' });
     await assert.rejects(interrupted, /interrupted/);
-    assert.equal(new SettingsStore(dir).getLastPermissionMode(), 'plan');
+    assert.equal(new SettingsStore(dir).getLastPermissionMode(), 'acceptEdits');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-test('history hydration reapplies the saved mode after restoring an old plan state', async () => {
+test('history hydration reapplies the saved permission independently of planning', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-permission-runtime-'));
   try {
     const store = new SettingsStore(dir); store.setLastPermissionMode('acceptEdits');
     const { instance, client, commands } = runtime(store);
     const resumed = instance.resumeOwnedSession();
     client.emit('event', { type: 'session_resumed', session_id: instance.sessionId, mode: 'code', messages: [] });
-    acknowledge(client, 'plan');
+    client.emit('event', { type: 'conversation_controls_changed', controls: { plan_active: true } });
     client.emit('event', { type: 'model_changed', model: 'model' });
     await new Promise(resolve => setImmediate(resolve));
     const relevantCommands = permissionModeCommands(commands);
@@ -101,7 +101,7 @@ test('fresh connection restores saved permission before publishing connected', a
   const connect = BridgeClient.prototype.connect;
   const send = BridgeClient.prototype.sendCommand;
   try {
-    const store = new SettingsStore(dir); store.setLastPermissionMode('plan');
+    const store = new SettingsStore(dir); store.setLastPermissionMode('acceptEdits');
     const { instance } = runtime(store);
     let modeRequested = false;
     let confirm: (() => void) | undefined;
@@ -109,11 +109,11 @@ test('fresh connection restores saved permission before publishing connected', a
       return { server_name: 'test', protocol_version: '1', capabilities: { client_protocol_version: '1' } } as any;
     };
     BridgeClient.prototype.sendCommand = function (command) {
-      if (command.type === 'set_plan_mode') {
+      if (command.type === 'set_permission_mode') {
         modeRequested = true;
-        assert.equal(command.enabled, true);
+        assert.equal(command.mode, 'acceptEdits');
         assert.equal(instance.connectionState.status, 'connecting');
-        confirm = () => this.emit('event', { type: 'conversation_controls_changed', controls: { plan_active: true } });
+        confirm = () => this.emit('event', { type: 'permission_mode_changed', mode: command.mode });
       }
     };
     (instance as any).refreshProviderCredentials = async () => [];
@@ -134,8 +134,9 @@ test('fresh connection restores saved permission before publishing connected', a
 test('Plan switches never write Chat preferences or request Full access', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-plan-selection-'));
   try {
-    for (const mode of ['default', 'auto', 'dontAsk', 'acceptEdits'] as const) {
+    for (const mode of ['default', 'auto', 'bypassPermissions', 'dontAsk', 'acceptEdits'] as const) {
       const store = new SettingsStore(dir);
+      if (mode === 'bypassPermissions') store.setBypassPermissionsAccepted(true);
       store.setLastPermissionMode(mode);
       const { instance, commands, client } = runtime(store);
       for (const enabled of [true, true, false]) {
@@ -146,6 +147,7 @@ test('Plan switches never write Chat preferences or request Full access', async 
         assert.deepEqual(commands.at(-1), { type: 'set_plan_mode', enabled });
         assert.equal(new SettingsStore(dir).getLastPermissionMode(), mode);
       }
+      assert.deepEqual(commands.map(command => command.type), ['set_plan_mode', 'set_plan_mode', 'set_plan_mode']);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

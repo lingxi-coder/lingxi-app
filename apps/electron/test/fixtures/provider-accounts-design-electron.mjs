@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { configureFixtureWindow, settleFixtureAnimations, waitForFixture } from './electron-test-environment.mjs';
 import { dragAccount, waitForAccountDrop } from './provider-account-drag.mjs';
 import { mkdir } from 'node:fs/promises';
@@ -15,6 +16,52 @@ async function main() {
     const js = source => window.webContents.executeJavaScript(source);
     const deadline = Date.now() + 10000;
     while (!await js('window.accountDesign?.ready()')) { if (Date.now() > deadline) throw new Error('Fixture not ready'); await new Promise(resolve => setTimeout(resolve, 20)); }
+    const captureDialog = async name => {
+      const directory = process.env.LINGXI_DESIGN_SCREENSHOTS;
+      if (!directory) return;
+      const { writeFile } = await import('node:fs/promises');
+      await mkdir(directory, { recursive: true });
+      await settleFixtureAnimations(window.webContents, '.pa-account-dialog[open]');
+      const bounds = await js(`(() => {
+        const rect = document.querySelector('.pa-account-dialog[open]').getBoundingClientRect();
+        return { x: Math.floor(rect.x) - 24, y: Math.floor(rect.y) - 24, width: Math.ceil(rect.width) + 48, height: Math.ceil(rect.height) + 48 };
+      })()`);
+      await writeFile(join(directory, name + '.png'), (await window.webContents.capturePage(bounds)).toPNG());
+    };
+    await js("window.accountDesign.setLanguagePreference('en')");
+    await js('window.accountDesign.signIn()');
+    await captureDialog('browser-en');
+    await js("window.accountDesign.progress('exchanging')");
+    await captureDialog('verifying-en');
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [
+      { name: 'prefers-reduced-motion', value: 'reduce' }, { name: 'prefers-contrast', value: 'more' },
+    ] });
+    window.setContentSize(360, 640);
+    await js("document.documentElement.style.fontSize = '18px'");
+    await waitForFixture(window.webContents, `innerWidth <= 360 && getComputedStyle(document.querySelector('.pa-sign-in-indicator svg')).display !== 'none'`);
+    if (!await js(`(() => {
+      const dialog = document.querySelector('.pa-account-dialog');
+      return dialog.scrollWidth === dialog.clientWidth && dialog.getBoundingClientRect().width <= innerWidth &&
+        !dialog.getAnimations({subtree:true}).some(animation => animation.effect.getComputedTiming().iterations === Infinity);
+    })()`)) throw new Error('Narrow sign-in overflowed or ignored reduced motion');
+    await captureDialog('verifying-narrow');
+    await js("document.documentElement.style.removeProperty('font-size')");
+    window.setContentSize(1024, 900);
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
+    await js("window.accountDesign.progress('saving')");
+    await js('window.accountDesign.saveSignIn()');
+    await js('window.accountDesign.finishDelivery(false)');
+    await js("window.accountDesign.setLanguagePreference('zh-Hans')");
+    await js('window.accountDesign.show(true)');
+    await js('window.accountDesign.signIn()');
+    await captureDialog('browser-dark');
+    await js("window.accountDesign.progress('exchanging')");
+    await js("window.accountDesign.progress('saving')");
+    await captureDialog('saving-dark');
+    await js('window.accountDesign.saveSignIn()');
+    await js('window.accountDesign.finishDelivery(true)');
+    await js('window.accountDesign.show(false)');
+    await js('window.accountDesign.fiveAccounts(false)');
     await js('window.accountDesign.fiveAccounts(true)');
     if (process.env.LINGXI_DESIGN_SCREENSHOTS) {
       const { writeFile } = await import('node:fs/promises');
@@ -23,11 +70,14 @@ async function main() {
       await capture('accounts-light'); await js('window.accountDesign.show(true)'); await capture('accounts-dark');
       window.setContentSize(660, 900); await capture('accounts-narrow'); window.setContentSize(1024, 900);
       await js('window.accountDesign.show(false)'); await js('window.accountDesign.open()'); await capture('add-account');
+      await captureDialog('account-zh');
       await js("document.querySelector('.pa-account-dialog[open] form footer button[type=button]').click()");
       await js("window.accountDesign.setLanguagePreference('en')");
       await js('window.accountDesign.show(false)'); await js('window.accountDesign.open()'); await capture('add-account-en');
+      await captureDialog('account-en');
       await js('window.accountDesign.show(true)'); await capture('add-account-dark');
       await js("document.querySelector('.pa-segment button:last-child').click()"); await capture('add-key-dark');
+      await captureDialog('key-dark');
       await js("document.querySelector('.pa-account-dialog[open] form footer button[type=button]').click()");
       await js("window.accountDesign.setLanguagePreference('zh-Hans')");
       await js('window.accountDesign.show(false, true)'); await capture('providers');
@@ -77,7 +127,7 @@ async function main() {
       const { writeFile } = await import('node:fs/promises');
       await writeFile(join(process.env.LINGXI_DESIGN_SCREENSHOTS, 'first-account.png'), (await window.webContents.capturePage()).toPNG());
     }
-    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+    return result;
   } finally { window.destroy(); }
 }
-main().then(() => app.exit(0), error => { process.stderr.write(`${error.stack}\n`); app.exit(1); });
+runSettingsFixture(app, main);

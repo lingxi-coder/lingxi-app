@@ -9,10 +9,11 @@ final class ImagePreviewUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)"]
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.isolateSimulatorServices()
         app.launchEnvironment["LINGXI_UI_TEST_IMAGE_PREVIEW"] = "1"
         app.launch()
         let open = app.buttons["image-preview.open"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         open.tap()
         XCTAssertTrue(app.buttons["image-preview.zoom-in"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(waitUntil { self.app.buttons["image-preview.zoom-in"].isEnabled })

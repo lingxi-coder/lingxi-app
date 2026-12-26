@@ -92,6 +92,97 @@ fn unknown_slash_command_runs_fallback_through_loopback_provider() {
 }
 
 #[test]
+fn chrome_help_rows_match_358() {
+    let output = Command::cargo_bin("lingxi-cli")
+        .unwrap()
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("\n  --chrome                              Turn on Claude in Chrome\n"));
+    assert!(help.contains("\n  --no-chrome                           Turn off Claude in Chrome\n"));
+}
+
+#[test]
+fn headless_chrome_follows_host_availability_and_explicit_opt_out() {
+    const PROMPT: &str = "browser catalog fixture";
+    // Match the paired browser oracle's per-process budget. The fixture also
+    // starts a separate CLI to provision the isolated account before printing.
+    const PROCESS_TIMEOUT: Duration = Duration::from_secs(90);
+    for (flags, host, inherited_off, expected) in [
+        (&["--chrome"][..], false, false, false),
+        (&["--chrome", "--no-chrome"], true, false, false),
+        (&["--no-chrome", "--chrome"], true, false, true),
+        (&["--chrome"], true, true, false),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let stub = native_fallback::LocalMessagesStub::start_with_timeout(PROCESS_TIMEOUT * 2);
+        let mut command = Command::cargo_bin("lingxi-cli").unwrap();
+        stub.configure_isolated_command(&mut command, home.path(), cwd.path(), "chrome-fixture");
+        if host {
+            // Only enumerate tools. No operation is sent to the browser.
+            let descriptor = home.path().join("browser.json");
+            let mut file = tempfile::NamedTempFile::new_in(home.path()).unwrap();
+            std::io::Write::write_all(
+                &mut file,
+                br#"{"url":"http://127.0.0.1:1","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            )
+            .unwrap();
+            file.persist(&descriptor).unwrap();
+            command.env(branding::DESKTOP_BROWSER_DESCRIPTOR_ENV, descriptor);
+        }
+        if inherited_off {
+            command.env("LINGXI_DISABLE_CHROME", "1");
+        }
+        let output = command
+            .env("ENABLE_TOOL_SEARCH", "false")
+            .args([
+                "-p",
+                PROMPT,
+                "--model",
+                "claude-sonnet-4-6",
+                "--setting-sources",
+                "",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+            ])
+            .args(flags)
+            .timeout(PROCESS_TIMEOUT)
+            .output()
+            .unwrap();
+        let requests = stub.finish();
+        assert!(output.status.success(), "{flags:?}: {output:?}");
+        let body = native_fallback::assert_loopback_request(&requests, PROMPT);
+        let names = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.starts_with("mcp__claude-in-chrome__"))
+                .count(),
+            if expected { 15 } else { 0 },
+            "{flags:?}, host={host}, inherited_off={inherited_off}"
+        );
+        assert!(!names.contains(&"browser"));
+        let instructions = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .filter_map(|block| block["text"].as_str())
+            .filter(|text| text.contains("## claude-in-chrome\n"))
+            .count();
+        assert_eq!(instructions, usize::from(expected));
+    }
+}
+
+#[test]
 fn json_mode_emits_command_output_event() {
     // `/clear` is a Native-supported non-interactive local command. Under
     // `--json` its stable result is emitted as a `command_output` event.

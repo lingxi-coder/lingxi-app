@@ -1,5 +1,6 @@
 package com.lingxi.code.conversation
 
+import com.lingxi.code.bindings.client.ClientCommand
 import com.lingxi.code.bindings.client.ClientEvent
 import com.lingxi.code.bindings.client.ControlDisabledReasonDto
 import com.lingxi.code.bindings.client.ConversationControlsDto
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -106,6 +108,73 @@ class ModelStateTest {
         assertEquals(listOf("low", "high"), reasoning.levels)
         assertTrue(reasoning.editable)
         assertEquals(null, reasoning.disabledReason)
+    }
+
+    @Test
+    fun planControlFollowsTheSessionSnapshotIndependentlyOfTheModelPicker() {
+        val initial = EngineModelState(active = "a/opus")
+        assertEquals(null, initial.planActive)
+        val planning = reduceModelEvent(initial, controlsChanged("a/opus", planActive = true))
+        assertEquals(true, planning.planActive)
+        val refreshed = reduceModelEvent(
+            planning,
+            ClientEvent.ModelList(currentModelSource = null, models = listOf("a/opus"), current = "a/opus", details = emptyList()),
+        )
+        assertEquals(true, refreshed.planActive)
+        assertSame(refreshed, reduceModelEvent(refreshed, controlsChanged("a/other")))
+        val closed = reduceModelEvent(refreshed, controlsChanged("a/opus", planActive = false))
+        assertEquals(false, closed.planActive)
+        assertEquals(planning.reasoning, closed.reasoning)
+    }
+
+    private fun planToolResult(tool: String, failed: Boolean = false) = ClientEvent.ToolUseResult(
+        id = "call-$tool", tool = tool, resultJson = "{}", isError = failed, display = currentToolDisplayFixture(),
+    )
+
+    @Test
+    fun successfulPlanToolsRefreshOnlyTheOwningMainOrSideSnapshot() = runTest {
+        val states = mutableMapOf("main" to false, "side" to false)
+        val models = states.mapValues { EngineModelState(active = "a/opus", planActive = false) }.toMutableMap()
+        val requests = mutableListOf<String>()
+        val refreshers = states.keys.associateWith { owner ->
+            PlanControlsRefresh(this, { owner }) { command ->
+                assertSame(ClientCommand.GetConversationControls, command)
+                requests += owner
+                models[owner] = reduceModelEvent(
+                    models.getValue(owner), controlsChanged("a/opus", planActive = states.getValue(owner)),
+                )
+            }
+        }
+        for ((owner, refresh) in refreshers) {
+            states[owner] = true
+            refresh.onEvent(planToolResult("EnterPlanMode"))
+            runCurrent()
+            assertEquals(true, models.getValue(owner).planActive)
+            assertEquals(false, models.getValue(if (owner == "main") "side" else "main").planActive)
+            refresh.onEvent(planToolResult("ExitPlanMode", failed = true))
+            refresh.onEvent(planToolResult("Read"))
+            runCurrent()
+            assertEquals(true, models.getValue(owner).planActive)
+            states[owner] = false
+            refresh.onEvent(planToolResult("ExitPlanMode"))
+            runCurrent()
+            assertEquals(false, models.getValue(owner).planActive)
+        }
+        assertEquals(listOf("main", "main", "side", "side"), requests)
+    }
+
+    @Test
+    fun delayedPlanToolRefreshCannotQueryAReplacementSession() = runTest {
+        var owner: String? = "first"
+        var requests = 0
+        val refresh = PlanControlsRefresh(this, { owner }) { requests++ }
+        refresh.onEvent(planToolResult("EnterPlanMode"))
+        owner = "next"
+        runCurrent()
+        refresh.onEvent(planToolResult("ExitPlanMode"))
+        owner = null
+        runCurrent()
+        assertEquals(0, requests)
     }
 
     @Test
@@ -636,8 +705,10 @@ class ModelStateTest {
         effective: ReasoningSelectionDto = ReasoningSelectionDto.Automatic,
         editable: Boolean = true,
         disabledReason: ControlDisabledReasonDto? = null,
+        planActive: Boolean = false,
     ) = ClientEvent.ConversationControlsChanged(
         controls = ConversationControlsDto(proactivity = null,
+            planActive = planActive,
             qualifiedModel = model,
             permission = PermissionControlStateDto(requested = "auto", effective = "auto", options = emptyList()),
             reasoning = ReasoningControlStateDto(

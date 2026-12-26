@@ -7,16 +7,23 @@ same service and native device coordinator. See [Media service](media-service.md
 for connection and lifecycle ownership.
 
 Recognition, speech synthesis and native realtime conversation have independent
-provider/model bindings in audio configuration v4. `follow_session` uses the
-current session's exact provider profile and its credential account. An explicit
-profile overrides only that audio operation; a chat model is never reused as an
-audio model. A request freezes its binding and configuration before capture or
-network dispatch. Session changes invalidate the prepared request.
+provider/model bindings in audio configuration v4. `follow_session` keeps the
+session's provider profile and any concrete account scope. An unbound profile
+can use an eligible account from its pool. The selected authentication must
+support the requested operation before a pool can resolve it. Codex Auth can
+open its standalone voice connection. It cannot borrow an OpenAI API key to
+synthesize speech, transcribe a file, or answer a recording via Chat Audio.
 
-`automatic` chooses a ready system service, then an installed compatible offline
-backend before dispatch. It never enables cloud audio. Explicit choices do not
-retry through another backend when unavailable or after an operation fails.
-Local capture, playback and settings previews do not create an Agent engine.
+On Desktop, `automatic` can choose an eligible session provider before a
+system service or an installed compatible offline model. A dormant explicit
+profile does not affect that choice. A local voice pin stays local. Explicit
+choices never retry through another backend after failure. Local capture,
+playback and settings previews do not create an Agent engine.
+
+In Agent mode the recognized text joins the active session as a tracked
+prompt. The ordinary transcript and tools stay with that session. Read-aloud
+only consumes its reply. See the [session voice proposal](session-voice.zh-CN.md)
+for the proposed changes to endpoint detection and turn admission.
 
 The shared SDK owns provider capabilities, protocol, transport and audio model
 defaults. The product's `audio-provider` crate resolves host credentials and
@@ -36,16 +43,14 @@ Only audio configuration v4 is accepted. Missing or older stored configurations
 use fresh v4 defaults; old keys, voice strings and configuration migrations are
 not read or executed.
 
-Native realtime attaches to the current Harness `ConversationOrchestrator`,
+Agent-backed native realtime uses the current Harness `ConversationOrchestrator`,
 imports its history and invokes tools through its normal approval and execution
 path. Output transcripts enter history only after native playback is acknowledged.
 Cancellation and interruption discard output that has not been acknowledged.
-Providers lacking the required Agent realtime contract remain unavailable even
-when they expose a lower-level audio API. Turn-based capture is the default.
-Interruptible conversation additionally requires provider audio truncation and
-verified device echo cancellation and an actual speech interruption detector.
-Current product controllers expose turn-based realtime; SDK truncation support
-alone does not enable natural spoken interruption.
+A provider needs a verified Agent realtime contract for this route. An isolated
+realtime call, including the Codex voice connection, clears Agent instructions,
+history and tools before connecting. The device and provider must support the
+selected interaction mode independently of their synthesis capabilities.
 
 Capability support and readiness are separate. Unsupported use controls are
 hidden; configuration, permission and temporary availability failures remain

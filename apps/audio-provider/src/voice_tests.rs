@@ -206,26 +206,95 @@ async fn explicit_api_audio_remains_available_during_a_chatgpt_session() {
 }
 
 #[tokio::test]
+async fn concrete_profile_rejects_another_keys_scope_before_preview_or_dispatch() {
+    let wire = Arc::new(tests::NativeWireCapture::default());
+    let mut h = mixed_host(Arc::new(NoCredentialAccess), wire.clone());
+    let a = "account.00000000-0000-4000-8000-000000000000";
+    let b = "account.00000000-0000-4000-8000-000000000004";
+    let other = h.managed_scopes[b].clone();
+    let mut stale = h.managed_scopes[a].clone();
+    stale.identity_generation += 1;
+    let mut wrong_store = h.managed_scopes[a].clone();
+    wrong_store.store_scope = "other-store".into();
+    for (scope, lazy) in [
+        (&stale, false),
+        (&wrong_store, false),
+        (&other, false),
+        (&other, true),
+    ] {
+        if lazy {
+            h.managed_scopes.clear();
+        }
+        for kind in ["speech", "recognition"] {
+            let input = json!({"operationId":"conflicting-scope", "kind":kind,
+                "cloud":{"binding":"follow_session"},
+                "session":{"sessionId":"s","profileId":a,"accountScope":serde_json::to_string(scope).unwrap()}
+            }).to_string();
+            let preview: Value = serde_json::from_str(&h.capabilities(&input).await).unwrap();
+            assert_eq!(preview, invalid_account_binding());
+            let result = if kind == "speech" {
+                h.synthesize(&input, "hello").await
+            } else {
+                h.transcribe(&input, vec![1, 2], "audio/wav").await
+            };
+            assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), preview);
+        }
+    }
+    assert!(wire.sent.lock().unwrap().is_empty());
+    assert!(h.pending.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn matching_logical_or_concrete_session_pin_keeps_the_exact_key() {
+    let mut h = host(llm_runtime::Credential::ApiKey("fixture-key".into()));
+    let profile = "account.00000000-0000-4000-8000-000000000004";
+    let scope = serde_json::to_string(&h.managed_scopes[profile])
+        .unwrap()
+        .replacen('{', "{ ", 1);
+    for lazy in [false, true] {
+        if lazy {
+            h.managed_scopes.clear();
+        }
+        for requested in ["openai", profile] {
+            let input = json!({"operationId":"matching-scope","kind":"speech",
+                "cloud":{"binding":"follow_session"},
+                "session":{"sessionId":"s","profileId":requested,"accountScope":scope}
+            })
+            .to_string();
+            let preview: Value = serde_json::from_str(&h.capabilities(&input).await).unwrap();
+            assert_eq!(preview["readiness"], "ready", "{preview}");
+            let result: Value = serde_json::from_str(&h.synthesize(&input, "hello").await).unwrap();
+            assert_eq!(result["usageContext"]["profileId"], profile, "{result}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn concrete_speech_profile_must_not_fall_through_to_another_key() {
-    let wire = Arc::new(tests::NativeWireCapture {
-        rejection: Some(429),
-        ..Default::default()
-    });
-    let host = mixed_host(
-        Arc::new(llm_runtime::StaticCredentialProvider::new(
-            llm_runtime::Credential::ApiKey("fixture-key".into()),
-        )),
-        wire.clone(),
-    );
-    let id = "00000000-0000-4000-8000-000000000004";
-    let input = json!({"operationId":"fixed-profile","kind":"speech",
-        "cloud":{"binding":"explicit_profile","profileId":format!("account.{id}")}})
-    .to_string();
-    let first: Value = serde_json::from_str(&host.synthesize(&input, "hello").await).unwrap();
-    assert_eq!(first["selectedAccountId"], id);
-    let second: Value = serde_json::from_str(&host.synthesize(&input, "hello").await).unwrap();
-    assert!(second.get("selectedAccountId").is_none(), "{second}");
-    assert_eq!(wire.sent.lock().unwrap().len(), 1);
+    for lazy in [false, true] {
+        let wire = Arc::new(tests::NativeWireCapture {
+            rejection: Some(429),
+            ..Default::default()
+        });
+        let mut host = mixed_host(
+            Arc::new(llm_runtime::StaticCredentialProvider::new(
+                llm_runtime::Credential::ApiKey("fixture-key".into()),
+            )),
+            wire.clone(),
+        );
+        if lazy {
+            host.managed_scopes.clear();
+        }
+        let id = "00000000-0000-4000-8000-000000000004";
+        let input = json!({"operationId":"fixed-profile","kind":"speech",
+            "cloud":{"binding":"explicit_profile","profileId":format!("account.{id}")}})
+        .to_string();
+        let first: Value = serde_json::from_str(&host.synthesize(&input, "hello").await).unwrap();
+        assert_eq!(first["selectedAccountId"], id);
+        let second: Value = serde_json::from_str(&host.synthesize(&input, "hello").await).unwrap();
+        assert!(second.get("selectedAccountId").is_none(), "{second}");
+        assert_eq!(wire.sent.lock().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -294,6 +363,66 @@ async fn live_preview_keeps_model_mode_and_account_separate() {
             assert_ne!(v["capabilities"]["tools"], true);
         }
         assert!(!result.contains("fixture-token"));
+    }
+}
+
+#[tokio::test]
+async fn default_realtime_cannot_borrow_an_api_key_when_the_codex_login_is_missing() {
+    use llm_runtime::{
+        BoxFuture, Credential, CredentialProvider, CredentialScope, CredentialSource, LlmError,
+    };
+
+    // Both API accounts have usable keys, but the enabled OAuth account is signed out.
+    #[derive(Debug)]
+    struct ApiKeysOnly;
+    impl CredentialProvider for ApiKeysOnly {
+        fn source<'a>(
+            &'a self,
+            scope: &'a CredentialScope,
+        ) -> BoxFuture<'a, Result<CredentialSource, LlmError>> {
+            Box::pin(async move {
+                Ok(if scope.profile_name.ends_with("0001") {
+                    CredentialSource::None
+                } else {
+                    CredentialSource::Stored
+                })
+            })
+        }
+
+        fn load<'a>(
+            &'a self,
+            scope: &'a CredentialScope,
+        ) -> BoxFuture<'a, Result<Credential, LlmError>> {
+            Box::pin(async move {
+                if scope.profile_name.ends_with("0001") {
+                    return Err(LlmError::Authentication {
+                        message: "signed out".into(),
+                    });
+                }
+                Ok(Credential::ApiKey("test-key".into()))
+            })
+        }
+    }
+
+    for binding in ["follow_session", "explicit_profile"] {
+        let h = mixed_host(
+            Arc::new(ApiKeysOnly),
+            Arc::new(tests::NativeWireCapture::default()),
+        );
+        let mut input: Value =
+            serde_json::from_str(&request("openai-chatgpt", None, "interruptible")).unwrap();
+        input["cloud"]["binding"] = json!(binding);
+        let input = input.to_string();
+        let caps: Value = serde_json::from_str(&h.capabilities(&input).await).unwrap();
+        assert_eq!(caps["providerId"], "openai-chatgpt", "{caps}");
+        assert_eq!(caps["modelId"], "gpt-live-1.1-codex");
+        assert_eq!(caps["readiness"], "needs_configuration", "{caps}");
+        assert!(h.select_audio(&h.parse(&input).unwrap()).await.is_err());
+
+        // Metered voice remains usable if explicitly selected.
+        let api = request("openai", None, "turn_based");
+        let selected = h.select_audio(&h.parse(&api).unwrap()).await.unwrap();
+        assert!(matches!(selected.credential, AudioCredential::Service(_)));
     }
 }
 

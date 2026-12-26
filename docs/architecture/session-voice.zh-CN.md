@@ -48,7 +48,7 @@
 | [VoiceFlowController](../../apps/electron/src/renderer/audio/flow/controller.ts) | 流式离线 Agent 每次 final 即发送，等待回答完成再移交麦克风 | 将发送推迟到整条指令确认。停播与取消工作分开 |
 | [BetaDesktop](../../apps/electron/src/renderer/components/BetaDesktop.tsx) 和 [useBridge](../../apps/electron/src/renderer/bridge/useBridge.ts) | 普通听写进草稿，Flow 带会话与租约走 sendTrackedPrompt。普通自动朗读等 completion | 保留发送入口。键盘、语音和合并消息共用播放调度 |
 | [HostController](../../apps/electron/src/main/host.ts) 和 [trackedTurns](../../apps/electron/src/renderer/bridge/trackedTurns.ts) | 宿主校验会话和运行实例，提交时确定优先级。区分取消权与合并后的朗读归属 | 补齐迟到回执、重连查重和可朗读范围 |
-| [音频宿主](../../apps/audio-provider/src/lib.rs) 和 [实时连接](../../apps/audio-provider/src/realtime.rs) | 朗读和转写分开。当前 Codex 实时通话连接前清空历史、指令和工具 | 先核验所选认证的能力，禁止借用同厂商其他计费凭据 |
+| [音频宿主](../../apps/audio-provider/src/lib.rs) 和 [实时连接](../../apps/audio-provider/src/realtime.rs) | 朗读和转写分开。Codex 独立通话只读取当前会话与来源绑定，跳过历史、指令和工具转换。文件语音先核验认证能力，拒绝借用另一种认证 | 在回放记录中区分实际扬声器输出和远端合成 |
 
 1. 两次 429 的桌面日志与两条 OpenAI API Key 的额度耗尽记录相差 26 和 38 毫秒。旧 UI 显示 Codex Auth，隔离账号池也能复现错标。单看 429 无法区分限流和额度不足。
 2. Mac 内置麦克风回录 55.2 秒合成中文。已安装助手通过 Zipformer 中文 14M 一次听写得到 249 字，30 个预选词全部出现，结束后录音数归零。这项测试不能推导字错率、断句质量或云端服务可用性。

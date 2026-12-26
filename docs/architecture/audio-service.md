@@ -47,10 +47,27 @@ Agent-backed native realtime uses the current Harness `ConversationOrchestrator`
 imports its history and invokes tools through its normal approval and execution
 path. Output transcripts enter history only after native playback is acknowledged.
 Cancellation and interruption discard output that has not been acknowledged.
-A provider needs a verified Agent realtime contract for this route. An isolated
-realtime call, including the Codex voice connection, clears Agent instructions,
-history and tools before connecting. The device and provider must support the
-selected interaction mode independently of their synthesis capabilities.
+A provider needs a verified Agent realtime contract for this route. A standalone
+call, including Codex voice, uses the current session identity and audio profile.
+For requests known to be independent at admission, the host skips Agent history
+conversion entirely. This keeps a past image or a pending tool result from
+blocking a call which has no access to either. A failed Agent preparation cannot
+start an independent call. Media attachments still require an Agent context.
+The device and provider must support the selected interaction mode independently
+of their synthesis capabilities.
+
+On Desktop, the composer and a clean settings page share the current audio
+snapshot. Completing the runtime handshake refreshes availability. A settings
+draft uses its own cancellable preview. A readiness refresh cannot start a
+microphone or retry a rejected call. A user gesture is required.
+
+To verify a call, inspect the `realtime_audio` stage events. `session_ready`
+indicates a connected session, `capture_started` indicates local input,
+`reply_audio` marks the first non-silent output, and `reply_played` requires a
+native playback acknowledgement. `closed` confirms teardown. These events
+carry no transcript, audio, account identifier or raw transport error. A
+successful capability check or system voice preview alone cannot verify a
+remote reply.
 
 Capability support and readiness are separate. Unsupported use controls are
 hidden; configuration, permission and temporary availability failures remain

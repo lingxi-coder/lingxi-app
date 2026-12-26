@@ -2,6 +2,7 @@
 //! Profiles and secrets arrive only from trusted native/main-process code.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use llm_runtime::accounts::AccountResourceScope;
 use llm_runtime::services::sdk::{self, audio};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -96,7 +97,7 @@ fn default_limit() -> usize {
 pub struct AudioProviderHost {
     client: sdk::LlmClient,
     credential_ids: BTreeMap<String, String>,
-    managed_scopes: BTreeMap<String, String>,
+    managed_scopes: BTreeMap<String, AccountResourceScope>,
     bound_services: llm_runtime::services::ProviderServices,
     pending: Arc<Mutex<BTreeMap<String, CancellationToken>>>,
 }
@@ -168,15 +169,12 @@ impl AudioProviderHost {
         self.managed_scopes = accounts
             .iter()
             .map(|account| {
-                let scope = llm_runtime::accounts::AccountResourceScope {
+                let scope = AccountResourceScope {
                     store_scope: account.credential_ref.store_scope.clone(),
                     account_id: account.account_id.clone(),
                     identity_generation: account.identity_generation,
                 };
-                (
-                    format!("account.{}", account.account_id),
-                    serde_json::to_string(&scope).expect("serializable account scope"),
-                )
+                (format!("account.{}", account.account_id), scope)
             })
             .collect();
         self
@@ -313,7 +311,7 @@ impl AudioProviderHost {
     }
 
     fn resolve(&self, request: &AudioRequest) -> Result<audio::AudioRoute, Value> {
-        let (profile, account) = match request.cloud.binding.as_str() {
+        let (profile, mut account) = match request.cloud.binding.as_str() {
             "follow_session" => {
                 let session = request
                     .session
@@ -350,14 +348,22 @@ impl AudioProviderHost {
             }
             _ => return Err(failure("invalid_request", "unknown cloud audio binding")),
         };
-        let account = if account == lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE {
-            self.managed_scopes
-                .get(&profile)
-                .cloned()
-                .unwrap_or(account)
-        } else {
-            account
-        };
+        // A concrete profile and a supplied session pin must name the same
+        // account, even on hosts without an eagerly loaded account directory.
+        if let Some(id) = profile.strip_prefix("account.") {
+            let managed = self.managed_scopes.get(&profile);
+            if account == lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE {
+                if let Some(scope) = managed {
+                    account = serde_json::to_string(scope).expect("serializable account scope");
+                }
+            } else {
+                let supplied = serde_json::from_str::<AccountResourceScope>(&account)
+                    .map_err(|_| invalid_account_binding())?;
+                if supplied.account_id != id || managed.is_some_and(|scope| scope != &supplied) {
+                    return Err(invalid_account_binding());
+                }
+            }
+        }
         Ok(audio::AudioRoute::new(profile, account))
     }
 
@@ -395,6 +401,13 @@ impl AudioProviderHost {
             )
             .await
             .map_err(service_failure)?;
+        // Without a managed scope, the service pool can prefer a concrete
+        // profile but fall through on quota. Never dispatch on that fallback.
+        if route.profile_name.starts_with("account.")
+            && selected.actual_profile != route.profile_name
+        {
+            return Err(invalid_account_binding());
+        }
         Ok(AudioSelection {
             route: audio::AudioRoute::new(
                 selected.actual_profile.clone(),
@@ -435,9 +448,10 @@ impl AudioProviderHost {
             Err(error) => return Err(service_failure(error)),
         };
         // Never show a concrete account as ready using another key's metadata.
-        if let Ok(scope) = serde_json::from_str::<llm_runtime::accounts::AccountResourceScope>(
-            &route.account_scope,
-        ) {
+        if route.profile_name.starts_with("account.") {
+            candidates.retain(|candidate| candidate.profile_name == route.profile_name);
+        } else if let Ok(scope) = serde_json::from_str::<AccountResourceScope>(&route.account_scope)
+        {
             let name = format!("account.{}", scope.account_id);
             candidates.retain(|candidate| candidate.profile_name == name);
         }
@@ -746,6 +760,12 @@ impl Drop for PendingGuard<'_> {
 pub fn failure(kind: &str, message: &str) -> Value {
     json!({"error":{"kind":kind,"message":message}})
 }
+fn invalid_account_binding() -> Value {
+    failure(
+        "invalid_request",
+        "the audio account binding is no longer valid",
+    )
+}
 fn service_failure(error: llm_runtime::LlmError) -> Value {
     match error {
         llm_runtime::LlmError::AllAccountsUnavailable {
@@ -765,10 +785,7 @@ fn service_failure(error: llm_runtime::LlmError) -> Value {
                 "the selected audio account requires authentication",
             )
         }
-        llm_runtime::LlmError::InvalidRequest { .. } => failure(
-            "invalid_request",
-            "the audio account binding is no longer valid",
-        ),
+        llm_runtime::LlmError::InvalidRequest { .. } => invalid_account_binding(),
         _ => failure("unavailable", "the selected audio account is unavailable"),
     }
 }

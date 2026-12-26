@@ -232,6 +232,69 @@ test('UI audio keeps the original runtime after an admitted timeout until the ex
   } finally { await ui.close(); await f.close(); }
 });
 
+test('a native speech interruption waits for the exact close before reopening the microphone', async () => {
+  for (const confirmed of [true, false]) {
+    const f = await fixture();
+    try {
+      const speech = f.manager.executeUiAudioOperation({ type: 'speak', text: 'hello' }, '7');
+      const request = await envelope(f.helper, 1);
+      const failure = { type: 'failed', error: { kind: 'cancelled', message: 'speech playback was interrupted' } };
+      f.helper.respond(request, failure);
+      const close = await envelope(f.helper, 2);
+      assert.deepEqual(close.command.identity, request.request.identity);
+      assert.deepEqual(close.command.closeContext, request.closeContext);
+      const listen = () => f.manager.executeUiAudioOperation({ type: 'listen' }, '7');
+      assert.equal((await listen()).result.type, 'failed_without_resource');
+      answerClose(f.helper, close, confirmed ? {} : { context: { ...close.command.closeContext, flight_id: 'wrong' } });
+      const { result } = await speech;
+      if (!confirmed) {
+        assert.equal(result.type, 'failed');
+        if (result.type === 'failed') assert.equal(result.error.kind, 'unavailable');
+        assert.equal((await listen()).result.type, 'failed_without_resource');
+        assert.equal(f.helper.ackWrites.length, 0);
+      } else {
+        assert.deepEqual(result, failure);
+        const next = listen();
+        f.helper.respond(await envelope(f.helper, 3), { type: 'transcript', text: 'ready' });
+        assert.equal((await next).result.type, 'transcript');
+        assert.deepEqual((await ackEnvelope(f.helper, 0)).command.identity, request.request.identity);
+      }
+    } finally { await f.close(); }
+  }
+});
+
+test('interrupting provider speech after synthesis joins its local playback before starting another listen', async () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.speech.source = 'provider';
+  const f = await fixture({ getAudioConfiguration: () => configuration,
+    providerAudio: { execute: async () => ({ type: 'synthesized', pcm_base64: 'AAA=', sample_rate_hz: 24_000 }) } });
+  try {
+    let released = false;
+    const speech = f.manager.executeUiAudioOperation({ type: 'speak', text: 'hello' }, '7', undefined, undefined, undefined, () => { released = true; });
+    const play = await envelope(f.helper, 1);
+    assert.equal(play.request.operation.type, 'play');
+    const stopping = f.manager.cancelUiAudioOperations('7');
+    const close = await envelope(f.helper, 2);
+    assert.deepEqual(close.command.identity, play.request.identity);
+    f.helper.respond(play, { type: 'failed', error: { kind: 'cancelled', message: 'interrupted' } });
+    await tick();
+    assert.equal(released, false);
+    answerClose(f.helper, close);
+    const end = await envelope(f.helper, 3);
+    assert.equal(end.request.operation.type, 'end_owner');
+    f.helper.respond(end, { type: 'owner_ended' });
+    await stopping;
+    const { result } = await speech;
+    assert.equal(result.type, 'failed');
+    if (result.type === 'failed') assert.equal(result.error.kind, 'cancelled');
+    assert.equal(released, true);
+    const listen = f.manager.executeUiAudioOperation({ type: 'listen' }, '7');
+    f.helper.respond(await envelope(f.helper, 4), { type: 'transcript', text: 'ready' });
+    assert.equal((await listen).result.type, 'transcript');
+    assert.equal(f.helper.killCount, 0);
+  } finally { await f.close(); }
+});
+
 test('silent Flow waits for the exact microphone close, then Retry can listen on the same lease', async () => {
   const f = await fixture(), ui = await uiOwnerFixture(f.manager);
   try {

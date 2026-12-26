@@ -105,7 +105,7 @@ export interface DesktopTurnToken {
   readonly turnId?: number;
 }
 
-export type TrackedSpeechTerminal = 'turn_ended' | 'stale' | 'withdrawn' | 'incorporated' | 'cancelled';
+export type TrackedSpeechTerminal = 'turn_ended' | 'stale' | 'withdrawn' | 'incorporated' | 'cancelled' | 'api_error' | 'quota_exhausted';
 
 export interface TrackedSpeechEvent {
   readonly type: 'started' | 'delta' | 'message' | 'completion';

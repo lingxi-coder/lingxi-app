@@ -183,6 +183,7 @@ import {
   acceptTrackedMessages,
   allocateTrackedTurnId,
   identifyTrackedMessage,
+  markTrackedApiFailure,
   sealTrackedMessage,
   retractTrackedMessage,
   bindTrackedTurn,
@@ -475,6 +476,7 @@ export function useBridge(): UseBridge {
       return;
     }
     const speechToken = tracked.speechToken ?? tracked.token;
+    if (tracked.apiFailure && (terminal === 'turn_ended' || terminal === 'cancelled')) terminal = tracked.apiFailure;
     emitTrackedSpeech(trackedSpeechListeners.current, {
       type: 'completion',
       token: speechToken,
@@ -1079,6 +1081,11 @@ export function useBridge(): UseBridge {
         const task = cancellationTasks.current.get(sessionId);
         if (cancelling && task) clearCancellationRuntime(cancelling, task);
         updateRuntime(sessionId, (state) => ({ ...state, isCancelling: false }));
+      }
+      if (event.type === 'terminal_api_error') {
+        // The runtime appends a synthetic text delta followed by this marker.
+        // Keep the transcript intact and wait for turn_ended to release its owner.
+        markTrackedApiFailure(activeTrackedTurns.current, sessionId, event);
       }
       if (event.type === 'text_delta' || event.type === 'tool_use_started' || event.type === 'tool_use_result'
         || event.type === 'tool_heartbeat' || event.type === 'turn_ended') {

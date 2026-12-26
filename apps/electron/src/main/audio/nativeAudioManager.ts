@@ -153,7 +153,7 @@ interface UiAudioContext {
 interface UiHostedAudioParent {
   request: AudioOperationRequestDto;
   identities: Set<string>;
-  providerDispatched: boolean;
+  providerPending: boolean;
   settled: boolean;
 }
 
@@ -558,8 +558,8 @@ export class NativeAudioManager {
     const controller = new AbortController();
     let finishHosted!: () => void;
     const done = new Promise<void>(resolve => { finishHosted = resolve; });
-    const uiParent = ui && request.operation.type === 'listen'
-      ? { request, identities: ui.identities, providerDispatched: false, settled: false } : undefined;
+    const uiParent = ui && (request.operation.type === 'listen' || request.operation.type === 'speak')
+      ? { request, identities: ui.identities, providerPending: request.operation.type === 'speak', settled: false } : undefined;
     if (uiParent) this.uiHostedAudioParents.set(key, uiParent);
     const hosted = { controller, owner: request.owner, request, done, finish: () => finishHosted(), captureExactClose: false, onExactClose, uiParent };
     this.hostedOperations.set(key, hosted);
@@ -577,7 +577,7 @@ export class NativeAudioManager {
         ...(session ? { sessionId: session.sessionId } : {}), accountScope: route.accountScope }, usage);
     };
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, request.timeout_budget_ms ?? (uiParent ? UI_LISTEN_TIMEOUT_MS : REQUEST_TIMEOUT_MS));
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, request.timeout_budget_ms ?? (uiParent && request.operation.type === 'listen' ? UI_LISTEN_TIMEOUT_MS : REQUEST_TIMEOUT_MS));
     const device = async (operation: AudioOperationDto) => {
       if (controller.signal.aborted || (shouldContinue && !shouldContinue())) return failedAudio('cancelled', 'the audio operation was cancelled');
       const identity = { ...request.identity, id: randomUUID(), service_epoch: this.getCapabilities().service_epoch };
@@ -634,18 +634,25 @@ export class NativeAudioManager {
         if (operation.type === 'capture' || recording.type !== 'recording') return recording;
         if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
         if (controller.signal.aborted) return failedAudio('cancelled', 'the audio operation was cancelled');
-        if (uiParent) uiParent.providerDispatched = true;
+        if (uiParent) uiParent.providerPending = true;
         return await this.opts.providerAudio.execute('recognition', frozen, { audioBase64: recording.audio_base64, mimeType: recording.mime_type, language: operation.language, onResolvedRoute: resolvedRoute('recognition'), onUsage: reportedUsage('recognition'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
       }
       if (operation.type !== 'synthesize' && operation.type !== 'speak') return failedAudio('unsupported', 'Unsupported provider audio operation');
       if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
       const synthesized = await this.opts.providerAudio.execute('speech', frozen, { text: operation.text, language: operation.language, rate: operation.rate, voice: operation.voice, onResolvedRoute: resolvedRoute('speech'), onUsage: reportedUsage('speech'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
       if (operation.type === 'synthesize' || synthesized.type !== 'synthesized') return synthesized;
+      // Once synthesis succeeds, only the local playback can still be active.
+      // An abort while synthesis itself was pending remains unconfirmed.
+      if (uiParent && !controller.signal.aborted) uiParent.providerPending = false;
       return await device({ type: 'play', pcm_base64: synthesized.pcm_base64, sample_rate_hz: synthesized.sample_rate_hz });
     };
     try {
       const result = await execute();
       if (controller.signal.aborted || (result.type === 'failed' && result.error.kind === 'cancelled')) {
+        if (request.operation.type === 'speak' && uiParent && !uiParent.providerPending
+          && ![...uiParent.identities].some(child => child !== key && this.hasOutstandingAudioIdentity(child))) {
+          return failedAudio(timedOut ? 'timeout' : 'cancelled', timedOut ? 'audio playback timed out' : 'audio playback was interrupted');
+        }
         this.uncertainAudioRequests.set(key, request);
         return failedAudio('unavailable', 'hosted audio cancellation was requested; cleanup remains unconfirmed');
       }
@@ -1266,6 +1273,7 @@ export class NativeAudioManager {
     if (remainingBudget() === 0) return timeoutResult();
 
     const key = identityKey;
+    const uiPlayback = !!ui && (request.operation.type === 'speak' || request.operation.type === 'play');
     let resolveCancellation!: () => void;
     let inFlight!: InFlightAudioRequest;
     let closeReceiptVerified = false;
@@ -1452,7 +1460,8 @@ export class NativeAudioManager {
           && (response.result.type === 'recording' || response.result.type === 'status') && !closeReceiptVerified) {
           return failedAudio('unavailable', 'the audio capture stop remains unconfirmed');
         }
-        if (response.result.type === 'failed' && response.result.error.kind === 'cancelled') return unconfirmedCancellation();
+        if (response.result.type === 'failed' && response.result.error.kind === 'cancelled'
+          && !uiPlayback && !(ui && request.operation.type === 'listen')) return unconfirmedCancellation();
         if (response.result.type === 'failed' && response.result.error.kind === 'timeout') {
           inFlight.timedOut = true;
           cancelAdmittedOperationForTimeout('native engine timeout cancellation');
@@ -1502,10 +1511,11 @@ export class NativeAudioManager {
       if (result.type === 'failed' && inFlight.helperId && !inFlight.closeVerified
         && ['start_recording', 'stop_recording', 'listen', 'play', 'speak', 'synthesize', 'end_owner'].includes(request.operation.type)) {
         this.uncertainAudioRequests.set(key, request);
-        if (!inFlight.cancelled && !inFlight.timedOut && request.operation.type === 'listen' && result.error.kind === 'no_speech') {
-          // A silent listen still opened the microphone. Do not offer Retry
-          // until the exact captured operation and its callbacks have closed.
-          try { await this.submitNativeClose(key, 'native listen cleanup'); }
+        if (!inFlight.cancelled && !inFlight.timedOut && (uiPlayback
+          || (request.operation.type === 'listen' && (result.error.kind === 'no_speech' || result.error.kind === 'cancelled')))) {
+          // A helper-side interruption can precede the host's cancel. Keep
+          // the same owner fenced until its exact close receipt arrives.
+          try { await this.submitNativeClose(key, 'native audio cleanup'); }
           catch { return failedAudio('unavailable', 'previous audio cleanup for this owner remains unconfirmed'); }
         } else if (!inFlight.cancelled && (request.operation.type === 'start_recording' || request.operation.type === 'stop_recording' || request.operation.type === 'play')) {
           void this.submitNativeClose(key, 'native failed audio cleanup').catch(() => undefined);
@@ -1738,12 +1748,12 @@ export class NativeAudioManager {
   private flushUiAudioReleases(): void {
     for (const [key, parent] of this.uiHostedAudioParents) {
       if (!parent.settled) continue;
-      if (parent.providerDispatched || !this.uncertainAudioRequests.has(key)) {
+      if (parent.providerPending || !this.uncertainAudioRequests.has(key)) {
         this.uiHostedAudioParents.delete(key);
         continue;
       }
-      // A cancelled listen that never dispatched to the provider can retire
-      // its parent only after its task has settled and every child is closed.
+      // Before transcription or after successful synthesis, only local
+      // children remain. Every one must close before retiring the parent.
       if ([...parent.identities].some(child => child !== key && this.hasOutstandingAudioIdentity(child))) continue;
       if (this.uncertainAudioRequests.get(key) === parent.request) this.uncertainAudioRequests.delete(key);
       this.uiHostedAudioParents.delete(key);
@@ -1823,10 +1833,14 @@ export class NativeAudioManager {
         // A failed listen or speak can leave the UI queue before its close
         // receipt arrives. Retry only native identities still owned by this UI.
         for (const pending of [...this.uncertainAudioRequests.values()]) {
-          if ((pending.operation.type === 'speak' || (pending.operation.type === 'listen' &&
-              this.audioCloseBindings.has(audioIdentityKey(pending.identity)))) && audioOwnerKey(pending.owner) === ownerKey) {
+          if (['speak', 'listen', 'play'].includes(pending.operation.type)
+              && this.audioCloseBindings.has(audioIdentityKey(pending.identity)) && audioOwnerKey(pending.owner) === ownerKey) {
             await this.cancelAudioRequest(pending.identity);
           }
+        }
+        if ([...this.uncertainAudioRequests.values()].some(pending =>
+          pending.operation.type === 'speak' && audioOwnerKey(pending.owner) === ownerKey)) {
+          throw new Error('hosted audio cancellation remains unconfirmed');
         }
       }
     } finally {
@@ -2003,8 +2017,8 @@ export class NativeAudioManager {
     // Capture is local work: join its task before inspecting and closing its
     // native recording. Provider operations retain their existing Unknown gate.
     const captures = hosted.filter(([, operation]) => operation.request.operation.type === 'capture');
-    const uiListensBeforeProvider = hosted.filter(([, operation]) => operation.uiParent && !operation.uiParent.providerDispatched);
-    await Promise.all([...captures, ...uiListensBeforeProvider].map(([, operation]) => operation.done));
+    const localUiWork = hosted.filter(([, operation]) => operation.uiParent && !operation.uiParent.providerPending);
+    await Promise.all([...captures, ...localUiWork].map(([, operation]) => operation.done));
     for (const pending of [...this.pendingAudioRequests.values()]) {
       if (audioOwnerKey(pending.request.owner) === ownerKey) {
         if (pending.closeVerified) continue;

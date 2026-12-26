@@ -1,5 +1,6 @@
 import type { ClientEvent } from '@lingxi/bridge-client';
 import type { DesktopTurnToken, TrackedPromptPurpose, TrackedSpeechEvent } from './bridgeTypes.js';
+import { isCreditExhaustion } from './credentialRecovery.js';
 
 export const MAX_TRACKED_SPEECH_SUBSCRIBERS = 64;
 
@@ -11,6 +12,7 @@ export interface ActiveTrackedTurn {
   sequence: number;
   turnId?: number;
   completed: boolean;
+  apiFailure?: 'api_error' | 'quota_exhausted';
   messageText?: string;
   messageId?: string;
   messages?: Array<{ id?: string; text: string; published: boolean }>;
@@ -139,6 +141,15 @@ export function identifyTrackedMessage(active: Map<string, ActiveTrackedTurn>, s
   if (tracked) tracked.messageId = messageId;
 }
 
+/** Keep the raw diagnostic in chat, but never publish it as a spoken reply. */
+export function markTrackedApiFailure(active: Map<string, ActiveTrackedTurn>, sessionId: string,
+  event: Extract<ClientEvent, { type: 'terminal_api_error' }>): void {
+  const tracked = active.get(sessionId);
+  if (!tracked) return;
+  const notice = tracked.messageText || tracked.messages?.at(-1)?.text || '';
+  tracked.apiFailure = isCreditExhaustion(event, notice) ? 'quota_exhausted' : 'api_error';
+}
+
 /** Boundaries seal one model response, while ownership stays with the whole turn. */
 export function sealTrackedMessage(active: Map<string, ActiveTrackedTurn>, sessionId: string): void {
   const tracked = active.get(sessionId);
@@ -165,7 +176,7 @@ export function retractTrackedMessage(active: Map<string, ActiveTrackedTurn>, se
  */
 export function acceptTrackedMessages(active: Map<string, ActiveTrackedTurn>, sessionId: string): TrackedSpeechEvent[] {
   const tracked = active.get(sessionId);
-  if (!tracked) return [];
+  if (!tracked || tracked.apiFailure) return [];
   const events: TrackedSpeechEvent[] = [];
   for (const message of tracked.messages ?? []) {
     if (message.published) continue;

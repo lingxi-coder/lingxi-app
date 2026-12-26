@@ -121,6 +121,53 @@ private func closeTestWait(_ output: CloseTestOutput, id: String) async throws -
     continuation.finish(); await dispatcher.value
 }
 
+@Test(arguments: ["speak", "play"], [false, true])
+func interruptedPlaybackNeedsTheOriginalSessionAndCloseContext(operation: String, admitted: Bool) async throws {
+    let output = CloseTestOutput()
+    let started = AsyncStream<Void>.makeStream()
+    let hold = CloseTestHold()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("audio-interrupted-\(UUID().uuidString)")
+    let state = HelperStateStore(storageRoot: root, writer: LineWriter(emit: { output.append($0) })) { _, _ in
+        started.continuation.yield(())
+        await hold.wait()
+        throw HelperError.cancelled("speech playback was interrupted")
+    }
+    let snapshot = await state.snapshot(message: nil)
+    let identity = HelperAudioOperationIdentity(id: UUID().uuidString.lowercased(), generation: 1,
+        serviceEpoch: try #require(snapshot.capabilities?.serviceEpoch))
+    let owner = HelperAudioOwner(type: "ui", instanceID: "7")
+    let context = HelperAudioCloseContext(helperInstance: try #require(snapshot.helper.instanceId), connectionID: UUID().uuidString.lowercased(),
+        resourceIncarnation: UUID().uuidString.lowercased(), flightID: UUID().uuidString.lowercased())
+    let task = Task {
+        await state.handleEngineRequest(id: "interrupted", identity: identity, owner: owner,
+            operation: ["type": operation], configuration: AudioConfigurationNormalizer.defaults, configurationRevision: 7,
+            maxPayloadBytes: 1024, closeContext: context)
+    }
+    var iterator = started.stream.makeAsyncIterator()
+    _ = await iterator.next()
+    let session = await MainActor.run { PlaybackSession() }
+    if admitted { await state.trackPlaybackSession(session, identity: identity) }
+    #expect(!(await session.closeCallbacksDrained()))
+    await hold.release()
+    await task.value
+    #expect(await session.closeCallbacksDrained() == admitted)
+    let command: [String: Any] = ["identity": ["id": identity.id, "generation": identity.generation, "service_epoch": identity.serviceEpoch],
+        "owner": ["type": "ui", "instance_id": "7"],
+        "closeContext": ["helper_instance": context.helperInstance, "connection_id": context.connectionID,
+                         "resource_incarnation": context.resourceIncarnation, "flight_id": context.flightID]]
+    var other = command
+    other["owner"] = ["type": "ui", "instance_id": "8"]
+    await state.beginVerifiedCancellation(other)
+    #expect(await state.verifiedCancellationReceipt(other)?.disposition == "unknown")
+    await state.beginVerifiedCancellation(command)
+    #expect(await state.verifiedCancellationReceipt(command)?.disposition == (admitted ? "closed" : "unknown"))
+    if admitted {
+        #expect(await state.acknowledgeVerifiedCancellation(command))
+        await state.beginVerifiedCancellation(command)
+        #expect(await state.verifiedCancellationReceipt(command)?.disposition == "unknown")
+    }
+}
+
 @Test(arguments: [false, true])
 func silentListenRequiresDrainedCallbacksAndExactOwnerBeforeRetry(stopped: Bool) async throws {
     let output = CloseTestOutput()

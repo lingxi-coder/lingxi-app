@@ -2081,7 +2081,8 @@ final class PlaybackSession: NSObject {
 
     private var mode: Mode?
     private let callbackFence = NativeCallbackFence()
-    private var closeSucceeded = false
+    private var stopRequested = false
+    private var stoppedMode: Mode?
     private var continuation: CheckedContinuation<Void, Error>?
     private var didEmitSpeech = false
     private var operationCancellation: AudioCancellationFlag?
@@ -2127,27 +2128,34 @@ final class PlaybackSession: NSObject {
     }
 
     func stop() {
+        guard !stopRequested else { return }
+        stopRequested = true
         callbackFence.close()
+        stoppedMode = mode
         switch mode {
         case let .system(synthesizer):
             _ = synthesizer.stopSpeaking(at: .immediate)
-            closeSucceeded = !synthesizer.isSpeaking
-            finish(with: .failure(HelperError.cancelled("speech playback was cancelled")))
         case let .audioPlayer(player):
             player.stop()
-            closeSucceeded = !player.isPlaying
-            finish(with: .failure(HelperError.cancelled("speech playback was cancelled")))
         case nil:
-            closeSucceeded = true
+            break
         }
+        finish(with: .failure(HelperError.cancelled("speech playback was cancelled")))
     }
 
     func closeCallbacksDrained() async -> Bool {
-        let drained = await callbackFence.join()
-        return closeSucceeded && drained
+        guard stopRequested, await callbackFence.join() else { return false }
+        // stopSpeaking can return before speech has actually stopped. A
+        // repeated stop must not infer success from finish clearing mode.
+        switch stoppedMode {
+        case let .system(synthesizer): return !synthesizer.isSpeaking
+        case let .audioPlayer(player): return !player.isPlaying
+        case nil: return true
+        }
     }
 
     private func stopIfNeeded() throws {
+        guard !stopRequested else { throw HelperError.cancelled("speech playback was cancelled") }
         if continuation != nil {
             stop()
             throw HelperError.busy("another playback session is already active")
@@ -2722,6 +2730,7 @@ actor HelperStateStore {
         let targetRecordingOrigin: HelperAudioOperationIdentity?
         let targetRecordingHandle: String?
         var listenSession: ListeningSession?
+        var playbackSession: PlaybackSession?
     }
 
     private struct ActiveListenContext {
@@ -2773,9 +2782,9 @@ actor HelperStateStore {
     // A not-admitted outcome is not a close receipt until the scheduler has
     // joined the task which produced it. Preserve its exact identity for that join.
     private var archivedNotAdmitted: [String: ActiveAudioOperation] = [:]
-    // The host may request the exact close after receiving a failed listen.
-    // Keep only its identity and ownership metadata, never the recorded samples.
-    private var archivedClosedListens: [String: ActiveAudioOperation] = [:]
+    // A close can arrive after a failed listen or playback has released its
+    // physical lease. Retain ownership metadata, never the audio sessions.
+    private var archivedClosedOperations: [String: ActiveAudioOperation] = [:]
     private var acknowledgedCaptures = Set<String>()
     private var archivedStopOperations: [String: ActiveAudioOperation] = [:]
     private var completedCloseReceipts: [String: HelperAudioCloseReceipt] = [:]
@@ -3394,7 +3403,7 @@ actor HelperStateStore {
         let key = helperAudioIdentityKey(identity)
         if verifiedCancellations[context.flightID] != nil { return }
         guard verifiedCancellations.count < 512 else { return }
-        let active = activeOperations[key] ?? archivedStopOperations[key] ?? archivedNotAdmitted[key] ?? archivedClosedListens[key]
+        let active = activeOperations[key] ?? archivedStopOperations[key] ?? archivedNotAdmitted[key] ?? archivedClosedOperations[key]
         let isRecording = recordingOriginIdentity == identity && recordingOwner == requestOwner && recordingCloseContext == context
         let archived = archivedCaptures[key]
         let hasArchive = archived?.owner == requestOwner && archived?.context == context
@@ -3404,7 +3413,7 @@ actor HelperStateStore {
         let targetArchive = targetOrigin.flatMap { archivedCaptures[helperAudioIdentityKey($0)] }
         let session = (listeningIdentity == identity ? activeSession : nil) ?? (hasArchive ? archived?.session : nil)
             ?? (targetArchive?.owner == requestOwner ? targetArchive?.session : nil)
-        let playback = speechIdentity == identity ? activeSpeech : nil
+        let playback = active?.playbackSession ?? (speechIdentity == identity ? activeSpeech : nil)
         let flight = VerifiedCancellation(identity: identity, owner: requestOwner, context: context,
                                           operation: operation, targetRecordingOrigin: targetOrigin, session: session, playback: playback,
                                           handle: isRecording ? recordingHandle : (hasArchive ? archived?.handle : active?.targetRecordingHandle))
@@ -3430,7 +3439,7 @@ actor HelperStateStore {
             let rejected = archivedNotAdmitted[key]
             if settled, rejected?.identity == identity, rejected?.owner == requestOwner, rejected?.closeContext == context {
                 disposition = "not_admitted"
-            } else if settled, flight.operation == "listen", let closed = archivedClosedListens[key],
+            } else if settled, let closed = archivedClosedOperations[key], closed.operation == flight.operation,
                       closed.identity == identity, closed.owner == requestOwner, closed.closeContext == context {
                 disposition = "closed"
             } else if settled && flight.operation == "start_recording", let session = flight.session,
@@ -3441,8 +3450,8 @@ actor HelperStateStore {
                       let session = flight.session, await session.closeCallbacksDrained(),
                       recordingOriginIdentity != targetOrigin {
                 disposition = "closed"
-            } else if settled && flight.operation == "play", let playback = flight.playback,
-                      await playback.closeCallbacksDrained(), speechIdentity != identity {
+            } else if settled, flight.operation == "play" || flight.operation == "speak", let playback = flight.playback,
+                      await playback.closeCallbacksDrained(), speechIdentity != identity, reservedPhysicalIdentity != identity {
                 disposition = "closed"
             }
         }
@@ -3467,8 +3476,8 @@ actor HelperStateStore {
         if let rejected = archivedNotAdmitted[key], rejected.owner == owner, rejected.closeContext == context {
             archivedNotAdmitted.removeValue(forKey: key)
         }
-        if let closed = archivedClosedListens[key], closed.owner == owner, closed.closeContext == context {
-            archivedClosedListens.removeValue(forKey: key)
+        if let closed = archivedClosedOperations[key], closed.owner == owner, closed.closeContext == context {
+            archivedClosedOperations.removeValue(forKey: key)
         }
         if let stop = archivedStopOperations[key], stop.owner == owner, stop.closeContext == context {
             archivedStopOperations.removeValue(forKey: key)
@@ -3676,9 +3685,20 @@ actor HelperStateStore {
         if operationName == "listen", failureToPublish != nil, var operation = activeOperations[identityKey],
            operation.closeContext != nil, let session = operation.listenSession,
            await session.closeCallbacksDrained(), listeningIdentity != identity,
-           reservedPhysicalIdentity != identity, archivedClosedListens.count < 512 {
+           reservedPhysicalIdentity != identity, archivedClosedOperations.count < 512 {
             operation.listenSession = nil
-            archivedClosedListens[identityKey] = operation
+            archivedClosedOperations[identityKey] = operation
+        }
+        if failureToPublish != nil, var operation = activeOperations[identityKey],
+           let playback = operation.playbackSession {
+            // A delegate interruption may win the race with cancel_operation.
+            // Join the original session even if a different owner is playing.
+            await playback.stop()
+            if operation.closeContext != nil, await playback.closeCallbacksDrained(),
+               speechIdentity != identity, reservedPhysicalIdentity != identity, archivedClosedOperations.count < 512 {
+                operation.playbackSession = nil
+                archivedClosedOperations[identityKey] = operation
+            }
         }
         finishingOperations.insert(identityKey)
         let finishedOperation = activeOperations.removeValue(forKey: identityKey)
@@ -3690,7 +3710,7 @@ actor HelperStateStore {
             activeRequestIdentity = recordingOriginIdentity
             activeRequestOwner = recordingOriginIdentity == nil ? nil : recordingOwner
         }
-        if (operationName == "start_recording" || operationName == "play" || operationName == "listen"), failureToPublish != nil,
+        if (operationName == "start_recording" || operationName == "play" || operationName == "speak" || operationName == "listen"), failureToPublish != nil,
            operationExecutor == nil, !nativeResourceAdmissions.contains(identityKey),
            let finishedOperation, finishedOperation.closeContext != nil, archivedNotAdmitted.count < 512 {
             archivedNotAdmitted[identityKey] = finishedOperation
@@ -4710,6 +4730,14 @@ actor HelperStateStore {
         activeOperations[helperAudioIdentityKey(identity)]?.cancellation
     }
 
+    func trackPlaybackSession(_ session: PlaybackSession, identity: HelperAudioOperationIdentity) {
+        let key = helperAudioIdentityKey(identity)
+        guard let operation = activeOperations[key], operation.operation == "speak" || operation.operation == "play",
+              operation.playbackSession == nil else { return }
+        nativeResourceAdmissions.insert(key)
+        activeOperations[key]?.playbackSession = session
+    }
+
     private func startPhysicalPlayback(identity: HelperAudioOperationIdentity, owner requestOwner: HelperAudioOwner,
                                        duplexCaptureHandle: String? = nil) async throws -> PlaybackSession {
         let session = await MainActor.run { PlaybackSession() }
@@ -4726,7 +4754,7 @@ actor HelperStateStore {
         } else {
             try reservePhysical(identity: identity, owner: requestOwner.helperOwner, activity: "speaking")
         }
-        nativeResourceAdmissions.insert(helperAudioIdentityKey(identity))
+        trackPlaybackSession(session, identity: identity)
         activeSpeech = session
         speechIdentity = identity
         speechRenderOwner = requestOwner

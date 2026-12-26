@@ -1,4 +1,5 @@
 import { isCompactTurnRejection } from './compactRejection';
+import { isCreditExhaustion } from './credentialRecovery';
 import { spawnResultAgentId } from '../components/transcriptAgentPlacement';
 import { extendComposerGoalState, goalTextDeltaChangesState } from '../components/goalPresentation';
 import { isGoalClearCommand } from '../../shared/clientCommands.js';
@@ -109,6 +110,7 @@ export interface ConversationState {
   readonly turnStartedAt?: number;
   /** Most recent error message surfaced by an `error` event, else `null`. */
   readonly lastError: string | null;
+  readonly creditsExhausted?: boolean;
   /** Index of the open (still-streaming) assistant narration line, or -1. */
   readonly openAssistantIndex: number;
   /** Index of the open (still-streaming) thinking block, or -1. */
@@ -603,6 +605,13 @@ export function reduceEvent(state: ConversationState, event: ClientEvent, now = 
 
 function reduceConversationEvent(state: ConversationState, event: ClientEvent, now: number): ConversationState {
   switch (event.type) {
+    case 'terminal_api_error': {
+      const item = state.items[state.openAssistantIndex];
+      const notice = item?.type === 'narration' && item.role === 'assistant' ? item.text : '';
+      return isCreditExhaustion(event, notice) ? { ...state, creditsExhausted: true } : state;
+    }
+    case 'model_changed':
+      return state.creditsExhausted ? { ...state, creditsExhausted: false } : state;
     case 'query_model_change':
       return state.serverFallbackModel === event.to_model
         ? state : { ...state, serverFallbackModel: event.to_model };
@@ -717,6 +726,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
           ...next,
           items: settlePendingPrompts(next.items, event.turn_id),
           running: true,
+          creditsExhausted: false,
           turnStartedAt: now,
           promptSuggestion: undefined,
           suggestionTurn: (state.suggestionTurn ?? 0) + 1,

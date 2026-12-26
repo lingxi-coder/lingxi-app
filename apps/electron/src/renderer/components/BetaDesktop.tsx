@@ -109,6 +109,7 @@ import {
   modelReference,
   resolveModelSelection,
   accountModelAvailability,
+  chatGptRecoveryModel,
 } from '../bridge/modelCatalog';
 import { formatSessionMetadata, sidebarSessionTimestamp } from '../bridge/sessionPresentation';
 import { groupSessionsByProject } from '../bridge/conversationCatalog';
@@ -3786,6 +3787,9 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   const workspace = bridge.bootstrap?.workspace;
   const providerConfigured = bridge.bootstrap?.providerAccountSnapshot?.modelAvailability?.some(model => model.eligibleAccountIds.length > 0) ?? false;
   const accountUnavailableReason = !providerConfigured ? providerAccountUnavailableReasons(bridge.bootstrap?.providerAccountSnapshot).map(key => tr(key)).join(' · ') : '';
+  const recoveryModel = !sideChat && !bot && !bridge.running && !bridge.sessionLoading && bridge.conversation?.creditsExhausted
+    ? chatGptRecoveryModel(bridge.desktop.currentModel, bridge.bootstrap?.providerAccountSnapshot, bridge.bootstrap?.settings.modelPickerVisibility)
+    : undefined;
   const goal = composerGoalState(bridge.conversation?.items ?? []);
   const goalActive = goal.active;
   const promptPlaceholder = !ready
@@ -3923,6 +3927,13 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
         disabled={!ready || bridge.sessionLoading || bridge.running}
         onRetry={() => bridge.sendPrompt('继续之前因磁盘空间不足而暂停的任务，沿用此会话和已有历史。')} /> : null}
       {!sideChat && !ready && accountUnavailableReason && <div className="provider-account-unavailable" role="status" aria-live="polite" style={{ color: t.warn, fontSize: 12, padding: '4px 2px 8px' }}>{accountUnavailableReason}</div>}
+      {recoveryModel && modelControlReady && <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 2px 8px', color: t.warn, fontSize: 12 }}>
+        <span>{tr('provider_accounts_api_credits_exhausted')}</span>
+        <button type="button" onClick={() => invoke(() => bridge.setModel(recoveryModel))}
+          style={{ border: 0, background: 'transparent', padding: '3px 0', color: t.accent, font: 'inherit', cursor: 'pointer' }}>
+          {tr('provider_accounts_switch_chatgpt')}
+        </button>
+      </div>}
       {goalActive && <GoalStatus key={`${activeSessionId}:${goal.objective}`} objective={goal.objective}
         disabled={!ready || bridge.sessionLoading} running={bridge.running} cancelling={bridge.isCancelling}
         turnStartedAt={bridge.conversation.turnStartedAt}

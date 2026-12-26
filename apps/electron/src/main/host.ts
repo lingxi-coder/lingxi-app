@@ -1958,9 +1958,9 @@ export class HostController {
         || !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0
         || (command.operationId !== undefined && (!Number.isSafeInteger(command.operationId) || command.operationId < 0))
         || (credential !== undefined && typeof credential !== 'string')) throw new Error('Invalid account operation.');
-      // Priority is revision-checked metadata, reloaded at the next routing boundary.
-      // It neither replaces credentials nor restarts a running session.
-      if (command.action !== 'list' && command.action !== 'test' && command.action !== 'reorder') this.assertNoActiveTurn();
+      // Adds get a fresh ID in DesktopProviderAccounts.command. Like priority
+      // changes, they refresh routing without replacing an in-use credential.
+      if (!['list', 'test', 'reorder', 'add'].includes(command.action)) this.assertNoActiveTurn();
       if (command.action === 'add') {
         const provider = await this.requireCredentialProvider(command.executionBindingId ?? command.providerId);
         if ((command.authKind === 'oauth') !== (provider.id === 'openai-chatgpt')

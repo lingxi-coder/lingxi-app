@@ -315,7 +315,7 @@ export function CustomProviders({ bridge, snapshot, editingLayer, onJumpToLayer,
         {saveError && <div role="alert" style={{ padding: 18, color: t.danger }}>{saveError}
           {Object.keys(pendingCredentials).length > 0 && <button disabled={busy} onClick={() => void persist(null, pendingCredentials, undefined, pendingSync)} style={ghostButtonStyle(t)}>{tr('desktop_settings_65f36ab91c')}</button>}
         </div>}
-      {editorOpen && originalName && bridge.providerAccounts && <ProviderAccounts api={bridge.providerAccounts} provider={{ ...providerById('openai')!, id: originalName, label: originalName, credentialManagementUrl: '', authMethod: 'api_key', authMethods: ['api_key'] }} running={bridge.running || busy} onConfigured={() => bridge.refreshModelPicker('manual')} usageRows={bridge.cost?.by_account} cloudSyncable />}
+      {editorOpen && originalName && bridge.providerAccounts && <ProviderAccounts api={bridge.providerAccounts} provider={{ ...providerById('openai')!, id: originalName, label: originalName, credentialManagementUrl: '', authMethod: 'api_key', authMethods: ['api_key'] }} running={bridge.running} providerBusy={busy} onConfigured={() => bridge.refreshModelPicker('manual')} usageRows={bridge.cost?.by_account} cloudSyncable />}
       {syncNotice && <p role={syncNotice.failed ? 'alert' : 'status'} style={{ padding: '0 18px', color: syncNotice.failed ? t.danger : t.text3, fontSize: 13 }}>{syncNotice.text}</p>}
       {editorOpen && <Card title={originalName ? tr('desktop_settings_39e42e9346', originalName) : tr('desktop_settings_7add78b882')}>
         <fieldset disabled={busy} style={{ border: 0, padding: 20, margin: 0, minWidth: 0 }}>

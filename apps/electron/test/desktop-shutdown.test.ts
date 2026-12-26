@@ -188,3 +188,34 @@ test('a conversation flush failure is recorded and still completes diagnostics a
   assert.ok(events.some(event => event.includes('conversation flush failed')));
   assert.deepEqual(events.slice(-2), ['diagnostics flushed', 'quit']);
 });
+
+test('macOS worker assistance runs once at final quit, never during a cancellable close', () => {
+  const hook = source.statements.find(statement =>
+    ts.isIfStatement(statement) && statement.getText(source).includes('native.assistQuit()'));
+  assert.ok(hook);
+  const script = hook.getText(source).replace('import.meta.url', '"file:///desktop/index.js"');
+  for (const [platform, packaged, available] of [
+    ['darwin', true, true], ['darwin', true, false], ['darwin', false, true], ['linux', true, true],
+  ] as const) {
+    const app = Object.assign(new EventEmitter(), { isPackaged: packaged });
+    let loads = 0, calls = 0;
+    runInNewContext(script, {
+      app, process: { platform, resourcesPath: '/app/resources', argv: [] },
+      join: (...parts: string[]) => parts.join('/'),
+      createRequire: () => (path: string) => {
+        loads++;
+        if (!available) throw new Error('unavailable addon');
+        assert.equal(path, '/app/resources/crashlytics/crashlytics.node');
+        return { assistQuit() { calls++; return 1; } };
+      },
+    });
+    app.emit('before-quit');
+    app.emit('will-quit');
+    assert.equal(loads, 0);
+    app.emit('quit');
+    app.emit('quit');
+    const enabled = platform === 'darwin' && packaged;
+    assert.equal(loads, enabled ? 1 : 0);
+    assert.equal(calls, enabled && available ? 1 : 0);
+  }
+});

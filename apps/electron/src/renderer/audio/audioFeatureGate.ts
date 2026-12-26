@@ -1,3 +1,4 @@
+import { realtimeFailureDetail } from '../../shared/realtimeAudio.js';
 import type { AudioOperationKindDto } from '@lingxi/bridge-client';
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
 import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute.js';
@@ -94,6 +95,22 @@ export function blockedAudioGuidance(gate: AudioFeatureGate, refresh: () => Prom
   if (gate.reasonCode === 'busy' || gate.reasonCode === 'permission_denied') return audioSetupGuidance('unavailable', gate.reasonCode);
   void refresh().catch(() => undefined);
   return guidance('audio_guide_configuration_title', gate.reasonCode === 'realtimeUnavailable' ? 'audio_realtime_unavailable' : 'audio_guide_configuration_detail');
+}
+
+/** The same fixed categories arrive in native states and Electron's wrapped IPC errors. */
+export function realtimeAudioGuidance(detail: string): AudioSetupGuidance {
+  const code = detail.split(': ').pop();
+  switch (code) {
+    case realtimeFailureDetail('account'): return guidance('audio_guide_configuration_title', 'desktop_voice_realtime_account_hint');
+    case realtimeFailureDetail('configuration'): return guidance('audio_guide_configuration_title', 'desktop_voice_realtime_configuration_hint');
+    case realtimeFailureDetail('session'): return guidance('audio_guide_configuration_title', 'desktop_voice_realtime_session_hint');
+    case realtimeFailureDetail('timeout'): return guidance('desktop_voice_realtime_timeout', 'desktop_voice_realtime_retry_hint');
+    case realtimeFailureDetail('connection'): return guidance('desktop_voice_realtime_connection', 'desktop_voice_realtime_retry_hint');
+    case realtimeFailureDetail('provider'): return guidance('desktop_voice_realtime_provider', 'desktop_voice_realtime_retry_hint');
+    case realtimeFailureDetail('busy'): return guidance('desktop_audio_gate_busy', 'desktop_audio_guide_busy_detail');
+    case realtimeFailureDetail('permission_denied'): return guidance('audio_guide_permission_title', 'desktop_audio_guide_permission_detail');
+    default: return audioSetupGuidance('unavailable', detail) ?? guidance('audio_guide_retry_title', 'audio_guide_retry_detail');
+  }
 }
 
 /** Offer an actionable setting, without exposing transport or route internals. */

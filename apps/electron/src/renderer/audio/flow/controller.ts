@@ -313,7 +313,8 @@ export class VoiceFlowController {
     if (!this.isCurrent(generation)) return;
     this.listeningActive = false;
     this.listeningFinalizeRequested = false;
-    if (this.interruptContext?.modelError && (result.type === 'failed' || result.type === 'failed_without_resource')
+    // Native silence and an empty transcript both mean there is no replacement.
+    if (this.interruptContext && (result.type === 'failed' || result.type === 'failed_without_resource')
         && result.error.kind === 'no_speech') {
       this.resumeAfterEmptyInterrupt();
       return;
@@ -601,6 +602,11 @@ export class VoiceFlowController {
       this.relistenTimer = this.options.timers.setTimeout(() => {
         void this.maybeStartSpeaking(generation);
       }, 0);
+      return;
+    }
+    if (this.currentToken || this.replyObservers.size) {
+      // Preserve the original turn and let its reply own playback/relistening.
+      this.update({ phase: 'thinking', ...flowDetail(flowMessage('desktop_flow_continuing_reply')) });
       return;
     }
     this.update({ phase: 'paused', ...flowDetail(flowMessage('desktop_flow_no_interruption')) });

@@ -585,6 +585,8 @@ export class NativeAudioManager {
     controller.signal.addEventListener('abort', () => this.uncertainAudioRequests.set(key, request), { once: true });
     const startedAt = performance.now();
     let stage: 'admission' | 'capture' | 'transcribe' | 'synthesize' | 'play' = 'admission';
+    let accountPrefix: string | undefined;
+    const onAccountPrefix = (prefix: string) => { accountPrefix = prefix; };
     const frozen = structuredClone(configuration);
     // UI operations use a window owner for device cleanup. Their provider
     // session is captured separately at admission, before navigation can
@@ -658,12 +660,12 @@ export class NativeAudioManager {
         if (controller.signal.aborted) return failedAudio('cancelled', 'the audio operation was cancelled');
         if (uiParent) uiParent.providerPending = true;
         stage = 'transcribe';
-        return await this.opts.providerAudio.execute('recognition', frozen, { audioBase64: recording.audio_base64, mimeType: recording.mime_type, language: operation.language, onResolvedRoute: resolvedRoute('recognition'), onUsage: reportedUsage('recognition'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
+        return await this.opts.providerAudio.execute('recognition', frozen, { onAccountPrefix, audioBase64: recording.audio_base64, mimeType: recording.mime_type, language: operation.language, onResolvedRoute: resolvedRoute('recognition'), onUsage: reportedUsage('recognition'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
       }
       if (operation.type !== 'synthesize' && operation.type !== 'speak') return failedAudio('unsupported', 'Unsupported provider audio operation');
       if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
       stage = 'synthesize';
-      const synthesized = await this.opts.providerAudio.execute('speech', frozen, { text: operation.text, language: operation.language, rate: operation.rate, voice: operation.voice, onResolvedRoute: resolvedRoute('speech'), onUsage: reportedUsage('speech'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
+      const synthesized = await this.opts.providerAudio.execute('speech', frozen, { onAccountPrefix, text: operation.text, language: operation.language, rate: operation.rate, voice: operation.voice, onResolvedRoute: resolvedRoute('speech'), onUsage: reportedUsage('speech'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
       if (operation.type === 'synthesize' || synthesized.type !== 'synthesized') return synthesized;
       // Once synthesis succeeds, only the local playback can still be active.
       // An abort while synthesis itself was pending remains unconfirmed.
@@ -674,12 +676,13 @@ export class NativeAudioManager {
     try {
       const result = await execute();
       // Only record bounded protocol fields. Provider bodies, prompts,
-      // transcripts, account identifiers and audio never enter diagnostics.
+      // transcripts, full account identifiers and audio never enter diagnostics.
       if (uiParent) {
         const failure = result.type === 'failed' || result.type === 'failed_without_resource' ? result.error : undefined;
         const status = failure && /^audio provider returned HTTP ([1-5]\d{2})$/.exec(failure.message)?.[1];
         this.opts.diagnostics.add(failure ? 'warn' : 'info', 'host', JSON.stringify({
-          event: 'hosted_audio', stage, outcome: timedOut ? 'timeout' : failure?.kind ?? result.type,
+          event: 'hosted_audio', stage, ...(accountPrefix ? { accountPrefix } : {}),
+          outcome: timedOut ? 'timeout' : failure?.kind ?? result.type,
           durationMs: Math.round(performance.now() - startedAt), ...(status ? { httpStatus: Number(status) } : {}),
         }));
       }
@@ -1239,6 +1242,9 @@ export class NativeAudioManager {
         }
       }
     }
+    // A failed cloud admission must not keep showing a previous successful
+    // account as the route for this attempt. Child capture/play do not reset it.
+    if (request.operation.type === 'listen' || request.operation.type === 'synthesize' || request.operation.type === 'speak') this.executedRoute = undefined;
     if (hosted) {
       if (this.uncertainAudioRequests.size + this.pendingCloseAcks.size + this.activeRecordingOrigins.size + this.pendingAudioRequests.size + this.hostedOperations.size >= AUDIO_ORDINARY_OPERATION_CAPACITY) {
         return failedWithoutResource('unavailable', 'native audio cleanup capacity is exhausted');
@@ -1266,7 +1272,6 @@ export class NativeAudioManager {
       }
       return work;
     }
-    if (request.operation.type === 'listen' || request.operation.type === 'synthesize' || request.operation.type === 'speak') this.executedRoute = undefined;
     if (!this.helperPath) {
       return failedWithoutResource('unavailable', this.snapshot.helper.message ?? 'native audio helper is unavailable');
     }

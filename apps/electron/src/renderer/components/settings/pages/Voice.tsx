@@ -3,10 +3,12 @@ import { useI18n } from '../../../i18n/useI18n';
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { audioDurationOptions, defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../../../shared/audioDuration';
 import { recordingDestination } from '../../../../shared/realtimeAudio';
-import type { AudioOperationDto } from '@lingxi/bridge-client';
+import type { ProviderAccountMetadata } from '../../../../shared/providerAccounts';
+import type { AudioErrorDto, AudioOperationDto } from '@lingxi/bridge-client';
 
 import {
   defaultNativeAudioSnapshot,
+  type NativeAudioCommand,
   type NativeAudioModelSnapshot,
   type NativeAudioSnapshot,
   type NativeAudioVoiceOption,
@@ -19,6 +21,8 @@ import {
   resolveAudioRoute,
   type AudioConfigurationV4,
   type AudioOfflineModelAvailability,
+  type AudioProviderCapability,
+  type AudioProviderKind,
   type AudioRouteResolution,
   type AudioVoiceSelection,
   type AudioCloudBinding,
@@ -32,6 +36,7 @@ import './Voice.css';
 import { Toggle } from '../primitives';
 import { Card, Row } from '../rows';
 import { ghostButtonStyle, inputStyle } from './ghostButton';
+import { voiceModelMenu } from './voiceModelRecommendations';
 
 function VoiceSection({ title, icon, children }: { title: string; icon: string; children: ReactNode }) {
   return (
@@ -47,8 +52,21 @@ const PROFILE_LABELS = new Map([
   ['kimi', 'Kimi'], ['openrouter', 'OpenRouter'], ['zai', 'Z.ai'],
 ]);
 
-function profileLabel(id: string) {
-  return PROFILE_LABELS.get(id) ?? id;
+type VoiceAccounts = readonly Pick<ProviderAccountMetadata, 'accountId' | 'executionBindingId'>[];
+const MANAGED_PROFILE = /^account\.([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i;
+
+function voiceProfile(id: string, accounts?: VoiceAccounts) {
+  const accountId = MANAGED_PROFILE.exec(id)?.[1];
+  if (!accountId) return { binding: id, label: PROFILE_LABELS.get(id) ?? id };
+  // Only the directory knows whether an OpenAI account uses OAuth or an API key.
+  const binding = accounts?.find(account => account.accountId.toLowerCase() === accountId.toLowerCase())?.executionBindingId;
+  const name = binding && !MANAGED_PROFILE.test(binding) ? PROFILE_LABELS.get(binding) ?? binding : undefined;
+  return { binding, label: [name, accountId.slice(0, 8)].filter(Boolean).join(' · ') };
+}
+
+function unsupportedCodexAudio(capability: AudioProviderCapability | undefined, accounts?: VoiceAccounts) {
+  return capability?.supported === false && capability.readiness === 'unsupported'
+    && voiceProfile(capability.profileId, accounts).binding === 'openai-chatgpt';
 }
 
 const EMPTY_NATIVE_AUDIO_SNAPSHOT = defaultNativeAudioSnapshot();
@@ -97,15 +115,15 @@ function readiness(snapshot: NativeAudioSnapshot, kind: 'recognition' | 'speech'
   return 'unavailable' as const;
 }
 
-function actualRecognition(snapshot: NativeAudioSnapshot): string {
-  if (snapshot.executedRoute?.kind === 'recognition') return `${tr('desktop_voice_cloud_recognition')} · ${snapshot.executedRoute.profileId} · ${snapshot.executedRoute.modelId}`;
+function actualRecognition(snapshot: NativeAudioSnapshot, accounts?: VoiceAccounts): string {
+  if (snapshot.executedRoute?.kind === 'recognition') return `${tr('desktop_voice_cloud_recognition')} · ${voiceProfile(snapshot.executedRoute.profileId, accounts).label} · ${snapshot.executedRoute.modelId}`;
   const backend = snapshot.recognition?.effectiveBackend;
   if (!backend || backend === 'unavailable') return tr("desktop_voice_no_recognition");
   return `${backend === 'apple' ? tr("desktop_voice_system_recognition") : tr("desktop_voice_offline_recognition")}${snapshot.recognition?.effectiveLanguage ? ` · ${snapshot.recognition.effectiveLanguage}` : ''}`;
 }
 
-function actualSpeech(snapshot: NativeAudioSnapshot): string {
-  if (snapshot.executedRoute?.kind === 'speech') return `${tr('desktop_voice_cloud_speech')} · ${snapshot.executedRoute.profileId} · ${snapshot.executedRoute.modelId}${snapshot.executedRoute.voiceId ? ` · ${snapshot.executedRoute.voiceId}` : ''}`;
+function actualSpeech(snapshot: NativeAudioSnapshot, accounts?: VoiceAccounts): string {
+  if (snapshot.executedRoute?.kind === 'speech') return `${tr('desktop_voice_cloud_speech')} · ${voiceProfile(snapshot.executedRoute.profileId, accounts).label} · ${snapshot.executedRoute.modelId}${snapshot.executedRoute.voiceId ? ` · ${snapshot.executedRoute.voiceId}` : ''}`;
   if (snapshot.activity !== 'speaking') return tr("desktop_voice_no_playback");
   return `${snapshot.playback?.effectiveVoiceLabel ?? snapshot.playback?.effectiveVoiceId ?? tr("desktop_voice_playing")}`;
 }
@@ -130,7 +148,7 @@ function systemVoiceOptionId(voice: NativeAudioVoiceOption): string {
   return voice.id.replace(/^system:/, '');
 }
 
-export function voicePageModel(config: AudioConfigurationV4, snapshot: NativeAudioSnapshot): VoicePageModel {
+export function voicePageModel(config: AudioConfigurationV4, snapshot: NativeAudioSnapshot, accounts?: VoiceAccounts): VoicePageModel {
   const displayConfiguration = config;
   const language = resolveAudioLanguage(displayConfiguration.language, snapshot.localeTag ?? 'en-US');
   const offlineModels = audioModels(snapshot);
@@ -151,8 +169,8 @@ export function voicePageModel(config: AudioConfigurationV4, snapshot: NativeAud
     displayConfiguration,
     recognitionRoute,
     speechRoute,
-    actualRecognition: actualRecognition(snapshot),
-    actualSpeech: actualSpeech(snapshot),
+    actualRecognition: actualRecognition(snapshot, accounts),
+    actualSpeech: actualSpeech(snapshot, accounts),
     voiceOptions: snapshot.voices,
     models: offlineVoiceModels.map((entry) => ({
       ...modelSnapshot(snapshot, entry.id),
@@ -210,7 +228,10 @@ function modelProgress(model: NativeAudioModelSnapshot): string | null {
 
 export function voiceSelectionOptionValue(voice: AudioVoiceSelection | null, fallbackModelId?: string | null): string {
   if (!voice) return 'automatic';
-  if (voice.source === 'provider') return `provider:${voice.profileId ?? ''}:${voice.modelId ?? ''}:${voice.id}`;
+  if (voice.source === 'provider') {
+    const profile = voice.profileId ?? '';
+    return `provider:${MANAGED_PROFILE.exec(profile)?.[1]?.slice(0, 8) ?? profile}:${voice.modelId ?? ''}:${voice.id}`;
+  }
   if (voice.source === 'system') return `system:${voice.id.replace(/^system:/, '')}`;
   return `sherpa:${voice.modelId ?? fallbackModelId ?? ''}:${voice.id}`;
 }
@@ -238,8 +259,15 @@ const AUDIO_DEFAULTS = audioConfigurationDefaults();
 const RATE_IDLE_MS = 200;
 const PREVIEW_SECONDS = 30;
 
+export function voiceTrialFailureCode(error: AudioErrorDto) {
+  // Keep only a stable code in component state, never the provider's message.
+  return error.kind === 'unavailable' && error.message === 'audio provider returned HTTP 429'
+    ? 'provider_http_429' : error.kind;
+}
+
 export function voiceTrialError(error: string | null) {
   switch (error) {
+    case 'provider_http_429': return tr('desktop_audio_guide_quota_detail');
     case 'model': return tr('desktop_voice_model_failed');
     case 'no_speech': return tr('voice_no_speech_recognized');
     case 'permission_denied': return tr('voice_needs_permission_setup');
@@ -248,6 +276,12 @@ export function voiceTrialError(error: string | null) {
     case 'timeout': return tr('chat_status_timed_out');
     default: return error ? tr('audio_test_error') : tr('desktop_voice_unavailable_hint');
   }
+}
+
+// Only an unsaved route belongs exclusively to Settings. A saved route also
+// refreshes the snapshot used by the conversation button.
+export function voiceSnapshotCommand(draft: AudioConfigurationV4 | undefined, settingsProbeId: string): NativeAudioCommand {
+  return draft ? { type: 'get_snapshot', configuration: draft, settingsProbeId } : { type: 'get_snapshot' };
 }
 
 // Committed preferences refresh through useBridge on every voice revision.
@@ -308,7 +342,9 @@ export function Voice({ bridge }: PageContentProps) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
-  const model = useMemo(() => voicePageModel(draft, snapshot), [draft, snapshot, locale]);
+  const directory = bridge.bootstrap?.providerAccountSnapshot;
+  const accounts = directory?.accounts;
+  const model = useMemo(() => voicePageModel(draft, snapshot, accounts), [draft, snapshot, accounts, locale]);
   const displayDraft = model.displayConfiguration;
   const audioConfigurationError = bridge.bootstrap?.settings?.audioConfigurationError;
 
@@ -356,6 +392,7 @@ export function Voice({ bridge }: PageContentProps) {
     document.addEventListener('visibilitychange', hide);
     setTranscript('');
     setTrial(null);
+    setOperationError(null);
     return () => {
       document.removeEventListener('visibilitychange', hide);
       activeTrial.current?.abort();
@@ -367,25 +404,37 @@ export function Voice({ bridge }: PageContentProps) {
     const timer = setTimeout(() => setRateInput(null), RATE_IDLE_MS);
     return () => clearTimeout(timer);
   }, [rateInput, draft.rate]);
-  const directory = bridge.bootstrap?.providerAccountSnapshot;
   const authority = JSON.stringify([
-    bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.profileId,
-    snapshotFromBridge.sessionContext?.accountScope, directory?.storeScope, directory?.configRevision,
+    bridge.activeSession?.sessionId, bridge.connected, directory?.storeScope, directory?.configRevision,
     bridge.bootstrap?.credentialBrokerAvailable,
     directory?.health.map(row => [row.accountId, row.identityGeneration, row.healthRevision, row.status, row.reason]),
   ]);
   const lastAuthority = useRef<string | null>(null);
-  const previewConfiguration = dirty ? draft : saved;
-  const previewKey = JSON.stringify(previewConfiguration);
+  const previewKey = dirty ? JSON.stringify([authority, snapshotFromBridge.sessionContext, draft]) : authority;
+  const [draftProbe, setDraftProbe] = useState<{ key: string; snapshot: NativeAudioSnapshot }>();
+  const confirmed = dirty && draftProbe?.key === previewKey ? draftProbe.snapshot : undefined;
+  const cloudSnapshot = confirmed ?? snapshotFromBridge;
+  const realtime = (dirty ? confirmed : snapshotFromBridge)?.realtimeReadiness;
+  const realtimeReady = realtime?.supported && realtime.ready;
+  const menu = (kind: AudioProviderKind | 'conversation') =>
+    voiceModelMenu(kind, draft, saved, cloudSnapshot, id => voiceProfile(id, accounts).binding, !!confirmed);
+  const menus = { recognition: menu('recognition'), speech: menu('speech'), conversation: menu('conversation') };
+  const missingModel = (['recognition', 'speech', 'conversation'] as const).find(kind => menus[kind].needsSelection);
   useEffect(() => {
     if (typeof bridge.audioRequest !== 'function') return;
     return watchVoiceSnapshot(window, { dirty, showSaveBar, adjustingRate, saving, authorityChanged: lastAuthority.current !== authority }, async settingsProbeId => {
       lastAuthority.current = authority;
-      const response = await bridge.audioRequest({ type: 'get_snapshot', configuration: previewConfiguration, settingsProbeId });
+      const response = await bridge.audioRequest(voiceSnapshotCommand(dirty ? draft : undefined, settingsProbeId));
       if (response.type === 'error') throw new Error('Voice settings preview failed');
       return response.snapshot;
-    }, setSnapshot, () => setOperationError('unavailable'), settingsProbeId => {
-      void bridge.audioRequest({ type: 'cancel_settings_probe', settingsProbeId }).catch(() => {});
+    }, value => {
+      // Clean responses arrive via snapshotFromBridge, after its session and
+      // revision guards. Never replay a stale return value over that snapshot.
+      if (!dirty) return;
+      setSnapshot(value);
+      setDraftProbe({ key: previewKey, snapshot: value });
+    }, () => { setDraftProbe(undefined); setOperationError('unavailable'); }, settingsProbeId => {
+      if (dirty) void bridge.audioRequest({ type: 'cancel_settings_probe', settingsProbeId }).catch(() => {});
     });
   }, [bridge.audioRequest, authority, previewKey, dirty, showSaveBar, adjustingRate, saving, revision]);
 
@@ -405,6 +454,7 @@ export function Voice({ bridge }: PageContentProps) {
 
   const updateDraft = (change: (previous: AudioConfigurationV4) => AudioConfigurationV4) => {
     stopTrial();
+    setDraftProbe(undefined);
     draftEditRevision.current += 1;
     setOperationError(null);
     const next = change(draft);
@@ -418,7 +468,7 @@ export function Voice({ bridge }: PageContentProps) {
     setSaveError(null);
   };
   const save = async () => {
-    if (saving || conflict || trial) return;
+    if (saving || conflict || trial || missingModel) return;
     const saveEditRevision = draftEditRevision.current;
     setSaving(true);
     try {
@@ -462,7 +512,7 @@ export function Voice({ bridge }: PageContentProps) {
       setSnapshot(response.snapshot);
       const result = response.result;
       if (result.type === 'transcript') setTranscript(result.text.trim() || tr('voice_no_speech_recognized'));
-      if (result.type === 'failed' || result.type === 'failed_without_resource') setOperationError(result.error.kind);
+      if (result.type === 'failed' || result.type === 'failed_without_resource') setOperationError(voiceTrialFailureCode(result.error));
     } catch {
       if (!controller.signal.aborted) setOperationError('unavailable');
     } finally {
@@ -525,17 +575,30 @@ export function Voice({ bridge }: PageContentProps) {
     }).catch((cause) => setOperationError(cause instanceof Error ? cause.message : tr("desktop_voice_model_failed")));
   };
 
+  const providerCapability = (kind: AudioProviderKind, profileId: string | null | undefined) =>
+    snapshot.providerCapabilities?.find(entry => entry.profileId === profileId && entry.kind === kind);
   const cloudFields = (kind: 'recognition' | 'speech' | 'conversation', cloud: AudioCloudBinding) => {
     const changeCloud = (patch: Partial<AudioCloudBinding>) => updateDraft((current) => ({
       ...current, [kind]: { ...current[kind], cloud: { ...current[kind].cloud, ...patch }, ...(kind !== 'recognition' ? { voice: null } : {}) },
     }));
-    const resolvedProfile = cloud.binding === 'follow_session' ? snapshot.sessionContext?.profileId : cloud.profileId;
-    const capability = kind === 'conversation' ? snapshot.realtimeReadiness : snapshot.providerCapabilities?.find((entry) => entry.profileId === resolvedProfile && entry.kind === (kind === 'recognition' ? 'recognition' : 'speech'));
-    const capabilityReadiness = capability && 'readiness' in capability ? capability.readiness : snapshot.realtimeReadiness?.ready ? 'ready' : tr("audio_configuration_required");
-    const effectiveModel = cloud.modelId ?? capability?.defaultModelId;
-    const selectableModels = (capability?.modelIds ?? []).filter((id): id is string => typeof id === 'string');
-    const models = kind === 'conversation' ? snapshot.realtimeReadiness?.models : snapshot.providerCatalog?.find((entry) => entry.profileId === resolvedProfile && entry.kind === kind)?.models;
-    const voices = models?.find((entry) => entry.id === (effectiveModel ?? null))?.voices ?? [];
+    const { resolvedProfile, audioCapability, capability, selectableModels, effectiveModel, selected, retained } = menus[kind];
+    const ready = capability && ('ready' in capability ? capability.ready : capability.readiness === 'ready');
+    const codexUnsupported = unsupportedCodexAudio(audioCapability, accounts);
+    const accountHint = codexUnsupported
+      ? tr(kind === 'recognition' ? 'desktop_voice_codex_cloud_recognition' : 'desktop_voice_codex_cloud_speech')
+      : cloud.binding === 'follow_session'
+        ? (resolvedProfile ? voiceProfile(resolvedProfile, accounts).label : tr('desktop_voice_no_account'))
+        : tr('desktop_voice_explicit_account_hint');
+    // Keep full managed IDs in the routing data, out of option values and labels.
+    const profileIds = cloud.binding === 'explicit_profile' ? [...new Set([
+      ...(accounts?.filter(entry => entry.enabled).map(entry => entry.executionBindingId) ?? []),
+      ...(cloudSnapshot.providerCatalog?.map(entry => entry.profileId) ?? []),
+      ...(cloud.profileId ? [cloud.profileId] : []),
+    ])] : [];
+    const placeholder = selectableModels.includes(null) ? -1 : '';
+    const models = kind === 'conversation' ? (capability && 'models' in capability ? capability.models : undefined)
+      : cloudSnapshot.providerCatalog?.find(entry => entry.profileId === resolvedProfile && entry.kind === kind)?.models;
+    const voices = models?.find((entry) => entry.id === effectiveModel)?.voices ?? [];
     const modelLabel = (id: string) => {
       const entry = models?.find((item) => item.id === id);
       const label = entry?.label ?? id;
@@ -551,25 +614,33 @@ export function Voice({ bridge }: PageContentProps) {
       updateDraft((current) => ({ ...current, [kind]: { ...current[kind], voice: id && resolvedProfile ? { source: 'provider', id, profileId: resolvedProfile, modelId: effectiveModel ?? null } : null } }));
     }}><option value="">{tr("desktop_voice_provider_voice")}</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label ?? voice.id}</option>)}{voiceId && !voices.some((voice) => voice.id === voiceId) && <option value={voiceId}>{voiceId}{tr("desktop_voice_check_suffix")}</option>}</VoicePicker>;
     return <>
-      <Row title={tr("desktop_voice_account_selection")} desc={cloud.binding === 'follow_session' ? (resolvedProfile ? profileLabel(resolvedProfile) : tr("desktop_voice_no_account")) : tr("desktop_voice_explicit_account_hint")} align="center">
+      <Row title={tr("desktop_voice_account_selection")} desc={accountHint} align="center">
         <VoicePicker aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.binding} onChange={(event) => changeCloud({ binding: event.target.value, workspaceId: undefined })}><option value="follow_session">{tr('audio_follow_session')}</option><option value="explicit_profile">{tr("desktop_voice_explicit_account")}</option></VoicePicker>
       </Row>
       {kind === 'conversation' && effectiveModel?.startsWith('qwen') && <Row title={tr('audio_qwen_workspace')} align="center">
         <input aria-label={tr('audio_qwen_workspace')} style={inputStyle(t)} value={cloud.workspaceId ?? ''} onChange={event => changeCloud({ workspaceId: event.target.value.trim() || undefined })} />
       </Row>}
       {cloud.binding === 'explicit_profile' && <Row title={tr('audio_settings_account')} align="center">
-        <VoicePicker aria-label={tr('audio_settings_account')} value={cloud.profileId ?? ''} onChange={(event) => changeCloud({ workspaceId: undefined, profileId: event.target.value || null, modelId: null })}>
-          <option value="">{tr('audio_settings_select_account')}</option>
-          {[...new Set([...(bridge.bootstrap?.providerAccountSnapshot?.accounts.filter(entry => entry.enabled).map(entry => entry.executionBindingId) ?? []), ...(snapshot.providerCatalog?.map((entry) => entry.profileId) ?? []), ...(cloud.profileId ? [cloud.profileId] : [])])].map((id) => <option key={id} value={id}>{profileLabel(id)}</option>)}
+        <VoicePicker aria-label={tr('audio_settings_account')} value={profileIds.indexOf(cloud.profileId ?? '')} onChange={(event) => changeCloud({ workspaceId: undefined, profileId: profileIds[Number(event.target.value)] ?? null, modelId: null })}>
+          <option value={-1}>{tr('audio_settings_select_account')}</option>
+          {profileIds.map((id, index) => <option key={id} value={index}>{voiceProfile(id, accounts).label}</option>)}
         </VoicePicker>
       </Row>}
-      <Row title={tr('audio_model')} desc={capabilityReadiness === 'ready' ? undefined : tr("desktop_voice_check_capability")} align="center">
-        <VoicePicker aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))} value={cloud.modelId ?? ''} onChange={(event) => changeCloud({ modelId: event.target.value || null })}>
-          <option value="">{capability?.modelIds?.includes(null) ? tr("desktop_voice_native_model") : tr("desktop_voice_provider_default")}{capability?.defaultModelId ? ` · ${modelLabel(capability.defaultModelId)}` : ''}</option>
-          {selectableModels.map((id) => <option key={id} value={id}>{modelLabel(id)}</option>)}
-          {cloud.modelId && !capability?.modelIds?.includes(cloud.modelId) && <option value={cloud.modelId}>{cloud.modelId}{tr("desktop_voice_check_suffix")}</option>}
+      <Row title={tr('audio_model')} desc={ready || codexUnsupported ? undefined : tr('desktop_voice_check_capability')} align="center">
+        <VoicePicker aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))}
+          value={selected ? effectiveModel ?? '' : placeholder} disabled={selectableModels.length === 0}
+          onChange={(event) => {
+            const modelId = event.target.value || null;
+            if (selectableModels.includes(modelId)) changeCloud({ modelId });
+          }}>
+          {!selected && <option value={placeholder} disabled hidden>{tr(retained ? 'voice_current_selection' : 'composer_select_model')}</option>}
+          {selectableModels.map(id => <option key={id ?? ''} value={id ?? ''}>
+            {id === null ? tr('desktop_voice_native_model') : cloud.modelId === null && id === effectiveModel
+              ? `${tr('desktop_voice_provider_default')} · ${modelLabel(id)}` : modelLabel(id)}
+          </option>)}
         </VoicePicker>
       </Row>
+      {retained && <div className="voice-notice">{tr('desktop_voice_retained_model_hint')}</div>}
       {kind === 'conversation' && <Row title={tr("desktop_voice_realtime_voice")} desc={tr("desktop_voice_realtime_voice_hint")} align="center">{voiceSelect}</Row>}
       {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} align="center">{voiceSelect}</Row>}
     </>;
@@ -609,9 +680,18 @@ export function Voice({ bridge }: PageContentProps) {
     if (source === 'system') return automatic ? tr('audio_source_system') : undefined;
     if (source === 'offline') return model.models.find(entry => entry.modelId === modelId)?.displayName ?? tr('audio_settings_offline_models');
     if (!automatic) return tr('desktop_voice_cloud_source');
-    return [profileId ? profileLabel(profileId) : tr('audio_settings_cloud_source'), modelId].filter(Boolean).join(' · ');
+    return [profileId ? voiceProfile(profileId, accounts).label : tr('audio_settings_cloud_source'), modelId].filter(Boolean).join(' · ');
   };
-  const automaticNotice = <div className="voice-notice">{tr('desktop_voice_automatic_hint')}</div>;
+  const automaticNotice = (kind: AudioProviderKind, route: AudioRouteResolution) => {
+    if (route.requested.source !== 'automatic') return;
+    // Automatic follows the session, ignoring any saved explicit cloud profile.
+    if (!route.requested.voice && unsupportedCodexAudio(providerCapability(kind, snapshot.sessionContext?.profileId), accounts)) {
+      return tr(kind === 'recognition' ? 'desktop_voice_codex_auto_recognition' : 'desktop_voice_codex_auto_speech');
+    }
+    return tr('desktop_voice_automatic_hint');
+  };
+  const inputNotice = automaticNotice('recognition', model.recognitionRoute);
+  const outputNotice = automaticNotice('speech', model.speechRoute);
 
   return (
     <div className="voice-settings" style={{
@@ -642,7 +722,7 @@ export function Voice({ bridge }: PageContentProps) {
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.recognition.source) && <option value={displayDraft.recognition.source}>{tr("desktop_voice_unknown_source")}</option>}
           </VoicePicker>
         </Row>
-        {displayDraft.recognition.source === 'automatic' && automaticNotice}
+        {inputNotice && <div className="voice-notice">{inputNotice}</div>}
         {displayDraft.recognition.source === 'offline' && (
         <Row title={tr('audio_offline_recognition_models')} desc={tr("audio_offline_recognition_hint")} align="center">
           <VoicePicker aria-label={tr('audio_offline_recognition_models')} value={recognitionModelValue} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, offlineModelId: event.target.value === 'language-default' ? null : event.target.value } }))}>
@@ -655,7 +735,7 @@ export function Voice({ bridge }: PageContentProps) {
         {displayDraft.recognition.source === 'provider' && cloudFields('recognition', displayDraft.recognition.cloud)}
         <div className="voice-trial">
           <span id={inputNoticeId}>{tr(cloudInput ? 'audio_cloud_input_notice' : offlineInput ? 'audio_test_local' : 'audio_system_notice')}</span>
-          <button type="button" aria-describedby={inputNoticeId} disabled={trial === 'speak' || dirty || saving} onClick={tryInput}>
+          <button type="button" aria-describedby={inputNoticeId} disabled={trial ? trial !== 'listen' : dirty || saving} onClick={tryInput}>
             <Icon name={trial === 'listen' ? 'stop' : 'mic'} size={15} />
             {trial === 'listen' ? tr('common_cancel') : cloudInput ? tr('audio_try_cloud') : tr('audio_try_input')}
           </button>
@@ -669,7 +749,7 @@ export function Voice({ bridge }: PageContentProps) {
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.speech.source) && <option value={displayDraft.speech.source}>{tr("desktop_voice_unknown_source")}</option>}
           </VoicePicker>
         </Row>
-        {displayDraft.recognition.source !== 'automatic' && displayDraft.speech.source === 'automatic' && automaticNotice}
+        {outputNotice && outputNotice !== inputNotice && <div className="voice-notice">{outputNotice}</div>}
         {displayDraft.speech.source === 'offline' && (
         <Row title={tr('audio_offline_speech_models')} desc={tr("desktop_voice_offline_speech_hint")} align="center">
           <VoicePicker aria-label={tr('audio_offline_speech_models')} value={speechModelValue} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, offlineModelId: event.target.value === 'language-default' ? null : event.target.value, voice: null } }))}>
@@ -724,7 +804,7 @@ export function Voice({ bridge }: PageContentProps) {
         <div className="voice-trial">
           {cloudSpeech && <span id={outputNoticeId}>{tr('audio_cloud_output_notice')}</span>}
           <button type="button" aria-describedby={cloudSpeech ? outputNoticeId : undefined}
-            disabled={trial === 'listen'} onClick={trial === 'speak' ? stopTrial : previewVoice}>
+            disabled={trial ? trial !== 'speak' : menus.speech.needsSelection} onClick={trial === 'speak' ? stopTrial : previewVoice}>
             <Icon name={trial === 'speak' ? 'stop' : 'play'} size={15} />
             {trial === 'speak' ? tr('composer_stop') : cloudSpeech ? tr('audio_preview_cloud') : tr('voice_preview')}
           </button>
@@ -735,10 +815,10 @@ export function Voice({ bridge }: PageContentProps) {
         {audioConfigurationError || voiceTrialError(operationError)}
       </div>}
       <VoiceSection icon="chat" title={tr("audio_conversation_section")}>
-        <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">
+        <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (realtimeReady ? tr('settings_status_available') : realtime?.reason ?? tr(dirty && !confirmed ? 'desktop_voice_check_capability' : 'desktop_voice_realtime_host_unavailable')) : tr('audio_agent_explanation')} align="center">
           <VoicePicker aria-label={tr("desktop_voice_voice_mode")} value={displayDraft.conversation.mode} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, mode: event.target.value } }))}>
             <option value="agent">{tr("audio_agent_conversation")}</option>
-            <option value="realtime">{tr("audio_realtime_conversation")}{snapshot.realtimeReadiness?.ready ? '' : tr("desktop_voice_realtime_suffix")}</option>
+            <option value="realtime">{tr("audio_realtime_conversation")}{realtimeReady ? '' : tr("desktop_voice_realtime_suffix")}</option>
           </VoicePicker>
         </Row>
         {displayDraft.conversation.mode === 'agent' && (
@@ -783,13 +863,14 @@ export function Voice({ bridge }: PageContentProps) {
       {showSaveBar && <div className="voice-save" ref={saveBar}>
         <Card>
           <Row title={tr('desktop_voice_save')} desc={<span role="status" style={{ color: saveError && !saving && !conflict ? t.danger : undefined }}>
-            {conflict ? tr('audio_settings_changed') : saving ? tr('audio_settings_saving') : saveError || tr('desktop_voice_unsaved')}
+            {conflict ? tr('audio_settings_changed') : saving ? tr('audio_settings_saving')
+              : missingModel ? `${operationLabel(missingModel)} · ${tr('composer_select_model')}` : saveError || tr('desktop_voice_unsaved')}
           </span>} align="center">
             {!saving && <div style={{ display: 'flex', gap: 10 }}>
               <button type="button" style={ghostButtonStyle(t)} onClick={discardDraft}>
                 {conflict ? tr('audio_reload') : tr('common_cancel')}
               </button>
-              {!conflict && <button type="button" className="voice-apply" disabled={!!trial} onClick={() => void save()} style={ghostButtonStyle(t)}>{tr('audio_apply_selection')}</button>}
+              {!conflict && <button type="button" className="voice-apply" disabled={!!trial || !!missingModel} onClick={() => void save()} style={ghostButtonStyle(t)}>{tr('audio_apply_selection')}</button>}
             </div>}
           </Row>
         </Card>

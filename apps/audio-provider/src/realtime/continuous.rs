@@ -7,7 +7,7 @@ fn failure() -> OrchestratorError {
     OrchestratorError::Internal("continuous voice connection failed".into())
 }
 
-pub(super) async fn run(mut run: NativeRealtimeRun, model: &str) -> Result<End, OrchestratorError> {
+pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, OrchestratorError> {
     let gemini = model == "gemini-live-duplex-1";
     let codex = model == sdk::providers::openai::codex_voice::MODEL;
     let grok = model.starts_with("grok-voice-");
@@ -175,14 +175,11 @@ mod tests {
             let (tx, inputs) = mpsc::channel(8);
             let (output, mut rx) = mpsc::channel(8);
             let cancel = CancellationToken::new();
-            let run = NativeRealtimeRun {
-                prepared: super::super::tests::prepared(),
+            let run = IsolatedRun {
                 control: c.control.clone(),
                 events: c.events,
                 inputs,
                 output,
-                limits: Default::default(),
-                image_input_supported: false,
                 cancel: cancel.clone(),
             };
             let driver = tokio::spawn(c.driver.run());

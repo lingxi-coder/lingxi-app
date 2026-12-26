@@ -11,6 +11,7 @@ import { providerById, providersFromCatalog } from '../shared/providers.js';
 import { DesktopProviderAccounts, providerAccountSessionStore, runtimeAccountCredential, withFileRefreshIntents, withProviderAccountLock } from './provider-accounts.js';
 import { loginCodex } from './codex-auth.js';
 import { promises as fs, writeSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { LocalAppCoreClient } from './local-apps/coreClient.js';
 import { RemoteFileStore } from './remoteControl/fileStore.js';
 import { parseVisualizationActionScopes, startVisualizationActions } from './teams/visualizationActions.js';
@@ -443,6 +444,19 @@ async function offlineImWindow(): Promise<void> {
   });
   window.once('closed', () => app.quit());
   await window.loadURL(expected);
+}
+
+// Chromium waits for native workers after the last JS quit event. Under
+// sustained macOS CPU pressure its throttled worker startup can stall here.
+// Reuse the signed desktop addon only at the irreversible shutdown boundary.
+if (app.isPackaged && process.platform === 'darwin') {
+  app.once('quit', () => {
+    try {
+      const native = createRequire(import.meta.url)(join(process.resourcesPath, 'crashlytics', 'crashlytics.node'));
+      const workers = native.assistQuit();
+      if (process.argv.includes('--lingxi-host-diagnostics')) writeSync(2, `[desktop] quit scheduling workers=${workers}\n`);
+    } catch { /* Native scheduling support must never prevent a normal exit. */ }
+  });
 }
 
 if (app.isPackaged && process.argv.includes('--lingxi-host-diagnostics')) {

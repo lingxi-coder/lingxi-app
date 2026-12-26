@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { audioFeatureGate, audioSetupGuidance } from '../src/renderer/audio/audioFeatureGate';
+import { audioFeatureGate, audioSetupGuidance, realtimeAudioGuidance } from '../src/renderer/audio/audioFeatureGate';
 import { AudioSetupGuide } from '../src/renderer/components/AudioSetupGuide';
 import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
 import { Theme } from '../src/renderer/theme/ThemeContext';
@@ -60,5 +60,25 @@ test('localized gate explanations retain stable permission, model, and busy guid
     assert.equal(audioSetupGuidance('unavailable', 'busy')?.descriptionKey, 'desktop_audio_guide_busy_detail');
     assert.equal(audioSetupGuidance('unavailable', 'missing_model')?.titleKey, 'audio_guide_configuration_title');
     assert.equal(audioSetupGuidance('unavailable', 'unsupported')?.descriptionKey, 'desktop_audio_guide_unsupported_detail');
+  });
+});
+
+test('realtime failure guidance is localized in direct events and wrapped IPC errors', () => {
+  for (const locale of DESKTOP_LOCALES) inLocale(locale, () => {
+    for (const [kind, key] of [
+      ['connection', 'desktop_voice_realtime_retry_hint'], ['timeout', 'desktop_voice_realtime_retry_hint'],
+      ['account', 'desktop_voice_realtime_account_hint'], ['configuration', 'desktop_voice_realtime_configuration_hint'],
+      ['session', 'desktop_voice_realtime_session_hint'], ['busy', 'desktop_audio_guide_busy_detail'],
+      ['permission_denied', 'desktop_audio_guide_permission_detail'],
+    ]) {
+      const detail = 'realtime_audio/' + kind;
+      const direct = realtimeAudioGuidance(detail);
+      assert.equal(direct.descriptionKey, key);
+      assert.notEqual(direct.description, key);
+      assert.notEqual(direct.title, direct.titleKey);
+      assert.deepEqual(realtimeAudioGuidance("Error invoking remote method 'lingxi:audio:realtime-command': Error: " + detail), direct);
+      assert.doesNotMatch(direct.description, /realtime_audio\//);
+    }
+    assert.doesNotMatch(JSON.stringify(realtimeAudioGuidance('private-canary')), /private-canary/);
   });
 });

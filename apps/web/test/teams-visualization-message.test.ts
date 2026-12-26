@@ -396,3 +396,17 @@ scenario('host forms reject injected data, untrusted schema, app-owned actions a
   assert.equal(tree.root.findAllByType('input').length, 0);
   assert.ok(pending.every(entry => entry.action === 'read'));
 });
+
+scenario('custom inserts require an explicit choice even when one of several partitions is default', async () => {
+  const { parseDraft, prepareDraft, formTarget } =
+    loadTeamsModule<typeof import('../../../packages/teams/visualization-draft')>('visualization-draft');
+  const draft = parseDraft('insert', 'orders', 'db', { changes: { amount: 1 } });
+  for (const partitions of [['east', 'west'], ['default', 'west']]) {
+    const data = { ...editable(1, 12), access: 'edit' as const, partitions };
+    assert.throws(() => prepareDraft(draft, data), /INVALID_DATA_REQUEST/u);
+    assert.equal(prepareDraft({ ...draft, partition: 'west' }, data).request.partition, 'west');
+    assert.throws(() => prepareDraft({ ...draft, partition: 'outside' }, data), /DATA_ACCESS_REQUIRED/u);
+  }
+  assert.throws(() => formTarget('records', 'db', { partition: 'east' }), /INVALID_DATA_REQUEST/u);
+  assert.equal(formTarget('records', 'db', { partition: 'default' }).partition, 'default');
+});

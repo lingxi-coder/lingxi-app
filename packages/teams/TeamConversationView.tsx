@@ -886,7 +886,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
     {!botChat && markRead}
     {link ? <ShareLinkButton showLabel={botChat} link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
     {friend?.actions}
-    {(botChat || friend) && conversationData && <DataPermissions scope={{ ...scope, conversationId: conversation.id }}
+    {(botChat || friend) && conversationData && <DataPermissions participantName={visualizationParticipantName} scope={{ ...scope, conversationId: conversation.id }}
       title={dataTitle} api={workspace.api} locale={locale} />}
     {teamsFeatures.datasetManagement && participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
       key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}

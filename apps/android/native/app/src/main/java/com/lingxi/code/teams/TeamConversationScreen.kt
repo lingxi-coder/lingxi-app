@@ -233,7 +233,7 @@ internal fun TeamConversationScreen(
         if (conversation != null && conversation.kind in setOf("channel", "bot_dm") && !messaging.revoked &&
             messaging.selected == conversation.id && "user:$uid" in conversation.participants) {
             androidx.compose.runtime.key(uid, inboxRef, admission) {
-                ConversationDataApproval(workspace.messagingModel, conversation, label, team.name, online && visible) { id ->
+                ConversationDataApproval(workspace.messagingModel, conversation, label, team.name, online && visible && !showDataPermissions) { id ->
                     members.firstOrNull { it.uid == id }?.displayName?.ifBlank { id } ?: id
                 }
             }
@@ -271,7 +271,9 @@ internal fun TeamConversationScreen(
             "shared_bot:${it.sharedBotId}" in conversation.participants })
     if (showDataPermissions && conversation != null && !messaging.revoked) {
         androidx.compose.runtime.key(uid, inboxRef, admission) {
-            DataPermissionsSheet(workspace.messagingModel, conversation.id, label, online = online) { showDataPermissions = false }
+            DataPermissionsSheet(workspace.messagingModel, conversation.id, label, online = online, team = team.name,
+                person = { id -> members.firstOrNull { it.uid == id }?.displayName?.ifBlank { id } ?: id }
+            ) { showDataPermissions = false }
         }
     }
     if (showDetails && conversation != null) ConversationDetailsSheet(

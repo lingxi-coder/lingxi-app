@@ -22,7 +22,7 @@ const app = initializeApp({ projectId: GCLOUD_PROJECT }), db = getFirestore(app)
 const teams = new TeamsStore(db), bots = new SharedBotsStore(db);
 const core = createDatasetGateway(LINGXI_DATASET_ORIGIN);
 const objects = new Map();
-let interrupt = false;
+let interrupt = false, failRevoke = false;
 const bucket = { file: path => ({
   async save(bytes) {
     if (interrupt) { interrupt = false; throw new LingxiDataError(503, 'DATA_UNAVAILABLE'); }
@@ -35,6 +35,10 @@ const visualizations = createTeamVisualizations({ db, bucket, core: core.command
 const commands = [];
 const conversationData = createConversationData({ db, core: (token, body) => {
   commands.push(body.command.action);
+  if (failRevoke && body.command.action === 'revokeShare') {
+    failRevoke = false;
+    throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
+  }
   return core.command(token, body);
 }, visualizations });
 const handle = createTeamsHandler({ store: teams, datasets: core.datasets, datasetCommand: core.command, visualizations,
@@ -77,7 +81,7 @@ async function start(conversationId, actor = member) {
   return {
     perform(operation, expected, suffix = 1) {
       return http(owner, { action: 'botDataset', ...proof, operation,
-        ...(['list', 'query'].includes(operation.action) ? {} : { logicalStepId: taskId + '/t1/c' + suffix }) }, expected);
+        ...(['list', 'describe', 'query'].includes(operation.action) ? {} : { logicalStepId: taskId + '/t1/c' + suffix }) }, expected);
     },
     finish: () => bot('completeTask', { ...host, taskId, permitId: run.permitId, outcome: 'completed', text: 'Please review the proposed data.',
       finishedAt: Date.now(), inputGrantIds: run.inputs.map(g => g.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' } }),
@@ -168,6 +172,8 @@ async function personal() {
   finally { process.env.LINGXI_CONVERSATION_DATA = '1'; }
   const offered = await read.perform(list);
   assert.equal(offered.datasets[0].dataset, dataset);
+  assert.equal(offered.datasets[0].fields, undefined);
+  assert.deepEqual((await read.perform({ action: 'describe', dataset })).fields, create.fields);
   const page = await read.perform(query);
   assert.equal(page.data.rows.length, 2);
   assert.equal(page.data.rows.reduce((sum, r) => sum + r.amount, 0), 50);
@@ -197,6 +203,7 @@ async function personal() {
 async function shared(personalId) {
   const ask = await start(channel);
   await ask.perform({ action: 'query', dataset: personalId, query: {} }, 403);
+  await ask.perform({ action: 'describe', dataset: personalId }, 403);
   await ask.finish();
   const no = await propose(channel, create);
   await human(member, channel, decide(no), 403);
@@ -240,23 +247,59 @@ async function shared(personalId) {
   assert.equal((await human(other, channel, list)).proposals[0].previous.amount, 32);
   await human(owner, channel, decide(update), 403);
   await human(other, channel, decide(update));
+  const extra = await propose(channel, { ...create, title: '备用表' });
+  await human(owner, channel, decide(extra, 'edit'));
+  const spare = await binding(channel, 'bot_' + extra);
+  const reader = await start(channel);
+  const first = await reader.perform({ ...list, limit: 1 });
+  assert.equal(first.datasets.length, 1);
+  assert.equal(first.cursor, first.datasets[0].dataset);
+  const second = await reader.perform({ ...list, limit: 1, after: first.cursor });
+  assert.equal(second.cursor, undefined);
+  assert.deepEqual([first.datasets[0].dataset, second.datasets[0].dataset], [dataset, spare.dataset].sort());
+  await reader.finish();
+  const interruptedDowngrade = { action: 'access', dataset: spare.dataset, grant: spare.grant,
+    mode: 'live', operation: 'before_revoke' };
+  failRevoke = true;
+  await human(owner, channel, interruptedDowngrade, 503);
   const pending = await propose(channel, { action: 'insert', dataset, value: { name: '变更前', amount: 40 } }, other);
   await teams.execute(owner, { action: 'remove', teamId, uid: member.uid, generation: 1 });
   await human(other, channel, decide(pending), 409);
+  await human(owner, channel, interruptedDowngrade, 409);
+  const lost = await human(owner, channel, { ...list, messageId: spare.messageId, alias: 'records' });
+  assert.equal(lost.pendingAccess.length, 0);
+  assert.equal(lost.grants.length, 1);
+  assert.ok(lost.grants[0].renewal);
+  await human(owner, channel, { ...interruptedDowngrade, operation: 'no_consent' }, 409);
+  await human(other, channel, { ...interruptedDowngrade, operation: 'other_stop', mode: 'revoke' }, 403);
+  const stop = { ...interruptedDowngrade, operation: 'stop_before_revoke', mode: 'revoke' };
+  await human(owner, channel, stop);
+  await human(owner, channel, stop);
+  await human(owner, channel, interruptedDowngrade, 409);
+  await card(other, channel, spare, { action: 'read' }, undefined, [403, 409]);
   await card(member, channel, edited, { action: 'read' }, undefined, [403, 409]);
   const staying = await start(channel, other);
   assert.equal((await staying.perform({ action: 'query', dataset, query: {} })).data.rows.length, 3);
   await staying.finish();
   const previousOwnerRequest = await propose(channel, create, other);
+  const oldChange = { ...change, grant: edited.grant, operation: 'lost_upload', mode: 'live' };
+  interrupt = true;
+  await human(owner, channel, oldChange, 503);
+  assert.equal((await human(owner, channel, list)).pendingAccess[0].operation, oldChange.operation);
   await teams.execute(owner, { action: 'handOver', requestId: 'transfer_01', expectedDutyRevision: 0, teamId, uid: other.uid, generation: 1 });
   await human(owner, channel, decide(previousOwnerRequest), 403);
   await human(other, channel, decide(previousOwnerRequest), 403);
   const renew = { ...change, grant: edited.grant, operation: 'renew_01' };
   await human(owner, channel, renew, 403);
+  await human(owner, channel, oldChange, 403);
+  assert.deepEqual((await human(owner, channel, list)).pendingAccess, []);
   await human(other, channel, renew, 409);
   const waiting = (await human(other, channel, list)).grants.find(g => g.grant === edited.grant);
   assert.match(waiting.renewal, /^[a-zA-Z0-9_-]{43}$/u);
+  await human(other, channel, { ...renew, renewal: 'stale' }, 409);
   await human(other, channel, { ...renew, renewal: waiting.renewal });
+  await human(other, channel, { ...renew, renewal: waiting.renewal });
+  assert.equal((await human(other, channel, list)).pendingAccess.length, 0);
   const renewed = await binding(channel, dataset);
   const updated = (await card(owner, channel, renewed, { action: 'read' })).data.records;
   assert.equal(updated.find(r => r.value.name === '午餐').value.amount, 35);
@@ -273,7 +316,7 @@ async function shared(personalId) {
   await human(other, channel, revoked);
   await card(owner, channel, readonlyAgain, { action: 'read' }, undefined, [403, 409]);
   assert.equal((await db.doc('datasetV2/' + dataset).get()).data().deleted, false);
-  assert.equal((await db.collection('datasetV2').get()).size, 2);
+  assert.equal((await db.collection('datasetV2').get()).size, 3);
   const last = await start(channel, other);
   assert.deepEqual((await last.perform(list)).datasets, []);
   await last.perform({ action: 'query', dataset, query: {} }, 403);

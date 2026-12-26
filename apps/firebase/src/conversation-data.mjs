@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { FieldPath } from 'firebase-admin/firestore';
+import { tablePage, tableSummary } from './conversation-table-list.mjs';
 import { DATA_PROTOCOL_VERSION } from './dataset-resource.mjs';
 import { SharedBotsStore, hash } from './shared-bots.mjs';
 import { activeChannelGeneration } from './team-duties.mjs';
@@ -24,7 +26,8 @@ const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('create'), title: text, fields, value: record.optional() }).strict(),
   z.object({ action: z.literal('insert'), dataset: id, value: record }).strict(),
   z.object({ action: z.literal('patch'), dataset: id, record: id, changes: record }).strict(),
-  z.object({ action: z.literal('list') }).strict(),
+  z.object({ action: z.literal('list'), after: id.optional(), limit: integer.max(20).default(20) }).strict(),
+  z.object({ action: z.literal('describe'), dataset: id }).strict(),
   z.object({ action: z.literal('query'), dataset: id, query: z.object({
     select: z.array(field).max(64).optional(), where: z.json().optional(), orderBy: z.array(z.json()).optional(),
     groupBy: z.array(field).optional(), aggregates: z.array(z.json()).optional(),
@@ -39,7 +42,7 @@ const workerRequest = z.object({
   accountEpoch: integer, taskId: id, permitId: id, expectedLastChangeSeq: z.number().int().nonnegative(),
   operation: command, logicalStepId: z.string().max(96).optional(),
 }).strict().superRefine(({ operation, taskId, logicalStepId }, ctx) => {
-  const mutation = !['list', 'query'].includes(operation.action);
+  const mutation = !['list', 'describe', 'query'].includes(operation.action);
   if (mutation ? !logicalStepId?.startsWith(taskId + '/') || !/^\/t[0-9]{1,10}\/c[0-9]{1,10}$/u.test(logicalStepId.slice(taskId.length))
     : logicalStepId !== undefined) ctx.addIssue({ code: 'custom', message: 'Invalid step' });
 });
@@ -149,6 +152,22 @@ async function checkedBinding(tx, env, row, edit = false) {
   return row;
 }
 
+async function listBotTables(tx, env, operation) {
+  const query = bindings(env.access.ref).where('sharedBotId', '==', env.task.sharedBotId)
+    .orderBy(FieldPath.documentId());
+  return tablePage(operation, async (after, size) => {
+    const page = await tx.get((after ? query.startAfter(after) : query).limit(size));
+    return page.docs.map(doc => doc.data());
+  }, async row => {
+    try {
+      return await checkedBinding(tx, env, row);
+    } catch (error) {
+      if (!(error instanceof LingxiDataError) || ![403, 404, 409].includes(error.status)) throw error;
+      return null;
+    }
+  });
+}
+
 export function createConversationData({ db, core, visualizations, clock = Date.now, bots = new SharedBotsStore(db, clock) }) {
   const call = (token, dataset, command, options = {}) => core(token, { protocol: DATA_PROTOCOL_VERSION, dataset, ...options, command });
   async function context(tx, location, uid, { audienceNeeded = true } = {}) {
@@ -181,18 +200,11 @@ export function createConversationData({ db, core, visualizations, clock = Date.
     const response = await db.runTransaction(async tx => {
       const env = await workerContext(tx, user.uid, proof);
       const { task, access, taskRef } = env;
-      if (operation.action === 'list') {
-        const docs = await tx.get(bindings(access.ref).where('sharedBotId', '==', task.sharedBotId).limit(64));
-        const datasets = [];
-        for (const doc of docs.docs) {
-          try {
-            const row = await checkedBinding(tx, env, doc.data());
-            datasets.push({ dataset: row.dataset, title: row.title, fields: row.fields, mode: row.mode, messageId: row.messageId, sourceAlias: 'records' });
-          } catch (error) {
-            if (!(error instanceof LingxiDataError) || ![403, 404, 409].includes(error.status)) throw error;
-          }
-        }
-        return { status: 'ok', datasets };
+      if (operation.action === 'list') return listBotTables(tx, env, operation);
+      if (operation.action === 'describe') {
+        const doc = await tx.get(bindings(access.ref).doc(operation.dataset));
+        const row = await checkedBinding(tx, env, doc.data());
+        return { status: 'ok', ...tableSummary(row), fields: row.fields };
       }
 
       const create = operation.action === 'create', read = operation.action === 'query';
@@ -391,7 +403,8 @@ export function createConversationData({ db, core, visualizations, clock = Date.
     const { dataset, title, sharedBotId, botRevision, membership, fields, audienceDigest } = proposal;
     const schema = asSchema(proposal);
     const published = await visualizations.publishDatasetCard(user, token, { ...locationOf(input), dataset, title: title.slice(0, 80),
-      schema, operation, mode: selected, audienceDigest, membership });
+      schema, operation, mode: selected, audienceDigest, membership,
+      ...(proposal.grant ? { accessChange: operation } : {}) });
     const card = (await rowRef(db, published.messageId, published.reference.version).get()).data();
     checkCurrent(card?.status === 'active');
     return { active: true, dataset, title, sharedBotId, botRevision, fields, membership,
@@ -470,6 +483,18 @@ export function createConversationData({ db, core, visualizations, clock = Date.
     return { status: 'approved' };
   }
 
+  function resumable(row, env, uid) {
+    return row.pendingUid === uid && row.generation === env.access.generation
+      && (row.mode === 'revoke' || (row.membership === env.membership
+        && row.dutyRevision === (env.access.member.dutyRevision ?? 0)));
+  }
+
+  // Bind an explicit new decision to the failed operation and today's audience.
+  function recoveryToken(old, env, uid) {
+    return key([old.change, old.dataset, old.grant, uid, env.access.generation,
+      env.access.member.dutyRevision ?? 0, env.membership]);
+  }
+
   // A change replaces only this conversation grant. The immutable old card is
   // revoked first. Repeating an interrupted publication resumes the same operation.
   async function change(user, token, input) {
@@ -489,19 +514,27 @@ export function createConversationData({ db, core, visualizations, clock = Date.
       if (saved.exists) {
         const previous = saved.data();
         if (previous.intent !== intent) fail(409, 'DATA_CONFLICT');
+        checkCurrent(previous.status !== 'superseded');
         if (previous.status) return { status: previous.status };
-        if (mode !== 'revoke') checkCurrent(previous.membership === env.membership);
+        checkCurrent(resumable(previous, env, user.uid));
       } else {
-        checkCurrent(share.status !== 'revoked' && old?.active && old.grant === grant);
+        checkCurrent(old?.grant === grant && share.visualization?.message === old.messageId);
+        const interrupted = !old.active && old.change ? accessChanges(ref).doc(old.change) : null;
+        if (interrupted) {
+          const prior = (await tx.get(interrupted)).data();
+          checkCurrent(prior?.grant === grant && prior.dataset === dataset && !prior.status);
+          if (mode !== 'revoke') checkCurrent(prior.mode !== 'revoke' && !resumable(prior, env, user.uid));
+          tx.update(interrupted, { status: 'superseded', pendingUid: null, expiresAt: new Date(clock() + 7 * 86400000) });
+        } else checkCurrent(share.status !== 'revoked' && old.active);
         if (mode !== 'revoke') {
-          const renewal = renewalFor(old, share, env, user.uid);
+          const renewal = interrupted ? recoveryToken(old, env, user.uid) : renewalFor(old, share, env, user.uid);
           checkCurrent(request.renewal === renewal);
-          if (renewal) requireAccess(meta.owner.kind === 'team' && share.visualization?.message === old.messageId);
+          if (renewal) requireAccess(meta.owner.kind === 'team' || Boolean(interrupted));
           else requireAccess(covers(old, env) && old.mode !== mode && share.issuer === user.uid);
           checkCurrent(meta.schemaVersion === old.schemaVersion);
         }
         tx.create(journal, { intent, createdAt: clock(), pendingUid: user.uid, generation: input.generation,
-          dataset, grant, mode, operation, membership: env.membership, title: old.title,
+          dutyRevision: env.access.member.dutyRevision ?? 0, dataset, grant, mode, operation, membership: env.membership, title: old.title,
           messageId: share.visualization?.message ?? null, alias: share.visualization?.binding ?? null });
         tx.update(target, { active: false, change: receipt });
       }
@@ -510,32 +543,48 @@ export function createConversationData({ db, core, visualizations, clock = Date.
     });
     if (change.status) return change;
     await call(token, dataset, { action: 'revokeShare', grant });
-    const published = mode === 'revoke' ? undefined
-      : await publish(user, token, input, { ...change.old, membership: change.membership, audienceDigest: change.audienceDigest }, receipt, mode);
-    const status = published ? 'updated' : 'revoked';
+    if (mode !== 'revoke') {
+      await publish(user, token, input, { ...change.old, membership: change.membership,
+        audienceDigest: change.audienceDigest }, receipt, mode);
+      checkCurrent((await change.journal.get()).data()?.status === 'updated');
+      return { status: 'updated' };
+    }
     await db.runTransaction(async tx => {
       const saved = (await tx.get(change.journal)).data();
-      if (saved.status) return;
+      if (saved.status === 'revoked') return;
       const now = (await tx.get(change.target)).data();
       checkCurrent(now?.grant === grant && now.change === receipt);
-      if (published) tx.set(change.target, { ...published, schemaVersion: change.old.schemaVersion });
-      else tx.delete(change.target);
-      tx.update(change.journal, { status, pendingUid: null, expiresAt: new Date(clock() + 7 * 86400000) });
+      tx.delete(change.target);
+      tx.update(change.journal, { status: 'revoked', pendingUid: null, expiresAt: new Date(clock() + 7 * 86400000) });
     });
-    return { status };
+    return { status: 'revoked' };
   }
 
   async function interrupted(user, input, env) {
     const { ref } = env.access;
     const { messageId, alias } = input.request;
-    const snapshot = await accessChanges(ref).where('pendingUid', '==', user.uid).limit(64).get();
-    const pending = snapshot.docs.map(doc => doc.data()).filter(row =>
-      row.generation === input.generation && (!messageId || row.messageId === messageId)
-      && (!alias || alias === row.alias) && (row.mode === 'revoke' || row.membership === env.membership));
-    if (!pending.length) return [];
-    const roots = await db.getAll(...pending.map(row => db.doc('datasetV2/' + row.dataset)));
-    return pending.flatMap(({ dataset, grant, title, mode, operation }, index) =>
-      isOwner(roots[index].data(), env.access, user.uid) ? [{ dataset, grant, title, mode, operation }] : []);
+    const pendingAccess = [], recoveries = [];
+    if (env.access.thread.kind === 'channel' && env.access.member.role !== 'owner') return { pendingAccess, recoveries };
+    const snapshot = await bindings(ref).where('active', '==', false).get();
+    const rows = snapshot.docs.map(doc => doc.data()).filter(old => old.change && (!messageId || old.messageId === messageId));
+    for (let start = 0; start < rows.length; start += 40) {
+      const batch = rows.slice(start, start + 40);
+      const docs = await db.getAll(...batch.flatMap(old => [db.doc('datasetV2/' + old.dataset), accessChanges(ref).doc(old.change)]));
+      for (const [i, old] of batch.entries()) {
+        const meta = docs[2 * i].data(), row = docs[2 * i + 1].data();
+        if (meta?.deleted || !isOwner(meta, env.access, user.uid) || row?.status || row?.grant !== old.grant
+            || row.dataset !== old.dataset || (alias && alias !== row.alias)) continue;
+        const { dataset, grant, title, mode, operation } = row;
+        if (resumable(row, env, user.uid)) {
+          pendingAccess.push({ dataset, grant, title, mode, operation });
+        } else {
+          const canChangeMode = mode !== 'revoke' && meta.schemaVersion === old.schemaVersion;
+          recoveries.push({ dataset, grant, title, mode: old.mode, canManage: true, canChangeMode,
+            ...(canChangeMode ? { renewal: recoveryToken(old, env, user.uid) } : {}) });
+        }
+      }
+    }
+    return { pendingAccess, recoveries };
   }
 
   async function client(user, token, raw) {
@@ -545,12 +594,12 @@ export function createConversationData({ db, core, visualizations, clock = Date.
     // Idle foreground polling only needs the current viewer. Full membership
     // is checked inside review() for each actual approval and each mutation.
     const env = await db.runTransaction(tx => context(tx, input, user.uid, { audienceNeeded: !input.request.pendingOnly }));
-    const [grants, waiting, pendingAccess] = await Promise.all([
+    const [grants, waiting, { pendingAccess, recoveries }] = await Promise.all([
       input.request.pendingOnly ? [] : listGrants(user, token, input, env),
       input.request.messageId ? [] : pending(user, token, input, env),
-      input.request.pendingOnly ? [] : interrupted(user, input, env),
+      input.request.pendingOnly ? { pendingAccess: [], recoveries: [] } : interrupted(user, input, env),
     ]);
-    return { grants, proposals: waiting, pendingAccess };
+    return { grants: [...grants, ...recoveries], proposals: waiting, pendingAccess };
   }
 
   return { client, worker };

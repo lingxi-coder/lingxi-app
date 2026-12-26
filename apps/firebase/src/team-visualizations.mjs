@@ -195,7 +195,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     if (key([audience, channel, thread.posting?.mode ?? 'chat']) !== membership) fail(409, 'DATA_SHARE_CHANGED');
   }
 
-  async function reserve(input, user, audience, prepared, page, version, intentDigest, { task, directRequester, resume = false, membership, formFields }) {
+  async function reserve(input, user, audience, prepared, page, version, intentDigest, { task, directRequester, resume = false, membership, formFields, accessChange }) {
     const ref = rowRef(db, page, version);
     return db.runTransaction(async tx => {
       const { team, thread, ref: channel } = await publicationAccess(tx, input, user, directRequester);
@@ -234,7 +234,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const actions = appActions.pinned(input, prepared);
       const generations = thread.kind === 'channel' ? visualizationChannelReaders(thread, audience, task) : undefined;
       const value = { ...(Object.keys(actions).length ? { appActions: actions } : {}), uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
-        ...(formFields ? { formFields } : {}),
+        ...(formFields ? { formFields } : {}), ...(accessChange ? { accessChange } : {}),
         title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
         ...(generations ? { channelReaders: generations } : {}),
         ...(publisher ? { directRequester: publisher }
@@ -375,7 +375,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     }
   }
 
-  async function execute(user, token, raw, signal, { binaryRead = false, membership, formFields } = {}) {
+  async function execute(user, token, raw, signal, { binaryRead = false, membership, formFields, accessChange } = {}) {
     const input = request.parse(raw);
     if (input.action === 'settings' || input.action === 'setLimit') return settings(input, user);
     if (!bucket) fail(404, 'VISUALIZATION_UNAVAILABLE');
@@ -393,7 +393,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const page = 'viz_' + key([user.uid, target(input), input.operation]);
       const result = { status: 'published', messageId: page, reference: artifact(page, version) };
       const { stage, ...intent } = input;
-      const intentDigest = key({ ...intent, membership });
+      const intentDigest = key({ ...intent, membership, accessChange });
       function receipt(row) {
         if (!row) return false;
         if (row.uid !== user.uid || row.destination.team !== input.teamId || row.destination.conversation !== input.conversationId
@@ -424,7 +424,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
         if (input.audienceDigest !== key([target(input), audience])) fail(409, 'DATA_SHARE_CHANGED');
         const prepared = bindings ?? await prepareBindings(input, token, page, version, audience);
         if (!prepared) return { status: 'building' };
-        const row = await reserve(input, user, audience, prepared, page, version, intentDigest, { resume: bindings != null, membership, formFields });
+        const row = await reserve(input, user, audience, prepared, page, version, intentDigest, { resume: bindings != null, membership, formFields, accessChange });
         if (committed(row)) return result;
         if (stage === 'prepare') return uploadPlan(input, page, version, row);
         if (!completeUpload(row)) fail(409, 'VISUALIZATION_UPLOAD_INCOMPLETE');
@@ -539,13 +539,13 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
   // Internal only. The authenticated approver owns the publication, and
   // supplies the original audience digest even when resuming a failed upload.
   async function publishDatasetCard(user, token, { teamId, conversationId, generation, operation, audienceDigest,
-    dataset, title, schema, membership, mode = 'live', partition = 'default' }) {
+    dataset, title, schema, membership, accessChange, mode = 'live', partition = 'default' }) {
     if (!['live', 'edit'].includes(mode)) fail(400, 'INVALID_DATA_REQUEST');
     const location = { teamId, conversationId, generation };
     const { bytes, manifest, formFields } = datasetCardPackage(title, schema, partition);
     const publish = stage => execute(user, token, { action: 'publish', ...location, stage, operation, audienceDigest,
       package: manifest, bindings: [{ alias: 'records', kind: 'share', dataset, mode, projection: { partitions: [partition] } }] },
-      undefined, { membership, formFields });
+      undefined, { membership, formFields, accessChange });
     let published = await publish('prepare');
     if (published.status === 'uploading') {
       if (published.missing.includes(0)) {

@@ -45,6 +45,9 @@ export function prepareDraft(draft: Draft, current: PageData): Prepared {
   const { schemaVersion } = current;
   const operation = crypto.randomUUID();
   if (!record) {
+    if (draft.partition === undefined && current.partitions && current.partitions.length > 1) {
+      throw new Error('INVALID_DATA_REQUEST');
+    }
     const partition = draft.partition ?? current.partitions?.[0] ?? 'default';
     if (current.requiresLocalApp || current.canInsert !== true || (current.partitions && !current.partitions.includes(partition))) throw new Error('DATA_ACCESS_REQUIRED');
     return { draft, operation, changed: false, request: { action: 'insert', partition, schemaVersion, value: changes } };

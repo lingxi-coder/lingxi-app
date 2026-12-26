@@ -75,6 +75,7 @@ internal class CardEdit private constructor(
             val permitted = if (read.isNull("partitions")) null else read.getJSONArray("partitions").let { array ->
                 List(array.length()) { array.getString(it) }
             }
+            if (partition == null && permitted != null && permitted.size > 1) throw TeamMessageFailure("INVALID_DATA_REQUEST")
             val target = partition ?: permitted?.singleOrNull() ?: "default"
             if (permitted != null && target !in permitted) throw TeamMessageFailure("INVALID_DATA_REQUEST")
             val form = if (values == null) CardForm.from(read, null) else null
@@ -144,6 +145,12 @@ internal fun retryDataAccess(row: JSONObject): JSONObject? {
         request.put(key, value)
     }
     return request
+}
+
+internal fun pendingDataProposals(response: JSONObject, messageId: String?, now: Long): List<JSONObject> {
+    if (messageId != null) return emptyList()
+    val proposals = response.optJSONArray("proposals") ?: return emptyList()
+    return (0 until proposals.length()).mapNotNull { proposals.optJSONObject(it)?.takeIf { row -> row.canDecideData(now) } }
 }
 
 internal fun JSONObject.canDecideData(now: Long): Boolean =

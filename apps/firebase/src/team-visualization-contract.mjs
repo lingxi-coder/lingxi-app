@@ -244,6 +244,31 @@ export function checkVisualizationChannel(thread, row) {
   if (row.channelMode !== (thread.posting?.mode ?? 'chat')) fail(409, 'CHANNEL_MODE_CHANGED');
 }
 
+// A replacement becomes manageable in the same transaction that makes its
+// message visible. A late upload from a superseded operation must never revive it.
+async function replacementDelivery(tx, channel, row, spec, uid, now) {
+  const [binding] = spec.bindings;
+  if (spec.bindings.length !== 1 || binding.alias !== 'records' || binding.reference.kind !== 'dataset') {
+    fail(409, 'DATA_SHARE_CHANGED');
+  }
+  const dataset = binding.reference.dataset;
+  const target = channel.collection('datasetBotBindings').doc(dataset);
+  const journal = channel.collection('datasetAccessChanges').doc(row.accessChange);
+  const [current, saved] = await tx.getAll(target, journal);
+  const old = current.data(), change = saved.data();
+  const membership = key([row.audience, row.channelReaders ?? null, row.channelMode ?? 'chat']);
+  if (old?.active !== false || old.change !== row.accessChange || change?.pendingUid !== uid
+      || change.dataset !== dataset || change.grant !== old.grant || change.mode !== binding.mode
+      || change.membership !== membership || change.status) fail(409, 'DATA_SHARE_CHANGED');
+  return () => {
+    const { change: _, ...base } = old;
+    tx.set(target, { ...base, active: true, membership, audience: row.audience, mode: binding.mode,
+      ...(row.channelReaders ? { channelReaders: row.channelReaders, channelMode: row.channelMode } : {}),
+      grant: binding.grant, messageId: row.message, version: row.version });
+    tx.update(journal, { status: 'updated', pendingUid: null, expiresAt: new Date(now + 7 * 86400000) });
+  };
+}
+
 /** Used by the normal Teams message transaction before either the message or the delivery is visible. */
 export async function confirmVisualizationDelivery(tx, team, thread, input, uid, value, now, task) {
   const spec = descriptor.parse(value);
@@ -270,7 +295,10 @@ export async function confirmVisualizationDelivery(tx, team, thread, input, uid,
   if (!sameAudience(row.audience, audience)) fail(409, 'DATA_SHARE_CHANGED');
   await checkBindings(reader, conversationRef(team.firestore, input), audience, uid, input.messageId,
     spec.reference.version, spec.title, spec.bindings);
+  const replace = row.accessChange
+    ? await replacementDelivery(tx, conversationRef(team.firestore, input), row, spec, uid, now) : null;
   return () => {
+    replace?.();
     tx.update(ref, { status: 'active' });
     cancelVisualizationCleanup(tx, team.firestore, spec.reference);
   };

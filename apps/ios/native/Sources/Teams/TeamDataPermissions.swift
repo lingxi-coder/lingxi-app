@@ -85,6 +85,11 @@ struct TeamDataPermissions: View {
                         Text(pending.mode == "revoke" ? "teams_data_revoke" :
                                 pending.mode == "edit" ? "teams_data_make_edit" : "teams_data_make_view")
                         Button("teams_visualization_retry") { mutate { pending.request } }
+                        if pending.mode != "revoke" {
+                            Button("teams_data_revoke", role: .destructive) {
+                                confirm = pending.stopGrant
+                            }
+                        }
                     } header: { Text("teams_data_pending") }
                 }
                 if result.grants.isEmpty && result.pendingAccess.isEmpty && (messageID != nil || result.proposals.isEmpty) {

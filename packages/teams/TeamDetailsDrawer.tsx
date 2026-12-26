@@ -170,6 +170,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
         </button> : null}
         {workspace?.api.datasets && team && !snapshot.offline && <DataPermissions
           key={JSON.stringify([uid, team.id, team.generation, toolsFor.id, toolsFor.channelMemberGenerations?.['user:' + uid]])}
+          participantName={id => directory.find(member => member.uid === id)?.displayName || id}
           scope={{ teamId: team.id, generation: team.generation, conversationId: toolsFor.id }}
           title={channel ? team.name + ' · ' + label : label} api={workspace.api} locale={locale} />}
         {link ? <ShareLinkButton showLabel key={link} link={link} title={label} locale={locale} /> : null}

@@ -211,8 +211,15 @@ function teamDatasetOperation(args: Record<string, unknown>, step?: string): Tea
   if (Buffer.byteLength(JSON.stringify(args)) > OPERATION_BYTES) throw new Error('TEAM_HOST_PROTOCOL');
   switch (args.action) {
     case 'list':
-      exact(args, ['action']);
-      if (step !== undefined) throw new Error('TEAM_HOST_PROTOCOL');
+      exact(args, ['action'], ['after', 'limit']);
+      if (step !== undefined || ('after' in args && !datasetId(args.after))
+        || ('limit' in args && (!Number.isSafeInteger(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 20))) {
+        throw new Error('TEAM_HOST_PROTOCOL');
+      }
+      break;
+    case 'describe':
+      exact(args, ['action', 'dataset']);
+      if (step !== undefined || !datasetId(args.dataset)) throw new Error('TEAM_HOST_PROTOCOL');
       break;
     case 'query': {
       exact(args, ['action', 'dataset', 'query']);

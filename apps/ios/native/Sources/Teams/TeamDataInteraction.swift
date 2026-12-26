@@ -27,6 +27,10 @@ struct ConversationData {
         let title: String
         let mode: String
 
+        var stopGrant: Grant {
+            Grant(id: grant, dataset: dataset, title: title, mode: mode, canManage: true, canChangeMode: false, renewal: nil)
+        }
+
         var request: [String: Any] {
             ["action": "access", "grant": grant, "dataset": dataset, "mode": mode, "operation": id]
         }
@@ -184,7 +188,10 @@ struct VisualizationDraft {
         }
         guard snapshot["canInsert"] as? Bool == true else { throw denied }
         let allowed = snapshot["partitions"] as? [String]
-        let target = partition ?? (allowed?.count == 1 ? allowed?.first : nil) ?? "default"
+        if partition == nil, let allowed, allowed.count > 1 {
+            throw TeamMessageFailure(code: "INVALID_DATA_REQUEST")
+        }
+        let target = partition ?? allowed?.first ?? "default"
         guard !target.isEmpty, target.count <= 160, allowed?.contains(target) ?? true else {
             throw TeamMessageFailure(code: "INVALID_DATA_REQUEST")
         }

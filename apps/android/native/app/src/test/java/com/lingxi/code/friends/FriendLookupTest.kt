@@ -347,6 +347,36 @@ class FriendLookupTest {
         assertEquals(FriendOutcome.NowFriends("u2", "Ann"), h.state.outcome)
     }
 
+    @Test fun completedRequestCannotBeConfirmedTwice() = runTest {
+        val h = Harness(this)
+        h.answers("none")
+        h.lookup.lookup(FriendProof.Handle("ann"))
+        advanceUntilIdle()
+        repeat(2) { h.lookup.confirm("hi"); advanceUntilIdle() }
+        assertEquals(1, h.confirmations.size)
+        assertEquals(1, h.outcomes.size)
+    }
+
+    @Test fun dismissedLookupIgnoresNonCancellableResponse() = runTest {
+        val h = Harness(this)
+        h.answer = { h.lookup.clear(); found("none") }
+        h.lookup.lookup(FriendProof.Handle("ann"))
+        advanceUntilIdle()
+        assertEquals(LookupState(), h.state)
+    }
+
+    @Test fun dismissalDuringFriendSyncSuppressesAnnouncement() = runTest {
+        val h = Harness(this)
+        h.answers("none", JSONObject("""{"uid":"u2","state":"friends"}"""))
+        h.arrived = { h.lookup.clear() }
+        h.lookup.lookup(FriendProof.Code(code))
+        advanceUntilIdle()
+        h.lookup.confirm("")
+        advanceUntilIdle()
+        assertEquals(LookupState(), h.state)
+        assertTrue(h.outcomes.isEmpty())
+    }
+
     // --- clearing -----------------------------------------------------------------------------------------------
 
     @Test fun clearingDropsTheCardTheCodeAndAnyAnswerStillOnItsWay() = runTest {

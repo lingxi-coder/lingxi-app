@@ -94,6 +94,7 @@ test('realtime failure guidance is localized in direct events and wrapped IPC er
       assert.deepEqual(realtimeAudioGuidance("Error invoking remote method 'lingxi:audio:realtime-command': Error: " + detail), direct);
       assert.doesNotMatch(direct.description, /realtime_audio\//);
     }
+    assert.equal(realtimeAudioGuidance('Cloud audio quota exhausted').quotaOperation, 'realtime');
     assert.doesNotMatch(JSON.stringify(realtimeAudioGuidance('private-canary')), /private-canary/);
   });
 });

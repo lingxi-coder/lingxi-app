@@ -1,5 +1,5 @@
 import type { GitApi } from '../../src/shared/git';
-import { useState } from 'react';
+import { Profiler, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Stage } from '../../src/renderer/components/Stage';
 import { BetaTopBar } from '../../src/renderer/components/BetaDesktop';
@@ -82,7 +82,9 @@ function Fixture() {
       <Stage running={running} turnFileScope={{ projectPath: '/fixture', sessionId: 'turn-review-fixture' }} sessionKey="turn-review-fixture" liveItems={[{ type: 'meta', id: 'turn-1', dur: '', tokens: '', files }]}
         onReviewFiles={(id, changes, path) => bridge.openRuntimeItem({ kind: 'turn-review', id, files: changes, path })} />
     </main>
-    <RuntimeCenterInspector bridge={bridge} />
+    <Profiler id="review" onRender={() => { (window as any).reviewCommits = ((window as any).reviewCommits ?? 0) + 1; }}>
+      <RuntimeCenterInspector bridge={bridge} />
+    </Profiler>
   </div></Theme.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);

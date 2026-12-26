@@ -132,7 +132,7 @@ export function realtimeAudioGuidance(detail: string): AudioSetupGuidance {
     case realtimeFailureDetail('provider'): return guidance('desktop_voice_realtime_provider', 'desktop_voice_realtime_retry_hint');
     case realtimeFailureDetail('busy'): return guidance('desktop_audio_gate_busy', 'desktop_audio_guide_busy_detail');
     case realtimeFailureDetail('permission_denied'): return guidance('audio_guide_permission_title', 'desktop_audio_guide_permission_detail');
-    default: return audioSetupGuidance('unavailable', detail) ?? guidance('audio_guide_retry_title', 'audio_guide_retry_detail');
+    default: return audioSetupGuidance('unavailable', detail, 'realtime') ?? guidance('audio_guide_retry_title', 'audio_guide_retry_detail');
   }
 }
 

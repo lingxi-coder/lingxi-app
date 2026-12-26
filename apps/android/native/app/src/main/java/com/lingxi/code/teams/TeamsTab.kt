@@ -175,10 +175,23 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     // where starting one is the viewer's choice. A link never creates a chat.
     val linkRequest = shell?.teamLinkRequest
     val linkContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(linkRequest, uid, teams.loaded, teams.selectedId, teams.teams, messaging.cache?.teamId, messaging.cache?.conversations, messaging.botsLoaded, messaging.bots, messaging.directoryReady, messaging.directoryCached) {
+    val directoryModel = workspace.messagingModel
+    val lookup = (linkRequest?.request as? TeamShareLinks.Request.Conversation)?.takeIf { it.teamId == messaging.cache?.teamId }?.conversationId
+        ?: pendingChannel?.takeIf { it.teamId == messaging.cache?.teamId }?.conversationId
+    DisposableEffect(directoryModel, lookup) {
+        directoryModel.watchDirectoryTarget(lookup)
+        onDispose { directoryModel.watchDirectoryTarget(null) }
+    }
+    LaunchedEffect(directoryModel, sheet, messaging.directoryHasMore) {
+        if (sheet == "newBot" && messaging.directoryHasMore) directoryModel.moreConversations(all = true)
+    }
+    LaunchedEffect(linkRequest, messaging.directoryLookup, messaging.directoryHasMore, uid, teams.loaded, teams.selectedId, teams.teams, messaging.cache?.teamId, messaging.cache?.conversations, messaging.botsLoaded, messaging.bots, messaging.directoryReady, messaging.directoryCached) {
         val request = linkRequest ?: return@LaunchedEffect
         when (val next = TeamShareLinks.step(request.request, uid, teams.loaded, teams.teams.map { it.id }, teams.selectedId, messaging)) {
-            TeamShareLinks.Step.Wait -> Unit
+            TeamShareLinks.Step.Wait -> if (request.request is TeamShareLinks.Request.Bot &&
+                request.request.teamId == messaging.cache?.teamId && messaging.directoryHasMore) {
+                directoryModel.moreConversations(all = true)
+            }
             TeamShareLinks.Step.SelectTeam -> workspace.selectTeam(request.request.teamId)
             TeamShareLinks.Step.Unavailable -> {
                 shell.onTeamLinkHandled(request.id)
@@ -278,7 +291,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                         uid = uid, teams = teams, messaging = messaging, collapsed = collapsed, unreadByTeam = unreadByTeam,
                         openConversationId = if (wide) conversationId else "", listState = listState, projectedUnread = projectedUnread,
                         onOpenConversation = ::openConversation, onSwitchTeam = { sheet = "switcher" }, onNew = { sheet = it },
-                        onToggleSection = workspace::toggleSection,
+                        onToggleSection = workspace::toggleSection, onLoadConversations = directoryModel::moreConversations,
                         onMarkRead = { workspace.messagingModel.markRead(it.id, it.lastSeq) },
                         onMessageBot = { id -> messageBot(workspace, messaging, uid, id, isCurrent = entryIsCurrent) { openConversation(it) } },
                         onBotExample = { id, example -> messageBot(workspace, messaging, uid, id, example, entryIsCurrent) { openConversation(it) } },
@@ -462,6 +475,14 @@ internal fun messageBot(workspace: TeamsWorkspace, messaging: TeamMessagingState
     }
     val existing = TeamsListLogic.findBotDm(messaging.cache?.conversations.orEmpty(), uid, sharedBotId, messaging.bots)
     if (existing != null) { opened(existing.id); return }
+    if (messaging.directoryHasMore) {
+        workspace.messagingModel.withCompleteDirectory { complete ->
+            if (TeamBotEntry.canOpen(context, workspace.botEntryContext(uid), isCurrent())) {
+                messageBot(workspace, complete, uid, sharedBotId, example, isCurrent, open)
+            }
+        }
+        return
+    }
     val id = UUID.randomUUID().toString()
     workspace.messagingModel.create("bot_dm", bot.name, emptyList(), id, listOf(sharedBotId), shouldOpen = { TeamBotEntry.canOpen(context, workspace.botEntryContext(uid), isCurrent()) }) { opened(id) }
 }

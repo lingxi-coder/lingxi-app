@@ -140,6 +140,11 @@ internal class TeamsWorkspace(
                         val active = it.cache?.conversations.orEmpty().associateBy { row -> draftKey(row.id) }
                         for ((key, files) in mutableDraftFiles.value) {
                             val row = active[key]
+                            // A missing row in a partial window says nothing about draft ownership.
+                            if (row == null && it.directoryHasMore) {
+                                model.moreConversations(all = true)
+                                continue
+                            }
                             val admission = row?.takeIf { value -> value.kind == "channel" }?.channelGeneration("user:$currentUid")
                             for (file in files) {
                                 if (row == null || admission != file.channelGeneration) {
@@ -426,7 +431,8 @@ internal class TeamsWorkspace(
                     currentCoroutineContext().ensureActive()
                     val row = model.state.value.cache?.conversations?.firstOrNull { it.id == conversationId }
                     val admission = row?.takeIf { it.kind == "channel" }?.channelGeneration("user:$currentUid")
-                    if (source != null && row != null && admission == file.channelGeneration &&
+                    val unresolved = row == null && model.state.value.directoryHasMore
+                    if (source != null && (unresolved || row != null && admission == file.channelGeneration) &&
                         messagingModel === model && draftKey(conversationId) == key && !model.state.value.revoked) {
                         keepRetry(key, id, checkNotNull(source))
                         kept = true

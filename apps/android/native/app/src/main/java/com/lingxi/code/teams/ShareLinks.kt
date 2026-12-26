@@ -78,12 +78,17 @@ internal object TeamShareLinks {
         if (selectedId != request.teamId) return Step.SelectTeam
         if (messaging.cache?.teamId != request.teamId || !messaging.directoryReady || messaging.directoryCached) return Step.Wait
         return when (request) {
-            is Request.Conversation -> if (messaging.cache?.conversations.orEmpty().any { it.id == request.conversationId }) Step.Open(request.conversationId) else Step.Unavailable
+            is Request.Conversation -> when {
+                messaging.cache?.conversations.orEmpty().any { it.id == request.conversationId } -> Step.Open(request.conversationId)
+                messaging.directoryHasMore && messaging.directoryLookup != request.conversationId -> Step.Wait
+                else -> Step.Unavailable
+            }
             is Request.Pair -> Step.Unavailable
             is Request.Bot -> when {
                 !messaging.botsLoaded -> Step.Wait
                 messaging.bots.none { it.sharedBotId == request.botId } -> Step.Unavailable
-                else -> TeamsListLogic.findBotDm(messaging.cache?.conversations.orEmpty(), uid, request.botId, messaging.bots)?.let { Step.Open(it.id) } ?: Step.Bots
+                else -> TeamsListLogic.findBotDm(messaging.cache?.conversations.orEmpty(), uid, request.botId, messaging.bots)?.let { Step.Open(it.id) }
+                    ?: if (messaging.directoryHasMore) Step.Wait else Step.Bots
             }
         }
     }

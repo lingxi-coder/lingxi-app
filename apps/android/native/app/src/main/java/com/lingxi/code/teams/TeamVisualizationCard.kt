@@ -637,7 +637,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(reference.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                if (opened != null && destinations.isNotEmpty()) TextButton(onClick = { forwarding = true }) {
+                if (opened != null && destinations.isNotEmpty()) TextButton(onClick = { model.moreConversations(all = true); forwarding = true }) {
                     Text(stringResource(R.string.teams_visualization_forward))
                 }
                 if (opened != null) TextButton(onClick = { expanded = !expanded }) {

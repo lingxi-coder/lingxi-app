@@ -1870,7 +1870,7 @@ test('realtime admission rechecks the replacement identity before starting and s
 });
 
 test('connection loss terminates only its realtime operation immediately and fences the exact capture', async () => {
-  for (const phase of ['connecting', 'listening', 'thinking', 'replacement', 'quota']) {
+  for (const phase of ['connecting', 'listening', 'thinking', 'replacement', 'quota', 'dispose']) {
     const f = await fixture(), ui = await uiOwnerFixture(f.manager);
     const rt = ui.runtime as any;
     const config = audioConfigurationDefaults();
@@ -1913,11 +1913,12 @@ test('connection loss terminates only its realtime operation immediately and fen
       }
       if (phase === 'quota') emit({ type: 'error', reasonCode: 'quota_exhausted', message: 'private' });
       if (phase === 'replacement') wire();
+      else if (phase === 'dispose') void ui.runtime.dispose({ replacing: true });
       else client.emit('close', 1006, 'test');
       assert.equal(states.at(-1)?.detail, phase === 'quota' ? 'Cloud audio quota exhausted' : 'realtime_audio/connection');
       assert.equal(rt.realtimeAudioSubscribers.size, 0);
       assert.equal((ui.host as any).realtimeAudioWindow, undefined);
-      assert.equal(ui.runtime.hasActiveAudio, phase === 'listening' || phase === 'quota');
+      assert.equal(ui.runtime.hasActiveAudio, phase === 'listening' || phase === 'quota' || phase === 'dispose');
       finish();
       await tick();
       assert.equal(ui.runtime.hasActiveAudio, false);

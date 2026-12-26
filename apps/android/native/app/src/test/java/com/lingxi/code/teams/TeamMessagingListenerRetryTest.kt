@@ -183,7 +183,7 @@ class TeamMessagingListenerRetryTest {
         private val db = mock(FirebaseFirestore::class.java, RETURNS_DEEP_STUBS)
         private val root = db.collection("teams").document(TEAM)
         val member = watch(root.collection("members").document(UID))
-        val directory = watch(root.collection("conversations").whereArrayContains("memberUids", UID))
+        val directory = watch(root.collection("conversations").whereArrayContains("memberUids", UID).limit(50))
         val signals = watch(root.collection("signals"))
         val firstRead = watchThread(FIRST)
         val secondRead = watchThread(SECOND)

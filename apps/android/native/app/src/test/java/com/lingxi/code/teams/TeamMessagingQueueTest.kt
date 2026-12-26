@@ -697,7 +697,7 @@ class TeamMessagingQueueTest {
             val root = db.collection("teams").document(teamId)
             val registration = mock(ListenerRegistration::class.java)
             val memberDocument = root.collection("members").document(MEMBER)
-            val conversations = root.collection("conversations").whereArrayContains("memberUids", MEMBER)
+            val conversations = root.collection("conversations").whereArrayContains("memberUids", MEMBER).limit(50)
             val messages = root.collection("conversations").document(primaryId).collection("messages")
                 .orderBy("seq", Query.Direction.DESCENDING).limit(50)
             doAnswer { memberListener = it.getArgument(1); registration }.`when`(memberDocument)

@@ -173,7 +173,7 @@ internal fun NewConversationSheet(
     TeamsSheet(title, onDismiss) {
         if (!online) Text(stringResource(R.string.teams_new_offline), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         when (mode) {
-            "newBot" -> NewBotList(uid, members, messaging, conversations, usableBots, online, onOpen) { key ->
+            "newBot" -> NewBotList(uid, members, messaging, conversations, usableBots, online && !messaging.directoryHasMore, onOpen) { key ->
                 val bot = usableBots.first { it.sharedBotId == key }
                 onCreate("bot_dm", bot.name, emptyList(), listOf(key))
             }

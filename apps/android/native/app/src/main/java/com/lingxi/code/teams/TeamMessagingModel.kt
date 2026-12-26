@@ -3,6 +3,7 @@ package com.lingxi.code.teams
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.EventListener
@@ -40,6 +41,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+
+private const val DIRECTORY_LIMIT = 50L
 
 internal data class TeamOutboxRow(val intent: JSONObject, val acknowledged: Boolean)
 
@@ -97,6 +100,7 @@ internal data class TeamMessagingState(val cache: TeamMessageCache? = null, val 
     /** Why the Bot of a Bot DM stayed silent, by task: the rows of the Bot's auto-reply log, read for the person who maintains the Bot and for nobody else ([TeamMessagingModel.loadTriageReasons]). */
     val triageReasons: Map<String, TeamTriageItem> = emptyMap(),
     val directoryReads: Map<String, TeamDirectoryRead> = emptyMap(), val directoryReadEpoch: Long = -1,
+    val directoryHasMore: Boolean = false, val directoryLoading: Boolean = false, val directoryLookup: String? = null,
     val messageEchoes: Map<String, List<JSONObject>> = emptyMap()) {
     fun authorizedDirectoryReads(signals: com.lingxi.code.inbox.InboxSignalRevisions?): Map<String, TeamDirectoryRead> =
         if (!directoryCached && signals?.epoch == directoryReadEpoch) directoryReads else emptyMap()
@@ -181,7 +185,6 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private var retry: Job? = null
     private var retryDelay = 1000L
     private var deadline: Job? = null
-    private val directoryWatch = Watch()
     private val readWatch = Watch()
     private var historyJob: Job? = null
     private var historyChanges: MutableMap<String, TeamMessage>? = null
@@ -222,7 +225,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         viewAttached = false
         onDeliveryIdle = onIdle
         deadline?.cancel(); deadline = null
-        directoryWatch.reset(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
+        resetDirectory(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
         historyJob?.cancel(); historyJob = null; historyChanges = null
         syncJob?.cancel(); syncJob = null; resetChangeRetry()
         membershipReady = false
@@ -265,7 +268,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         attachWatch(memberWatch, { sessionCurrent(life) }, { member.addSnapshotListener(MetadataChanges.INCLUDE, it) },
             { it.metadata.isFromCache }, onFailure = {
                 // Recheck the membership generation before reading the directory or selected thread again.
-                directoryWatch.reset(); signalWatch.reset(); readWatch.reset()
+                resetDirectory(preserveTargets = true); signalWatch.reset(); readWatch.reset()
                 markDirectoryCached()
                 mutable.update { it.copy(readsReady = false) }
             }) { snapshot, cached ->
@@ -278,63 +281,181 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
 
     private fun listenTeam(life: Long, manual: Boolean = false) {
         if (!teamWatchCurrent(life)) return
-        if (manual || !directoryWatch.failed) listenDirectory(life)
+        if (manual || !directoryWatch.failed) listenDirectory(life, manual)
         if (manual || !signalWatch.failed) listenSignals(life)
     }
 
-    private fun listenDirectory(life: Long) {
-        if (directoryWatch.registration != null) return
-        val query = db.collection("teams").document(teamId).collection("conversations").whereArrayContains("memberUids", uid)
+    private class DirectoryPage(val after: String? = null) {
+        val watch = Watch()
+        var rows: List<TeamMessageConversation> = emptyList()
+        var cached = true
         var received = false
-        attachWatch(directoryWatch, { teamWatchCurrent(life) }, { query.addSnapshotListener(MetadataChanges.INCLUDE, it) },
-            { it.metadata.isFromCache }, onFailure = { received = false; markDirectoryCached() }) { snapshot, cached ->
-            // A new registration's changes are relative to that registration. Keep the current view until the server confirms it.
-            if (!received && cached && mutable.value.directoryReady) return@attachWatch
-            try {
-                val previous = mutable.value.cache?.conversations.orEmpty()
-                val changes = snapshot.documentChanges
-                val conversations = try {
-                    when {
-                        received && changes.isEmpty() -> previous
-                        received && changes.all { it.oldIndex >= 0 && it.oldIndex == it.newIndex &&
-                            previous.getOrNull(it.newIndex)?.id == it.document.id } -> previous.toMutableList().apply {
-                            for (change in changes) {
-                                val index = change.newIndex
-                                val doc = change.document
-                                this[index] = TeamMessageConversation.fromDocument(doc.id, doc.data, 0, ::firestoreMillis).merging(this[index])
-                            }
-                        }
-                        else -> {
-                            val previousById = previous.associateBy { it.id }
-                            val changedIds = changes.mapTo(mutableSetOf()) { it.document.id }
-                            snapshot.documents.map { doc ->
-                                val old = previousById[doc.id]
-                                if (received && old != null && doc.id !in changedIds) old
-                                else TeamMessageConversation.fromDocument(doc.id, doc.data.orEmpty(), 0, ::firestoreMillis).merging(old)
-                            }
-                        }
-                    }.filter { it.kind != "dm" || teamId.startsWith("f_") && it.id == com.lingxi.code.friends.FriendsLogic.CHAT_CONVERSATION_ID }
-                } catch (_: TeamMessageFailure) {
-                    // One bad conversation document stops this team's listeners; a half-parsed list is never shown.
-                    invalidData(); return@attachWatch
-                }
-                received = true
-                val ids = conversations.map { it.id }.toSet()
-                if (!directoryCached && cached) directoryEpoch++
-                directoryCached = cached
-                mutable.update { it.copy(cache = it.cache?.copy(conversations = conversations, threads = it.cache.threads.filterKeys(ids::contains)), offline = sdkOffline(), directoryCached = directoryCached, directoryReady = true,
-                    directoryReads = if (directoryCached) emptyMap() else it.directoryReads,
-                    messageEchoes = if (directoryCached) it.messageEchoes else it.messageEchoes.filterKeys(ids::contains)) }
-                val selectedId = mutable.value.selected
-                if (selectedId in ids) resumeSelected(life, requireServer = !cached)
-                syncChanges()
-                if (!cached) {
-                    val selected = mutable.value.selected
-                    if (selected.isNotEmpty() && selected !in ids && mutable.value.cache?.creation?.optString("conversationId") != selected) select("")
-                    refresh()
-                }
-            } catch (_: Exception) { mutable.update { it.copy(error = "INVALID_MESSAGE_SNAPSHOT") } }
+        var next: String? = null
+    }
+
+    private val directoryPages = mutableListOf(DirectoryPage())
+    private val directoryWatch get() = directoryPages.first().watch
+    private var recentPage: DirectoryPage? = null
+    private var recentIndexAvailable = true
+    private val exactPages = mutableMapOf<String, DirectoryPage>()
+    private var directoryTarget: String? = null
+    private var wantedPages = 1
+    private var onDirectoryComplete: ((TeamMessagingState) -> Unit)? = null
+
+    private fun resetDirectory(preserveTargets: Boolean = false) {
+        directoryPages.forEach { it.watch.reset() }
+        directoryPages.clear()
+        directoryPages.add(DirectoryPage())
+        recentPage?.watch?.reset()
+        recentPage = null
+        recentIndexAvailable = true
+        exactPages.values.forEach { it.watch.reset() }
+        exactPages.clear()
+        if (!preserveTargets) {
+            wantedPages = 1
+            directoryTarget = null
+            onDirectoryComplete = null
         }
+    }
+
+    /** Only explicit browsing, search and operations that require proving absence request further pages. */
+    fun moreConversations(all: Boolean = false) {
+        if (!viewAttached) return
+        wantedPages = if (all) Int.MAX_VALUE else maxOf(wantedPages, directoryPages.size + 1)
+        if (teamWatchCurrent(lifecycle)) listenDirectory(lifecycle)
+    }
+
+    fun withCompleteDirectory(action: (TeamMessagingState) -> Unit) {
+        if (!viewAttached) return
+        val current = mutable.value
+        if (current.directoryReady && !current.directoryHasMore && !current.directoryCached) action(current)
+        else {
+            onDirectoryComplete = action
+            moreConversations(all = true)
+        }
+    }
+
+    /** A pending invitation or link must not open a chat before its member-filtered lookup succeeds. */
+    fun watchDirectoryTarget(id: String?) {
+        if (directoryTarget == id) return
+        directoryTarget = id
+        if (teamWatchCurrent(lifecycle)) listenDirectory(lifecycle)
+    }
+
+    private fun listenDirectory(life: Long, manual: Boolean = false) {
+        if (!teamWatchCurrent(life)) return
+        val memberRows = db.collection("teams").document(teamId).collection("conversations").whereArrayContains("memberUids", uid)
+        val first = directoryPages.first()
+        fun watch(page: DirectoryPage, query: Query, recent: Boolean = false) {
+            if (page.watch.registration != null || (!manual && page.watch.failed)) return
+            attachWatch(page.watch, { teamWatchCurrent(life) }, { query.addSnapshotListener(MetadataChanges.INCLUDE, it) },
+                { it.metadata.isFromCache }, onFailure = {
+                    page.cached = true
+                    page.received = false
+                    markDirectoryCached()
+                }, onIndexMissing = if (!recent) null else ({
+                    recentIndexAvailable = false
+                    recentPage = null
+                    listenDirectory(life)
+                })) { snapshot, cached ->
+                if (!page.received && cached && (page.rows.isNotEmpty() || page === first && mutable.value.directoryReady)) return@attachWatch
+                try {
+                    val docs = snapshot.documents
+                    val changed = snapshot.documentChanges.mapTo(mutableSetOf()) { it.document.id }
+                    val previous = page.rows.associateBy { it.id }
+                    page.rows = docs.map { doc ->
+                        val old = previous[doc.id]
+                        if (page.received && old != null && doc.id !in changed) old
+                        else TeamMessageConversation.fromDocument(doc.id, doc.data.orEmpty(), 0, ::firestoreMillis)
+                    }.filter { it.kind != "dm" || teamId.startsWith("f_") && it.id == com.lingxi.code.friends.FriendsLogic.CHAT_CONVERSATION_ID }
+                    page.next = docs.lastOrNull()?.id?.takeIf { docs.size == DIRECTORY_LIMIT.toInt() }
+                    page.received = true
+                    page.cached = cached
+                    listenDirectory(life)
+                } catch (_: TeamMessageFailure) {
+                    invalidData()
+                } catch (_: Exception) {
+                    mutable.update { it.copy(error = "INVALID_MESSAGE_SNAPSHOT") }
+                }
+            }
+        }
+
+        watch(first, memberRows.limit(DIRECTORY_LIMIT))
+        if (!first.received) return
+        // Rebuild only downstream windows when an insertion or removal moves an ID boundary.
+        var index = 1
+        while (index < directoryPages.size) {
+            val prior = directoryPages[index - 1]
+            if (prior.received && prior.next != directoryPages[index].after) {
+                while (directoryPages.size > index) directoryPages.removeAt(directoryPages.lastIndex).watch.reset()
+                break
+            }
+            index++
+        }
+        val last = directoryPages.last()
+        val cursor = last.next
+        if (last.received && cursor != null && directoryPages.size < wantedPages) directoryPages.add(DirectoryPage(cursor))
+        for (page in directoryPages.drop(1)) {
+            if (page.watch.registration == null) watch(page, memberRows.orderBy(FieldPath.documentId()).startAfter(checkNotNull(page.after)).limit(DIRECTORY_LIMIT))
+        }
+        val partial = directoryPages.last().let { !it.received || it.next != null }
+        if (partial && recentIndexAvailable) {
+            val page = recentPage ?: DirectoryPage().also { recentPage = it }
+            if (page.watch.registration == null) watch(page, memberRows.orderBy("lastMessage.at", Query.Direction.DESCENDING).limit(DIRECTORY_LIMIT), recent = true)
+        } else {
+            recentPage?.watch?.reset()
+            recentPage = null
+        }
+        val selected = mutable.value.selected
+        val rows = linkedMapOf<String, TeamMessageConversation>()
+        for (page in directoryPages) for (row in page.rows) rows[row.id] = row
+        val cachedIds = directoryPages.any { it.cached }
+        val targets = listOfNotNull(selected.takeIf(String::isNotEmpty), directoryTarget).filterTo(mutableSetOf()) {
+            (partial || cachedIds) && it !in rows
+        }
+        for (id in exactPages.keys - targets) exactPages.remove(id)?.watch?.reset()
+        for (id in targets) {
+            val page = exactPages.getOrPut(id) { DirectoryPage() }
+            if (page.watch.registration == null) watch(page, memberRows.orderBy(FieldPath.documentId()).startAt(id).endAt(id).limit(1))
+        }
+
+        val previous = mutable.value.cache?.conversations.orEmpty().associateBy { it.id }
+        // An ID page is authoritative in its covered range. The activity window only supplements it.
+        val boundary = directoryPages.lastOrNull { it.received }?.next
+        for (row in recentPage?.rows.orEmpty()) {
+            if (boundary != null && row.id > boundary && row.id !in targets) rows.putIfAbsent(row.id, row)
+        }
+        for ((id, page) in exactPages) {
+            val exact = page.rows.singleOrNull { it.id == id }
+            val row = exact ?: previous[id]?.takeIf { page.cached }
+            if (row != null) rows[id] = row
+        }
+        val cached = cachedIds || recentPage?.cached == true || exactPages.values.any { it.cached }
+        val conversations = rows.values.map { row ->
+            val old = previous[row.id]
+            if (old === row) row else row.merging(old).let { if (it == old) old else it }
+        }
+        if (!directoryCached && cached) directoryEpoch++
+        directoryCached = cached
+        mutable.update {
+            it.copy(cache = it.cache?.copy(conversations = conversations, threads = it.cache.threads.filterKeys(rows::containsKey)),
+                offline = sdkOffline(), directoryCached = cached, directoryReady = true,
+                directoryHasMore = partial, directoryLoading = !directoryPages.last().received,
+                directoryLookup = directoryTarget.takeUnless { cached },
+                directoryReads = if (cached) emptyMap() else it.directoryReads,
+                messageEchoes = if (cached || partial) it.messageEchoes else it.messageEchoes.filterKeys(rows::containsKey))
+        }
+        if (selected in rows) resumeSelected(life, requireServer = !cached)
+        syncChanges()
+        if (cached) return
+        val creation = mutable.value.cache?.creation?.let(::outboxPayload)?.optString("conversationId")
+        if (selected.isNotEmpty() && selected !in rows && selected != creation) loseConversation(selected)
+        if (!partial) {
+            val action = onDirectoryComplete
+            onDirectoryComplete = null
+            action?.invoke(mutable.value)
+        }
+        refresh()
     }
 
     private fun listenSignals(life: Long) {
@@ -348,13 +469,18 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     }
 
     private fun <T : Any> attachWatch(watch: Watch, current: () -> Boolean, subscribe: (EventListener<T>) -> ListenerRegistration,
-        fromCache: (T) -> Boolean, onFailure: () -> Unit = {}, onDenied: () -> Unit = ::invalidate, receive: (T, Boolean) -> Unit) {
+        fromCache: (T) -> Boolean, onFailure: () -> Unit = {}, onDenied: () -> Unit = ::invalidate, onIndexMissing: (() -> Unit)? = null, receive: (T, Boolean) -> Unit) {
         if (!current() || watch.registration != null) return
         watch.retry?.cancel(); watch.retry = null
         val attempt = ++watch.attempt
         val registration = subscribe(EventListener<T> { snapshot, error ->
             if (watch.attempt != attempt || !current()) return@EventListener
             if (error != null) {
+                if (error.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION && onIndexMissing != null) {
+                    watch.reset()
+                    onIndexMissing()
+                    return@EventListener
+                }
                 if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) { onDenied(); return@EventListener }
                 if (error.code == FirebaseFirestoreException.Code.UNAUTHENTICATED) { invalidate(); return@EventListener }
                 watch.detach()
@@ -369,7 +495,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                         delay(wait)
                         if (watch.attempt != failedAttempt || !current()) return@launch
                         watch.retry = null
-                        attachWatch(watch, current, subscribe, fromCache, onFailure, onDenied, receive)
+                        attachWatch(watch, current, subscribe, fromCache, onFailure, onDenied, onIndexMissing, receive)
                     }
                 }
             } else if (snapshot != null) {
@@ -400,7 +526,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     }
 
     private fun failedWatch(selected: String = mutable.value.selected) =
-        memberWatch.failed || directoryWatch.failed || signalWatch.failed || (selected.isNotEmpty() && readWatch.failed)
+        memberWatch.failed || directoryPages.any { it.watch.failed } || recentPage?.watch?.failed == true ||
+            exactPages.values.any { it.watch.failed } || signalWatch.failed || (selected.isNotEmpty() && readWatch.failed)
 
     private fun sdkOffline(selected: String = mutable.value.selected): Boolean =
         directoryCached || failedWatch(selected) || (selected.isNotEmpty() && messagesCached)
@@ -489,7 +616,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     fun stop() {
         active = false; viewAttached = false; onDeliveryIdle = null; pendingOperations = 0; lifecycle++; job?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = null; job = null; retry = null
         visualizationLeases.clear(); visibleVisualizations.clear()
-        directoryWatch.reset(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
+        resetDirectory(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
         historyJob?.cancel(); historyChanges = null; syncJob?.cancel(); resetChangeRetry(); membershipReady = false; selectionEpoch++; triageLooked.clear()
         auth.removeAuthStateListener(authListener); running = false; again = false
         acceptedOutbox.clear()
@@ -540,6 +667,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         resetChangeRetry()
         mutable.update { it.copy(selected = id, offline = sdkOffline(id), tasks = emptyList(), artifact = null,
             readsReady = false, loadingHistory = false, cache = it.cache?.copy(threads = emptyMap())) }
+        if (teamWatchCurrent(life) && (exactPages.isNotEmpty() ||
+            id.isNotEmpty() && mutable.value.directoryHasMore && directoryPages.none { page -> page.rows.any { it.id == id } })) {
+            listenDirectory(life)
+        }
         resumeSelected(life)
         refresh()
     }
@@ -576,6 +707,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
 
     private fun loseConversation(id: String) {
         if (teamId.startsWith("f_")) { invalidate(); return }
+        for (page in directoryPages + listOfNotNull(recentPage)) page.rows = page.rows.filterNot { it.id == id }
         if (mutable.value.selected == id) select("")
         mutable.update {
             it.copy(cache = it.cache?.let { cache ->

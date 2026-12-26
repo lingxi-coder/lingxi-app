@@ -707,10 +707,12 @@ export class SessionRuntime {
   stopRealtimeAudio(): void {
     const active = this.activeRealtime;
     if (!active) return;
-    this.finishRealtime();
-    if (active.client === this.client && active.generation === this.generation) {
-      active.client.sendCommand({ type: 'stop_realtime_audio' });
-    }
+    this.activeRealtime = undefined;
+    try {
+      if (active.client === this.client && active.generation === this.generation) {
+        active.client.sendCommand({ type: 'stop_realtime_audio' });
+      }
+    } finally { active.release(); }
   }
 
   updateMediaAudioSettings(configurationJson: string): Promise<void> {
@@ -5733,6 +5735,7 @@ export class SessionRuntime {
   }
 
   private async teardownBridge(): Promise<void> {
+    this.finishRealtime(true);
     this.replayCheckpointAttempt = undefined;
     this.nativeMediaClient = undefined;
     this.invalidateNativeMediaBinding();
@@ -5898,7 +5901,7 @@ export class SessionRuntime {
       }
       if (this.disposed) return;
       clearTimeout(this.accountRetry);
-      this.finishRealtime();
+      this.finishRealtime(true);
       this.clearSavedSides();
       this.desiredRunning = false;
       this.cancelAutomaticRecovery();

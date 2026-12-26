@@ -101,6 +101,7 @@ internal fun TeamsListScreen(
     onDiscardCommand: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     projectedUnread: Map<String, ConversationUnread>? = null,
+    onLoadConversations: (all: Boolean) -> Unit = {},
 ) {
     val team = teams.teams.firstOrNull { it.id == teams.selectedId }
     val members = teams.detail?.members.orEmpty()
@@ -112,6 +113,9 @@ internal fun TeamsListScreen(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var newMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(query.isNotBlank(), messaging.directoryHasMore, team?.id) {
+        if (query.isNotBlank() && messaging.directoryHasMore) onLoadConversations(true)
+    }
     val roster = remember(members, bots) { TeamsListLogic.Roster(members, bots) }
     val labels = remember(conversations, roster, uid, strings) { TeamsListLogic.conversationLabels(conversations, roster, uid, strings) }
     val visible = remember(conversations, labels, query) { conversations.filter { TeamsListLogic.conversationMatches(labels[it.id].orEmpty(), query) } }
@@ -183,11 +187,11 @@ internal fun TeamsListScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                conversations.isEmpty() && messaging.cache?.creation == null && bots.isEmpty() && messaging.tasks.isEmpty() -> TeamsMessageState(
+                !messaging.directoryHasMore && conversations.isEmpty() && messaging.cache?.creation == null && bots.isEmpty() && messaging.tasks.isEmpty() -> TeamsMessageState(
                     stringResource(R.string.teams_no_conversations), Modifier.testTag(TeamsTags.NO_CONVERSATIONS), body = stringResource(R.string.teams_no_conversations_hint),
                     action = { TextButton(onClick = { onNew("newMessage") }) { Text(stringResource(R.string.teams_conversation_new)) } },
                 )
-                visible.isEmpty() && query.isNotBlank() -> TeamsMessageState(stringResource(R.string.teams_no_matches), Modifier.testTag(TeamsTags.NO_MATCHES))
+                !messaging.directoryHasMore && visible.isEmpty() && query.isNotBlank() -> TeamsMessageState(stringResource(R.string.teams_no_matches), Modifier.testTag(TeamsTags.NO_MATCHES))
                 else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     // The team's shared Bots, as rows like the conversations: the Bot's own art, its name and its state (U1: "Bots", never "Assistants"). A paused
                     // Bot stays listed, so its state can be read, but cannot be asked; the lines under the row are the member-safe projection of the Bot.
@@ -249,6 +253,12 @@ internal fun TeamsListScreen(
                                 canMarkRead = unread.active && online, members = members, bots = bots, uid = uid, strings = strings,
                                 onClick = { onOpenConversation(conversation.id) }, onMarkRead = { onMarkRead(conversation) },
                             )
+                        }
+                    }
+                    if (messaging.directoryHasMore) item(key = "conversation-page") {
+                        TextButton(onClick = { onLoadConversations(false) }, enabled = !messaging.directoryLoading,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(if (messaging.directoryLoading) R.string.teams_loading else R.string.teams_live_load_more))
                         }
                     }
                 }

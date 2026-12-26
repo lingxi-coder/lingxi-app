@@ -599,7 +599,8 @@ class AndroidAudioServiceCoreTest {
                 }
             }
             val config = AudioConfigurationV4(recognition = AudioRecognitionPreference(AudioSource.PROVIDER))
-            val service = AndroidAudioServiceCore(FakeRuntime(savedConfiguration = config), FakeDriver(), 64, epoch, provider)
+            val service = AndroidAudioServiceCore(FakeRuntime(savedConfiguration = config), FakeDriver(), 64, epoch, provider,
+                serviceDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
             val old = AndroidAudioServiceCore.ProviderPreview(epoch, service.configurationSnapshot())
             service.beginProviderPreview(old)
             val operation = async {

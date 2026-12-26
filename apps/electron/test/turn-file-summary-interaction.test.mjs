@@ -56,6 +56,7 @@ test('turn summary toggles undo and redo, opens file history and reports partial
     assert.equal(result.darkNarrowVisible, true);
     assert.equal(result.darkHeadingMatchesTheme, true);
     assert.equal(result.narrowOverflow, false);
+    assert.equal(result.fineScrollCommits, 0, 'one pixel inside the same diff window does not commit');
     assert.ok(result.mountedEdits < 12);
     assert.ok(result.mountedRows < 400);
     assert.equal(result.restoredScroll, true);

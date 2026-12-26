@@ -477,7 +477,7 @@ export class RealtimeAudioController {
     try {
       runtime.realtimeAudioInput(JSON.stringify({ type: 'commit', operationId: this.operationId }));
       if (this.current(generation)) this.publish('thinking', '正在生成实时语音回复…');
-    } catch (error) {
+    } catch {
       if (this.current(generation)) await this.fail(realtimeFailureDetail('connection'), 'connection');
       throw new Error(realtimeFailureDetail('connection'));
     }

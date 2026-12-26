@@ -1218,11 +1218,11 @@ async function assertDesktopGit(page, workspace, tempRoot) {
   log('packaged Git: init, branch, diff, stage, commit, local push/fetch/pull, summary outputs, Review rail entry, watcher and branch menu passed');
 }
 
-async function assertBottomTerminal(page) {
+async function assertBottomTerminal(page, checkRenderer) {
   // The sidecar fixture was created through Host IPC, outside the renderer's
   // navigation transaction. Observe its committed owner before testing scope.
   await page.send('Page.reload', { ignoreCache: true });
-  await assertRendererContract(page, []);
+  await checkRenderer();
   const scope = await evaluate(page, `(async () => {
     const state = await window.lingxi.bootstrap();
     return state.activeSession ?? { projectPath: state.workspace.path, sessionId: '__draft__' };
@@ -2171,13 +2171,15 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
 
     await checkAnonymousAccount(page, 'initial-launch');
     log('checking renderer bootstrap');
-    await assertRendererContract(page, leakPatterns, brokerManifest.channel === 'development');
+    // The terminal reload must verify the same signed edition and leak guards.
+    const checkRenderer = () => assertRendererContract(page, leakPatterns, brokerManifest.channel === 'development');
+    await checkRenderer();
     log('checking renderer security');
     await assertSecurityBehavior(page);
     log('checking bundled sidecar');
     await assertBundledSidecar(page, copiedAppPath, tempRoot, workspace);
     log('checking terminal');
-    await assertBottomTerminal(page);
+    await assertBottomTerminal(page, checkRenderer);
     log('checking Desktop Git');
     await assertDesktopGit(page, workspace, tempRoot);
 
